@@ -2,6 +2,7 @@ import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync
 import { dirname } from 'node:path'
 import { AssetOperationError } from '@harness-engineering-platform/hep-assets/asset-error'
 import { atomicWrite, dataPath, sha256 } from '@harness-engineering-platform/hep-assets/asset-files'
+import { validateAuthoredBusinessHarness } from '@harness-engineering-platform/hep-assets/business-asset-contract'
 import { ensurePublicationParent, withPublicationScratch } from '@harness-engineering-platform/hep-context/migration-file'
 import { workspaceLocalRelativePath } from '@harness-engineering-platform/hep-context/paths'
 import { businessAgentsRoot } from '@harness-engineering-platform/hep-context/workspace'
@@ -127,8 +128,11 @@ export function prepareVariantGeneration(root: string, input: ReturnType<typeof 
     if (variantGit(repository, ['merge-base', parent.commit!, head])?.trim() !== parent.commit)
       fail('invalid_source', '固定父版不在当前业务分支历史中')
     const value: Generation = previous ?? { ...input, session_id: session }
-    const target = dataPath(repository, businessIdentityPath(targetOf(value)))
-    if (!previous && existsSync(target)) fail('conflict', '目标变体目录已存在')
+    const sourcePath = businessIdentityPath(targetOf(value))
+    const target = dataPath(repository, sourcePath)
+    const existing = existsSync(target)
+    if (!previous && existing) fail('conflict', '目标变体目录已存在')
+    if (!existing) validateAuthoredBusinessHarness(repository, parent.harness, `${sourcePath}/harness.yaml`)
     save(root, value)
     seedDraft(root, target, parent)
     return output(value)
@@ -206,6 +210,9 @@ function verifyGenerationAssets(root: string, sourceId: string, generation: Gene
       if (generation.asset_commit) fail('invalid_asset', '固定变体资产与生成回执不一致')
       fail('conflict', '变体资产在确认期间发生变化，请重新核对')
     }
+    if (!generation.asset_commit) {
+      validateAuthoredBusinessHarness(businessAgentsRoot(root), detail.harness, `${businessIdentityPath(targetOf(generation))}/harness.yaml`)
+    }
     assertVariantMainBinding(generation.compute_tier, detail.harness.model_bindings?.main)
   })
 }
@@ -226,6 +233,7 @@ export async function finalizeVariantGeneration(root: string, body: Fields, sess
     const gitAssetPath = dataPath(repository, path)
     const current = businessDetail(root, draftSource)
     if (current.digest !== 'sha256:' + digest) fail('conflict', '变体资产已变化，请重新构建和核对')
+    validateAuthoredBusinessHarness(repository, current.harness, `${path}/harness.yaml`)
     assertVariantMainBinding(value.compute_tier, current.harness.model_bindings?.main)
     if (existsSync(dataPath(gitAssetPath, 'variant.json'))) fail('conflict', '已有变体登记，请从原请求恢复')
     const commit = commitVariantPath(repository, path, `固定算力变体资产 ${value.variant_id}`, current.files)

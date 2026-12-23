@@ -8,6 +8,8 @@ import { prepareResilienceProgram } from './resilience-program.mts'
 import { candidateDigest } from '../../packages/host/hep-assets/contracts/candidate-files.ts'
 
 const program = fileURLToPath(new URL('../../', import.meta.url))
+const contractProvider = process.env.HARNESS_BUSINESS_AGENTS_ROOT
+  ?? fileURLToPath(new URL('../../../manager-workspace/business-agents/', import.meta.url))
 const write = (file, content) => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, content) }
 
 export function isolateBusinessEnvironment(test, { workspaceDependencies = false } = {}) {
@@ -40,15 +42,36 @@ export function isolateBusinessEnvironment(test, { workspaceDependencies = false
   })
 }
 
-/** 数据根和业务 Git 仓分别创建，当前资产与冻结 Run 身份均可追溯。 */
-export function createBusinessRepository(root, { id = 'alpha', tag, dirty = false } = {}) {
-  const business = join(root, 'business-agents'), agent = join(business, 'agents', id)
-  write(join(business, 'manifest.yaml'), `schema_version: 1\nagents:\n- {agent_id: ${id}, path: agents/${id}, status: active}\n`)
+export function writeNativeHarnessFixture(business, agent, id, { version = '3.0', name = '固定测试身份' } = {}) {
+  const contract = `contract/asset-contract.v${version[0]}.schema.json`
+  write(join(business, contract), readFileSync(join(contractProvider, contract)))
+  const home = version === '3.0' ? 'dsh-home' : 'dsh'
+  const profile = join(agent, home, 'profiles/web')
+  const bundle = `fixture-${id}-harness`
+  write(join(agent, 'harness.yaml'), `schema_version: '${version}'\nagent: {id: ${id}, name: ${name}}\nloadable_assets: {home: ${home}, profile: web, preset_id: ${id}}\n`)
+  write(join(agent, home, 'AGENTS.md'), '# 固定测试角色\n')
+  write(join(profile, 'package.json'), JSON.stringify({ name: `fixture-${id}-profile`, private: true,
+    dependencies: { [bundle]: 'link:./harness-bundle' }, dsh: { profile: { bundles: [bundle] } } }))
+  write(join(profile, 'cordis.patch.yml'), '[]\n')
+  write(join(profile, 'harness-bundle/package.json'), JSON.stringify({ name: bundle, private: true, dsh: { bundle: { patch: './cordis.patch.yml' } } }))
+  write(join(profile, 'harness-bundle/cordis.patch.yml'), '[]\n')
+  write(join(profile, 'harness-bundle/presets', id, 'agent.cordis.yml'), '[]\n')
+}
+
+function writeLegacyHarnessFixture(agent, id) {
   write(join(agent, 'harness.yaml'), `schema_version: '1.0'\nagent: {id: ${id}, name: 固定测试身份}\nloadable_assets:\n  workspace: dsh/workspace\n  preset_root: dsh/presets\n  managed_root: dsh/managed\n  preset_id: ${id}\n  preset_file: ${id}/agent.cordis.yml\n  profile_patch: dsh/managed/main.patch.yml\ncredential_environment_keys: []\n`)
   write(join(agent, 'dsh/workspace/AGENTS.md'), '# 固定测试角色\n\n只读取固定示例资料。\n')
   copyFileSync(join(program, 'packages/runtime/hep-business-runtime/adapter/verification-home-controls/locked-bootstrap.env'), join(agent, 'dsh/workspace/.env'))
   write(join(agent, `dsh/presets/${id}/agent.cordis.yml`), '[]\n')
   write(join(agent, 'dsh/managed/main.patch.yml'), '[]\n')
+}
+
+/** 数据根和业务 Git 仓分别创建，当前资产与冻结 Run 身份均可追溯。 */
+export function createBusinessRepository(root, { id = 'alpha', tag, dirty = false, nativeVersion } = {}) {
+  const business = join(root, 'business-agents'), agent = join(business, 'agents', id)
+  write(join(business, 'manifest.yaml'), `schema_version: 1\nagents:\n- {agent_id: ${id}, path: agents/${id}, status: active}\n`)
+  if (nativeVersion) writeNativeHarnessFixture(business, agent, id, { version: nativeVersion })
+  else writeLegacyHarnessFixture(agent, id)
   const git = args => {
     const result = spawnSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgSign=false', ...args], { cwd: business, encoding: 'utf8' })
     assert.equal(result.status, 0, result.stderr)

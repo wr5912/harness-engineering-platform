@@ -10,7 +10,7 @@ import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { sha256File } from '@harness-engineering-platform/hep-deploy/manifest'
 import { load as loadYaml } from 'js-yaml'
-import { isolateBusinessEnvironment } from '../../../../../../tests/support/business-workspace.mjs'
+import { isolateBusinessEnvironment, writeNativeHarnessFixture } from '../../../../../../tests/support/business-workspace.mjs'
 
 const repo = new URL('../../../../../../', import.meta.url).pathname
 const plugin = new URL('../', import.meta.url).pathname
@@ -692,14 +692,15 @@ test('资产目录保留嵌套结构，二进制与大文件只读，运行目�
 
 test('保存检查本次 YAML 草稿及 Harness 身份，失败不写入或执行 !!js', async () => {
   const { createTestAgentsHandler } = await loadServer(), fx = fixture(), handler = createTestAgentsHandler(fx.root)
+  writeNativeHarnessFixture(fx.business, fx.agent, 'test-agent', { name: 'test' })
   const source_id = 'business:test-agent', path = 'harness.yaml'
   const original = await rpc(handler, 'edit/read', {source_id, path})
   for (const content of ['agent: [invalid\n', original.content.replace('id: test-agent', 'id: other-agent'), original.content+'config: !!js |\n  (() => { throw new Error("must not execute") })()\n']) {
     for (const endpoint of ['edit/preview', 'edit/apply']) assert.equal((await handler(endpoint, {source_id, edits: [{path, content, expected_sha256: original.sha256}]}, new AbortController().signal)).ok, false)
     assert.equal(readFileSync(join(fx.agent, path), 'utf8'), original.content)
   }
-  await rpc(handler, 'edit/apply', {source_id, edits: [{path, content: original.content+'description: valid draft\n', expected_sha256: original.sha256}]})
-  assert.match(readFileSync(join(fx.agent, path), 'utf8'), /description: valid draft/)
+  await rpc(handler, 'edit/apply', {source_id, edits: [{path, content: original.content.replace('name: test', 'name: valid draft'), expected_sha256: original.sha256}]})
+  assert.match(readFileSync(join(fx.agent, path), 'utf8'), /name: valid draft/)
 })
 
 test('源码变量式凭据引用原样读写，错误语法与脱敏预览不能覆盖文件', async () => {
@@ -824,6 +825,7 @@ test('edit apply rejects traversal, duplicate paths and concurrent same-hash wri
   const { createTestAgentsHandler } = await loadServer()
   const fx = fixture()
   try {
+    writeNativeHarnessFixture(fx.business, fx.agent, 'test-agent', { name: 'test' })
     const handler = createTestAgentsHandler(fx.root)
     await assert.rejects(() => rpc(handler, 'detail', { agent_id: '../../bad' }), /invalid_request:/)
     await assert.rejects(() => rpc(handler, 'cases/list', { agent_id: '../../bad' }), /invalid_request:/)

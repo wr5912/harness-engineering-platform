@@ -2095,7 +2095,7 @@ test('原生管理任务核对代表 Run，并只将已授权草稿固定和自�
     Object.assign(process.env, environment)
     rmSync(root, { recursive: true, force: true })
   })
-  const fx = createBusinessRepository(root)
+  const fx = createBusinessRepository(root, { nativeVersion: '3.0' })
   delete process.env.HARNESS_MANAGER_WORKSPACE_ROOT
   const run = 'run-11111111-1111-4111-8111-111111111111'
   let digest = 'a'.repeat(64)
@@ -2138,7 +2138,7 @@ test('原生管理任务核对代表 Run，并只将已授权草稿固定和自�
   await assert.rejects(f.execute(id, 'agents', 'assets/build', {
     source_id: status.working_source_id, experiment_id: 'business:alpha',
   }), /已分配的变体草稿/)
-  const path = 'dsh/workspace/AGENTS.md'
+  const path = 'dsh-home/AGENTS.md'
   const prior = (await f.execute(id, 'agents', 'edit/read', { experiment_id: status.working_source_id, path })).result.value
   const declaration = (await f.execute(id, 'agents', 'edit/read', { experiment_id: status.working_source_id, path: 'harness.yaml' })).result.value
   const configured = declaration.content + '\nmodel_bindings:\n  main: {provider: harness-code-only, model: workflow-v1, reasoningEffort: "off"}\n'

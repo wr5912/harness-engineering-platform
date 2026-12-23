@@ -6,6 +6,7 @@ import { load } from 'js-yaml'
 import { major, satisfies, valid } from 'semver'
 import type { HomeExample } from '@harness-engineering-platform/hep-context/platform-rpc'
 import metadata from '../package.json' with { type: 'json' }
+import { AssetOperationError } from './asset-error.ts'
 import { dataPath, sha256 } from './asset-files.ts'
 
 export const assetContractPath = 'contract/asset-contract.v1.schema.json'
@@ -88,6 +89,15 @@ export function validateBusinessHarness(repository: string, value: unknown, path
   const contract = readBusinessAssetContract(repository, commit, contractMajor)
   if (!contract) throw Error(`${path} 缺少同版本业务资产合同：${contractPaths[contractMajor]}`)
   validateBusinessAsset(contract, 'harness', value, path)
+}
+
+/** 研发写入使用当前合同。固定 Git 来源的读取仍按其声明的历史合同。 */
+export function validateAuthoredBusinessHarness(repository: string, value: unknown, path: string, commit?: string | null): void {
+  if ((value as { schema_version?: string } | null)?.schema_version !== '3.0') {
+    throw new AssetOperationError('invalid_asset', `${path} 必须使用 Harness v3 和 dsh-home/`)
+  }
+  try { validateBusinessHarness(repository, value, path, commit) }
+  catch (error) { throw new AssetOperationError('invalid_asset', (error as Error).message) }
 }
 
 export function validateBusinessAsset(contract: Contract | undefined, definition: Definition, value: unknown, path: string): void {

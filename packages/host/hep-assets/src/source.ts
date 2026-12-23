@@ -11,7 +11,8 @@ import { businessAssetRootExclusions, businessGitPathspec, businessIdentity, bus
   BUSINESS_AGENT_ID as AGENT_ID, BUSINESS_VARIANT_ID, type BusinessIdentity } from '@harness-engineering-platform/hep-assets/business-identity'
 import { nativeHarnessHome, parseHarnessRuntime } from '@harness-engineering-platform/hep-assets/harness-runtime-config'
 import { AssetOperationError } from '@harness-engineering-platform/hep-assets/asset-error'
-import { readBusinessAssetContract, readBusinessManifest, validateBusinessAsset, validateBusinessHarness, verifyBusinessAssetCatalog } from '@harness-engineering-platform/hep-assets/business-asset-contract'
+import { readBusinessAssetContract, readBusinessManifest, validateAuthoredBusinessHarness,
+  validateBusinessAsset, validateBusinessHarness, verifyBusinessAssetCatalog } from '@harness-engineering-platform/hep-assets/business-asset-contract'
 import { businessExport } from '@harness-engineering-platform/hep-assets/business-module'
 import { assetText } from './asset-text.ts'
 import { validateAssetSyntax } from './asset-syntax.ts'
@@ -523,7 +524,7 @@ async function editBusinessAssets(root: string, selector: string, edits: Record<
       try { harness = load(row.content!) as Record<string, any> }
       catch { throw new AssetOperationError('invalid_request', '草稿格式无效', { path: row.path, checker: 'js-yaml', reason: 'Harness YAML 语法无效；未执行源码' }) }
       if (harness?.agent?.id !== row.source.agent_id) throw new AssetOperationError('invalid_request', 'Harness 的智能体 ID 不能改变')
-      try { validateBusinessHarness(row.source.business_repository, harness, row.path) }
+      try { validateAuthoredBusinessHarness(row.source.business_repository, harness, row.path) }
       catch (error) { throw new AssetOperationError('invalid_request', (error as Error).message) }
     }
     const current = existsSync(row.original.file) ? readFileSync(row.original.file) : null

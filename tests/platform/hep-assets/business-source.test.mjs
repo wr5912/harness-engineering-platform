@@ -9,7 +9,7 @@ import test from 'node:test'
 import { runtimeModule, runtimeRequire } from '@harness-engineering-platform/hep-context/dsh-runtime'
 import { candidateDigest } from '@harness-engineering-platform/hep-assets/candidate-files'
 import { resolveHarnessRuntime } from '@harness-engineering-platform/hep-assets/harness-runtime'
-import { createBusinessRepository, isolateBusinessEnvironment, workspaceSnapshot } from '../../support/business-workspace.mjs'
+import { createBusinessRepository, isolateBusinessEnvironment, workspaceSnapshot, writeNativeHarnessFixture } from '../../support/business-workspace.mjs'
 import { registerProgramPluginSources } from '../../support/program-plugin-sources.mjs'
 
 const program = new URL('../../../', import.meta.url)
@@ -79,11 +79,15 @@ test('业务目录是主线事实源，Git 和工作树变化可区分，Git tag
   assert.equal(immutable.editable, false)
   await assert.rejects(() => businessEdit(data, tagged.source_id, [{path: 'harness.yaml', content: harness, expected_sha256: immutable.sha256}]), /只读/)
   const original = businessAsset(data, 'business:test-agent', 'harness.yaml')
-  const edits = [{path: original.path, content: harness, expected_sha256: original.sha256}]
+  const declaration = join(agent, 'harness.yaml')
+  writeNativeHarnessFixture(business, agent, 'test-agent', { name: '当前业务' })
+  const authored = readFileSync(declaration, 'utf8')
+  writeFileSync(declaration, original.content)
+  const edits = [{path: original.path, content: authored, expected_sha256: original.sha256}]
   await businessEdit(data, 'business:test-agent', edits, true)
   assert.match(businessRead(data, 'test-agent', 'harness.yaml').content, /工作树修改/)
   await businessEdit(data, 'business:test-agent', edits)
-  assert.equal(businessRead(data, 'test-agent', 'harness.yaml').content, harness)
+  assert.equal(businessRead(data, 'test-agent', 'harness.yaml').content, authored)
   await assert.rejects(() => businessEdit(data, 'business:test-agent', edits), /资产已变化/)
   assert.throws(() => businessRead(data, 'test-agent', '../other'), /不在业务/)
 

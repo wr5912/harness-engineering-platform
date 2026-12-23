@@ -6,7 +6,7 @@ import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
 import { assetContractPath, nativeHarnessContractPath, readBusinessAssetContract, validateBusinessAsset, verifyBusinessAssetCatalog } from '@harness-engineering-platform/hep-assets/business-asset-contract'
 import { sha256 } from '@harness-engineering-platform/hep-assets/asset-files'
-import { createBusinessRepository, isolateBusinessEnvironment } from '../../support/business-workspace.mjs'
+import { createBusinessRepository, isolateBusinessEnvironment, writeNativeHarnessFixture } from '../../support/business-workspace.mjs'
 import { registerProgramPluginSources } from '../../support/program-plugin-sources.mjs'
 
 const program = new URL('../../../', import.meta.url)
@@ -81,12 +81,14 @@ test('原生 HOME 按 Harness 版本和固定提交选择合同', t => {
 
 test('目录、详情和发布使用业务合同，编辑拒绝类型错误与合同外字段', async t => {
   const f = workspace(t)
+  writeNativeHarnessFixture(f.business, f.agent, 'sample-agent', { name: '示例助手' })
   assert.deepEqual(Object.keys(businessSources(f.root).sources), ['sample-agent'])
   assert.equal(businessDetail(f.root, f.source).name, '示例助手')
   assert.equal(verifyBusinessAssetCatalog(f.business).sha256, sha256(readFileSync(f.schema)))
-  for (const bad of ['harness-invalid-type.yaml', 'harness-invalid-unknown-field.yaml']) {
-    const bytes = readFileSync(f.harness, 'utf8')
-    const content = sample(bad)
+  const bytes = readFileSync(f.harness, 'utf8')
+  const current = load(bytes)
+  for (const invalid of [{ credential_environment_keys: 'wrong-type' }, { undeclared_label: 'unknown' }]) {
+    const content = dump({ ...current, ...invalid })
     await assert.rejects(businessEdit(f.root, f.source, [{ path: 'harness.yaml', content, expected_sha256: sha256(bytes) }]), /与业务资产合同/)
     assert.equal(readFileSync(f.harness, 'utf8'), bytes)
     writeFileSync(f.harness, content)
@@ -98,6 +100,37 @@ test('目录、详情和发布使用业务合同，编辑拒绝类型错误与�
   writeFileSync(join(f.business, 'manifest.yaml'), sample('manifest.yaml'))
   writeFileSync(join(f.business, 'release-manifest.yaml'), sample('release-manifest-invalid-path.yaml'))
   assert.throws(() => verifyBusinessAssetCatalog(f.business), /release-manifest\.yaml.*业务资产合同/)
+})
+
+test('编辑只写入 v3，固定 v2 和 v3 分别沿用原合同和目录', async t => {
+  const f = workspace(t)
+  const agentId = 'sample-agent'
+  writeNativeHarnessFixture(f.business, f.agent, agentId, { version: '2.0' })
+  const legacy = readFileSync(f.harness, 'utf8')
+  f.git(['add', '.'])
+  f.git(['commit', '-m', '固定 v2 资产'])
+  const legacySource = `${f.source}@${f.git(['rev-parse', 'HEAD'])}`
+  writeNativeHarnessFixture(f.business, f.agent, agentId)
+  const current = readFileSync(f.harness, 'utf8')
+  const wrongHome = load(current)
+  wrongHome.loadable_assets.home = 'dsh'
+  writeFileSync(f.harness, legacy)
+  const edits = content => [{ path: 'harness.yaml', content, expected_sha256: sha256(legacy) }]
+  for (const preview of [true, false]) {
+    await assert.rejects(businessEdit(f.root, f.source, edits(legacy), preview), /Harness v3 和 dsh-home\//)
+    await assert.rejects(businessEdit(f.root, f.source, edits(dump(wrongHome)), preview), /3\.0\.0 不符.*loadable_assets\/home/)
+    assert.equal(readFileSync(f.harness, 'utf8'), legacy)
+  }
+  assert.equal((await businessEdit(f.root, f.source, edits(current), true)).dry_run, true)
+  assert.equal(readFileSync(f.harness, 'utf8'), legacy)
+  await businessEdit(f.root, f.source, edits(current))
+  assert.equal(readFileSync(f.harness, 'utf8'), current)
+  f.git(['add', '.'])
+  f.git(['commit', '-m', '迁移到 v3 资产'])
+  const currentSource = `${f.source}@${f.git(['rev-parse', 'HEAD'])}`
+  assert.equal(businessSource(f.root, legacySource).candidate_root, 'agents/sample-agent/dsh')
+  assert.equal(businessSource(f.root, currentSource).candidate_root, 'agents/sample-agent/dsh-home')
+  await assert.rejects(businessEdit(f.root, legacySource, edits(current)), /只读/)
 })
 
 test('仅修改业务仓扩展兼容字段，固定提交继承自己的合同', t => {
