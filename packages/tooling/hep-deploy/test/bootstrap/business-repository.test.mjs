@@ -1,12 +1,77 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { initializeWorkspace, previewWorkspace } from '../../bootstrap/workspace.ts'
 import { businessSources } from '@harness-engineering-platform/hep-assets/source'
 import { businessAgentsRoot } from '@harness-engineering-platform/hep-context/workspace'
-import { workspaceDirectoryLayout, isDeclaredDirectory } from '@harness-engineering-platform/hep-context/directory-layout'
+import { requireLayoutIdentity, requireWorkspaceBootstrapSeed, workspaceDirectoryLayout, isDeclaredDirectory } from '@harness-engineering-platform/hep-context/directory-layout'
+import { pendingSourceBootstrap, sourceBootstrapServicePath } from '../../bootstrap/source-layout.mts'
 import { baseBranch, branch, businessGitFixture, git, json, publish, validRelease } from './business-repository.fixture.mjs'
+
+test('真实控制根只在首次向导暂缓计划导入的仓，完成后恢复完整校验', async t => {
+  const f = await businessGitFixture(t)
+  const plugin = f.addBusinessPlugins()
+  const workspace = f.workstation
+  const program = join(workspace, 'harness-engineering-platform')
+  const manager = join(workspace, 'manager-workspace')
+  const data = join(workspace, 'harness-engineering-platform-data')
+  const business = join(manager, 'business-agents')
+  const businessPlugins = join(manager, 'dsh-business-plugins')
+  for (const directory of [workspace, program, join(workspace, 'platform-manager-dsh-home'), join(workspace, 'dsh-platform-plugins')]) {
+    mkdirSync(directory, { recursive: true })
+    git(directory, 'init', '-q')
+  }
+  for (const directory of [manager, join(workspace, '.hep'), join(workspace, 'tools')]) mkdirSync(directory, { recursive: true })
+  writeFileSync(join(workspace, 'tools/hep-lab'), 'fixture')
+  writeFileSync(join(manager, '.manager-workspace'), 'fixture')
+  json(join(workspace, '.hep/sources.json'), { directory_layout_version: 3, repositories: {
+    platform_plugins: { url: 'https://example.invalid/platform.git' }, business_plugins: { url: 'https://example.invalid/business.git' },
+  } })
+  assert.deepEqual([...requireWorkspaceBootstrapSeed(workspace).pending], ['data', 'business', 'businessPlugins'])
+  assert.throws(() => requireLayoutIdentity(workspace), /缺少仓库根/)
+  const request = { ...f.request, root: data }
+  await assert.rejects(previewWorkspace(request, program), /首次引导须选择缺少的仓库.*dsh-business-plugins/)
+  await assert.rejects(previewWorkspace({ ...request, root: join(workspace, 'wrong') }, program), /首次引导的数据仓路径/)
+  assert.equal(existsSync(data), false)
+  assert.equal(existsSync(business), false)
+  assert.equal(existsSync(businessPlugins), false)
+  const complete = { ...request, businessPluginRepository: plugin.request }
+  const invalid = await previewWorkspace(complete, program)
+  json(join(f.source, 'release-manifest.yaml'), { invalid: true })
+  publish(f.source, 'invalid candidate')
+  await assert.rejects(initializeWorkspace(complete, invalid.revision, program), /变化.*重新预览/)
+  const badAssets = await previewWorkspace(complete, program)
+  await assert.rejects(initializeWorkspace(complete, badAssets.revision, program), /业务资产合同/)
+  assert.equal(existsSync(data), false)
+  assert.equal(existsSync(business), false)
+  assert.equal(existsSync(businessPlugins), false)
+
+  validRelease(f.source)
+  const expected = publish(f.source, 'restore valid release')
+  const accepted = await previewWorkspace(complete, program)
+  await initializeWorkspace(complete, accepted.revision, program)
+  assert.equal(requireLayoutIdentity(workspace), workspace)
+  assert.equal(git(business, 'rev-parse', 'HEAD'), expected)
+  assert.equal(git(businessPlugins, 'rev-parse', 'HEAD'), plugin.commit)
+  assert.equal(pendingSourceBootstrap(program), undefined)
+  const provisional = sourceBootstrapServicePath(program)
+  json(join(provisional, '.hep/state/platform-service/state.json'), {
+    phase: 'initializing', bootstrapTarget: data, dataRoot: provisional, programRoot: program, pid: 999999,
+  })
+  assert.equal(pendingSourceBootstrap(program).root, workspace)
+  json(join(data, '.hep/state/platform-service/state.json'), {
+    phase: 'initializing', bootstrapTarget: data, dataRoot: data, programRoot: program, pid: 999999,
+  })
+  rmSync(provisional, { recursive: true })
+  assert.equal(pendingSourceBootstrap(program).root, workspace)
+  json(join(data, '.hep/state/platform-service/state.json'), {
+    phase: 'running', dataRoot: data, programRoot: program, pid: 999999,
+  })
+  renameSync(business, join(manager, 'old-business'))
+  assert.equal(pendingSourceBootstrap(program), undefined)
+  assert.throws(() => requireLayoutIdentity(workspace), /business-agents.*缺少仓库根/)
+})
 
 test('向导绑定独立业务仓，预览固定远端提交并保留个人分支及上游', async t => {
   const f = await businessGitFixture(t)

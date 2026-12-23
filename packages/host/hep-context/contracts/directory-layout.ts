@@ -298,12 +298,12 @@ function readIdentity(path: string) {
 
 export const managerControlGitKey = 'HEP_MANAGER_CONTROL_GIT_DIRECTORY'
 
-function verifyGitRoots(base: string, maskedControl?: string) {
+function verifyGitRoots(base: string, maskedControl?: string, pending?: ReadonlySet<string>) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')))
   const identities = new Set(maskedControl ? [maskedControl] : [])
   let control = maskedControl
   for (const [name, path] of Object.entries(workspaceDirectoryLayout(base).repositories)) {
-    if (name === 'control' && maskedControl) continue
+    if ((name === 'control' && maskedControl) || pending?.has(name)) continue
     const directory = join(base, path)
     const git = stat(join(directory, '.git'))
     if (!git?.isDirectory() && !git?.isFile()) fail('repository_identity', path, '缺少 Git 工作树身份')
@@ -362,28 +362,39 @@ function verifyStandaloneIdentity(base: string) {
   return base
 }
 
-/** 检查根和来源身份，供初始化、迁移与普通目录操作复用。 */
-export function requireLayoutIdentity(root: string, name = 'workspace') {
-  const base = realRoot(root)
-  getLayout(name)
-  if (name === 'standalone') return verifyStandaloneIdentity(base)
-  const current = workspaceDirectoryLayout(base)
-  const otherData = current.version === splitVersion ? contract.repositories.data : splitDataRoot
+function requireWorkspaceIdentity(base: string, bootstrap = false) {
+  const { repositories, version } = workspaceDirectoryLayout(base)
+  const otherData = version === splitVersion ? contract.repositories.data : splitDataRoot
   if (stat(join(base, otherData))) fail('unexpected_data_root', otherData, '同一工作区只允许当前合同登记的数据根')
-  for (const path of Object.values(current.repositories)) {
-    if (!checkDirectory(join(base, path))) fail('required_directory_missing', path, '缺少仓库根')
+  const pending = new Set<string>()
+  for (const [role, path] of Object.entries(repositories)) {
+    const directory = join(base, path)
+    const present = checkDirectory(directory)
+    const acceptsEmpty = bootstrap && ['data', 'business', 'businessPlugins'].includes(role)
+    if (acceptsEmpty && (!present || readdirSync(directory).length === 0)) pending.add(role)
+    else if (!present) fail('required_directory_missing', path, '缺少仓库根')
   }
   checkFile(join(base, 'manager-workspace/.manager-workspace'))
   // 管理进程挂载前核对控制仓，挂载后继续核对子仓。
-  if (stat(join(base, '.git'))) verifyGitRoots(base)
+  if (bootstrap || stat(join(base, '.git'))) verifyGitRoots(base, undefined, pending)
   else {
     const installation = join(base, contract.repositories.program, '.hep/state/installation.json')
     const masked = stat(installation) ? undefined : maskedManagerControlGit(base)
     if (masked) verifyGitRoots(base, masked)
     else verifyWorkspaceInstallation(installation)
   }
-  return base
+  return { root: base, repositories, pending }
 }
+
+/** 检查根和来源身份，供迁移与普通目录操作复用。 */
+export function requireLayoutIdentity(root: string, name = 'workspace') {
+  const base = realRoot(root)
+  getLayout(name)
+  return name === 'standalone' ? verifyStandaloneIdentity(base) : requireWorkspaceIdentity(base).root
+}
+
+/** 首次引导只允许待导入的仓根为空，其余仓继续核对独立 Git 身份。 */
+export const requireWorkspaceBootstrapSeed = (root: string) => requireWorkspaceIdentity(realRoot(root), true)
 
 function requireRule(layout: Layout, parts: string[]) {
   const rule = findRule(layout, parts)

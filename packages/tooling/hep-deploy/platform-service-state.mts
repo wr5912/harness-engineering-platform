@@ -4,7 +4,7 @@ import { processBirth } from '../../host/hep-context/contracts/platform-entry.ts
 import { defaultProgramRoot, workspaceLocalPath } from '../../host/hep-context/contracts/paths.ts'
 import { waitForPlatformModules } from './platform-readiness.mts'
 
-export type PlatformServiceState = { pid: number; birth: string; programRoot: string; dataRoot: string; url: string; publicUrl?: string; publicUrlExplicit?: boolean; host: string; port: number; log: string; phase: string; detached: boolean; nodeHeapMb?: number }
+export type PlatformServiceState = { pid: number; birth: string; programRoot: string; dataRoot: string; url: string; publicUrl?: string; publicUrlExplicit?: boolean; host: string; port: number; log: string; phase: string; detached: boolean; nodeHeapMb?: number; bootstrapTarget?: string }
 
 export function managedState(dataRoot: string, expectedProgram = defaultProgramRoot()): PlatformServiceState | undefined {
   const path = workspaceLocalPath(dataRoot, 'platform-service', 'state.json')

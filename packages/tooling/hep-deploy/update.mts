@@ -256,7 +256,7 @@ function sourceSnapshot(options: UpdateOptions) {
   selected.push(...['packages/tooling/hep-deploy/platform-support/plugin/package.json', 'packages/tooling/hep-deploy/platform-support/plugin/pnpm-lock.yaml', 'apps/web/dsh-adapter/package.json',
     'apps/web/dsh-adapter/pnpm-lock.yaml', 'apps/web/dsh-adapter/build.mjs'].map(path => join(options.programRoot, path)))
   for (const name of ['packages/tooling/hep-deploy/platform-support/dsh-platform', 'apps/cli/platform.mts', 'packages/tooling/hep-deploy/platform-lifecycle.mts', 'packages/tooling/hep-deploy/update.mts',
-    'packages/tooling/hep-deploy/platform-readiness.mts',
+    'packages/tooling/hep-deploy/platform-readiness.mts', 'packages/tooling/hep-deploy/platform-service-state.mts',
     'packages/tooling/hep-deploy/update-activity.mts', 'packages/tooling/hep-deploy/update-recovery.mts', 'packages/tooling/hep-deploy/update-build-artifacts.mts',
     'packages/tooling/hep-deploy/business-runtime-projection.mts',
     'packages/tooling/hep-deploy/update-profile.mts', 'packages/tooling/hep-deploy/security-operations-extension.mts',
@@ -268,7 +268,8 @@ function sourceSnapshot(options: UpdateOptions) {
     'packages/tooling/hep-deploy/business-readiness.mts',
     'packages/tooling/hep-deploy/native-profile-references.mts', 'packages/tooling/hep-deploy/mcp-store-prepare.mts',
     'packages/tooling/hep-deploy/bootstrap/server.mts', 'packages/tooling/hep-deploy/bootstrap/workspace.ts',
-    'packages/tooling/hep-deploy/bootstrap/client.ts', 'packages/tooling/hep-deploy/bootstrap/business-repository.ts', 'packages/host/hep-web/assets/harness-logo.svg',
+    'packages/tooling/hep-deploy/bootstrap/client.ts', 'packages/tooling/hep-deploy/bootstrap/business-repository.ts', 'packages/tooling/hep-deploy/bootstrap/source-layout.mts',
+    'packages/host/hep-web/assets/harness-logo.svg',
     'tsconfig.base.json', 'tsconfig.types.json',
     'tsconfig.platform.json', 'scripts/check/types/js-yaml.d.ts']) {
     selected.push(join(options.programRoot, name))

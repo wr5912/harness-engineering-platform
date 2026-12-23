@@ -203,6 +203,10 @@ function checkManagerInitialization(program: string) {
   if (file(`${deploy}/${workspace}`)?.isFile() && readFileSync(join(program, deploy, workspace), 'utf8').includes('./business-repository.ts')) {
     dependencies.push('bootstrap/business-repository.ts')
   }
+  if (file(`${deploy}/platform-lifecycle.mts`)?.isFile()
+    && readFileSync(join(program, deploy, 'platform-lifecycle.mts'), 'utf8').includes('./bootstrap/source-layout.mts')) {
+    dependencies.push('bootstrap/source-layout.mts')
+  }
   const manager = `${deploy}/manager-launch.mts`
   const launcher = file(manager)?.isFile() ? readFileSync(join(program, manager), 'utf8') : ''
   const routesInitialization = launcher.includes(initializer)

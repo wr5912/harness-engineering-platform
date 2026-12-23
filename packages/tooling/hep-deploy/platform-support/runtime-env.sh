@@ -179,18 +179,27 @@ hep_env_proxy() {
 hep_env_apply_proxy || { return 2 2>/dev/null || exit 2; }
 
 # 为项目命令绑定所属仓的暂存和可再下载缓存。只从命令入口调用。
+hep_bind_command_storage() {
+  local directory=$1 cache=$2
+  export TMPDIR="$directory" TMP="$directory" TEMP="$directory"
+  export XDG_CACHE_HOME="$cache/xdg" npm_config_cache="$cache/npm"
+  export pnpm_config_store_dir="$cache/pnpm"
+  export UV_CACHE_DIR="$cache/uv" PIP_CACHE_DIR="$cache/pip"
+  export PYTHONDONTWRITEBYTECODE=1 PYTEST_ADDOPTS="${PYTEST_ADDOPTS:-} -o cache_dir=$TMPDIR/pytest"
+}
+
 hep_command_storage() {
-  local owner cache path lab_root command_pid program
+  local owner cache path lab_root command_pid program directory
   program=${HEP_ROOT:-$HARNESS_PROGRAM_ROOT}
   owner="$(CDPATH= cd -- "$1" && pwd -P)" || return 2
   lab_root="$(dirname -- "$program")"
   command_pid=${BASHPID:-$$}
   if [ -f "$lab_root/.hep/sources.json" ] || [ -f "$program/.hep/state/installation.json" ] \
     || [ -f "$lab_root/manager-workspace/.manager-workspace" ]; then
-    TMPDIR=$("$HEP_NODE" "$program/packages/tooling/hep-deploy/layout/allocate-command-temporary.mts" \
+    directory=$("$HEP_NODE" "$program/packages/tooling/hep-deploy/layout/allocate-command-temporary.mts" \
       "$lab_root" "$owner" "$command_pid") || return 2
     # 分配结果位于所属仓的 .tmp/work，下载缓存使用该仓的 .tmp/cache。
-    cache="${TMPDIR%/work/*}/cache/dependencies"
+    cache="${directory%/work/*}/cache/dependencies"
   else
     case "$owner" in
       "$lab_root/manager-workspace/business-agents")
@@ -209,11 +218,26 @@ hep_command_storage() {
       fi
     done
     (umask 077; mkdir -p -- "$owner/.tmp/work" "$cache/xdg" "$cache/npm" "$cache/pnpm" "$cache/uv" "$cache/pip") || return 2
-    TMPDIR="$(mktemp -d "$owner/.tmp/work/operation-command-XXXXXXXX")" || return 2
+    directory="$(mktemp -d "$owner/.tmp/work/operation-command-XXXXXXXX")" || return 2
   fi
-  export TMPDIR TMP="$TMPDIR" TEMP="$TMPDIR"
-  export XDG_CACHE_HOME="$cache/xdg" npm_config_cache="$cache/npm"
-  export pnpm_config_store_dir="$cache/pnpm"
-  export UV_CACHE_DIR="$cache/uv" PIP_CACHE_DIR="$cache/pip"
-  export PYTHONDONTWRITEBYTECODE=1 PYTEST_ADDOPTS="${PYTEST_ADDOPTS:-} -o cache_dir=$TMPDIR/pytest"
+  hep_bind_command_storage "$directory" "$cache"
+}
+
+hep_platform_command_storage() {
+  local program=$1 command=${2:-} bootstrap= argument
+  if [ "$command" = start ]; then
+    for argument in "$@"; do [ "$argument" != --dry-run ] || return 0; done
+  fi
+  case "$command" in
+    start|restart|stop|status)
+      bootstrap=$("$HEP_NODE" "$program/packages/tooling/hep-deploy/bootstrap/source-layout.mts" "$program" "$command") || return 2
+      ;;
+  esac
+  if [ "$bootstrap" = read-only ]; then
+    return 0
+  elif [ -n "$bootstrap" ]; then
+    hep_bind_command_storage "$bootstrap" "${bootstrap%/work/*}/cache/dependencies"
+  else
+    hep_command_storage "$program"
+  fi
 }

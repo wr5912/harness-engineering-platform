@@ -242,7 +242,13 @@ function installBusinessTarget(plan: BusinessRepositoryPlan, checkout: string, f
 }
 
 export type PreparedBusinessCheckout = { plan: BusinessRepositoryPlan; checkout: string }
-type CheckoutPublication = { activate?: () => void; authorize?: () => void; signal?: AbortSignal }
+type CheckoutPublication = {
+  activate?: () => void
+  authorize?: () => void
+  targetParent?: (plan: BusinessRepositoryPlan) => void
+  validatePublication?: () => void
+  signal?: AbortSignal
+}
 
 function publishCheckouts(items: PreparedBusinessCheckout[], finalize: () => void) {
   const [item, ...rest] = items
@@ -259,9 +265,11 @@ export async function publishBusinessCheckouts(data: string, destinationData: st
     for (const { plan } of items) {
       if (data === destinationData && state.text !== plan.originalRegistry) throw new Error('业务仓登记在预览后变化，请重新预览')
       bindBusinessCheckout(state, destinationData, plan)
-      ensurePublicationParent(plan.target, plan.owner)
+      if (options.targetParent) options.targetParent(plan)
+      else ensurePublicationParent(plan.target, plan.owner)
     }
     publishCheckouts(items, () => {
+      options.validatePublication?.()
       writeMigrationFile(data, join(data, registry), JSON.stringify(state.value, null, 2) + '\n')
       options.activate?.()
     })

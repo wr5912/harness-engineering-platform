@@ -22,5 +22,9 @@ case "${1:-}:${2:-}" in
   test:*) . "$ROOT/tool-env.sh" ;;
   *) . "$ROOT/tool-env.sh" --node-only ;;
 esac
-hep_command_storage "$PROGRAM_ROOT"
+if [[ "${1:-}" = platform ]]; then
+  hep_platform_command_storage "$PROGRAM_ROOT" "${@:2}"
+else
+  hep_command_storage "$PROGRAM_ROOT"
+fi
 exec "$HEP_NODE" "$APP_ROOT/hep.mts" "$@"

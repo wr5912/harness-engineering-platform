@@ -14,6 +14,8 @@ import { isListenIPv4, routeSourceIPv4 } from '../../host/hep-context/contracts/
 import { defaultAssetRoot, defaultProgramRoot, userHome, workspaceLocalPath, workspaceScratchDirectory } from '../../host/hep-context/contracts/paths.ts'
 import { writeMigrationFile } from '../../host/hep-context/contracts/migration-file.ts'
 import { checkSourceWorkspaceDataRoot, lockSourceWorkspaceLayout, sourceWorkspaceRoot } from './workspace-layout-lock.mts'
+import { managedSourcePlatformState, pendingSourceBootstrap, platformReadyState, sourceBootstrapHandoff, sourceBootstrapServicePath,
+  sourceDataRoot, sourcePlatformServiceDataRoot } from './bootstrap/source-layout.mts'
 
 import { httpPhase, remainingReadyTime, startupDiagnostic, stripLauncherPrefix, waitForPlatformModules } from './platform-readiness.mts'
 
@@ -443,13 +445,16 @@ async function waitForExistingProcess(state: State, timeoutMs: number) {
 }
 
 async function stop(dataRoot: string) {
-  const state = managedState(dataRoot)
-  const projection = platformEntryProjectionPath(dataRoot)
-  if (!state) { rmSync(projection, { force: true }); return }
+  const state = managedSourcePlatformState(programRoot, dataRoot)
+  if (!state) { rmSync(platformEntryProjectionPath(dataRoot), { force: true }); return dataRoot }
   try { process.kill(state.detached ? -state.pid : state.pid, 'SIGTERM') }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error }
   for (let n = 0; n < 300; n++) {
-    if (processBirth(state.pid) !== state.birth) { rmSync(projection, { force: true }); return }
+    if (processBirth(state.pid) !== state.birth) {
+      const finalRoot = sourceBootstrapHandoff(state, false)?.dataRoot ?? state.dataRoot
+      rmSync(platformEntryProjectionPath(finalRoot), { force: true })
+      return finalRoot
+    }
     await delay(100)
   }
   throw new Error(`平台 PID ${state.pid} 未在 30 秒内退出；请检查日志 ${state.log}，未强制终止`)
@@ -505,7 +510,8 @@ export async function platformCommandWithLayoutLock(args = process.argv.slice(2)
 }
 
 function selectedDataRoot(configuration: ReturnType<typeof loadEnvironment>, command: string) {
-  const root = String(configuration.HEP_DATA_ROOT?.value ?? defaultAssetRoot())
+  const authored = !process.env.HEP_DATA_ROOT && !process.env.HARNESS_ASSET_ROOT ? sourceDataRoot(programRoot) : undefined
+  const root = resolve(String(configuration.HEP_DATA_ROOT?.value ?? authored ?? defaultAssetRoot()))
   if (layoutCommands.has(command)) checkSourceWorkspaceDataRoot(programRoot, root)
   return root
 }
@@ -571,7 +577,12 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     if (!['stop', 'status'].includes(command) || !(error instanceof EnvironmentError)) throw new ConfigurationError((error as Error).message)
   }
   const inheritedDataRoot = process.env.HARNESS_ASSET_ROOT
-  const dataRoot = selectedDataRoot(configuration, command)
+  const requested = selectedDataRoot(configuration, command)
+  const dataRoot = sourcePlatformServiceDataRoot(programRoot, requested, command, flags)
+  if (command === 'stop' && requested === sourceDataRoot(programRoot) && !managedSourcePlatformState(programRoot, dataRoot) && pendingSourceBootstrap(programRoot)) {
+    console.log('平台已停止')
+    return 0
+  }
   if (inheritedDataRoot && resolve(inheritedDataRoot) !== resolve(dataRoot)) delete process.env.HARNESS_MANAGER_DSH_HOME
   process.env.HARNESS_PROGRAM_ROOT = programRoot
   process.env.HARNESS_ASSET_ROOT = dataRoot
@@ -629,7 +640,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
   }
   if (command === 'status') {
     const instanceRuntimeCheck = readInstanceRuntime(dataRoot)
-    const state = managedState(dataRoot)
+    const state = managedSourcePlatformState(programRoot, dataRoot)
     let status = state ? 'starting' : 'stopped'
     if (state && ownsPort(state.pid, state.host, state.port)) status = await httpPhase(state.url)
     const owner = serviceOwner(dataRoot) ? 'systemd' : 'direct'
@@ -642,7 +653,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
       try { database = await (await import('../../host/hep-persistence-postgres/contracts/postgres-store.ts')).inspectStore(databaseUrlFile) }
       catch { database = { state: 'configuration_error' } }
     }
-    const lastExitFile = join(service, 'last-exit.json')
+    const lastExitFile = workspaceLocalPath(state?.dataRoot ?? dataRoot, 'platform-service', 'last-exit.json')
     const lastExit = existsSync(lastExitFile) ? json(lastExitFile) : undefined
     const instanceRuntime = await instanceRuntimeCheck
     if (flags.has('--json')) {
@@ -722,9 +733,14 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
         throw new Error(`${error instanceof Error ? error.message : String(error)}；原平台进程已保留`)
       }
     }
-    if (command === 'stop' || command === 'restart') await stop(dataRoot)
-    if (command === 'stop') { writeFileSync(join(service, 'explicit-stop'), new Date().toISOString(), { mode: 0o600 }); console.log('平台已停止'); return 0 }
-    const existing = managedState(dataRoot)
+    if (command === 'restart') await stop(dataRoot)
+    if (command === 'stop') {
+      const stoppedRoot = await stop(dataRoot)
+      writeFileSync(workspaceLocalPath(stoppedRoot, 'platform-service', 'explicit-stop'), new Date().toISOString(), { mode: 0o600 })
+      console.log('平台已停止')
+      return 0
+    }
+    const existing = managedSourcePlatformState(programRoot, dataRoot)
     if (existing) {
       if (existing.url !== address!.url) throw new Error(`平台已使用 ${existing.url} 启动；请用 restart 修改地址`)
       if ((existing.publicUrl ?? existing.url) !== address!.publicUrl) throw new Error('平台公开入口已变化；请用 restart 应用地址')
@@ -736,9 +752,10 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
         phase = await httpPhase(existing.url)
         if (phase === 'unavailable') throw new Error(`平台进程仍在监听，但 HTTP 未就绪：${existing.url}；请检查日志 ${existing.log}`)
       }
-      if (existing.phase === 'starting' || existing.phase === 'initializing' && phase === 'running') recordPlatformReadiness(existing, phase)
-      console.log(`平台${phase === 'initializing' ? '等待初始化' : '已启动'}：${existing.publicUrl ?? existing.url}\nPID：${existing.pid}\n日志：${existing.log}`)
-      if (phase === 'running') await reportBusinessDiagnostics(dataRoot, 'all')
+      const readyState = platformReadyState(existing, phase)
+      if (readyState.phase === 'starting' || readyState.phase === 'initializing' && phase === 'running') recordPlatformReadiness(readyState, phase)
+      console.log(`平台${phase === 'initializing' ? '等待初始化' : '已启动'}：${readyState.publicUrl ?? readyState.url}\nPID：${readyState.pid}\n日志：${readyState.log}`)
+      if (phase === 'running') await reportBusinessDiagnostics(readyState.dataRoot, 'all')
       return 0
     }
     // systemd 恢复直接执行已应用制品的启动校验，避免先用同一参数再跑一次 Python 预检。
@@ -753,16 +770,19 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     const foreground = flags.has('--foreground')
     const fd = foreground ? undefined : openSync(log, 'a', 0o600)
     const platformValues = Object.fromEntries(Object.entries(configuration).flatMap(([key, entry]) => entry.value === undefined ? [] : [[key, String(entry.value)]]))
+    const bootstrapTarget = dataRoot === sourceBootstrapServicePath(programRoot) ? sourceDataRoot(programRoot) : undefined
     const child = spawn(process.execPath, managerStartArgs(startArgs), { detached: true, stdio: foreground ? 'inherit' : ['ignore', fd!, fd!], env: {
       ...launch.environment, ...platformValues, ...nativeModelEnvironment(configuration, launch.environment),
+      HEP_DATA_ROOT: dataRoot, HARNESS_ASSET_ROOT: dataRoot,
       NODE_OPTIONS: platformNodeOptions(process.env.NODE_OPTIONS, nodeHeapMb),
     } })
     if (fd !== undefined) closeSync(fd)
-    let failure: Error | undefined
+    let failure: Error | undefined, launched: State | undefined
     child.on('error', error => { failure = error })
     const exited = new Promise<number>(resolveExit => child.on('exit', (code, signal) => {
       const exit = { at: new Date().toISOString(), pid: child.pid, code, signal, owner: insideService(autostartService) ? 'systemd' : 'direct' }
-      writePlatformServiceRecord(dataRoot, join(service, 'last-exit.json'), exit)
+      const owner = (launched && sourceBootstrapHandoff(launched, false)?.dataRoot) ?? dataRoot
+      writePlatformServiceRecord(owner, workspaceLocalPath(owner, 'platform-service', 'last-exit.json'), exit)
       console.error(`平台子进程退出：${JSON.stringify(exit)}`)
       resolveExit(code ?? (signal === 'SIGTERM' ? 143 : signal === 'SIGINT' ? 130 : 1))
     }))
@@ -777,7 +797,9 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     if (!child.pid) throw new Error('无法执行平台 Node.js 启动入口')
     const birth = child.pid && processBirth(child.pid)
     if (!birth) return await failStart()
-    const state: State = { pid: child.pid, birth, programRoot, dataRoot, ...address!, publicUrlExplicit: explicitPublicUrl, log, phase: 'starting', detached: true, nodeHeapMb }
+    const state: State = { pid: child.pid, birth, programRoot, dataRoot, ...address!, publicUrlExplicit: explicitPublicUrl, log,
+      phase: bootstrapTarget ? 'initializing' : 'starting', detached: true, nodeHeapMb, bootstrapTarget }
+    launched = state
     writePlatformServiceRecord(state.dataRoot, join(service, 'state.json'), state)
     const forward = (signal: NodeJS.Signals) => { if (processBirth(state.pid) === state.birth) process.kill(-state.pid, signal) }
     const sigint = () => forward('SIGINT'), sigterm = () => forward('SIGTERM')
@@ -798,10 +820,11 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
           : 'unavailable'
         if (acceptsHttpPhase(phase, readyTimeoutMs !== undefined)) {
           await checkProcess()
-          recordPlatformReadiness(state, phase)
-          console.log(`平台${state.phase === 'initializing' ? '等待初始化' : '已启动'}：${state.publicUrl ?? state.url}\nPID：${state.pid}\n日志：${log}`)
+          const readyState = platformReadyState(state, phase)
+          recordPlatformReadiness(readyState, phase)
+          console.log(`平台${readyState.phase === 'initializing' ? '等待初始化' : '已启动'}：${readyState.publicUrl ?? readyState.url}\nPID：${readyState.pid}\n日志：${log}`)
           unlock()
-          if (state.phase === 'running') await reportBusinessDiagnostics(dataRoot, 'entries')
+          if (readyState.phase === 'running') await reportBusinessDiagnostics(readyState.dataRoot, 'entries')
           if (foreground) return await exited
           child.unref()
           return 0
