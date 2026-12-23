@@ -707,37 +707,6 @@ async function installationMaintenanceCommand(options: Options, command: string)
   return 0
 }
 
-function printInstalledImage(report: Awaited<ReturnType<typeof import('./installation-engine.mts').installDeployment>>) {
-  if (report.image && (report.status === 'planned' || report.image.loaded || report.image.reused)) {
-    const action = report.status === 'planned' ? '计划使用' : report.image.loaded ? '已导入' : '已复用'
-    const selection = report.image.selected ? '，已设为新建实例的默认镜像' : ''
-    console.log(`标准 Runtime 镜像：${action} ${report.image.tag ?? report.image.id ?? ''}${selection}`)
-  }
-}
-
-function printInstallResult(report: Awaited<ReturnType<typeof import('./installation-engine.mts').installDeployment>>, byJson: boolean) {
-  if (byJson) {
-    console.log(JSON.stringify(report, null, 2))
-    return
-  }
-  console.log(`状态：${report.status}`)
-  if (report.transaction) console.log(`安装事务 ${report.transaction.id} 当前阶段 ${report.transaction.stage}`)
-  console.log(`程序：${report.prefix}`)
-  console.log(`数据根：${report.dataRoot}`)
-  console.log(`架构：${report.arch}`)
-  if (report.backups) console.log(`原安装备份：${JSON.stringify(report.backups)}`)
-  if ('backup' in report && report.backup) console.log(`安装备份：${report.backup}`)
-  if ('plan' in report && report.plan) console.log(JSON.stringify(report.plan, null, 2))
-  if (Object.keys(report.runtime).length) console.log(`运行时：${JSON.stringify(report.runtime)}`)
-  console.log(`自启动：${report.autostart}`)
-  printInstalledImage(report)
-  if (report.rewritten.length) console.log(`路径已重写：${report.rewritten.length} 个文件`)
-  if (report.oldReferences.length) console.warn(`仍存在旧路径引用：${report.oldReferences.length} 处`)
-  if (report.pendingInstances.length) console.warn(`待重建实例：${report.pendingInstances.join(', ')}`)
-  for (const warning of report.warnings.filter(message => !report.image?.reused || message !== '复用主机上现有的所选 Runtime 镜像；未重复导入归档')) console.warn(`警告：${warning}`)
-  if (report.sensitive) console.warn('安装包包含敏感数据根；请限制分发范围。')
-}
-
 function validateInstallHost(host: string | undefined) {
   if (!host) return
   if (isIP(host) !== 4 || Number(host.split('.')[0]) >= 224) throw new Error('--host 必须是 IPv4 地址')
@@ -759,7 +728,7 @@ function installNetworkOptions(options: Options) {
 }
 
 async function installCommand(options: Options, _command: string) {
-  const { installDeployment } = await import('./installation-engine.mts')
+  const { installDeployment, printInstallResult } = await import('./installation-engine.mts')
   const { withInstallationReportOutput } = await import('./fsutil.mts')
   const bundleRoot = text(options, 'bundle-root')
   if (!bundleRoot) throw new Error('install 需要 --bundle-root（install.sh 会自动传入）')

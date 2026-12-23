@@ -2112,8 +2112,11 @@ test('安装入口按启动和准备各自的工具范围处理通用 Python 与
   const path = bundle('optional-start-python-bundle'), prefix = join(root, 'optional-start-python-program')
   copyTree(join(path, 'harness-engineering-platform'), prefix)
   const installed = installRuntime(path, prefix, prefix + '-data')
-  for (const filename of ['dsh-platform', 'tool-env.sh']) {
-    write(join(prefix, 'packages/tooling/hep-deploy/platform-support', filename), readFileSync(new URL(`../platform-support/${filename}`, import.meta.url)), true)
+  const deploy = 'packages/tooling/hep-deploy', context = 'packages/host/hep-context'
+  for (const file of [`${deploy}/platform-support/dsh-platform`, `${deploy}/platform-support/tool-env.sh`,
+    `${deploy}/bootstrap/source-layout.mts`, `${deploy}/platform-service-state.mts`, `${deploy}/platform-readiness.mts`,
+    `${deploy}/workspace-layout-lock.mts`, `${context}/contracts`, `${context}/resources`, `${context}/package.json`]) {
+    copyTree(fileURLToPath(new URL('../../../../' + file, import.meta.url)), join(prefix, file))
   }
   write(join(prefix, 'apps/cli/platform.mts'), `console.log(JSON.stringify([
   process.env.HEP_PYTHON ?? null, process.env.HARNESS_PYTHON ?? null,
