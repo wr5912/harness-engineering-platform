@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync,
+  symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import test from 'node:test'
@@ -11,8 +12,10 @@ import { mentions, postgresRunReferences, releaseLocks, runReferences, runtimeSe
 import { postgresRunReferences as persistedRunReferences } from '@harness-engineering-platform/hep-persistence-postgres/evaluation-references'
 import { createGitWorkspaceFixture } from '../../../../tests/support/testkit.mts'
 import { contract, ensureDirectory, initInstanceWorkspace, workspaceDirectoryLayout } from '../../../host/hep-context/contracts/directory-layout.ts'
-import { allocateCommandTemporaryDirectory, allocateTaskTemporaryDirectory, inspectStorageReferences,
-  inspectTemporaryRegistration, relocateGcDirectoryRecords, trackGcDirectory } from '../../../host/hep-context/contracts/temporary-gc.ts'
+import { allocateCommandTemporaryDirectory, allocateTaskTemporaryDirectory, cleanTmp, inspectStorageReferences,
+  inspectTemporaryRegistration, platformPackageDirectory, relocateGcDirectoryRecords, releaseCommandScratchReference,
+  trackGcDirectory } from '../../../host/hep-context/contracts/temporary-gc.ts'
+import { allocatePlatformPackageScratch } from '../dsh/scratch.mts'
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'zz-test-gc-contracts-'))
@@ -30,6 +33,11 @@ function receiptRows(path) {
   return readFileSync(path, 'utf8').trimEnd().split('\n').map(row => JSON.parse(row))
 }
 
+function gcRecordPath(root, key) {
+  return join(root, workspaceDirectoryLayout(root).gc.receiptDirectories.workspace,
+    'record-' + createHash('sha256').update(key).digest('hex') + '.json')
+}
+
 function relocatedTask(t) {
   const { controlRoot: root, dataRoot } = fixture(t)
   const { projectWorkspace } = initInstanceWorkspace(root, 'zz-test-gc-split')
@@ -37,8 +45,7 @@ function relocatedTask(t) {
   const from = contract.repositories.data, to = contract.splitWorkspace.data
   const task = relative(root, allocateTaskTemporaryDirectory(root, parent).path)
   const moved = key => to + key.slice(from.length)
-  const receipt = key => join(root, workspaceDirectoryLayout(root).gc.receiptDirectories.workspace,
-    'record-' + createHash('sha256').update(key).digest('hex') + '.json')
+  const receipt = key => gcRecordPath(root, key)
   const record = key => JSON.parse(readFileSync(receipt(key), 'utf8'))
   const switchLayout = (reverse = false) => {
     const target = join(root, to)
@@ -102,6 +109,89 @@ test('GC 重键拒绝身份变化与冲突记录，保留缺失目录的旧登�
   assert.deepEqual(record(next.path), next)
   trackGcDirectory(root, next.path, { state: 'terminal', references: [], requireTracked: true })
   assert.equal(inspectTemporaryRegistration(root, next.path).state, 'terminal')
+})
+
+test('定期 GC 回收中断打包的共享目录条目，并保留原始资源和普通暂存', async t => {
+  const { controlRoot: root, programRoot } = fixture(t)
+  const source = write(join(programRoot, '.hep/state/deploy-platform-assets/amd64/runtime.bin'), 'runtime')
+  const scratchEntry = new URL('../dsh/scratch.mts', import.meta.url).href
+  const producer = spawn(process.execPath, ['--input-type=module', '-e', String.raw`
+    import { allocatePlatformPackageScratch } from ${JSON.stringify(scratchEntry)}
+    import { linkSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
+    import { join } from 'node:path'
+    const [program, resource, directory] = process.argv.slice(1)
+    const { path: scratch } = allocatePlatformPackageScratch(program)
+    const bundle = join(scratch, directory)
+    const nested = join(bundle, 'nested')
+    mkdirSync(nested, { recursive: true })
+    mkdirSync(join(bundle, '.git'))
+    writeFileSync(join(bundle, '.git/HEAD'), 'ref: refs/heads/main\n')
+    linkSync(resource, join(bundle, 'runtime-a'))
+    linkSync(resource, join(nested, 'runtime-b'))
+    symlinkSync(resource, join(nested, 'link'))
+    console.log(scratch)
+    setInterval(() => {}, 1000)
+  `, programRoot, source, platformPackageDirectory], { stdio: ['ignore', 'pipe', 'inherit'] })
+  const closed = once(producer, 'close')
+  t.after(async () => {
+    producer.kill('SIGKILL')
+    await closed
+  })
+  const [line] = await once(producer.stdout, 'data', { signal: AbortSignal.timeout(5000) })
+  const scratch = line.toString().trim(), key = relative(root, scratch)
+  const inspectOccupancy = () => () => false
+  assert.equal(inspectTemporaryRegistration(root, key).contents, 'platform-package')
+  assert.equal(cleanTmp(root, { inspectOccupancy }).skipReasons[key], 'active')
+  producer.kill('SIGTERM')
+  assert.deepEqual(await closed, [null, 'SIGTERM'])
+
+  const ordinary = allocateCommandTemporaryDirectory(root, programRoot, process.pid)
+  const ordinaryKey = relative(root, ordinary)
+  linkSync(source, join(ordinary, 'runtime'))
+  trackGcDirectory(root, ordinaryKey, { state: 'terminal', references: [] })
+  const original = statSync(source)
+  const now = Date.now() + 31 * 86_400_000
+  assert.equal(cleanTmp(root, { apply: true, now, inspectOccupancy }).skipReasons[key], 'command_finished')
+  const later = now + 31 * 86_400_000
+  const occupied = () => path => path === scratch
+  assert.equal(cleanTmp(root, { now: later, inspectOccupancy: occupied }).skipReasons[key], 'mounted_or_in_use')
+  const preview = cleanTmp(root, { now: later, inspectOccupancy })
+  const bundle = join(scratch, platformPackageDirectory)
+  const bytes = lstatSync(join(bundle, 'nested/link')).size + statSync(join(bundle, '.git/HEAD')).size
+  assert.equal(preview.candidates.find(candidate => candidate.path === key)?.bytes, bytes)
+  assert.equal(preview.skipReasons[ordinaryKey], 'unsafe_tree')
+  const applied = cleanTmp(root, { apply: true, automatic: true, now: later, inspectOccupancy })
+  assert.deepEqual(applied.failed, [])
+  assert.deepEqual(applied.removed, [key])
+  assert.equal(existsSync(scratch), false)
+  assert.equal(existsSync(gcRecordPath(root, key)), false)
+  assert.equal(readFileSync(source, 'utf8'), 'runtime')
+  assert.equal(statSync(source).ino, original.ino)
+  assert.equal(statSync(source).mode, original.mode)
+  assert.equal(statSync(source).nlink, original.nlink - 2)
+  assert.equal(readFileSync(join(ordinary, 'runtime'), 'utf8'), 'runtime')
+})
+
+test('正常打包按登记收尾，按要求保留暂存直到原生入口解除引用', t => {
+  const { controlRoot: root, programRoot } = fixture(t)
+  const source = write(join(programRoot, '.hep/state/deploy-platform-assets/amd64/runtime.bin'), 'runtime')
+  for (const keep of [false, true]) {
+    const scratch = allocatePlatformPackageScratch(programRoot, keep)
+    const bundle = join(scratch.path, platformPackageDirectory)
+    mkdirSync(bundle)
+    linkSync(source, join(bundle, 'runtime'))
+    scratch.close()
+    const key = relative(root, scratch.path)
+    if (keep) {
+      assert.equal(inspectTemporaryRegistration(root, key).state, 'terminal')
+      assert.equal(readFileSync(join(bundle, 'runtime'), 'utf8'), 'runtime')
+      releaseCommandScratchReference(root, key, 'pack:keep-staging')
+    }
+    assert.equal(existsSync(scratch.path), false)
+    assert.equal(existsSync(gcRecordPath(root, key)), false)
+    assert.equal(readFileSync(source, 'utf8'), 'runtime')
+    assert.equal(statSync(source).nlink, 1)
+  }
 })
 
 test('GC 短暂持锁时仍能登记托管实例的运行暂存', async t => {

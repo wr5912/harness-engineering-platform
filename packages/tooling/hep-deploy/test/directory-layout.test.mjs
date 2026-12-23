@@ -1068,7 +1068,7 @@ test('平台包失败时仅保留明确要求保留的已登记暂存', t => {
   const kept = preview()
   assert.equal(kept.skipped.length, 1)
   const [path] = kept.skipped
-  assert.equal(kept.skipReasons[path], 'active')
+  assert.equal(kept.skipReasons[path], 'protected_reference')
   assert.ok(existsSync(join(root, path, 'bundle')))
 
   assert.throws(() => pack({ ...options, keepStaging: false }), /安装包缺少离线 Node 资源/)

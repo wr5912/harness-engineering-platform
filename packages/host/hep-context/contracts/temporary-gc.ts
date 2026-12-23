@@ -1,24 +1,24 @@
 import { spawnSync, execFileSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { chownSync, closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, readdirSync,
-  readlinkSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync, type Stats } from 'node:fs'
+  readlinkSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { allocateTemporaryDirectory, assertTemporaryFile, contract, ensureDirectory, gcCandidateParents,
   gcDirectory, managerControlGitMasked, requireLayout, requireLayoutIdentity, temporaryGcRulesFor, withPhysicalDirectory,
   workspaceDirectoryLayout } from './directory-layout.ts'
-import { mountId, sameDirectoryMount } from './paths.ts'
+import { sameDirectoryMount } from './paths.ts'
+import { commandName, directoryFlags, fdPath, fingerprint, identity, removeTemporaryDirectory, sameDirectory, snapshot, stat,
+  uuid, type DirectoryIdentity, type Observation, type ObservedTarget } from './temporary-gc-tree.ts'
 
-type DirectoryIdentity = { device: number; inode: number; createdAt: number }
-type StorageTree = { name: string; key: string; children?: StorageTree[] }
-type Observation = DirectoryIdentity & { modifiedAt: number; bytes: number; digest: string }
-type ObservedTarget = { tree: StorageTree; observation: Observation }
+export { platformPackageDirectory } from './temporary-gc-tree.ts'
+
 type Candidate = Observation & { path: string }
 type State = 'active' | 'terminal'
 type CommandLease = { pid: number; boot: string; start: string }
 type RegistryRecord = {
   version: 1; path: string; identity: DirectoryIdentity; state: State; references: string[]; changedAt: number
-  lease?: CommandLease
+  lease?: CommandLease; contents?: 'platform-package'
 }
 type GcContext = { root: string; layout: string; fd: number; anchor: string }
 type Journal = Plan & {
@@ -42,20 +42,12 @@ const errorCode = (error: unknown) => (error as NodeJS.ErrnoException).code ?? '
 const message = (error: unknown) => error instanceof Error ? error.message : String(error)
 
 const dayMs = 86_400_000
-const directoryFlags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW
-const stat = (path: string) => lstatSync(path, { throwIfNoEntry: false })
-const sameDirectory = (left: Stats | undefined, right: Stats | undefined) => left?.isDirectory() && right?.isDirectory()
-  && left.dev === right.dev && left.ino === right.ino
-const identity = (entry: Stats): DirectoryIdentity => ({ device: entry.dev, inode: entry.ino, createdAt: entry.birthtimeMs })
 const sameIdentity = (left: DirectoryIdentity, right: DirectoryIdentity) => left.device === right.device && left.inode === right.inode
   && left.createdAt === right.createdAt
-const fdPath = (fd: number) => '/proc/self/fd/' + fd
-const uuid = '[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}'
 const journalName = new RegExp('^run-' + uuid + '\\.json$')
 const registryName = /^record-[a-f0-9]{64}\.json$/u
 const dailyReceiptName = /^tmp-\d{4}-\d{2}-\d{2}\.json$/u
 const stageName = new RegExp('^' + uuid + '\\.json$')
-const commandName = new RegExp('^operation-command-' + uuid + '$', 'u')
 const taskName = new RegExp('^' + uuid + '$', 'u')
 const bootName = new RegExp('^' + uuid + '$', 'u')
 const hash = (value: string) => createHash('sha256').update(value).digest('hex')
@@ -224,91 +216,6 @@ function gitTracked(path: string) {
   return false
 }
 
-function fingerprint(entry: Stats) {
-  return [entry.dev, entry.ino, entry.mode, entry.size, entry.mtimeMs, entry.ctimeMs, entry.birthtimeMs].join(',')
-}
-
-function managedSdkSocket(root: string, child: string, entry: Stats) {
-  return commandName.test(basename(root)) && child === 'sdk-control/control.sock' && entry.isSocket() && (entry.mode & 0o077) === 0
-}
-
-function managedRuntimeBundleLink(root: string, child: string, path: string, entry: Stats) {
-  const { directory, name, target } = contract.gc.runtimeBundleLink
-  return entry.isSymbolicLink() && child === join(directory, name) && commandName.test(basename(root))
-    && dirname(root).endsWith('/' + basename(contract.repositories.data) + '/.tmp/work') && readlinkSync(path) === target
-}
-
-/** 逐层以目录句柄检查，不跟随用户工作区内的链接。 */
-function snapshot(path: string, allowCommandLinks = false): ObservedTarget | undefined {
-  const top = stat(path)
-  if (!top?.isDirectory()) return undefined
-  const device = top.dev
-  let bytes = 0
-  let modifiedAt = top.mtimeMs
-  const digest = createHash('sha256')
-  function visit(child: string, current: string, entry?: Stats): StorageTree | undefined {
-    const name = basename(child || path)
-    if (!entry || name === '.git' || entry.dev !== device) return undefined
-    const terminal = entry.isFile() || allowCommandLinks && entry.isSymbolicLink()
-      || managedSdkSocket(path, child, entry) || managedRuntimeBundleLink(path, child, current, entry)
-    if (terminal ? entry.nlink !== 1 : !entry.isDirectory()) return undefined
-    modifiedAt = Math.max(modifiedAt, entry.mtimeMs)
-    const key = fingerprint(entry)
-    digest.update(JSON.stringify([name, key]))
-    if (terminal) {
-      bytes += entry.size
-      return { name, key }
-    }
-    const fd = openSync(current, directoryFlags)
-    try {
-      if (fingerprint(fstatSync(fd)) !== key) return undefined
-      const anchor = fdPath(fd)
-      const children = []
-      for (const childName of readdirSync(anchor).sort()) {
-        const childPath = join(anchor, childName)
-        const observed = visit(join(child, childName), childPath, stat(childPath))
-        if (!observed) return undefined
-        children.push(observed)
-      }
-      if (fingerprint(fstatSync(fd)) !== key) return undefined
-      return { name, key, children }
-    } finally {
-      closeSync(fd)
-    }
-  }
-  const tree = visit('', path, top)
-  if (!tree) return undefined
-  return { tree, observation: { ...identity(top), modifiedAt, bytes, digest: digest.digest('hex') } }
-}
-
-function removeObserved(parent: string, tree: StorageTree, mount: string) {
-  const path = join(parent, tree.name)
-  const current = stat(path)
-  if (!current || fingerprint(current) !== tree.key) throw new Error('暂存路径已变化，停止清理')
-  if (!tree.children) {
-    unlinkSync(path)
-    return
-  }
-  const fd = openSync(path, directoryFlags)
-  try {
-    if (fingerprint(fstatSync(fd)) !== tree.key || mountId(fd) !== mount) throw new Error('暂存目录或挂载已变化，停止清理')
-    for (const child of tree.children) removeObserved(fdPath(fd), child, mount)
-    if (!sameDirectory(stat(path), fstatSync(fd))) throw new Error('暂存目录已移动，停止清理')
-    rmdirSync(path)
-  } finally {
-    closeSync(fd)
-  }
-}
-
-function removeTemporaryDirectory(path: string, tree: StorageTree) {
-  const parent = dirname(path)
-  const fd = openSync(parent, directoryFlags)
-  try {
-    if (realpathSync(fdPath(fd)) !== parent) throw new Error('暂存父目录已变化')
-    removeObserved(fdPath(fd), tree, mountId(fd))
-  } finally { closeSync(fd) }
-}
-
 function location(root: string, layout: string, name: 'receiptDirectories' | 'stagingDirectories') {
   const path = gcLayout(root, layout)[name][layout]
   if (!path) throw new Error('该目录布局不支持定期 GC')
@@ -425,11 +332,17 @@ function commandRunning(lease: CommandLease) {
 function validateRecord(record: RegistryRecord, path: string) {
   if (record.version !== 1 || record.path !== path || !validState(record.state) || !validTime(record.changedAt)
     || !validReferences(record.references) || !record.identity
+    || (record.contents !== undefined && record.contents !== 'platform-package')
     || (record.lease !== undefined && (!record.lease || !validCommandLease(record.lease, path)))
     || !([record.identity.device, record.identity.inode, record.identity.createdAt].every(Number.isFinite))) {
     throw new Error('暂存归属记录无效：' + path)
   }
   return record
+}
+
+function programPackagingScratch(root: string, layout: string, path: string) {
+  return layout === 'workspace' && commandName.test(basename(path))
+    && dirname(path) === join(workspaceDirectoryLayout(root).repositories.program, '.tmp/work')
 }
 
 function readRecord(directory: string, path: string) {
@@ -561,7 +474,8 @@ export function inspectTemporaryRegistration(root: string, path: string, layout 
     if (!record) return undefined
     const target = candidate.path
     withPhysicalDirectory(target, dir => verifyRegisteredDirectory(dir, target, record))
-    const observed = { path: record.path, state: record.state, kind: candidate.kind, identity: record.identity }
+    const observed = { path: record.path, state: record.state, kind: candidate.kind, identity: record.identity,
+      ...(record.contents ? { contents: record.contents } : {}) }
     const lease = record.lease
     if (!lease) return observed
     const running = record.state === 'active' && commandRunning(lease)
@@ -571,41 +485,50 @@ export function inspectTemporaryRegistration(root: string, path: string, layout 
   }
 }
 
+function requireScratchLease(path: string, kind: ReturnType<typeof gcDirectory>['kind'], state: State, lease: CommandLease) {
+  const name = basename(path)
+  const supported = kind === 'private' && commandName.test(name) || kind === 'agent' && taskName.test(name)
+  if (!supported || state !== 'active' || !validCommandLease(lease, path)) throw new Error('命令租约须绑定受管宿主暂存或单次任务暂存')
+}
+
 /** 宿主分配和引用变更共用 GC 锁，争用时限时等待。结束态只能转换自已登记的同一目录。 */
 export function trackGcDirectory(root: string, path: string, { layout = 'workspace', state, references, now = Date.now(),
-  requireTracked = false, lease }: {
+  requireTracked = false, lease, contents }: {
   layout?: string; state: State; references: string[]; now?: number; requireTracked?: boolean; lease?: CommandLease
+  contents?: 'platform-package'
 }) {
   if (!validState(state) || !validReferences(references) || !validTime(now)) throw new Error('须提供有效的暂存状态、引用和时间')
   const base = resolve(root)
   location(base, layout, 'receiptDirectories')
   return withState(base, layout, () => { throw new Error('GC 状态正在更新，请重试') }, context => {
     const candidate = gcDirectory(base, path, layout)
-    if (lease) {
-      const name = basename(path)
-      const supportsLease = candidate.kind === 'private' && commandName.test(name) || candidate.kind === 'agent' && taskName.test(name)
-      if (!supportsLease || state !== 'active' || !validCommandLease(lease, path)) throw new Error('命令租约须绑定受管宿主暂存或单次任务暂存')
-    }
+    if (lease) requireScratchLease(path, candidate.kind, state, lease)
     if (!candidate.path) throw new Error('暂存目录须先按合同分配')
     const entry = stat(candidate.path)
     if (!entry?.isDirectory() || !entry.birthtimeMs) throw new Error('无法核验暂存目录的身份')
     const current = identity(entry)
     const prior = readRecord(context.anchor, path)
+    if (contents !== undefined && (contents !== 'platform-package' || prior || !lease || !programPackagingScratch(base, layout, path))) {
+      throw new Error('平台打包暂存须在分配时绑定程序仓命令租约')
+    }
     if (!prior && (requireTracked || state !== 'active')) throw new Error('暂存目录须先登记为活动')
     if (prior && (!sameIdentity(prior.identity, current) || now < prior.changedAt)) {
       throw new Error('暂存身份或时间与既有记录冲突')
     }
+    const registeredContents = contents ?? prior?.contents
     const record: RegistryRecord = { version: 1, path, identity: current, state, references: [...new Set(references)],
+      ...(registeredContents ? { contents: registeredContents } : {}),
       changedAt: now, ...(state === 'active' && (lease ?? prior?.lease) ? { lease: lease ?? prior?.lease } : {}) }
     writeAtomic(context, recordName(path), record)
     return record
   }, true)
 }
 
-function allocateTracked(root: string, relative: string, layout: string, lease?: CommandLease, references: string[] = []) {
+function allocateTracked(root: string, relative: string, layout: string, lease?: CommandLease, references: string[] = [],
+  contents?: 'platform-package') {
   const path = allocateTemporaryDirectory(root, relative, layout)
   const initial = lstatSync(path)
-  try { trackGcDirectory(root, relative, { layout, state: 'active', references, lease }) }
+  try { trackGcDirectory(root, relative, { layout, state: 'active', references, lease, contents }) }
   catch (error) {
     if (sameDirectory(initial, stat(path))) {
       try { rmdirSync(path) } catch { /* 只移除仍为空的本次分配。 */ }
@@ -615,20 +538,23 @@ function allocateTracked(root: string, relative: string, layout: string, lease?:
   return path
 }
 
-export function allocateCommandTemporaryDirectory(root: string, owner: string, pid: number, references: string[] = [], layout = 'workspace') {
+export function allocateCommandTemporaryDirectory(root: string, owner: string, pid: number, references: string[] = [], layout = 'workspace',
+  contents?: 'platform-package') {
   const base = resolve(root)
   const { control, program, data } = layout === 'workspace' ? workspaceDirectoryLayout(base).repositories : contract.repositories
   const ownedPaths = layout === 'standalone' ? [''] : [control, program, data]
   const repository = ownedPaths.find(path => join(base, path) === owner)
   if (repository === undefined) throw new Error('须核实宿主暂存所属仓或独立安装根')
   const path = join(layout === 'standalone' ? 'state' : repository, '.tmp/work', 'operation-command-' + randomUUID())
-  return allocateTracked(base, path, layout, commandLease(pid), references)
+  return allocateTracked(base, path, layout, commandLease(pid), references, contents)
 }
 
 /** 宿主能确认解除占用时清理本次分配，其余暂存由同一登记的定期 GC 处理。 */
-export function allocateCommandScratch(root: string, owner: string, layout = 'workspace', { deferCollection = false } = {}) {
+export function allocateCommandScratch(root: string, owner: string, layout = 'workspace', {
+  deferCollection = false, references = [], contents,
+}: { deferCollection?: boolean; references?: string[]; contents?: 'platform-package' } = {}) {
   const base = resolve(root)
-  const path = allocateCommandTemporaryDirectory(base, owner, process.pid, [], layout)
+  const path = allocateCommandTemporaryDirectory(base, owner, process.pid, references, layout, contents)
   const key = relative(base, path), initial = identity(lstatSync(path))
   return {
     path,
@@ -637,10 +563,10 @@ export function allocateCommandScratch(root: string, owner: string, layout = 'wo
     },
     close() {
       let observed: ObservedTarget | undefined
-      if (!deferCollection) {
+      if (!deferCollection && !references.length) {
         try {
           const masked = layout === 'workspace' && key.startsWith('.tmp/') && managerControlGitMasked(base)
-          if (!masked && !gitTracked(path) && !inspectStorageOccupancy(base, layout)(path)) observed = snapshot(path)
+          if (!masked && !gitTracked(path) && !inspectStorageOccupancy(base, layout)(path)) observed = snapshot(path, contents)
         } catch { /* 宿主状态暂不可核验时，保留登记供后续清理复核。 */ }
       }
       withState(base, layout, () => { throw new Error('GC 状态正在更新，请重试') }, context => {
@@ -686,7 +612,8 @@ export function releaseCommandScratchReference(root: string, path: string, refer
       throw new Error('无法确认维护暂存已解除占用：' + path)
     }
     // 签名包中的链接作为目录条目核对和删除。
-    const observed = snapshot(candidate.path, true)
+    const observed = snapshot(candidate.path, record.contents === 'platform-package' && programPackagingScratch(base, layout, path)
+      ? 'platform-package' : 'maintenance')
     if (!observed || !sameIdentity(record.identity, observed.observation)) throw new Error('无法安全回收维护暂存：' + path)
     removeTemporaryDirectory(candidate.path, observed.tree)
     unlinkSync(join(context.anchor, recordName(path)))
@@ -738,7 +665,8 @@ function eligible(root: string, layout: string, registry: string, path: string, 
   }
   if (gitTracked(candidate.path)) return { reason: 'git_tracked' }
   if (occupied(candidate.path)) return { reason: 'mounted_or_in_use' }
-  const observed = snapshot(candidate.path)
+  const observed = snapshot(candidate.path, record.contents === 'platform-package' && programPackagingScratch(root, layout, path)
+    ? 'platform-package' : undefined)
   if (!observed) return { reason: 'unsafe_tree' }
   if (observed.observation.modifiedAt > cutoff) return { reason: 'retention' }
   return { path: candidate.path, ...observed }

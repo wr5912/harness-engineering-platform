@@ -36,7 +36,8 @@ import { COMPOSITION_SERVICE_ID } from '../../host/hep-mcp/contracts/connections
 import { decode } from '../../host/hep-mcp/contracts/configuration-codec.ts'
 import { nativePlugins, programToolPackages } from '../../host/hep-context/contracts/plugin-catalog.ts'
 import { linkNativeManagementPackagePeers } from './profile/native-package-links.mts'
-import { allocateDshWork } from './dsh/scratch.mts'
+import { allocatePlatformPackageScratch } from './dsh/scratch.mts'
+import { platformPackageDirectory } from './layout/temporary-gc.mts'
 import { stagePluginReleaseMedia } from './plugin-release-media.mts'
 import { pluginRuntimePins } from '../../host/hep-context/contracts/plugin-release-media.ts'
 
@@ -464,6 +465,12 @@ function writePlatformArchive(out: string, staging: string, manifest: Manifest) 
   }
 }
 
+function closePackageScratch(temporary: ReturnType<typeof allocatePlatformPackageScratch>, keepStaging?: boolean) {
+  if (keepStaging) console.error('pack: 暂存目录保留于 ' + temporary.path)
+  try { temporary.close() }
+  catch (error) { console.warn(`pack: 暂存目录 ${temporary.path} 清理失败（${error instanceof Error ? error.message : String(error)}）`) }
+}
+
 export function pack(options: PackOptions): { archive: string; size: number } {
   const programRoot = resolve(options.programRoot)
   const out = resolve(options.out)
@@ -483,10 +490,8 @@ export function pack(options: PackOptions): { archive: string; size: number } {
   const dataRoot = options.includeData && options.dataRoot ? resolve(options.dataRoot) : undefined
   if (options.pluginPublicationSnapshot && (!dataRoot || options.includeWorkingTree)) throw new Error('插件发布介质需要固定平台和数据快照')
   if (dataRoot) requireLayout(requirePlatformLayout(programRoot, dataRoot, managerHome(dataRoot)))
-  const temporary = allocateDshWork(programRoot, 'program', 'platform-pack', {
-    references: options.keepStaging ? ['pack:keep-staging'] : [],
-  })
-  const staging = join(temporary, 'bundle')
+  const temporary = allocatePlatformPackageScratch(programRoot, options.keepStaging)
+  const staging = join(temporary.path, platformPackageDirectory)
   try {
     mkdirSync(staging, { mode: 0o700 })
     const runtime = stageOfflineRuntime(assetsDir, staging, options.arch)
@@ -501,7 +506,6 @@ export function pack(options: PackOptions): { archive: string; size: number } {
     const manifest = platformArchiveManifest(options, { staging, programRoot, dataRoot, dataCheck, sources, images, runtime, warnings })
     return writePlatformArchive(out, staging, manifest)
   } finally {
-    if (options.keepStaging) console.error('pack: 暂存目录保留于 ' + temporary)
-    else removeTree(temporary)
+    closePackageScratch(temporary, options.keepStaging)
   }
 }
