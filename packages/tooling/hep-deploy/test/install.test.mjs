@@ -843,21 +843,23 @@ function fixtureAssistantScope() {
 }
 
 function replacementMedia(name, { failAttach = false, account } = {}) {
-  const media = bundle(name), support = join(media, bundlePaths.program, 'packages/tooling/hep-deploy/platform-support')
+  const media = bundle(name), adapter = join(media, bundlePaths.program, 'packages/runtime/hep-business-runtime/adapter')
   if (account) writeCanonicalInstallCli(media, account)
-  write(join(support, 'hep'), `#!/bin/sh
-set -eu
-[ "$1" = instance ] && [ "$2" = --repo ] && [ "$4" = compose ] && [ "$6" = -- ] || exit 20
-data=$3
-name=$5
-shift 6
-docker compose --env-file /dev/null --project-name "$name" --file "$data/.hep/state/instances/$name/compose.yaml" "$@"
-if [ "$1" = up ] && [ -n "\${HEP_TEST_BUNDLE_ATTACH_GATE:-}" ]; then
-  : > "$HEP_TEST_BUNDLE_ATTACH_GATE"
-  exec /bin/sleep 60
-fi
-${failAttach ? 'if [ "$1" = up ]; then exit 27; fi' : ''}
-`, true)
+  write(join(adapter, 'managed-instance-compose.mts'), `
+import { execFileSync } from 'node:child_process'
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { setTimeout } from 'node:timers/promises'
+const [repo, data, command, name, separator, ...args] = process.argv.slice(2)
+if (repo !== '--repo' || command !== 'compose' || separator !== '--') process.exit(20)
+execFileSync('docker', ['compose', '--env-file', '/dev/null', '--project-name', name, '--file',
+  join(data, '.hep/state/instances', name, 'compose.yaml'), ...args], { stdio: 'inherit' })
+if (args[0] === 'up' && process.env.HEP_TEST_BUNDLE_ATTACH_GATE) {
+  writeFileSync(process.env.HEP_TEST_BUNDLE_ATTACH_GATE, '')
+  await setTimeout(60_000)
+}
+if (args[0] === 'up' && ${failAttach}) process.exit(27)
+`)
   write(join(media, bundlePaths.data, 'config/assistant-workspace.json'), JSON.stringify(fixtureAssistantScope()))
   const origin = 'https://example.invalid/replacement-fixture.git'
   const { program, data, repositories } = snapshotFiveRepos(media, origin)

@@ -207,13 +207,35 @@ export function restoreDocker(location: InstallationLocation, state: DockerState
 
 /** Compose 根据新绑定重建容器，现有项目、网络和命名卷仍属同一工作区。 */
 export function recreateRegisteredDocker(location: InstallationLocation, state: DockerState, replace = false) {
+  // 安装事务持有工作区锁，直接调用普通实例命令所用的同一受管适配器。
+  const adapter = join(location.prefix, 'packages/runtime/hep-business-runtime/adapter/managed-instance-compose.mts')
   for (const instance of state.instances) {
     if (instance.profile === 'sdk') continue
     const compose = instance.running ? ['up', '-d', '--wait', '--wait-timeout', '90'] : ['create']
     compose.push('--no-build', '--pull', 'never')
     if (replace) compose.push('--force-recreate')
-    run(join(location.prefix, 'packages/tooling/hep-deploy/platform-support/hep'), ['instance', '--repo', location.dataRoot, 'compose', instance.name, '--', ...compose],
+    run(process.execPath, [adapter, '--repo', location.dataRoot, 'compose', instance.name, '--', ...compose],
       { cwd: location.prefix, env: installationEnvironment(location), timeout: 180_000 })
+  }
+}
+
+/** 数据根回退时退役目标位置的容器，保留原登记使用的网络和卷。 */
+export async function removeReplacementContainers(location: InstallationLocation, replacementDataRoot: string, before: DockerState) {
+  const replacementState = instanceStateRoot(replacementDataRoot)
+  if (replacementState === instanceStateRoot(location.dataRoot)) return
+  const previousIds = new Set(before.containers.map(container => container.id))
+  const previousNames = new Set(before.instances.map(instance => instance.name))
+  const installed = await registrations(location)
+  const current = await discoverDocker(location)
+  for (const container of current.containers) {
+    const labels = container.labels ?? {}
+    const registration = installed.get(labels[projectLabel])
+    if (previousIds.has(container.id) || !registration || !previousNames.has(registration.name)) continue
+    const directory = join(replacementState, registration.name)
+    if (labels['com.docker.compose.project.config_files'] !== join(directory, 'compose.yaml')
+      || labels['com.docker.compose.project.working_dir'] !== directory) continue
+    if (container.running) docker(['stop', container.id])
+    docker(['rm', container.id])
   }
 }
 

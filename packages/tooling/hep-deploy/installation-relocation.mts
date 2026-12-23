@@ -7,7 +7,7 @@ import { createWorkspaceOperation, workspaceLocator } from '../../host/hep-conte
 import { corePostgresImage, corePostgresPaths, detachCorePostgres, purgeCorePostgres, startCorePostgres, stopCorePostgres } from './postgres-core.mts'
 import { postgresInstallationProvider } from './postgres-installation-provider.mts'
 import { loadPostgresProjections } from './postgres-projection-entry.mts'
-import { assertRelocationMountOwnership, discoverDocker, recreateRegisteredDocker, restartDocker, stopDocker, verifyRelocatedDocker } from './installation-docker.mts'
+import { assertRelocationMountOwnership, discoverDocker, recreateRegisteredDocker, removeReplacementContainers, restartDocker, stopDocker, verifyRelocatedDocker } from './installation-docker.mts'
 import type { InstallationLocation } from './installation-files.mts'
 import { detachInstallationHostPaths, discoverHost, discoverLocator, relocatedInstallationHostPaths, restoreHost, type HostState } from './installation-host.mts'
 
@@ -213,6 +213,7 @@ export function installationReplacement(source: InstallationLocation, target: In
         restoreHost(source, { unit: host.unit, links: host.links, firewall: [] })
       }
       if (installationStarted) {
+        if (scope === 'data-root' && progress.containerMoveStarted) await removeReplacementContainers(source, target.dataRoot, docker)
         recreateRegisteredDocker(source, docker, true)
         await verifyRelocatedDocker(source, source, docker, undefined, replacedRoot(source, scope))
       } else restartDocker(docker)

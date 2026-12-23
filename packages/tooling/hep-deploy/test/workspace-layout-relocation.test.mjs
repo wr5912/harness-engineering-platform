@@ -106,6 +106,19 @@ test('源码数据根切换保留实体 Git 工作树、索引、任务和历史
   assert.equal((await relocateSourceWorkspace(f.options)).status, 'already-completed')
 })
 
+function instanceCli(prefix) {
+  // 保留实际 CLI 的共享锁入口，不能让临时工作区的 hep 直接转发到 Compose。
+  for (const file of ['hep.mts', 'retired-instance.mts']) {
+    write(join(prefix, 'apps/cli', file), read(new URL('../../../../apps/cli/' + file, import.meta.url)))
+  }
+  const deploy = join(prefix, 'packages/tooling/hep-deploy')
+  write(join(deploy, 'workspace-layout-lock.mts'), `export * from ${JSON.stringify(new URL('../workspace-layout-lock.mts', import.meta.url).href)}\n`)
+  const hep = join(deploy, 'platform-support/hep')
+  write(hep, `#!${process.execPath}\nimport('../../../../apps/cli/hep.mts')\n`)
+  chmodSync(hep, 0o700)
+  return hep
+}
+
 test('目录占用、迁移目标冲突和并发启停均在写入前停止', async t => {
   const f = fixture(t)
   const original = read(f.sources)
@@ -124,6 +137,14 @@ test('目录占用、迁移目标冲突和并发启停均在写入前停止', as
   const unlock = lockSourceWorkspaceLayout(f.root, 'use')
   try { await assert.rejects(relocateSourceWorkspace(f.options), /正在执行其他操作或迁移/) }
   finally { unlock() }
+  const hep = instanceCli(f.prefix)
+  const release = lockSourceWorkspaceLayout(f.root, 'migrate')
+  try {
+    const blocked = spawnSync(hep, ['instance', '--repo', f.from, 'compose', 'zz-test-relocate', '--', 'ps'],
+      { encoding: 'utf8', timeout: 10_000 })
+    assert.equal(blocked.status, 1)
+    assert.match(blocked.stderr, /正在执行其他操作或迁移/)
+  } finally { release() }
   mkdirSync(f.to)
   await assert.rejects(relocateSourceWorkspace(f.options), /只允许当前合同登记的数据根/)
   assert.deepEqual(readdirSync(f.to), [])
@@ -146,25 +167,32 @@ test('连接文件不可用时 PostgreSQL 审计工作区的迁移预检与执�
   assert.equal(existsSync(join(f.root, workspaceLayoutJournal)), false)
 })
 
+function interruptRelocation(f, before, resume = false) {
+  const failure = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import fs from 'node:fs'
+    import { syncBuiltinESMExports } from 'node:module'
+    const journal = ${JSON.stringify(join(f.root, workspaceLayoutJournal))}
+    const method = ${JSON.stringify(before === 'sources' ? 'renameSync' : 'rmSync')}
+    const original = fs[method]
+    fs[method] = (file, target) => {
+      const reached = method === 'renameSync' ? target.endsWith('/sources.json') : file === journal
+      if (reached) process.kill(process.pid, 'SIGKILL')
+      return original(file, target)
+    }
+    syncBuiltinESMExports()
+    const { relocateSourceWorkspace } = await import(${JSON.stringify(new URL('../workspace-layout-relocation.mts', import.meta.url).href)})
+    await relocateSourceWorkspace(${JSON.stringify({ ...f.options, resume })})
+  `], { encoding: 'utf8', timeout: 120_000 })
+  assert.equal(failure.signal, 'SIGKILL', failure.stderr)
+}
+
 test('数据仓和平台配置已切换时发生中断，可恢复原布局后再次迁移', async t => {
   const f = fixture(t)
   const config = 'config/assistant-workspace.json'
   const original = read(join(f.from, config))
   setEnvironment({ root: f.prefix, entries: [`HEP_DATA_ROOT=${f.from}`] })
   const originalEnvironment = read(platformEnvPath(f.prefix))
-  const failure = spawnSync(process.execPath, ['--input-type=module', '-e', `
-    import fs from 'node:fs'
-    import { syncBuiltinESMExports } from 'node:module'
-    const rename = fs.renameSync
-    fs.renameSync = (file, target) => {
-      if (target.endsWith('/sources.json')) process.kill(process.pid, 'SIGKILL')
-      return rename(file, target)
-    }
-    syncBuiltinESMExports()
-    const { relocateSourceWorkspace } = await import(${JSON.stringify(new URL('../workspace-layout-relocation.mts', import.meta.url).href)})
-    await relocateSourceWorkspace(${JSON.stringify(f.options)})
-  `], { encoding: 'utf8', timeout: 30_000 })
-  assert.equal(failure.signal, 'SIGKILL', failure.stderr)
+  interruptRelocation(f, 'sources')
   assert.equal(existsSync(f.from), false)
   assert.notEqual(read(join(f.to, config)), original)
   assert.equal(loadEnvironment({ root: f.prefix }).HEP_DATA_ROOT.value, f.to)
@@ -259,19 +287,7 @@ test('源码切换对账 PostgreSQL 审计、实例登记和命名卷，中断�
   assert.equal(planned.status, 'planned')
   assert.deepEqual(planned.resources.postgres, { configured: true, local: true, authorities: true })
   const journal = join(f.root, workspaceLayoutJournal)
-  const interrupted = spawnSync(process.execPath, ['--input-type=module', '-e', `
-    import fs from 'node:fs'
-    import { syncBuiltinESMExports } from 'node:module'
-    const remove = fs.rmSync
-    fs.rmSync = (file, options) => {
-      if (file === ${JSON.stringify(journal)}) process.kill(process.pid, 'SIGKILL')
-      return remove(file, options)
-    }
-    syncBuiltinESMExports()
-    const { relocateSourceWorkspace } = await import(${JSON.stringify(new URL('../workspace-layout-relocation.mts', import.meta.url).href)})
-    await relocateSourceWorkspace(${JSON.stringify(f.options)})
-  `], { encoding: 'utf8', timeout: 120_000 })
-  assert.equal(interrupted.signal, 'SIGKILL', interrupted.stderr)
+  interruptRelocation(f, 'journal')
   assert.equal(existsSync(f.from), false)
   assert.deepEqual(await registeredRoot(target), { ...original, root: f.to })
   assert.deepEqual(corePostgresResources(target).volumes, resources.volumes)
@@ -291,48 +307,86 @@ test('源码切换对账 PostgreSQL 审计、实例登记和命名卷，中断�
   assert.ok(!readdirSync(join(f.root, '.tmp/work')).some(name => name.startsWith('operation-postgres-installation-')))
 })
 
-test('源码切换经生产 Compose 入口重建已登记容器并保留 HOME 内容', { skip: !runtimeImage, timeout: 240_000 }, async t => {
-  const workspaceId = 'workspace-source-runtime-' + randomUUID()
-  const name = 'zz-test-relocate', project = `hep-${workspaceId}-${name}`
-  const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8', timeout: 60_000 }).trim()
-  const owned = () => docker('ps', '-aq', '--no-trunc', '--filter', `label=io.hep.workspace=${workspaceId}`).split('\n').filter(Boolean)
-  const f = fixture(t, false, () => { for (const container of owned()) docker('rm', '-f', container) })
-  write(join(f.from, 'workspace.json'), { schemaVersion: 1, id: workspaceId, legacyRoots: [] })
-  const pathFor = (root, ...parts) => join(root, '.hep/state/instances', name, ...parts)
-  const home = pathFor(f.from, 'dsh-home'), projectFiles = pathFor(f.from, 'project-workspace')
+function installComposeAdapter(f) {
   const adapter = new URL('../../../runtime/hep-business-runtime/adapter/managed-instance-compose.mts', import.meta.url)
-  const hep = join(f.prefix, 'packages/tooling/hep-deploy/platform-support/hep')
-  write(hep, `#!${process.execPath}
-const { spawnSync } = require('node:child_process')
-const [domain, ...args] = process.argv.slice(2)
-if (domain !== 'instance') process.exit(64)
+  const runtime = join(f.prefix, 'packages/runtime/hep-business-runtime')
+  write(join(runtime, 'package.json'), { name: '@harness-engineering-platform/hep-business-runtime' })
+  write(join(runtime, 'adapter/managed-instance-compose.mts'), `
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { lockSourceWorkspaceLayout } from '../../../tooling/hep-deploy/workspace-layout-lock.mts'
+const args = process.argv.slice(2)
+if (args.includes('--force-recreate')) {
+  assert.equal(process.cwd(), ${JSON.stringify(f.prefix)})
+  assert.equal(process.env.HEP_DATA_ROOT, args[1])
+  assert.throws(() => lockSourceWorkspaceLayout(${JSON.stringify(f.root)}, 'inspect'), /正在执行其他操作或迁移/)
+}
 const result = spawnSync(process.execPath, [${JSON.stringify(adapter.pathname)}, ...args], { stdio: 'inherit',
   env: { ...process.env, HEP_TEST_INSTANCE_REGISTRY: 'file', HARNESS_INSTANCE_STATE_ROOT: '', HARNESS_PLATFORM_SERVICE_ROOT: '' } })
 if (result.error) throw result.error
 process.exit(result.status ?? 1)
 `)
-  chmodSync(hep, 0o700)
+}
+
+test('源码切换持有独占锁时经受管 Compose 重挂，回退中断后保留 HOME、任务和命名卷', { skip: !runtimeImage, timeout: 240_000 }, async t => {
+  const workspaceId = 'workspace-source-runtime-' + randomUUID()
+  const name = 'zz-test-relocate', project = `hep-${workspaceId}-${name}`
+  const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8', timeout: 60_000 }).trim()
+  const label = `io.hep.workspace=${workspaceId}`, volume = 'zz-test-relocate-' + randomUUID()
+  const owned = () => docker('ps', '-aq', '--no-trunc', '--filter', 'label=' + label).split('\n').filter(Boolean)
+  const f = fixture(t, false, () => {
+    for (const container of owned()) docker('rm', '-f', container)
+    if (docker('volume', 'ls', '-q', '--filter', 'label=' + label) === volume) docker('volume', 'rm', volume)
+  })
+  write(join(f.from, 'workspace.json'), { schemaVersion: 1, id: workspaceId, legacyRoots: [] })
+  const pathFor = (root, ...parts) => join(root, '.hep/state/instances', name, ...parts)
+  const home = pathFor(f.from, 'dsh-home'), projectFiles = pathFor(f.from, 'project-workspace')
+  const hep = instanceCli(f.prefix)
+  installComposeAdapter(f)
   write(join(home, 'session.txt'), 'retained by data relocation')
   write(join(projectFiles, 'retained.txt'), 'project work')
   write(pathFor(f.from, 'instance.json'), { name, project, workspace_id: workspaceId, asset_root: f.from, source_id: 'business:fixture',
     image_tag: runtimeImage, home_directory: home, agent_id: 'fixture', profile: 'web' })
   write(pathFor(f.from, 'compose.yaml'), { services: { dsh: {
-    image: '${DSH_IMAGE_TAG}', network_mode: 'none', entrypoint: ['/bin/sleep'], command: ['240'],
+    image: '${DSH_IMAGE_TAG}', network_mode: 'none', entrypoint: ['/bin/sleep'], command: ['240'], stop_grace_period: '1s',
     labels: { 'io.hep.workspace': workspaceId, 'io.hep.instance': name },
-    volumes: ['${DSH_HOME_HOST}:/fixture:ro', `${projectFiles}:/task:ro`],
-  } } })
+    volumes: ['${DSH_HOME_HOST}:/fixture:ro', `${projectFiles}:/task:ro`, 'retained:/retained'],
+  } }, volumes: { retained: { name: volume, external: true } } })
+  docker('volume', 'create', '--label', label, volume)
   execFileSync(hep, ['instance', '--repo', f.from, 'compose', name, '--', 'up', '-d', '--pull', 'never'], { timeout: 90_000 })
   const [original] = owned()
   assert.ok(original)
+  docker('exec', '--user', '0:0', original, '/bin/sh', '-c', 'printf original >/retained/marker')
+  const image = docker('inspect', '--format', '{{.Image}}', original)
+  function checkReplacement(root) {
+    const instances = owned()
+    assert.equal(instances.length, 1)
+    const [current] = instances
+    assert.equal(docker('inspect', '--format', '{{.Image}}', current), image)
+    assert.equal(docker('inspect', '--format', '{{index .Config.Labels "com.docker.compose.project.config_files"}}', current), pathFor(root, 'compose.yaml'))
+    const mounts = JSON.parse(docker('inspect', '--format', '{{json .Mounts}}', current))
+    const binds = mounts.filter(mount => mount.Type === 'bind')
+    assert.deepEqual(binds.map(mount => mount.Source).sort(), [pathFor(root, 'dsh-home'), pathFor(root, 'project-workspace')].sort())
+    assert.equal(mounts.find(mount => mount.Destination === '/retained')?.Name, volume)
+    assert.equal(docker('exec', current, 'cat', '/retained/marker'), 'original')
+    assert.equal(docker('exec', current, 'cat', '/fixture/session.txt'), 'retained by data relocation')
+    assert.equal(docker('exec', current, 'cat', '/task/retained.txt'), 'project work')
+    return current
+  }
 
+  interruptRelocation(f, 'journal')
+  const interim = checkReplacement(f.to)
+  // 原目录已恢复，但尚未回收绑定新目录的已停止容器。
+  interruptRelocation(f, 'sources', true)
+  assert.equal(existsSync(f.to), false)
+  assert.deepEqual(owned(), [interim])
+  assert.equal(docker('inspect', '--format', '{{.State.Running}}', interim), 'false')
+  assert.equal((await relocateSourceWorkspace({ ...f.options, resume: true })).status, 'rolled-back')
+  const restored = checkReplacement(f.from)
   const result = await relocateSourceWorkspace(f.options)
   assert.equal(result.status, 'completed')
   assert.deepEqual(result.resources.instances, [{ name, profile: 'web', running: true }])
-  const [current] = owned()
-  assert.ok(current && current !== original)
-  const mounts = JSON.parse(docker('inspect', '--format', '{{json .Mounts}}', current))
-  assert.deepEqual(mounts.map(mount => mount.Source).sort(), [pathFor(f.to, 'dsh-home'), pathFor(f.to, 'project-workspace')].sort())
-  assert.equal(docker('exec', current, 'cat', '/fixture/session.txt'), 'retained by data relocation')
-  assert.equal(docker('exec', current, 'cat', '/task/retained.txt'), 'project work')
+  const current = checkReplacement(f.to)
+  assert.equal(new Set([original, interim, restored, current]).size, 4)
   assert.equal(existsSync(f.from), false)
 })
