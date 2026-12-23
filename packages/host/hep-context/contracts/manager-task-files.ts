@@ -1,9 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, type Stats, writeFileSync } from 'node:fs'
-import { dirname, join, relative } from 'node:path'
+import { closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync,
+  realpathSync, renameSync, rmSync, type Stats, unlinkSync, writeFileSync } from 'node:fs'
+import { basename, dirname, join, relative } from 'node:path'
 import { assistantWorkspaceScope } from './workspace.ts'
 import { tryConfigLock } from './config-lock.ts'
 import { assertTemporaryFile, directoryAt, ensureDirectory, requireLayoutIdentity, workspaceDirectoryLayout } from './directory-layout.ts'
+import { publishStagedFile } from './migration-file.ts'
 
 export const managerTasksRelativePath = '.tmp'
 const taskLayout = 'manager-workspace/.tmp'
@@ -108,6 +110,43 @@ export function withManagerTaskLock<T>(root: string, shared: boolean, busy: () =
     verify()
     return action(verify)
   } finally { closeSync(fd) }
+}
+
+export type ManagerTaskWriter = (section: typeof managerTaskSections[number], name: string, text: string) => string
+
+function syncTaskDirectory(file: string) {
+  const fd = openSync(dirname(file), constants.O_RDONLY | constants.O_DIRECTORY)
+  try { fsyncSync(fd) } finally { closeSync(fd) }
+}
+
+/** 数据仓与管理工作区可独立挂载。任务暂存只新建，交付物可原子替换。 */
+export function withManagerTaskWriter<T>(dataRoot: string, taskId: string, action: (write: ManagerTaskWriter) => T) {
+  if (!isManagerTaskId(taskId)) throw new Error('任务 ID 必须为小写 UUIDv4')
+  const root = managerTasksRoot(dataRoot)
+  if (!root) throw new Error('管理任务目录不存在')
+  const workspace = dirname(dirname(root))
+  return withManagerTaskLock(root, false, () => { throw new Error('任务暂存正在使用，请重试') }, verify => {
+    const task = locate(root, taskId, false)
+    let active = true
+    const write: ManagerTaskWriter = (section, name, text) => {
+      if (!active || !managerTaskSections.includes(section) || !name || name !== basename(name) || name === '.' || name === '..') {
+        throw new Error('任务写入需要当前任务下的单个文件名')
+      }
+      const path = assertTemporaryFile(workspace, relative(workspace, join(task[section], name)))
+      publishStagedFile(task.tmp, path, temporary => writeFileSync(temporary, text, { mode: 0o600, flag: 'wx', flush: true }),
+        (temporary, target) => {
+          verify()
+          if (section === 'tmp') {
+            linkSync(temporary, target)
+            unlinkSync(temporary)
+          } else renameSync(temporary, target)
+          syncTaskDirectory(target)
+          if (section === 'out') syncTaskDirectory(temporary)
+        })
+      return path
+    }
+    try { return action(write) } finally { active = false }
+  })
 }
 
 export function readManagerTaskActivity(root: string): TaskActivity | undefined {

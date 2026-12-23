@@ -4,8 +4,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { join } from 'node:path'
 import { assetText } from '@harness-engineering-platform/hep-assets/assets'
 import { withPhysicalDirectory } from '@harness-engineering-platform/hep-context/directory-layout'
-import { managerTasksRoot, taskFiles, withManagerTaskLock } from '@harness-engineering-platform/hep-context/manager-task-files'
-import { writeMigrationFile } from '@harness-engineering-platform/hep-context/migration-file'
+import { type ManagerTaskWriter, managerTasksRoot, taskFiles, withManagerTaskLock, withManagerTaskWriter } from '@harness-engineering-platform/hep-context/manager-task-files'
 import { programRoot } from '@harness-engineering-platform/hep-context/workspace'
 import { loadLfxBundle } from '../src/lfx-assets.ts'
 import { readCompositions, requireOwnedLfxDraft, selectedComposition, writeCompositions } from './composition-catalog.ts'
@@ -71,20 +70,19 @@ export function prepareCompositionDevelopment(assetRoot: string, taskId: string,
   const modules = Object.fromEntries(editable.map(([name, content]) => [name, checkedSource(`composition-${id}-${name}.py`, content)]))
   const files = [flow, ...Object.values(modules)]
   const directory = taskFiles('open', { dataRoot: assetRoot, taskId })
-  withManagerTaskLock(managerTasksRoot(assetRoot)!, false, () => { throw new Error('任务暂存正在使用，请重试') }, verify =>
-    writeSourceFiles(assetRoot, directory.tmp!, files, verify, signal))
+  withManagerTaskWriter(assetRoot, taskId, write => writeSourceFiles(directory.tmp, files, write, signal))
   const receipt: CompositionDevelopment = { id, taskId, selection: root.selected, revision: root.revision,
     baseline: lfxDigest(root.bundle), flow: keepFile(flow), modules: Object.fromEntries(Object.entries(modules).map(([name, item]) => [name, keepFile(item)])) }
   return { receipt, directory: directory.tmp, writable: files.map(file => file.name), dependency_ids: flowChildren(root.bundle.flow) }
 }
 
-function writeSourceFiles(assetRoot: string, directory: string, files: { name: string; content: string }[], verify: () => void, signal: AbortSignal) {
+function writeSourceFiles(directory: string, files: { name: string; content: string }[], write: ManagerTaskWriter, signal: AbortSignal) {
   withPhysicalDirectory(directory, anchor => {
     const written: string[] = []
     try {
       for (const file of files) {
         signal.throwIfAborted()
-        writeMigrationFile(assetRoot, join(directory, file.name), file.content, 0o600, true, verify)
+        write('tmp', file.name, file.content)
         written.push(file.name)
       }
     } catch (error) {
@@ -172,7 +170,7 @@ export function resumeCompositionDevelopment(assetRoot: string, receipt: Composi
   if (writable.some(name => !sourceName.test(name))) throw new Error('候选文件身份无效')
   const saved = checkpoint ? checkpointContent(receipt, checkpoint) : []
   const task = taskFiles(checkpoint ? 'open' : 'inspect', { dataRoot: assetRoot, taskId: receipt.taskId })
-  return withManagerTaskLock(managerTasksRoot(assetRoot)!, false, () => { throw new Error('任务暂存正在使用，请重试') }, verify => {
+  return withManagerTaskWriter(assetRoot, receipt.taskId, write => {
     const names = checkpoint ? saved.map(file => file.name) : writable
     const missing = withPhysicalDirectory(task.tmp, anchor => names.filter(name => {
       const file = lstatSync(join(anchor, name), { throwIfNoEntry: false })
@@ -185,7 +183,7 @@ export function resumeCompositionDevelopment(assetRoot: string, receipt: Composi
       if (source.sha256 !== file.sha256) throw new Error('编排续作存档的文件摘要不一致')
       return source
     })
-    writeSourceFiles(assetRoot, task.tmp, restore, verify, signal)
+    writeSourceFiles(task.tmp, restore, write, signal)
     return { directory: task.tmp, writable, restored_files: missing }
   })
 }
@@ -207,7 +205,6 @@ function inspectCandidate(assetRoot: string, receipt: CompositionDevelopment, si
 
 export async function verifyCompositionDevelopment(assetRoot: string, receipt: CompositionDevelopment, signal: AbortSignal, testFiles?: unknown) {
   const { baseline, candidate, flow, bundle, modules, flowFile, task } = inspectCandidate(assetRoot, receipt, signal)
-  const path = join(task.out, `composition-${receipt.id}.candidate.json`)
   const sources = [flowFile, ...modules.map(([, file]) => file)]
   const tests = compositionTestFiles(testFiles).map(file => readTaskFile(task.tmp, file))
   const checkpoint = developmentCheckpoint(receipt, sources, tests)
@@ -215,7 +212,7 @@ export async function verifyCompositionDevelopment(assetRoot: string, receipt: C
   const execution = tests.length ? await runCompositionSourceTests(assetRoot, [{ name: 'flow.json', content: flowFile.content },
     ...Object.entries(bundle.modules).map(([name, content]) => checkedSource(`${name}.py`, content))], tests, signal) : undefined
   const testEvidence = execution && { ...execution, files: tests.map(keepFile) }
-  withManagerTaskLock(managerTasksRoot(assetRoot)!, false, () => { throw new Error('任务暂存正在使用，请重试') }, verify => {
+  const path = withManagerTaskWriter(assetRoot, receipt.taskId, write => {
     signal.throwIfAborted()
     if (testEvidence) {
       fixedBaseline(assetRoot, receipt)
@@ -223,9 +220,9 @@ export async function verifyCompositionDevelopment(assetRoot: string, receipt: C
         throw new Error('测试期间候选源码或测试文件已变化，请重新验证')
       }
     }
-    writeMigrationFile(assetRoot, path, json({ composition: baseline.selected, revision: receipt.revision, baseline: receipt.baseline,
+    return write('out', `composition-${receipt.id}.candidate.json`, json({ composition: baseline.selected, revision: receipt.revision, baseline: receipt.baseline,
       candidate, changed: change, flow, modules: Object.fromEntries(modules.map(([name, file]) => [name, file.content])),
-      ...(testEvidence && { tests: testEvidence }) }), 0o600, false, verify)
+      ...(testEvidence && { tests: testEvidence }) }))
   })
   return { path, candidate_sha256: candidate, baseline_sha256: receipt.baseline, changed: change, checkpoint,
     ...(testEvidence && { tests: { count: testEvidence.count, files: testEvidence.files } }) }

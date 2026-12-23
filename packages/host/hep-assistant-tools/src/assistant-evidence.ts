@@ -1,8 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { join } from 'node:path'
 import { z } from 'zod'
-import { isManagerTaskId, managerTasksRoot, taskFiles, withManagerTaskLock } from '@harness-engineering-platform/hep-context/manager-task-files'
-import { writeMigrationFile } from '@harness-engineering-platform/hep-context/migration-file'
+import { isManagerTaskId, taskFiles, withManagerTaskWriter } from '@harness-engineering-platform/hep-context/manager-task-files'
 import { redactText } from '@harness-engineering-platform/hep-context/redaction'
 import { readScopedResearchRunPage, readScopedResearchRuns } from '@harness-engineering-platform/hep-evaluation/research-evidence'
 import type { AssistantState } from './assistant-projection.ts'
@@ -141,11 +139,9 @@ export async function exportTaskResearchEvidence(assetRoot: string, state: Assis
   const body = JSON.stringify({ task_id: id, session_id: state.session_id, exported_at: new Date().toISOString(), ...payload }, null, 2) + '\n'
   if (Buffer.byteLength(body) > 16 * 1024 * 1024) throw new Error('本批证据超过导出上限，请分批读取')
   const directory = taskFiles('open', { dataRoot: assetRoot, taskId: id })
-  const path = join(directory.tmp, `evidence-${randomUUID()}.json`)
-  const root = managerTasksRoot(assetRoot)!
-  withManagerTaskLock(root, false, () => { throw new Error('任务暂存正在使用，请重试') }, verify => {
+  const path = withManagerTaskWriter(assetRoot, id, write => {
     signal.throwIfAborted()
-    writeMigrationFile(assetRoot, path, body, 0o600, true, verify)
+    return write('tmp', `evidence-${randomUUID()}.json`, body)
   })
   return { task_id: id, path, output_directory: directory.out, sha256: hash(body),
     run_count: payload.runs.length, feedback_id: value.feedback_id ?? null, ...('page' in payload && { page: payload.page }) }

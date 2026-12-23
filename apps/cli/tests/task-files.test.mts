@@ -33,10 +33,13 @@ function workspace(t: TestContext) {
   return { root, manager, data, call }
 }
 
-test('冻结程序仅装入 H01 的工作区合同也能通过实际 CLI 分配任务目录', t => {
+test('冻结程序装入工作区锁及 H01 文件合同后能通过实际 CLI 分配任务目录', t => {
   const { root, data, manager, call } = workspace(t)
   const program = join(root, 'frozen program')
   for (const file of ['apps/cli/hep.mts', 'apps/cli/retired-instance.mts', 'apps/cli/task-files.mts',
+    'packages/tooling/hep-deploy/workspace-layout-lock.mts',
+    'packages/host/hep-context/contracts/business-plugin-source.ts', 'packages/host/hep-context/contracts/installed-workspace-identity.ts',
+    'packages/host/hep-context/contracts/migration-file.ts', 'packages/host/hep-context/contracts/temporary-gc.ts',
     'packages/host/hep-context/contracts/manager-task-files.ts', 'packages/host/hep-context/contracts/paths.ts',
     'packages/host/hep-context/contracts/applied-platform.ts', 'packages/host/hep-context/contracts/workspace.ts',
     'packages/host/hep-context/contracts/directory-layout.ts', 'packages/host/hep-context/resources/directory-layout.json',

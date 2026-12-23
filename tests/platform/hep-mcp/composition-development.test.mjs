@@ -143,6 +143,48 @@ test('拒绝跨任务链接、依赖范围变化和未通过 Python 校验的候
   await assert.rejects(verifyCompositionDevelopment(f.dataRoot, f.task.receipt, f.signal), /ELOOP|符号链接/)
 })
 
+test('任务暂存第二份源码重名时保留已有文件，回收本批第一份源码和发布暂存', t => {
+  const f = fixture(t)
+  const before = readdirSync(f.task.directory)
+  const link = fs.linkSync
+  const injection = t.mock.method(fs, 'linkSync', (temporary, target) => {
+    if (target.endsWith('-report_tools.py')) writeFileSync(target, 'occupied', { flag: 'wx' })
+    return link(temporary, target)
+  })
+  syncBuiltinESMExports()
+  try {
+    assert.throws(() => prepareCompositionDevelopment(f.dataRoot, f.task.receipt.taskId, f.task.receipt.selection, f.signal),
+      { code: 'EEXIST' })
+  } finally {
+    injection.mock.restore()
+    syncBuiltinESMExports()
+  }
+  const added = readdirSync(f.task.directory).filter(name => !before.includes(name))
+  assert.equal(added.length, 1)
+  assert.equal(readFileSync(join(f.task.directory, added[0]), 'utf8'), 'occupied')
+  for (const name of before) assert.ok(existsSync(join(f.task.directory, name)))
+})
+
+test('任务交付原子替换本任务候选，拒绝覆盖链接并回收暂存', async t => {
+  const f = fixture(t)
+  const verify = () => verifyCompositionDevelopment(f.dataRoot, f.task.receipt, f.signal)
+  const { path } = await verify()
+  const original = fs.openSync(path, 'r')
+  try {
+    const previous = readFileSync(original, 'utf8')
+    writeFileSync(join(f.task.directory, f.task.receipt.modules.report_tools.name), 'title = "changed"\n')
+    assert.equal((await verify()).path, path)
+    assert.notEqual(fs.fstatSync(original).ino, fs.statSync(path).ino)
+    assert.notEqual(readFileSync(path, 'utf8'), previous)
+  } finally { fs.closeSync(original) }
+  const held = readFileSync(path)
+  const before = readdirSync(f.task.directory)
+  fs.linkSync(path, join(f.task.directory, 'retained'))
+  await assert.rejects(verify(), /硬链接/)
+  assert.deepEqual(readFileSync(path), held)
+  assert.deepEqual(readdirSync(f.task.directory).sort(), [...before, 'retained'].sort())
+})
+
 test('多文件写回第二个文件失败后恢复原稿，原候选仍可重试', async t => {
   const f = fixture(t)
   const module = join(f.directory, 'src/report_tools.py')
@@ -248,7 +290,7 @@ test('异步隔离测试可以撤销，运行期间改稿须重验，测试暂�
   const testFiles = ['test_report.py']
   const testFile = join(f.task.directory, testFiles[0])
   const work = join(f.dataRoot, '.tmp/work'), out = join(f.task.directory, '../out')
-  const before = readdirSync(work)
+  assert.equal(existsSync(work), false, '准备源码只应分配管理任务暂存')
   const source = join(f.task.directory, f.task.receipt.modules.report_tools.name)
   const draftSource = join(f.directory, 'src/report_tools.py')
   const original = readFileSync(draftSource)
@@ -262,13 +304,13 @@ class TestReport(unittest.TestCase):
   setImmediate(() => controller.abort())
   await assert.rejects(cancelled, { name: 'AbortError' })
   assert.deepEqual(readdirSync(out), [])
-  assert.deepEqual(readdirSync(work), before)
+  assert.deepEqual(readdirSync(work), [])
 
   const edited = verifyCompositionDevelopment(f.dataRoot, f.task.receipt, f.signal, testFiles)
   setImmediate(() => writeFileSync(source, 'title = "concurrent edit"\n'))
   await assert.rejects(edited, /测试期间候选源码或测试文件已变化/)
   assert.deepEqual(readdirSync(out), [])
-  assert.deepEqual(readdirSync(work), before)
+  assert.deepEqual(readdirSync(work), [])
   const retried = await verifyCompositionDevelopment(f.dataRoot, f.task.receipt, f.signal, testFiles)
   assert.equal(retried.tests.count, 1)
   assert.deepEqual(readFileSync(draftSource), original)

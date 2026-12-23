@@ -1,17 +1,64 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { exportTaskResearchEvidence } from '../../../packages/host/hep-assistant-tools/src/assistant-evidence.ts'
 import { assistantActionContract } from '../../../packages/host/hep-assistant-tools/src/tool-contracts.ts'
+import { taskFiles, withManagerTaskWriter } from '../../../packages/host/hep-context/contracts/manager-task-files.ts'
 import { readRunReport } from '../../../packages/host/hep-evaluation/src/run-files.ts'
 import { isolateBusinessEnvironment } from '../../support/business-workspace.mjs'
 import { createGitWorkspaceFixture, linkPlatformFixtureModules, temporaryDirectory } from '../../support/testkit.mts'
 
 isolateBusinessEnvironment(test)
 test.beforeEach(() => linkPlatformFixtureModules(process.env.HARNESS_PROGRAM_ROOT))
+
+test('分离数据根后，研究证据在任务所在挂载发布，兼容同设备独立绑定和不同文件系统', {
+  skip: process.platform !== 'linux' || !existsSync('/usr/bin/bwrap'),
+}, t => {
+  const run = `
+    import assert from 'node:assert/strict'
+    import { execFileSync } from 'node:child_process'
+    import { randomUUID } from 'node:crypto'
+    import { mkdirSync, statSync, writeFileSync } from 'node:fs'
+    import { join } from 'node:path'
+    import { workspaceDirectoryLayout } from '@harness-engineering-platform/hep-context/directory-layout'
+    import { sameDirectoryMount } from '@harness-engineering-platform/hep-context/paths'
+    import { exportTaskResearchEvidence } from ${JSON.stringify(new URL('../../../packages/host/hep-assistant-tools/src/assistant-evidence.ts', import.meta.url).href)}
+    const [root, mode] = process.argv.slice(1)
+    mkdirSync(join(root, '.hep'))
+    writeFileSync(join(root, '.hep/sources.json'), '{"directory_layout_version":3}')
+    const { repositories } = workspaceDirectoryLayout(root)
+    for (const path of Object.values(repositories)) {
+      const dir = join(root, path)
+      mkdirSync(dir, { recursive: true })
+      execFileSync('git', ['init', '-q', '--template=', dir])
+    }
+    const manager = join(root, 'manager-workspace'), data = join(root, repositories.data)
+    writeFileSync(join(manager, '.manager-workspace'), '')
+    assert.equal(sameDirectoryMount(data, manager), false)
+    assert.equal(statSync(data).dev === statSync(manager).dev, mode === 'bind')
+    const state = { actor_id: 'alice', session_id: 'session', task_context: { context_id: 'ctx-' + randomUUID(), feedback_id: 'sample' } }
+    const result = await exportTaskResearchEvidence(data, state, 'alice', { feedback_id: 'sample' },
+      async () => ({ ok: true, value: { feedback_id: 'sample', status: 'archived' } }), new AbortController().signal)
+    console.log(JSON.stringify(result))
+  `
+  for (const mode of ['bind', 'tmpfs']) {
+    const root = temporaryDirectory(t, 'research-evidence-mount-')
+    const data = join(root, 'harness-engineering-platform-data')
+    mkdirSync(data)
+    const receipt = JSON.parse(execFileSync('/usr/bin/bwrap', [
+      '--die-with-parent', '--unshare-net', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--bind', root, root,
+      ...(mode === 'bind' ? ['--bind', data, data] : ['--tmpfs', data]),
+      '--', process.execPath, '--input-type=module', '-e', run, root, mode,
+    ], { encoding: 'utf8', timeout: 15_000 }))
+    const tmp = join(root, 'manager-workspace/.tmp', receipt.task_id, 'tmp')
+    assert.deepEqual(readdirSync(tmp).map(file => join(tmp, file)), [receipt.path])
+    assert.equal(statSync(receipt.path).mode & 0o777, 0o600)
+    assert.equal(createHash('sha256').update(readFileSync(receipt.path)).digest('hex'), receipt.sha256)
+  }
+})
 
 function fixture(t) {
   const root = temporaryDirectory(t, 'research-evidence-')
@@ -50,6 +97,28 @@ function fixture(t) {
   const exportFor = (state, actor, input) => exportTaskResearchEvidence(dataRoot, state, actor, input, feedback, signal)
   return { root, dataRoot, createRun, task, exportFor }
 }
+
+test('任务写入拒绝路径越界、符号链接、重名及锁外复用', t => {
+  const { dataRoot } = fixture(t)
+  const { task_id, tmp, out } = taskFiles('open', { dataRoot })
+  const other = taskFiles('open', { dataRoot })
+  const held = join(other.tmp, 'original')
+  writeFileSync(held, 'kept')
+  symlinkSync(held, join(out, 'report'))
+  const released = withManagerTaskWriter(dataRoot, task_id, write => {
+    assert.throws(() => write('tmp', held, 'invalid'), /单个文件名/)
+    assert.throws(() => write('tmp', '../out/cross', 'invalid'), /单个文件名/)
+    assert.throws(() => write('out', 'report', 'invalid'), /普通文件/)
+    write('tmp', 'sample', 'initial')
+    assert.throws(() => write('tmp', 'sample', 'invalid'), { code: 'EEXIST' })
+    return write
+  })
+  assert.throws(() => released('out', 'late', 'invalid'), /单个文件名/)
+  assert.deepEqual(readdirSync(tmp), ['sample'])
+  assert.deepEqual(readdirSync(out), ['report'])
+  assert.equal(readFileSync(join(tmp, 'sample'), 'utf8'), 'initial')
+  assert.equal(readFileSync(held, 'utf8'), 'kept')
+})
 
 test('研究导出锁定原 Run、用例和反馈范围，任务文件保留摘要和可复算的脱敏证据', async t => {
   const f = fixture(t), one = f.createRun('agent-one')
