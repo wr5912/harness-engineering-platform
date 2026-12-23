@@ -162,13 +162,31 @@ function migrateSiteRuntimeFiles(source: string, target: string) {
   if (existsSync(builds)) rmSync(builds, { recursive: true })
 }
 
-function clearGatewayInstanceBindings(path: string) {
+function clearInstanceAccessBindings(path: string) {
   if (!existsSync(path)) return
   const access = JSON.parse(readFileSync(path, 'utf8'))
-  if (Array.isArray(access.gateway?.instances) && access.gateway.instances.length) {
-    access.gateway.instances = []
-    writeFileSync(path, JSON.stringify(access, null, 2) + '\n', { mode: 0o600 })
+  const gatewayBindings = Array.isArray(access.gateway?.instances) && access.gateway.instances.length > 0
+  const externalBindings = Array.isArray(access.externalInstances) && access.externalInstances.length > 0
+  if (!gatewayBindings && !externalBindings) return
+  if (gatewayBindings) access.gateway.instances = []
+  if (externalBindings) access.externalInstances = []
+  writeFileSync(path, JSON.stringify(access, null, 2) + '\n', { mode: 0o600 })
+}
+
+function preserveExternalAgentDeclarations(path: string) {
+  const stat = lstatSync(path, { throwIfNoEntry: false })
+  if (!stat) return
+  if (!stat.isFile()) throw Error('外接登记配置须为普通文件')
+  const raw = readFileSync(path, 'utf8')
+  if (!raw) return
+  const registry = JSON.parse(raw)
+  if (registry?.schemaVersion !== 1 || !Array.isArray(registry.agents)
+      || !Array.isArray(registry.instances) || (registry.requests !== undefined && !Array.isArray(registry.requests))) {
+    throw Error('外接登记配置格式无效')
   }
+  if (!registry.instances.length && !registry.requests?.length) return
+  // 新工作区重新登记和授权外部实例。逻辑智能体声明随配置交付。
+  writeFileSync(path, JSON.stringify({ ...registry, instances: [], requests: [] }, null, 2) + '\n', { mode: 0o600 })
 }
 
 function controlEntries(value: unknown): Record<string, any> | undefined {
@@ -201,7 +219,8 @@ function preservePortableControlState(path: string) {
 /** 新部署采用用户配置和资产；目标主机自行建立容器、运行绑定及实例 HOME。 */
 export function initializeDeploymentInstanceState(target: string): void {
   for (const path of deploymentInstanceStatePaths) rmSync(join(target, path), { recursive: true, force: true })
-  clearGatewayInstanceBindings(join(target, 'config/business-access.json'))
+  preserveExternalAgentDeclarations(join(target, 'config/external-instances.json'))
+  clearInstanceAccessBindings(join(target, 'config/business-access.json'))
   preservePortableControlState(workspaceLocalPath(target, 'business-control', 'state.json'))
 }
 

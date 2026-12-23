@@ -580,6 +580,16 @@ test('npm 全局布局的 pnpm 入口被解引用后仍从包目录启动并支�
   assert.equal(result.stdout.trim(), '11.28.5')
 })
 
+function externalRegistry(site) {
+  const agentId = 'zz-test-' + site, instanceId = agentId + '-external'
+  return {
+    schemaVersion: 1, enabled: true, agents: [{ id: agentId, name: '外接测试助手' }],
+    instances: [{ id: instanceId, agentId, revision: 1, state: 'registered', entryState: 'enabled',
+      bindingDigest: 'a'.repeat(64), updatedAt: '2026-12-01T00:00:00Z' }],
+    requests: Array.from({ length: 6 }, (_, i) => ({ id: site + '-' + i, instanceId, digest: String(i).repeat(64) })),
+  }
+}
+
 test('全量更新保留现场身份、配置和会话，删除旧业务资产；prepare 失败恢复后可重试', async () => {
   const path = bundle('full-update-bundle'), site = join(root, 'full-update-site')
   const prefix = join(site, 'program'), dataRoot = prefix + '-data'
@@ -600,6 +610,7 @@ test('全量更新保留现场身份、配置和会话，删除旧业务资产�
   write(join(programBundle, assistantEntry), 'export const revision = "candidate"\n')
   write(join(path, 'manager-workspace/harness-engineering-platform-data/workspace.json'), JSON.stringify({ id: 'source-workspace', extensions: [{ id: 'new-extension', path: 'mcp' }] }))
   write(join(path, 'manager-workspace/harness-engineering-platform-data/config/site.json'), 'source-config')
+  write(join(path, bundlePaths.data, 'config/external-instances.json'), JSON.stringify(externalRegistry('source')))
   write(join(path, 'manager-workspace/harness-engineering-platform-data/mcp/manager.json'),
     JSON.stringify({ schemaVersion: 2, servers: [], groups: [], publicationAuth: { bearerToken: 'bundle-default' } }))
   write(join(path, 'manager-workspace/harness-engineering-platform-data/config/business-access.json'), JSON.stringify({ gateway: { instances: [{ instanceId: 'source-instance' }] } }))
@@ -627,6 +638,8 @@ test('全量更新保留现场身份、配置和会话，删除旧业务资产�
   assert.equal(readAssistant(), 'previous')
   write(join(dataRoot, 'workspace.json'), JSON.stringify({ id: 'target-workspace', legacyRoots: ['/old-root'], extensions: [{ id: 'removed-extension' }] }))
   write(join(dataRoot, 'config/site.json'), 'target-config')
+  const targetRegistry = externalRegistry('target')
+  write(join(dataRoot, 'config/external-instances.json'), JSON.stringify(targetRegistry))
   const oldManager = join(dataRoot, 'config/mcp-manager.json')
   const oldCredentials = join(dataRoot, '.local/credentials/mcp-manager/credentials.json')
   const legacyManager = JSON.stringify({ schemaVersion: 1,
@@ -637,7 +650,8 @@ test('全量更新保留现场身份、配置和会话，删除旧业务资产�
   write(oldManager, legacyManager)
   write(oldCredentials, legacyCredentials)
   chmodSync(oldCredentials, 0o600)
-  const targetAccess = { schemaVersion: 1, enabled: true, agents: [], gateway: { host: '127.0.0.1', port: 53105,
+  const targetAccess = { schemaVersion: 1, enabled: true, agents: [],
+    externalInstances: [{ instanceId: targetRegistry.instances[0].id, enabled: true }], gateway: { host: '127.0.0.1', port: 53105,
     publicOrigin: 'http://127.0.0.1:53105', sharedSecretFile: '.hep/state/credentials/business-shared.key',
     instances: [{ agentId: 'agent', instanceId: 'target-instance' }] } }
   write(join(dataRoot, 'config/business-access.json'), JSON.stringify(targetAccess))
@@ -672,6 +686,7 @@ test('全量更新保留现场身份、配置和会话，删除旧业务资产�
   assert.equal(readAssistant(), 'previous')
   assert.equal(readFileSync(join(dataRoot, 'agents/removed-asset'), 'utf8'), 'obsolete')
   assert.deepEqual(JSON.parse(readFileSync(join(dataRoot, 'config/business-access.json'))), targetAccess)
+  assert.deepEqual(JSON.parse(readFileSync(join(dataRoot, 'config/external-instances.json'))), targetRegistry)
   assert.equal(readFileSync(join(dataRoot, '.hep/state/instances/target-instance/dsh-home/sessions/saved'), 'utf8'), 'target-business-session')
   assert.equal(existsSync(prefix + '.update-lock'), false)
   const firewall = join(root, 'update-firewall-bin'), previousPath = process.env.PATH
@@ -711,6 +726,7 @@ test('全量更新保留现场身份、配置和会话，删除旧业务资产�
   assert.ok(JSON.parse(readFileSync(join(dataRoot, 'workspace.json'), 'utf8')).legacyRoots.includes('/old-root'))
   assert.equal(readFileSync(join(dataRoot, 'config/site.json'), 'utf8'), 'target-config')
   assert.equal(readFileSync(managementSession, 'utf8'), 'target-session')
+  assert.deepEqual(JSON.parse(readFileSync(join(dataRoot, 'config/external-instances.json'))), targetRegistry)
   assert.deepEqual(JSON.parse(readFileSync(join(dataRoot, 'config/business-access.json'))), targetAccess)
   assert.equal(readFileSync(join(dataRoot, '.hep/state/instances/target-instance/dsh-home/sessions/saved'), 'utf8'), 'target-business-session')
   assert.equal(readFileSync(join(dataRoot, '.hep/state/business-control/state.json'), 'utf8'), '{"instances":{"target-instance":{}},"events":[{"id":"target-event"}]}')
@@ -723,7 +739,11 @@ test('全量更新保留现场身份、配置和会话，删除旧业务资产�
 
 test('首次安装只初始化新目标实例状态，保留用户配置、凭据与历史证据且不修改安装源', () => {
   const path = bundle('fresh-instance-state'), prefix = join(root, 'fresh-instance-program'), dataRoot = prefix + '-data'
-  const access = { enabled: false, site: 'keep', gateway: { instances: [{ instanceId: 'source-instance' }] } }
+  const registry = externalRegistry('source')
+  const registrySource = join(path, bundlePaths.data, 'config/external-instances.json')
+  write(registrySource, JSON.stringify(registry))
+  const access = { enabled: false, site: 'keep', agents: [{ agentId: registry.agents[0].id, enabled: true }],
+    externalInstances: [{ instanceId: registry.instances[0].id, enabled: true }], gateway: { instances: [{ instanceId: 'source-instance' }] } }
   const control = { schemaVersion: 1, restrictionVersion: 3, instances: { source: {} }, sessions: { session: {} }, resources: { resource: {} },
     riskFacts: { risk: { scope: { instanceId: 'source-instance' } }, portable: { scope: { agentId: 'agent' } } }, localRiskFacts: {}, restrictions: { instance: { scope: { instanceId: 'source-instance' } },
       generation: { scope: { runtimeGeneration: 'source-generation' } }, session: { scope: { sessionId: 'source-session' } },
@@ -741,7 +761,9 @@ test('首次安装只初始化新目标实例状态，保留用户配置、凭�
   metadata.data = { sensitive: true }; write(join(path, 'install/manifest.json'), JSON.stringify(metadata))
   const report = install({ ...options(path, prefix), skipImage: true, skipPrepare: true })
   assert.deepEqual(report.pendingInstances, [])
-  assert.deepEqual(JSON.parse(readFileSync(join(dataRoot, 'config/business-access.json'))), { ...access, gateway: { instances: [] } })
+  assert.deepEqual(JSON.parse(readFileSync(join(dataRoot, 'config/business-access.json'))), { ...access, externalInstances: [], gateway: { instances: [] } })
+  assert.deepEqual(JSON.parse(readFileSync(join(dataRoot, 'config/external-instances.json'))), { ...registry, instances: [], requests: [] })
+  assert.equal(readFileSync(registrySource, 'utf8'), JSON.stringify(registry))
   assert.equal(existsSync(join(dataRoot, '.hep/state/instances')), false)
   assert.equal(readFileSync(join(dataRoot, 'config/mcp-manager.json'), 'utf8'), '{"sharedToken":"same-batch-mcp-token"}')
   assert.equal(readFileSync(join(dataRoot, '.hep/state/credentials/models.llm-api-key'), 'utf8'), 'model-credential')
