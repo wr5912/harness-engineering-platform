@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { createMcpAccess } from '@harness-engineering-platform/hep-business-control/mcp-access'
-import { currentBusinessContext, getBusinessControl, sharedInstanceIdentity } from '@harness-engineering-platform/hep-business-control/runtime-control'
+import { configureBusinessControlStateRoot, currentBusinessContext, sharedInstanceIdentity } from '@harness-engineering-platform/hep-business-control/runtime-control'
 import { businessRpcDigest, signBusinessAssertion } from '@harness-engineering-platform/hep-business-control/runtime-transport'
 
 function accessFixture(t, anonymous) {
@@ -32,7 +32,7 @@ function accessFixture(t, anonymous) {
       ...(anonymous ? { accessMode: 'anonymous', identityMode: 'development', providerBindings: { accessAuthorization: 'fixture-policy' } } : {}) }],
       providerRegistrations: anonymous ? [{ id: 'fixture-policy', kind: 'accessAuthorization', endpoint: 'https://access.fixture.invalid/decide' }] : [] },
   }))
-  const control = getBusinessControl(root)
+  const control = configureBusinessControlStateRoot(root, join(root, 'runtime-state'))
   control.setAvailable(true)
   control.registerInstance(binding)
   assert.equal(control.isAnonymousInstance(binding), anonymous)
