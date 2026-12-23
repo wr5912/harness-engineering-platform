@@ -17,9 +17,21 @@ export function nativePromptWasAccepted(events: readonly SessionEvent[], request
     || event.type === 'agent/inbox/spliced' && event.data.inserted.some(message => nativeRequestId(message.source) === requestId))
 }
 
+// DSH 也以 user/message 注入首轮上下文。只跳过已知生产者的纯上下文，其他输入必须重新核验委托。
+function injectedContext(source: { kind: string; form?: unknown }) {
+  if ('rpcId' in source || 'principal' in source) return false
+  switch (source.kind) {
+    case 'agent-instructions': return source.form === 'instructions'
+    case 'skill-catalog': return source.form === 'catalog'
+    case 'runtime-context': return source.form === 'snapshot' || source.form === undefined
+    case 'time-context': return source.form === 'snapshot'
+    default: return false
+  }
+}
+
 function currentUserInput(events: readonly SessionEvent[]) {
   const start = events.findLastIndex(event => event.type === 'turn/end') + 1
-  const index = events.findLastIndex(event => event.type === 'user/message' && String(event.data.source.kind) !== 'runtime-context')
+  const index = events.findLastIndex(event => event.type === 'user/message' && !injectedContext(event.data.source))
   const event = events[index]
   return { index, source: index >= start && event?.type === 'user/message' ? event.data.source : undefined }
 }
