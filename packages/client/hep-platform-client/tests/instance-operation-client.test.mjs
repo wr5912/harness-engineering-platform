@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { getEventListeners } from 'node:events'
 import test from 'node:test'
 import { instanceOperation, instanceOperationId } from '../src/instances/operation-client.ts'
 
@@ -71,4 +72,118 @@ test('同一操作的受理回执无法核对时只读取原请求，读取失�
   assert.equal(result.status, 'unknown')
   assert.equal(result.operation_id, target.operation_id)
   assert.deepEqual(calls, [{ endpoint: 'start-operation', payload: target }, { endpoint: 'operation', payload: target }])
+})
+
+const hanging = () => new Promise(() => {})
+const observerTurn = () => new Promise(resolve => setImmediate(resolve))
+
+test('受理请求挂起时到期返回原操作的未知回执', { timeout: 1000 }, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const calls = []
+  const controller = new AbortController()
+  const pending = instanceOperation((endpoint, payload) => {
+    calls.push({ endpoint, payload })
+    return hanging()
+  }, target, { submit: target, timeoutMs: 25, signal: controller.signal })
+  await observerTurn()
+  t.mock.timers.tick(25)
+  const result = await pending
+  assert.equal(result.status, 'unknown')
+  assert.equal(result.operation_id, target.operation_id)
+  assert.match(result.error.message, /超时/)
+  assert.deepEqual(calls, [{ endpoint: 'start-operation', payload: target }])
+  assert.equal(getEventListeners(controller.signal, 'abort').length, 0)
+})
+
+test('排队时单次查询挂起无法阻塞原操作的截止时间', { timeout: 1000 }, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const calls = []
+  const pending = instanceOperation((endpoint, payload) => {
+    calls.push({ endpoint, payload })
+    return endpoint === 'start-operation' ? Promise.resolve(record('queued')) : hanging()
+  }, target, { submit: target, intervalMs: 0, timeoutMs: 50 })
+  await observerTurn()
+  t.mock.timers.tick(0)
+  await observerTurn()
+  t.mock.timers.tick(50)
+  const result = await pending
+  assert.equal(result.status, 'unknown')
+  assert.equal(result.operation_id, target.operation_id)
+  assert.match(result.error.message, /排队回执超时/)
+  assert.deepEqual(calls, [{ endpoint: 'start-operation', payload: target }, { endpoint: 'operation', payload: target }])
+})
+
+test('轮询间隔长过剩余期限时到期结束，不发起下次查询', { timeout: 1000 }, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const calls = []
+  const pending = instanceOperation(async endpoint => {
+    calls.push(endpoint)
+    return record('running')
+  }, target, { submit: target, intervalMs: 500, timeoutMs: 25 })
+  await observerTurn()
+  t.mock.timers.tick(25)
+  const result = await pending
+  assert.equal(result.status, 'unknown')
+  assert.equal(result.operation_id, target.operation_id)
+  assert.deepEqual(calls, ['start-operation'])
+})
+
+test('受理、查询或等待轮询时离页均保留未知回执并释放计时器和监听', { timeout: 1000 }, async t => {
+  const timers = new Set()
+  const nativeSetTimeout = setTimeout
+  const nativeClearTimeout = clearTimeout
+  t.mock.method(globalThis, 'setTimeout', (callback, delay) => {
+    const timer = nativeSetTimeout(callback, delay)
+    timers.add(timer)
+    return timer
+  })
+  t.mock.method(globalThis, 'clearTimeout', timer => {
+    timers.delete(timer)
+    nativeClearTimeout(timer)
+  })
+  for (const stage of ['submit', 'query', 'interval']) {
+    const controller = new AbortController()
+    const calls = []
+    let reached
+    const ready = new Promise(resolve => { reached = resolve })
+    const result = instanceOperation(endpoint => {
+      calls.push(endpoint)
+      if (stage === 'interval') return Promise.resolve(record('queued'))
+      reached()
+      return hanging()
+    }, target, {
+      ...(stage === 'query' ? {} : { submit: target }),
+      intervalMs: 500,
+      timeoutMs: 10_000,
+      signal: controller.signal,
+      onProgress: () => { if (stage === 'interval') reached() },
+    })
+    await ready
+    await observerTurn()
+    assert.equal(timers.size, stage === 'interval' ? 2 : 1)
+    controller.abort()
+    const receipt = await result
+    assert.equal(receipt.status, 'unknown')
+    assert.equal(receipt.operation_id, target.operation_id)
+    assert.match(receipt.error.message, /页面已离开.*原回执/)
+    assert.deepEqual(calls, [stage === 'query' ? 'operation' : 'start-operation'])
+    assert.equal(getEventListeners(controller.signal, 'abort').length, 0)
+    assert.equal(timers.size, 0)
+  }
+})
+
+test('操作从排队转入执行后获得完整的执行观察期限', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const states = []
+  let reads = 0
+  const result = instanceOperation(async endpoint => {
+    if (endpoint === 'start-operation') return record('queued')
+    return ++reads === 1 ? record('running') : record('responded', receipt)
+  }, target, { submit: target, timeoutMs: 100, intervalMs: 70, onProgress: (_message, state) => states.push(state) })
+  await observerTurn()
+  t.mock.timers.tick(70)
+  await observerTurn()
+  t.mock.timers.tick(70)
+  assert.equal((await result).ok, true)
+  assert.deepEqual(states, ['queued', 'running'])
 })

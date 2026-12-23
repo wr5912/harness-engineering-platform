@@ -7,8 +7,8 @@ import type { ModelSelection } from '@deepseek-ai/dsh-api-session-controller'
 import { CHANNEL } from '@harness-engineering-platform/hep-context/platform-rpc'
 import { modelSettingsTheme } from './style.ts'
 import { background } from '@harness-engineering-platform/hep-context/background'
+import { modelAllowed, modelKey, modelReferenceLabel, modelRoute as route, type ModelRef } from './model-reference.ts'
 
-type ModelRef = Pick<ModelSelection, 'provider' | 'model'>
 type ProviderReadiness = { state: 'ready' | 'runtime_check' | 'missing_api_key' | 'platform_only' | 'unknown'; message: string }
 type ModelList = { catalog: ModelCatalog; provider_readiness?: Record<string, ProviderReadiness>; model_unavailable?: Record<string, string>; platform_default: ModelSelection | null;
   business_allowed: ModelRef[]; business_default: ModelSelection | null; business_model_revision: string;
@@ -20,15 +20,8 @@ type SaveOutcome = { kind: 'verified'; value: ModelList } | { kind: 'rejected' |
 type Status = { tone: 'success' | 'warning' | 'error'; text: string; selection?: ModelSelection } | null
 type ChangeSource = { getSnapshot(): number; subscribe(listener: () => void): () => void }
 
-const modelKey = (value: ModelRef) => JSON.stringify([value.provider, value.model])
 const sameSelection = (left: ModelSelection | null, right: ModelSelection | null) =>
   left === right || Boolean(left && right && left.provider === right.provider && left.model === right.model && left.reasoningEffort === right.reasoningEffort)
-const route = (catalog: ModelCatalog, value: ModelRef) => catalog.groups.find(group => group.id === value.provider)?.models.find(model => model.id === value.model)
-const modelName = (catalog: ModelCatalog, value: ModelRef) => {
-  const group = catalog.groups.find(item => item.id === value.provider)
-  const model = group?.models.find(item => item.id === value.model)
-  return `${group?.name || value.provider} · ${model?.name || value.model}`
-}
 const catalogModels = (catalog: ModelCatalog) => catalog.groups.flatMap(group => group.models.map(model => ({ provider: group.id, model: model.id })))
 export const selectedFromKey = (catalog: ModelCatalog, key: string, previous: ModelSelection | null): ModelSelection | null => {
   if (!key) return null
@@ -43,9 +36,9 @@ export const selectedFromKey = (catalog: ModelCatalog, key: string, previous: Mo
 export function modelPolicyIssue(catalog: ModelCatalog, allowed: readonly ModelRef[], selected: ModelSelection | null): string {
   if (!selected) return '请选择业务智能体统一默认模型。'
   if (selected.provider === 'deepseek-account') return 'DeepSeek 账号登录模型只供平台助手使用。'
-  if (!allowed.some(item => modelKey(item) === modelKey(selected)) || !route(catalog, selected)) return '所选模型已不在当前业务可用目录中，请重新选择。'
   const model = route(catalog, selected)
-  if (selected.reasoningEffort && !model?.reasoning?.efforts.some(item => item.id === selected.reasoningEffort)) return '统一默认模型的推理档位已不可用，请重新选择。'
+  if (!modelAllowed(allowed, selected) || !model) return '所选模型已不在当前业务可用目录中，请重新选择。'
+  if (selected.reasoningEffort && !model.reasoning?.efforts.some(item => item.id === selected.reasoningEffort)) return '统一默认模型的推理档位已不可用，请重新选择。'
   return ''
 }
 
@@ -211,7 +204,7 @@ function BusinessDefaultEditor({ data, save, writable }: { data: ModelList; save
   return <section className="hep-model-sharing-card" aria-labelledby="hep-business-default-title">
     <div className="hep-model-sharing-card-header"><div><h4 id="hep-business-default-title">业务智能体统一默认</h4>
       <p className="hep-model-sharing-note">统一默认只有一个，保存新选择会替换旧选择。新建实例预选该模型；创建或管理单个实例时可从当前业务可用目录另选，现有实例继续使用各自登记的默认模型。</p></div><span>新建实例预选</span></div>
-    {data.migration_required && <p className="hep-model-sharing-status" data-tone="warning" role="status">当前设置需确认新的统一默认模型。旧值仅作预选，不会自动用于新实例。{data.legacy_default ? `旧默认：${modelName(data.catalog, data.legacy_default)}。` : ''}</p>}
+    {data.migration_required && <p className="hep-model-sharing-status" data-tone="warning" role="status">当前设置需确认新的统一默认模型。旧值仅作预选，不会自动用于新实例。{data.legacy_default ? `旧默认：${modelReferenceLabel(data.catalog, data.legacy_default)}。` : ''}</p>}
     <div className="hep-model-sharing-connection-state" data-state={connection.kind} role="status"><strong>{connection.label}</strong><p>{connection.description}</p></div>
     {Object.entries(data.model_unavailable ?? {}).map(([key, cause]) => <p key={key} className="hep-model-sharing-status" data-tone="warning">{cause}</p>)}
     <label className="hep-model-sharing-field"><span>统一默认模型</span><ModelOptions catalog={data.catalog} allowed={data.business_allowed} value={draft.value} disabled={busy}

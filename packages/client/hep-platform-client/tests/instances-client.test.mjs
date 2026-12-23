@@ -1248,6 +1248,86 @@ test('实例详情更改默认模型需预览重启或启动，回执冻结所�
   assert.equal(stopped.calls.find(call => call.endpoint === 'instances/preview').payload.operation, 'start')
 })
 
+test('同名实例切换运行代次作废旧预览，迟到响应不会恢复确认', async () => {
+  const name = 'basic-instance'
+  const route = digit => ({ page: 'instances', instance_name: name, runtime_generation: `sha256:${digit.repeat(64)}` })
+  const delayed = deferred()
+  let previewReads = 0
+  const ui = page({ target: route('a'), respond(endpoint) {
+    if (endpoint === 'instances/preview' && ++previewReads === 2) return delayed.promise
+  } })
+  await ui.settle()
+  ui.button('更改默认模型').props.onClick()
+  await ui.settle()
+  ui.nodes().find(node => node.props['aria-label'] === '实例默认模型').props.onChange({
+    target: { value: JSON.stringify(['provider-a', 'variant-model']) },
+  })
+  ui.render()
+  await ui.button('预览并重启').props.onClick()
+  await ui.settle()
+  assert.ok(ui.button('确认重启 1 项'))
+  ui.setTarget({ ...route('a'), tab: 'logs' })
+  assert.ok(ui.button('确认重启 1 项'), '同一运行代次内切换页签应保留确认')
+
+  ui.setTarget({ ...route('b'), tab: 'overview' })
+  await ui.settle()
+  assert.equal(ui.button('确认重启 1 项'), undefined)
+  const preview = ui.button('预览并重启').props.onClick()
+  await ui.settle()
+  assert.equal(previewReads, 2)
+  const nextTarget = route('c')
+  ui.setTarget(nextTarget)
+  await ui.settle()
+  assert.ok(ui.calls.some(call => call.endpoint === 'instances/detail' && call.payload.expected_runtime_generation === nextTarget.runtime_generation))
+  delayed.resolve({ ok: true, value: {
+    name, operation: 'restart', model_selection: alternateModel, model_policy_hash: previewHash,
+    plan: { source_id: 'experiment:EXP-basic-001', port: 3084 },
+  } })
+  await preview
+  await ui.settle()
+  assert.equal(ui.button('确认重启 1 项'), undefined)
+  assert.equal(ui.calls.some(call => call.endpoint === 'instances/start-operation'), false)
+  ui.unmount()
+})
+
+test('同一智能体创建深链切换来源版本作废旧确认并保留输入', async () => {
+  const agent = 'basic-agent'
+  const versions = ['a', 'b'].map(digit => digit.repeat(40))
+  const sources = versions.map(commit => ({
+    source_id: `business:${agent}@${commit}`, source_ref: `git:${commit}`,
+    experiment_id: `business:${agent}`, agent_id: agent, profile: 'web', selectable: true, reason: '已登记',
+  }))
+  const route = source => ({ page: 'instances', agent_id: agent, source_id: source.source_id })
+  const ui = page({ target: route(sources[0]), respond(endpoint, payload) {
+    if (endpoint === 'instances/sources') return { ok: true, value: { business_gateway_available: true, sources } }
+    if (endpoint === 'instances/preview') return { ok: true, value: {
+      operation: 'create', name: payload.name, access_protocol: payload.access_protocol,
+      model_selection: defaultModel, model_policy_hash: previewHash,
+      plan: { source_id: payload.source, port: 3084, business_control: { source_digest: assetDigest } },
+    } }
+  } })
+  await ui.settle()
+  const field = label => ui.nodes().find(node => node.props['aria-label'] === label)
+  field('实例名').props.onChange({ target: { value: 'draft-instance' } })
+  ui.render()
+  await ui.button('查看创建预览').props.onClick()
+  await ui.settle()
+  assert.ok(ui.button('确认创建'))
+
+  ui.setTarget(route(sources[1]))
+  await ui.settle()
+  assert.equal(ui.button('确认创建'), undefined)
+  assert.equal(field('实例名').props.value, 'draft-instance')
+  assert.equal(field('选择来源版本').props.value, sources[1].source_id)
+  assert.equal(ui.calls.filter(call => call.endpoint === 'instances/preview').length, 1)
+  await ui.button('查看创建预览').props.onClick()
+  await ui.settle()
+  assert.deepEqual(ui.calls.filter(call => call.endpoint === 'instances/preview').map(call => call.payload.source),
+    sources.map(source => source.source_id))
+  assert.equal(ui.calls.some(call => call.endpoint === 'instances/start-operation'), false)
+  ui.unmount()
+})
+
 test('实例重启后回读到新登记默认模型才结束模型编辑', async () => {
   const instances = [{ name: 'basic-instance', agent_id: 'basic-agent', state: 'running', source_id: 'experiment:EXP-basic-001', port: 3084, model_policy: { default: defaultModel } }]
   const ui = page({ instances, respond(endpoint, payload) {

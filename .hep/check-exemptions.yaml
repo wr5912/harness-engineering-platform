@@ -1,16 +1,1 @@
-- id: C-REV-01
-  path: packages/client/hep-platform-client/src/instances/client.tsx
-  reason: 实例管理页面含创建、运行状态、SDK 和详情入口。整页和主组件的现有行数分别为 1594 和 1317，豁免仅覆盖这两条存量长度。
-  expires: '2027-01-04'
-  findings:
-    max-lines:
-      - 2d4664aee4f3b0ca896c075694e451f95e065218d2b8ec0a64fa8a30667cb910
-    max-lines-per-function:
-      - e22ce03b29aaf74a8d4d477520696a48ee7febc471f578d37d6b91332f95ac65
-- id: C-REV-01
-  path: packages/host/hep-gateway/src/gateway.ts
-  reason: 网关入口仍负责浏览器登录、运行时授权和反馈。启动函数保留 409 行的存量长度，证书轮换与监听由独立模块检查。
-  expires: '2027-01-04'
-  findings:
-    max-lines-per-function:
-      - 8bce98c689b6990ea7885b0805f08e390b20aca0fa31ec8c727fced82c73a061
+[]
