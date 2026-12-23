@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict'
-import { spawn, spawnSync } from 'node:child_process'
+import { execFile, spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { closeSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:net'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
+import { promisify } from 'node:util'
 import { ensurePlatformEnvironment, loadEnvironment, parseEnv, platformEnvPath } from '../../../../host/hep-context/contracts/environment.ts'
 import { nativeModelEnvironment, platformInjectedModelRefEnv } from '../../../../host/hep-context/contracts/model-credential.ts'
 import { nativePlatformRuntimeEnvironment, platformRuntimeEnvironment, processBirth } from '../../platform-lifecycle.mts'
@@ -339,6 +342,114 @@ test('已初始化平台检查锁定 pnpm 后再重启，引导和纯平台构�
   const prebuilt = run(['prepare', '--offline', '--use-prebuilt'])
   assert.equal(prebuilt.status, 0, prebuilt.stdout + prebuilt.stderr)
   assert.deepEqual(JSON.parse(prebuilt.stdout).args, ['prepare', '--offline', '--use-prebuilt', '--native-pnpm', join(runtime, 'bin/pnpm')])
+})
+
+function directRestartFixture(t) {
+  const { root, program, data, env } = isolatedWorkspace(t, 'hep-direct-restart-')
+  const lock = join(program, 'packages/runtime/hep-business-runtime/adapter')
+  const service = join(data, '.hep/state/platform-service')
+  const dependencies = 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'
+  for (const path of [lock, service, join(program, dependencies), join(program, 'apps/cli'), join(data, 'config')]) {
+    mkdirSync(path, { recursive: true })
+  }
+  symlinkSync(realpathSync(join(project, dependencies, 'zod')), join(program, dependencies, 'zod'), 'dir')
+  writeFileSync(join(data, 'workspace.json'), '{"schemaVersion":1,"id":"workspace-zz-test-direct-restart"}')
+  writeFileSync(join(data, 'config/sites.json'), '{"platform":"/hep/"}')
+  writeFileSync(join(lock, 'source.lock.json'), '{"package_manager":"pnpm@11.28.5"}')
+  const pnpm = join(root, 'fixture-pnpm')
+  writeFileSync(pnpm, '#!/bin/sh\nprintf "11.28.5\\n"\n', { mode: 0o700 })
+  const listenAddress = new URL('../../../../host/hep-context/contracts/listen-address.ts', import.meta.url)
+  writeFileSync(join(program, 'apps/cli/manager-start.mts'), `
+    import { createServer } from 'node:http'
+    import { parseArgs } from 'node:util'
+    import { checkListenPort } from ${JSON.stringify(listenAddress.href)}
+    const { values } = parseArgs({ options: {
+      host: { type: 'string' }, port: { type: 'string' }, 'public-url': { type: 'string' }, 'dry-run': { type: 'boolean' }
+    } })
+    if (values['dry-run']) console.log('{}')
+    else {
+      const port = Number(values.port)
+      try { await checkListenPort(values.host, port) }
+      catch (error) { console.error('dsh-platform: ' + error.message); process.exit(78) }
+      const server = createServer((_, response) => response.end('new platform'))
+      process.on('SIGTERM', () => server.close())
+      server.listen(port, values.host)
+    }
+  `)
+  const run = (...args) => promisify(execFile)(process.execPath, [join(project, 'apps/cli/platform.mts'), ...args],
+    { env: { ...env, PATH: '/usr/bin:/bin', HEP_PNPM: pnpm }, encoding: 'utf8', timeout: 10_000 })
+  const state = join(service, 'state.json')
+  const record = (pid, port) => writeFileSync(state, JSON.stringify({
+    pid, birth: processBirth(pid), programRoot: program, dataRoot: data, detached: true,
+    host: '127.0.0.1', port, url: 'http://127.0.0.1:' + port + '/hep/', phase: 'running', log: join(service, 'platform.log'),
+  }))
+  const readState = () => JSON.parse(readFileSync(state, 'utf8'))
+  return { root, run, record, readState }
+}
+
+async function oldPlatformListener(t, root) {
+  const entry = join(root, 'old-platform.mjs')
+  writeFileSync(entry, `
+    import { fork } from 'node:child_process'
+    import { createServer } from 'node:net'
+    import { fileURLToPath } from 'node:url'
+    if (process.argv.includes('--listener')) {
+      const server = createServer()
+      process.on('SIGTERM', () => {})
+      process.on('SIGUSR1', () => server.close(() => process.exit(0)))
+      server.listen(0, '127.0.0.1', () => process.send({ pid: process.pid, port: server.address().port }))
+    } else {
+      process.on('SIGTERM', () => process.exit(0))
+      fork(fileURLToPath(import.meta.url), ['--listener']).once('message', listener => process.send(listener))
+    }
+  `)
+  const leader = spawn(process.execPath, [entry], { detached: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] })
+  t.after(() => leader.kill('SIGTERM'))
+  const exited = once(leader, 'exit')
+  const [listener] = await once(leader, 'message', { signal: AbortSignal.timeout(5000) })
+  const birth = processBirth(listener.pid)
+  assert.ok(birth)
+  const release = () => { if (processBirth(listener.pid) === birth) process.kill(listener.pid, 'SIGUSR1') }
+  t.after(release)
+  return { leader, exited, listener, release }
+}
+
+test('直接重启在组首先退出时等待旧监听释放', async t => {
+  const { root, run, record, readState } = directRestartFixture(t)
+  const { leader, exited, listener, release } = await oldPlatformListener(t, root)
+  record(leader.pid, listener.port)
+  const started = run('restart', '--host', '127.0.0.1', '--port', String(listener.port))
+    .then(result => ({ result }), error => ({ error }))
+  try {
+    const stopped = await Promise.race([exited.then(() => true), started])
+    assert.equal(stopped, true, stopped?.error?.stderr)
+    assert.ok(processBirth(listener.pid), '同组监听子进程仍在运行')
+    const early = await Promise.race([started, delay(1500)])
+    assert.equal(early, undefined, early?.error?.stderr || early?.result?.stdout)
+    assert.equal(readState().pid, leader.pid)
+    release()
+    const { result, error } = await started
+    assert.ifError(error)
+    assert.match(result.stdout, /平台已启动/u)
+    assert.notEqual(readState().pid, leader.pid)
+  } finally {
+    release()
+    await run('stop')
+  }
+})
+
+test('直接重启继续拒绝无关进程占用的端口', async t => {
+  const { run, record } = directRestartFixture(t)
+  const unrelated = createServer().listen(0, '127.0.0.1')
+  t.after(() => new Promise(resolve => unrelated.close(resolve)))
+  await once(unrelated, 'listening')
+  const existing = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' })
+  t.after(() => existing.kill('SIGTERM'))
+  await once(existing, 'spawn')
+  const { port } = unrelated.address()
+  record(existing.pid, port)
+  await assert.rejects(run('restart', '--host', '127.0.0.1', '--port', String(port)), { code: 78, stderr: /平台端口不可用/u })
+  assert.equal(unrelated.listening, true)
 })
 
 test('管理进程再启动会重新解析受管凭据并保留显式原生环境', () => {

@@ -1,8 +1,9 @@
 import { existsSync, readFileSync, readdirSync, readlinkSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { processBirth } from '../../host/hep-context/contracts/platform-entry.ts'
 import { defaultProgramRoot, workspaceLocalPath } from '../../host/hep-context/contracts/paths.ts'
-import { waitForPlatformModules } from './platform-readiness.mts'
+import { remainingReadyTime, waitForPlatformModules } from './platform-readiness.mts'
 
 export type PlatformServiceState = { pid: number; birth: string; programRoot: string; dataRoot: string; url: string; publicUrl?: string; publicUrlExplicit?: boolean; host: string; port: number; log: string; phase: string; detached: boolean; nodeHeapMb?: number; bootstrapTarget?: string }
 
@@ -19,26 +20,72 @@ export function managedState(dataRoot: string, expectedProgram = defaultProgramR
   return state
 }
 
-/** 核对监听 socket 归属；初始化服务器是受管进程的子进程。 */
-export function ownsPort(pid: number, host: string, port: number): boolean {
-  try {
-    const address = host.split('.').reverse().map(n => Number(n).toString(16).padStart(2, '0')).join('').toUpperCase()
-    const sockets = new Set(readFileSync('/proc/net/tcp', 'utf8').trim().split('\n').slice(1).map(line => line.trim().split(/\s+/))
-      .filter(row => row[1] === `${address}:${port.toString(16).padStart(4, '0').toUpperCase()}` && row[3] === '0A').map(row => `socket:[${row[9]}]`))
-    const pids = [pid]
-    for (let index = 0; index < pids.length; index++) {
-      const current = pids[index]
-      const directory = `/proc/${current}/fd`
-      const listening = readdirSync(directory).some(fd => {
-        try { return sockets.has(readlinkSync(join(directory, fd))) }
-        catch { return false }
-      })
-      if (listening) return true
+function listeningSockets(host: string, port: number): Set<string> {
+  const address = host.split('.').reverse().map(n => Number(n).toString(16).padStart(2, '0')).join('').toUpperCase()
+  const endpoint = `${address}:${port.toString(16).padStart(4, '0').toUpperCase()}`
+  return new Set(readFileSync('/proc/net/tcp', 'utf8').trim().split('\n').slice(1).map(line => line.trim().split(/\s+/))
+    .filter(row => row[1] === endpoint && row[3] === '0A').map(row => `socket:[${row[9]}]`))
+}
+
+function processListenerSockets(pid: number, sockets: ReadonlySet<string>): string[] {
+  const directory = `/proc/${pid}/fd`
+  return readdirSync(directory).flatMap(fd => {
+    try {
+      const link = readlinkSync(join(directory, fd))
+      return sockets.has(link) ? [link] : []
+    } catch { return [] }
+  })
+}
+
+/** 在原进程树仍可核对时记录实际持有的 IPv4 监听。 */
+function ownedListenerSockets(pid: number, birth: string, sockets: ReadonlySet<string>): Set<string> {
+  const owned = new Set<string>(), pids = [pid]
+  for (const current of pids) {
+    if (owned.size === sockets.size) break
+    const observedBirth = processBirth(current)
+    if (!observedBirth || (current === pid && observedBirth !== birth)) continue
+    try {
+      const matches = processListenerSockets(current, sockets)
+      if (processBirth(current) !== observedBirth) continue
+      for (const socket of matches) owned.add(socket)
       const children = readFileSync(`/proc/${current}/task/${current}/children`, 'utf8').trim()
       if (children) pids.push(...children.split(' ').map(Number))
-    }
+    } catch { /* 进程可能已退出，继续核对其余已发现的进程。 */ }
+  }
+  return owned
+}
+
+/** 初始化服务器也可能是受管进程的子进程。 */
+export function ownsPort(pid: number, host: string, port: number): boolean {
+  const birth = processBirth(pid)
+  try {
+    return Boolean(birth && ownedListenerSockets(pid, birth, listeningSockets(host, port)).size)
   } catch { /* 进程退出或尚未监听。 */ }
   return false
+}
+
+function signalPlatformStop({ pid, birth, detached }: PlatformServiceState) {
+  if (processBirth(pid) !== birth) return
+  try { process.kill(detached ? -pid : pid, 'SIGTERM') }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error }
+}
+
+export async function stopPlatformProcess(state: PlatformServiceState): Promise<void> {
+  const { pid, birth, host, port, log } = state
+  const owned = ownedListenerSockets(pid, birth, listeningSockets(host, port))
+  signalPlatformStop(state)
+  const deadline = performance.now() + 30_000
+  for (;;) {
+    const exited = processBirth(pid) !== birth
+    // bwrap 退出后，按停机前确认的 socket 核对原生子进程是否释放监听。
+    if (exited && (!owned.size || ![...listeningSockets(host, port)].some(socket => owned.has(socket)))) return
+    const remaining = remainingReadyTime(deadline, 100)
+    if (!remaining) {
+      const pending = exited ? `平台 PID ${pid} 的监听 ${host}:${port} 未在 30 秒内释放` : `平台 PID ${pid} 未在 30 秒内退出`
+      throw new Error(`${pending}；请检查日志 ${log}，未强制终止`)
+    }
+    await delay(remaining)
+  }
 }
 
 export function waitForPlatformModuleReadiness(state: PlatformServiceState, timeoutMs?: number): Promise<void> {

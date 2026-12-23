@@ -20,7 +20,7 @@ import { managedSourcePlatformState, pendingSourceBootstrap, platformReadyState,
 import { existingHttpPhase, formatPlatformStatus, httpPhase, preflightSummary, printReady, ReadyTimeoutError, remainingReadyTime, startupDiagnostic,
   stripLauncherPrefix, waitForDirectHttp, waitForPlatformHttp, waitForPlatformModules } from './platform-readiness.mts'
 
-import { managedState, ownsPort, type PlatformServiceState as State } from './platform-service-state.mts'
+import { managedState, ownsPort, stopPlatformProcess, type PlatformServiceState as State } from './platform-service-state.mts'
 
 export { managedState, ownsPort, waitForPlatformModuleReadiness } from './platform-service-state.mts'
 export { platformHealthEndpointsMissing, waitForPlatformModules } from './platform-readiness.mts'
@@ -417,17 +417,10 @@ async function waitForManagedHttp(state: State, timeoutMs: number, checkProcess:
 async function stop(dataRoot: string) {
   const state = managedSourcePlatformState(programRoot, dataRoot)
   if (!state) { rmSync(platformEntryProjectionPath(dataRoot), { force: true }); return dataRoot }
-  try { process.kill(state.detached ? -state.pid : state.pid, 'SIGTERM') }
-  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error }
-  for (let n = 0; n < 300; n++) {
-    if (processBirth(state.pid) !== state.birth) {
-      const finalRoot = sourceBootstrapHandoff(state, false)?.dataRoot ?? state.dataRoot
-      rmSync(platformEntryProjectionPath(finalRoot), { force: true })
-      return finalRoot
-    }
-    await delay(100)
-  }
-  throw new Error(`平台 PID ${state.pid} 未在 30 秒内退出；请检查日志 ${state.log}，未强制终止`)
+  await stopPlatformProcess(state)
+  const finalRoot = sourceBootstrapHandoff(state, false)?.dataRoot ?? state.dataRoot
+  rmSync(platformEntryProjectionPath(finalRoot), { force: true })
+  return finalRoot
 }
 
 /** 恢复更新前已验证的运行命令；旧制品可能与当前源码的缓存路径不同，不能重新渲染Profile。 */
