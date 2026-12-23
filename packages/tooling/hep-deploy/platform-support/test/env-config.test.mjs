@@ -28,7 +28,8 @@ test('H01 公开配置合同支撑冷安装 CLI 的解释、写锁和拒绝行�
   const files = ['apps/cli/hep.mts', 'apps/cli/retired-instance.mts', 'apps/cli/config.mts',
     'packages/tooling/hep-deploy/workspace-layout-lock.mts',
     ...['package.json', 'contracts/paths.ts', 'contracts/environment.ts', 'contracts/environment-schema.ts', 'contracts/config-lock.ts',
-      'contracts/migration-file.ts', 'contracts/directory-layout.ts', 'contracts/temporary-gc.ts', 'contracts/business-plugin-source.ts',
+      'contracts/migration-file.ts', 'contracts/directory-layout.ts', 'contracts/temporary-gc.ts', 'contracts/temporary-gc-tree.ts',
+      'contracts/business-plugin-source.ts',
       'contracts/installed-workspace-identity.ts', 'contracts/strict-json.ts', 'resources/directory-layout.json', 'resources/plugin-catalog.json']
       .map(file => relative + '/' + file)]
   for (const file of files) {

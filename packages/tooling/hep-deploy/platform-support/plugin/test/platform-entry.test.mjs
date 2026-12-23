@@ -24,6 +24,8 @@ test('冻结程序无 H02、包链接或编译制品时可发布 H01 入口并�
     links, 'packages/host/hep-mcp/package.json',
     'packages/host/hep-context/contracts/workspace.ts', 'packages/host/hep-context/contracts/strict-json.ts',
     'packages/host/hep-context/contracts/migration-file.ts', 'packages/host/hep-context/contracts/temporary-gc.ts',
+    'packages/host/hep-context/contracts/temporary-gc-tree.ts',
+    'packages/host/hep-context/contracts/business-plugin-source.ts', 'packages/host/hep-context/contracts/installed-workspace-identity.ts',
     'packages/host/hep-context/contracts/directory-layout.ts', 'packages/host/hep-context/resources/directory-layout.json',
     'packages/host/hep-context/resources/plugin-catalog.json',
   ]) {

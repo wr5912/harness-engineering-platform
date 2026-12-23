@@ -121,9 +121,15 @@ console.log('true')\n`
   assert.equal(active.files['service/' + descriptor], digest(declaration))
   assert.equal(active.files['service/' + registration], digest(readFileSync(join(current, registration))))
   assert.equal(Object.hasOwn(active.files, 'service/' + legacy), false)
-  for (const name of ['evaluation-file.ts', 'run-evidence-files.ts']) {
-    const path = `packages/host/hep-evaluation/contracts/${name}`
+  for (const path of [
+    'packages/host/hep-evaluation/contracts/evaluation-file.ts', 'packages/host/hep-evaluation/contracts/run-evidence-files.ts',
+    'packages/host/hep-context/contracts/temporary-gc-tree.ts',
+  ]) {
     assert.equal(active.files[path], digest(readFileSync(join(program, path))))
+  }
+  for (const name of ['instance-load-observer.ts', 'standalone/plugin-observation.mts']) {
+    const adapter = join(program, 'packages/runtime/hep-business-runtime/adapter', name)
+    assert.equal(active.files[name], digest(readFileSync(adapter)))
   }
   const fromHistory = probe(history)
   assert.equal(fromHistory.status, 0, fromHistory.stderr)
@@ -225,7 +231,8 @@ test('原生 Harness 可省略项目种子，Run 仍冻结插件和外部输入'
   write(fx.agent, profile + '/package.json', JSON.stringify({ dependencies: { [name]: 'link:./harness-bundle' },
     dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', name] } } }))
   write(fx.agent, bundle + '/package.json', JSON.stringify({ name, dsh: { bundle: { patch: './cordis.patch.yml' } } }))
-  for (const path of [profile + '/cordis.patch.yml', bundle + '/cordis.patch.yml', bundle + '/presets/zz-test-run/agent.cordis.yml']) {
+  write(fx.agent, bundle + '/cordis.patch.yml', '- insert:\n    - id: preset-run\n      name: "@deepseek-ai/dsh-agent-preset"\n      config: {id: zz-test-run}\n')
+  for (const path of [profile + '/cordis.patch.yml', bundle + '/presets/zz-test-run/agent.cordis.yml']) {
     write(fx.agent, path, '[]\n')
   }
   write(fx.agent, bundle + '/plugins/role-tool-matrix.yaml', fx.role)

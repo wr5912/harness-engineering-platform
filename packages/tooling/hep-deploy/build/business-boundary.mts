@@ -37,6 +37,7 @@ const sharedInputs = [
   'packages/host/hep-context/contracts/business-plugin-source.ts',
   'packages/host/hep-context/contracts/strict-json.ts',
   'packages/host/hep-context/contracts/temporary-gc.ts',
+  'packages/host/hep-context/contracts/temporary-gc-tree.ts',
   'packages/host/hep-context/resources/directory-layout.json',
   pluginCatalogSourcePath,
   'packages/host/hep-context/contracts/applied-platform.ts',
