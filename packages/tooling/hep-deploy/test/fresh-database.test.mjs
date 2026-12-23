@@ -9,6 +9,7 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { createFeedbackHandler } from '../../../../packages/host/hep-feedback/src/feedback.ts'
 import { activateFreshDatabase } from '../fresh-database.mts'
+import { initializeDeploymentInstanceState } from '../state.mts'
 import { loadEnvironment, setEnvironment } from '../../../host/hep-context/contracts/environment.ts'
 import { reconcileBusinessAuthority } from '@harness-engineering-platform/hep-business-control/postgres-maintenance'
 import { corePostgresImage, corePostgresPaths, corePostgresResources, initializeCorePostgres, purgeCorePostgres } from '@harness-engineering-platform/hep-deploy/postgres-core'
@@ -30,6 +31,11 @@ test('离线首次安装按权威顺序激活空数据库，评测反馈可以�
   const workspaceId = 'workspace-' + crypto.randomUUID()
   mkdirSync(data)
   writeFileSync(join(data, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspaceId }))
+  mkdirSync(join(data, 'config'))
+  const externalRegistry = join(data, 'config/external-instances.json')
+  const externalAgent = { id: 'zz-test-external', name: '外接测试助手' }
+  writeFileSync(externalRegistry, JSON.stringify({ schemaVersion: 1, agents: [externalAgent], instances: [] }))
+  initializeDeploymentInstanceState(data)
   const local = corePostgresPaths(data)
   const selectedImage = corePostgresImage(local, image)
   t.after(() => {
@@ -60,6 +66,9 @@ test('离线首次安装按权威顺序激活空数据库，评测反馈可以�
   const cli = fileURLToPath(new URL('../fresh-database.mts', import.meta.url))
   const result = spawnSync(process.execPath, [cli, prefix, data, selectedImage], { encoding: 'utf8', timeout: 80_000 })
   assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(JSON.parse(readFileSync(externalRegistry, 'utf8')), {
+    schemaVersion: 1, agents: [externalAgent], instances: [], requests: [],
+  })
   const domains = ['instances', 'business-control', 'evaluation']
   assert.deepEqual(JSON.parse(result.stdout), { status: 'activated', domains })
   const config = loadEnvironment({ root: prefix })

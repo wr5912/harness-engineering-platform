@@ -775,6 +775,28 @@ test('首次安装只初始化新目标实例状态，保留用户配置、凭�
   assert.equal(readFileSync(join(path, 'manager-workspace/harness-engineering-platform-data/.hep/state/instances/source-instance/dsh-home/sessions/saved'), 'utf8'), 'source-business-session')
 })
 
+test('首次安装补齐空外接登记的结构', async t => {
+  const registry = { schemaVersion: 1, agents: externalRegistry('source').agents, instances: [] }
+  const cases = [
+    { name: 'declarations-only', input: JSON.stringify(registry), expected: { ...registry, requests: [] } },
+    { name: 'empty-file', input: '', expected: { ...registry, agents: [], requests: [] } },
+  ]
+  for (const { name, input, expected } of cases) {
+    await t.test(name, () => {
+      const path = bundle(`fresh-registry-${name}`), prefix = join(root, `fresh-registry-${name}-program`)
+      const registryPath = 'config/external-instances.json'
+      const source = join(path, bundlePaths.data, registryPath)
+      write(source, input)
+      manifest(path)
+      const metadata = JSON.parse(readFileSync(join(path, 'install/manifest.json'), 'utf8'))
+      metadata.data = { sensitive: true }; write(join(path, 'install/manifest.json'), JSON.stringify(metadata))
+      const report = install({ ...options(path, prefix), skipImage: true, skipPrepare: true })
+      assert.deepEqual(JSON.parse(readFileSync(join(report.dataRoot, registryPath), 'utf8')), expected)
+      assert.equal(readFileSync(source, 'utf8'), input)
+    })
+  }
+})
+
 function snapshotFiveRepos(path, origin) {
   const scratch = mkdtempSync(join(root, 'installer-snapshot-'))
   const homeIgnore = 'sessions/\n.credentials.yaml\nnode_modules/\n/plugins/subscriptions/\n'

@@ -178,14 +178,13 @@ function preserveExternalAgentDeclarations(path: string) {
   if (!stat) return
   if (!stat.isFile()) throw Error('外接登记配置须为普通文件')
   const raw = readFileSync(path, 'utf8')
-  if (!raw) return
-  const registry = JSON.parse(raw)
+  const registry = raw ? JSON.parse(raw) : { schemaVersion: 1, agents: [], instances: [] }
   if (registry?.schemaVersion !== 1 || !Array.isArray(registry.agents)
       || !Array.isArray(registry.instances) || (registry.requests !== undefined && !Array.isArray(registry.requests))) {
     throw Error('外接登记配置格式无效')
   }
-  if (!registry.instances.length && !registry.requests?.length) return
-  // 新工作区重新登记和授权外部实例。逻辑智能体声明随配置交付。
+  if (!registry.instances.length && registry.requests?.length === 0) return
+  // 新工作区只保留逻辑智能体声明，空登记使用数据库初始化所需的完整结构。
   writeFileSync(path, JSON.stringify({ ...registry, instances: [], requests: [] }, null, 2) + '\n', { mode: 0o600 })
 }
 
