@@ -79,20 +79,26 @@ test('历史投影准备覆盖父工作区、业务仓和旧数据根，排除�
   const rows = [manager, data, business, legacy, join(base, 'harness-engineering-platform')].map((cwd, index) => ({
     header: { id: `session-${index}`, cwd }, revision: index, formatStatus: 'ready',
   }))
-  const observed = [], closed = []
+  const observed = [], closed = [], registered = []
   const services = {
     sessions: { get() {} }, agents: { get() {} },
     sessionPersistence: { async list() { return rows } },
-    sessionProjections: { getProjectionsFromCache() {} },
+    sessionData: { getStatesFromCache(header) {
+      if (header.id === rows[0].header.id) return { states: { harnessPlatformAssistant: { session_id: header.id, actor_id: 'fixture-owner' } } }
+    } },
     sessionQuery: {
       async observeSession(id) {
         observed.push(id)
-        return { source: 'prepared', [Symbol.dispose]() { closed.push(id) } }
+        return { source: 'prepared', header: { id }, inheritedEventCount: 0, events: [], [Symbol.dispose]() { closed.push(id) } }
       },
     },
   }
-  const result = await prepareAssistantHistory(data, services, new AbortController().signal)
-  assert.deepEqual(result, { prepared: 4, skipped: 1, failed: 0 })
-  assert.deepEqual(observed, rows.slice(0, 4).map(row => row.header.id))
+  const result = await prepareAssistantHistory(data, services, new AbortController().signal, (id, cwd, state) => {
+    assert.equal(state.session_id, id)
+    registered.push({ id, cwd, actor: state.actor_id })
+  })
+  assert.deepEqual(result, { prepared: 3, skipped: 2, failed: 0 })
+  assert.deepEqual(registered, rows.slice(0, 4).map(({ header }, index) => ({ ...header, actor: index === 0 ? 'fixture-owner' : undefined })))
+  assert.deepEqual(observed, rows.slice(1, 4).map(row => row.header.id))
   assert.deepEqual(closed, observed)
 })

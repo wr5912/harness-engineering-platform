@@ -26,6 +26,7 @@ import { createAssistantAuthority, nativePromptWasAccepted, type Peer } from './
 import type { PlatformAuditEvent } from '@harness-engineering-platform/hep-context/platform-web'
 import type { NativeSessionRequest } from './native-session.ts'
 import { createSessionReadAccess } from './session-read-access.ts'
+import { projectHistory } from './history-cache.ts'
 
 import { AssistantAutomaticSave, automaticWorkflow } from './assistant-automatic-save.ts'
 import { RepositorySynchronization } from './repository-sync.ts'
@@ -99,6 +100,7 @@ export function createAssistant(root: string, platform: ConnectionRpcHandler, se
     ready: assistant.projectionRegistration,
     registerTools: assistant.registerTools.bind(assistant),
     nativeSessionScope: assistant.nativeSessionScope.bind(assistant),
+    nativeSessionOwner: assistant.nativeSessionOwner.bind(assistant),
     nativeSessionWrite: assistant.nativeSessionWrite.bind(assistant),
     executionTaskId: assistant.executionTaskId.bind(assistant),
     withToolAuthorization: assistant.withToolAuthorization.bind(assistant),
@@ -174,8 +176,7 @@ class Assistant {
     if (readOnly && this.services.observeSession) {
       const observation = await this.services.observeSession(id, signal)
       try {
-        let state = assistantProjection.init(observation.header, observation.inheritedEventCount) as AssistantState
-        for (const event of observation.events) { signal?.throwIfAborted(); state = assistantProjection.apply(state, event) as AssistantState }
+        const state = projectHistory(observation, signal)
         return { state, session: { header: observation.header } as Session, observedEvents: observation.events, agent: undefined }
       } finally { observation[Symbol.dispose]() }
     }
@@ -814,6 +815,10 @@ class Assistant {
 
   nativeSessionScope(peer: Peer | undefined, signal?: AbortSignal, action?: string) {
     return this.sessionReader.scope(peer, signal, action)
+  }
+
+  nativeSessionOwner(cwd: string | undefined, state: AssistantState) {
+    if (state.actor_id && this.sessionReader.belongsToWorkspace(cwd, state)) return state.actor_id
   }
 
   async nativeSessionWrite(method: string, request: NativeSessionRequest,

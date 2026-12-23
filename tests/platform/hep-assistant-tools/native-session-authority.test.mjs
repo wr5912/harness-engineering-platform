@@ -24,9 +24,9 @@ const [{ apply: installAssistant, inject: assistantServices }, { createComputeVa
 
 test('DSH 原生 Gateway 在提交输入前核对会话归属并保留发起人', async t => {
   const [{ Context, Service }, { default: Registry }, { default: RemoteAccess }, { default: Gateway },
-    { default: SessionController }, { createUserMessage }, { appendPluginRecord }] = await Promise.all([
+    { default: SessionController }, { createUserMessage }, { appendPluginRecord }, { resolveSessionResource }] = await Promise.all([
     'cordis', 'dsh-typert-registry', 'dsh-api-remote-access', 'dsh-api-gateway',
-    'dsh-api-session-controller', 'dsh-llm', 'dsh-session-store',
+    'dsh-api-session-controller', 'dsh-llm', 'dsh-session-store', 'dsh-api-session-controller/src/session-resource.ts',
   ].map(name => runtimeModule(`@deepseek-ai/${name}`)))
   const root = mkdtempSync(join(tmpdir(), 'assistant-native-session-'))
   const assetRoot = join(root, 'harness-engineering-platform-data')
@@ -52,6 +52,7 @@ test('DSH 原生 Gateway 在提交输入前核对会话归属并保留发起人'
   class TestSessionController extends SessionController {
     static inject = ['typert', 'sessions', 'remoteAccess']
     async [Service.init]() {
+      this.ctx.typert.resources.register('session', { resolve: resolveSessionResource })
       this.commands = {
         create: async () => {
           const id = `native-session-${agents.size + 1}`
@@ -92,7 +93,7 @@ test('DSH 原生 Gateway 在提交输入前核对会话归属并保留发起人'
     forManagement: (_peer, signal, authorizeRecovery) => createComputeVariants(assetRoot, { signal, authorizeRecovery }),
   })
   assert.ok(assistantServices.includes('webServer'))
-  const adapter = await host.plugin({ name: 'native-identity-test', inject: ['sessionController', 'sessionProjections'], apply(ctx) {
+  const adapter = await host.plugin({ name: 'native-identity-test', inject: ['sessionController', 'sessionProjections', 'sessionData', 'sessions'], apply(ctx) {
     const scoped = ctx.extend({
       webServer: { publicPath: path => '/hep' + path },
       platformContext: { dataRoot: assetRoot },
@@ -187,6 +188,16 @@ test('DSH 原生 Gateway 在提交输入前核对会话归属并保留发起人'
   assert.deepEqual(await call(author.peer, 'attachment', { sessionId, attachment: image }), { attachment: image, data: 'AQ==' })
   assert.deepEqual(attachmentReads, [sessionId])
   const firstMember = login('author', { platformRole: 'member' }), secondMember = login('other', { platformRole: 'member' })
+  function memberGrants(principal) {
+    const snapshot = host.remoteAccess.snapshotFor(principal)
+    assert.equal(snapshot.owner, false)
+    return snapshot.grants
+  }
+  const grants = memberGrants(firstMember.peer.principal)
+  assert.deepEqual(grants.filter(grant => grant.resource.kind === 'session').map(grant => grant.resource.id), [sessionId])
+  assert.deepEqual(grants.find(grant => grant.resource.kind === 'global').actions, ['session/control', 'session/list', 'session/search'])
+  assert.equal(grants.some(grant => grant.actions.includes('session/prompt')), false)
+  assert.deepEqual(memberGrants({ ...firstMember.peer.principal }), [])
   assert.deepEqual(await call(firstMember.peer, 'events', { address }), { owner: sessionId })
   assert.deepEqual((await call(firstMember.peer, 'list', {})).items, [{ sessionId }])
   assert.deepEqual((await call(secondMember.peer, 'list', {})).items, [{ sessionId: secondId }])
@@ -195,6 +206,16 @@ test('DSH 原生 Gateway 在提交输入前核对会话归属并保留发起人'
   assert.deepEqual(await stream(firstMember.peer, 'follow', { address, activate: true }), [{ owner: sessionId, activate: false }])
   assert.deepEqual(await call(firstMember.peer, 'attachment', { sessionId, attachment: image }), { attachment: image, data: 'AQ==' })
   await assert.rejects(call(secondMember.peer, 'events', { address }), denied)
+  await assert.rejects(call(secondMember.peer, 'attachment', { sessionId, attachment: image }), denied)
+  await assert.rejects(call(firstMember.peer, 'attachment', { sessionId: secondId, attachment: image }), denied)
+  assert.deepEqual(attachmentReads, [sessionId, sessionId])
+  const anotherLogin = login('author', { platformRole: 'member' })
+  assert.deepEqual(await call(anotherLogin.peer, 'events', { address }), { owner: sessionId })
+  anotherLogin.lifetime.abort()
+  assert.deepEqual(memberGrants(anotherLogin.peer.principal), [])
+  await assert.rejects(call(anotherLogin.peer, 'events', { address }))
+  await assert.rejects(call(anotherLogin.peer, 'attachment', { sessionId, attachment: image }))
+  assert.deepEqual(await call(firstMember.peer, 'events', { address }), { owner: sessionId })
   await assert.rejects(call(firstMember.peer, 'prompt', request), denied)
   assert.deepEqual((await call(reviewer.peer, 'list', {})).items, [{ sessionId }, { sessionId: secondId }])
   assert.deepEqual((await call(reviewer.peer, 'search', { query: 'test' })).items, [{ sessionId, snippet: 'test' }, { sessionId: secondId, snippet: 'test' }])
@@ -288,6 +309,11 @@ test('DSH 原生 Gateway 在提交输入前核对会话归属并保留发起人'
   const previous = await savedSession('previous-layout-session', legacyRoot, workspaceId)
   const otherDirectory = await savedSession('other-directory-session', join(root, 'other-data'), undefined)
   const otherWorkspace = await savedSession('other-workspace-session', assetRoot, 'workspace-other')
+  const freshMember = login('author', { platformRole: 'member' })
+  assert.ok(rankedIds().indexOf(previous.sessionId) >= 20)
+  assert.deepEqual(await call(freshMember.peer, 'events', { address: previous }), { owner: previous.sessionId })
+  assert.deepEqual(await call(freshMember.peer, 'attachment', { sessionId, attachment: image }), { attachment: image, data: 'AQ==' })
+  await assert.rejects(call(freshMember.peer, 'attachment', { sessionId: previous.sessionId, attachment: image }), denied)
   assert.deepEqual(await call(firstMember.peer, 'events', { address: previous }), { owner: previous.sessionId })
   assert.equal((await sessionStatus(author.peer, previous.sessionId)).ok, true)
   const checkList = async peer => (await call(peer, 'list', {})).items.map(item => item.sessionId)
@@ -297,6 +323,7 @@ test('DSH 原生 Gateway 在提交输入前核对会话归属并保留发起人'
   assert.ok(visibleToReviewer.includes(previous.sessionId))
   for (const address of [otherDirectory, otherWorkspace]) {
     assert.ok(!visibleToReviewer.includes(address.sessionId))
+    await assert.rejects(call(firstMember.peer, 'events', { address }), denied)
     await assert.rejects(call(author.peer, 'events', { address }), denied)
     await assert.rejects(call(reviewer.peer, 'events', { address }), denied)
     assert.equal((await sessionStatus(author.peer, address.sessionId)).error.code, 'forbidden')
@@ -348,6 +375,7 @@ test('DSH 原生 Gateway 在提交输入前核对会话归属并保留发起人'
   assert.throws(() => managementRequest(assetRoot, author.peer, () => assert.fail('撤销身份不进入业务请求处理')))
   assert.equal(inputs.length, 3)
   await adapter.dispose()
+  assert.deepEqual(memberGrants(firstMember.peer.principal), [])
   assert.equal(Object.hasOwn(host.sessionController, 'prompt'), false)
 })
 

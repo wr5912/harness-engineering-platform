@@ -15,7 +15,7 @@ import { bindNativeSessionDownloads } from './native-session-download.ts'
 import { bindManagementExecution } from './management-execution.ts'
 
 export const name = 'hep-assistant-tools'
-export const inject = ['platformWeb', 'platformContext', 'webServer', 'sessionController', 'sessionQuery', 'sessionPersistence', 'sessions', 'tools', 'agents', 'sessionProjections', 'skills', 'attachments', 'fs']
+export const inject = ['platformWeb', 'platformContext', 'webServer', 'sessionController', 'sessionQuery', 'sessionPersistence', 'sessionData', 'sessions', 'tools', 'agents', 'sessionProjections', 'skills', 'attachments', 'fs']
 
 export async function apply(ctx: Context) {
   const modules: PlatformModules = ctx.platformWeb
@@ -50,7 +50,7 @@ export async function apply(ctx: Context) {
   })
   await assistant.ready
   await bindManagementExecution(ctx, assetRoot, agent => assistant.executionTaskId(agent.session), assistantToolNames)
-  await bindNativeSessionAccess(ctx, assistant)
+  const rememberHistory = await bindNativeSessionAccess(ctx, assistant)
   await bindNativeTerminalAccess(ctx, assistant)
   bindNativeSessionDownloads(ctx, assistant.nativeSessionScope)
   ctx.provide('authorizeManagementTool', assistant.withToolAuthorization)
@@ -64,7 +64,7 @@ export async function apply(ctx: Context) {
   ctx.effect(() => {
     const controller = new AbortController()
     const work = background(ctx, 'assistant', '助手历史投影准备', async () => {
-      const summary = await prepareAssistantHistory(assetRoot, ctx, controller.signal)
+      const summary = await prepareAssistantHistory(assetRoot, ctx, controller.signal, rememberHistory)
       ctx.logger.info('助手历史投影准备：%o', summary)
     }, controller.signal)
     return async () => { controller.abort(); await work }

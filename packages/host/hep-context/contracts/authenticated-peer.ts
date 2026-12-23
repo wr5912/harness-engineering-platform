@@ -5,17 +5,25 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
   interface PrincipalMap { 'hep-platform-member': PlatformMemberPrincipal }
 }
 
-type Lifetime = { signal: AbortSignal }
+type Lifetime = { signal: AbortSignal; principal?: { kind: string } }
 type PeerFlag = boolean | (() => boolean)
 export type BrowserGrant = { name: string; value: string; url: string; revoke(): Promise<void> }
 type Registration = { user: () => string | undefined; issueBrowserGrant?: (target: URL) => BrowserGrant | undefined;
   readExistingManagementHistory?: PeerFlag; primaryAdministrator?: PeerFlag; platformRole?: PlatformAccountRole; platformOperator?: boolean }
 const users = new WeakMap<Lifetime, Registration>()
+const members = new WeakMap<object, Lifetime>()
 
 /** 由完成凭据校验的宿主传输层登记 Peer。 */
 export function registerAuthenticatedUser(peer: Lifetime, user: Registration['user'], options?: Omit<Registration, 'user'>) {
   if (peer.signal.aborted || users.has(peer)) throw Error('无法重复登记已认证 Peer')
   users.set(peer, { ...options, user })
+  if (options?.platformRole === 'member' && peer.principal?.kind === 'hep-platform-member') members.set(peer.principal, peer)
+}
+
+/** DSH 的同步策略只接收 Principal。按对象身份反查当前登录，不能凭相同的账号名复用授权。 */
+export function authenticatedMemberSubject(principal: PlatformMemberPrincipal) {
+  const peer = members.get(principal)
+  if (peer?.principal === principal && authenticatedUser(peer) === principal.subject) return principal.subject
 }
 
 export function authenticatedUser(peer?: Lifetime) {

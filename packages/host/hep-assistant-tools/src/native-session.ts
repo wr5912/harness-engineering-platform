@@ -1,7 +1,10 @@
 import type { Context } from '@deepseek-ai/cordis'
-import { authenticatedPlatformRole } from '@harness-engineering-platform/hep-context/authenticated-peer'
+import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
+import { pluginRecordOf } from '@deepseek-ai/dsh-session-store'
+import { authenticatedMemberSubject, authenticatedPlatformRole, type PlatformMemberPrincipal } from '@harness-engineering-platform/hep-context/authenticated-peer'
 import { runtimeModule } from '@harness-engineering-platform/hep-context/dsh-runtime'
 import type { Peer } from './assistant-authority.ts'
+import { recordType, type AssistantState } from './assistant-projection.ts'
 import type { SessionScope } from './session-read-access.ts'
 
 type SessionAddress = { kind: 'session'; sessionId: string } | { kind: 'subagent'; parentSessionId: string }
@@ -11,6 +14,8 @@ type Invocation = { ctx?: { invocation?: { peer?: Peer; request: { namespace: st
 type Invoke = (signal?: AbortSignal) => unknown
 type NativeSessionList = Awaited<ReturnType<Context['sessionController']['list']>>
 type SessionAccess = {
+  ready: Promise<ProjectionHandle<AssistantState>>
+  nativeSessionOwner(cwd: string | undefined, state: AssistantState): string | undefined
   nativeSessionScope(peer: Peer | undefined, signal?: AbortSignal, action?: string): SessionScope
   nativeSessionWrite(method: string, request: NativeSessionRequest, signal: AbortSignal | undefined,
     peer: Peer | undefined, invoke: Invoke): Promise<unknown>
@@ -19,7 +24,9 @@ type SessionAccess = {
 const writes = new Set(['create', 'prompt', 'cancel', 'updateQueue', 'selectModel', 'rename', 'fork'])
 const query = ['list', 'search', 'attachment', 'page', 'events', 'state', 'wait', 'projections']
 const streams = new Set(['observeEvent', 'observeProjections', 'observeState', 'follow', 'control'])
-const memberReadActions = [...query, ...streams].map(method => `session/${method}`)
+const memberQuery = { name: '平台成员会话查询', resource: 'global', actions: ['session/list', 'session/search', 'session/control'] }
+const memberRead = { name: '平台成员本人会话', resource: 'session',
+  actions: [...query, ...streams].map(method => `session/${method}`).filter(action => !memberQuery.actions.includes(action)) }
 const terminalStreams = ['watch', 'retain', 'attach']
 const terminalMethods = ['environment', 'shells', 'list', 'create', 'rename', 'handBack', 'close', ...terminalStreams]
 
@@ -167,22 +174,91 @@ function wrapNativeMethods(controller: object, methods: Iterable<string>, wrap: 
   }
 }
 
-export async function bindNativeSessionAccess(ctx: Context, authorize: SessionAccess) {
-  const { RemoteError } = await runtimeModule('@deepseek-ai/dsh-typert-protocol')
+function memberSessionIndex(ctx: Context, authorize: SessionAccess, projection: ProjectionHandle<AssistantState>,
+  invalidate: (principal: PlatformMemberPrincipal) => void) {
+  // DSH 在调用控制器之前同步解析资源。索引只存原生投影核定的归属，
+  // 具体查阅仍由 requireTarget 逐次核对工作区、持久记录和附件引用。
+  const byMember = new Map<string, Set<string>>()
+  const owners = new Map<string, string>()
+  function remember(id: string, subject?: string) {
+    const previous = owners.get(id)
+    if (previous === subject) return
+    if (previous) {
+      const ids = byMember.get(previous)!
+      ids.delete(id)
+      if (!ids.size) byMember.delete(previous)
+      owners.delete(id)
+      invalidate({ kind: 'hep-platform-member', subject: previous })
+    }
+    if (subject) {
+      const ids = byMember.get(subject) ?? new Set<string>()
+      ids.add(id)
+      byMember.set(subject, ids)
+      owners.set(id, subject)
+      invalidate({ kind: 'hep-platform-member', subject })
+    }
+  }
+  function discover(peer: Peer | undefined, ids: string[]) {
+    const principal = peer?.principal
+    if (principal?.kind !== 'hep-platform-member' || !authenticatedMemberSubject(principal)) return
+    for (const id of ids) remember(id, principal.subject)
+  }
+  function rememberLive(session: ReturnType<Context['sessions']['list']>[number]) {
+    remember(session.id, authorize.nativeSessionOwner(session.header.cwd, projection.stateOf(session)))
+  }
+  ctx.on('session/created', rememberLive)
+  ctx.on('session/event', (session, event) => {
+    if (pluginRecordOf(event)?.type === recordType) rememberLive(session)
+  })
+  for (const session of ctx.sessions.list()) rememberLive(session)
+  return {
+    discover, remember,
+    bindings(subject: string) {
+      return Array.from(byMember.get(subject) ?? [], id => ({ resource: { kind: 'session', id }, role: memberRead }))
+    },
+    clear() { owners.clear(); byMember.clear() },
+  }
+}
+
+function bindMemberReadPolicy(ctx: Context, authorize: SessionAccess, projection: ProjectionHandle<AssistantState>) {
   let collectionController: Context['sessionController'] | undefined
   let membersCanRead = false
-  let refreshMemberAccess: (() => void) | undefined
+  let refreshMemberAccess: ((principal?: PlatformMemberPrincipal) => void) | undefined
+  const index = memberSessionIndex(ctx, authorize, projection, principal => refreshMemberAccess?.(principal))
   ctx.inject(['sessionController', 'remoteAccess'], child => child.effect(() => {
     const remote = (child as any).remoteAccess
     const dispose = remote.registerPolicy('hep-platform-member', {
-      bindings: () => membersCanRead ? [
-        { resource: { kind: 'global' }, role: { name: '平台成员会话查询', resource: 'global', actions: memberReadActions } },
-      ] : [],
+      bindings(principal: PlatformMemberPrincipal) {
+        const subject = membersCanRead && authenticatedMemberSubject(principal)
+        if (!subject) return []
+        return [{ resource: { kind: 'global' }, role: memberQuery }, ...index.bindings(subject)]
+      },
     })
     collectionController = child.sessionController
-    refreshMemberAccess = () => remote.invalidate()
+    refreshMemberAccess = principal => remote.invalidate(principal)
     return () => { collectionController = undefined; refreshMemberAccess = undefined; dispose() }
   }))
+  return {
+    discover: index.discover,
+    get controller() { return collectionController },
+    rememberHistory(id: string, cwd: string, state: AssistantState) {
+      if (membersCanRead && state.session_id === id) index.remember(id, authorize.nativeSessionOwner(cwd, state))
+    },
+    enable() {
+      membersCanRead = true
+      refreshMemberAccess?.()
+      return () => {
+        membersCanRead = false
+        refreshMemberAccess?.()
+        index.clear()
+      }
+    },
+  }
+}
+
+export async function bindNativeSessionAccess(ctx: Context, authorize: SessionAccess) {
+  const { RemoteError } = await runtimeModule('@deepseek-ai/dsh-typert-protocol')
+  const members = bindMemberReadPolicy(ctx, authorize, await authorize.ready)
   function remoteFailure(method: string, error: unknown): never {
     if ((error as { code?: string })?.code === 'forbidden') {
       throw new RemoteError('remote-access/denied', (error as Error).message, { action: `session/${method}`, reason: 'session-owner-required' })
@@ -196,16 +272,23 @@ export async function bindNativeSessionAccess(ctx: Context, authorize: SessionAc
       // 成员查询由当前传输层按持久会话主体过滤，原生列表在可信上下文读取。
       const memberCollection = method === 'list' && authenticatedPlatformRole(invocation?.peer) === 'member'
       const invoke = (active = signal) => Reflect.apply(original,
-        memberCollection && collectionController ? collectionController : this, [request, active])
+        memberCollection && members.controller ? members.controller : this, [request, active])
       if (invocation?.request.namespace !== 'session') return invoke()
       return (async () => {
         try {
           if (writes.has(method)) return await authorize.nativeSessionWrite(method, request, signal, invocation.peer, invoke)
           const scope = authorize.nativeSessionScope(invocation.peer, signal, `session/${method}`)
+          if (method === 'list') {
+            const result = await readSession(method, request, scope, invoke) as NativeSessionList
+            members.discover(invocation.peer, result.items.map(item => item.sessionId))
+            return result
+          }
           if (method !== 'search') return await readSession(method, request, scope, invoke)
           const query = request.query?.trim()
           if (!query || query.length > 500 || query.includes('\0')) throw new RemoteError('gateway/bad-request', '搜索词需为 1 至 500 个字符', {})
-          return await searchSessions(ctx.sessionQuery, query, scope)
+          const result = await searchSessions(ctx.sessionQuery, query, scope)
+          members.discover(invocation.peer, result.items.map(item => item.sessionId))
+          return result
         } catch (error) { remoteFailure(method, error) }
       })()
     }
@@ -218,8 +301,11 @@ export async function bindNativeSessionAccess(ctx: Context, authorize: SessionAc
       try {
         if (method === 'control') {
           const scope = authorize.nativeSessionScope(invocation.peer, request as AbortSignal, 'session/control')
-          const controller = authenticatedPlatformRole(invocation.peer) === 'member' ? collectionController : this
-          yield* scopedControl(Reflect.apply(original, controller ?? this, [scope.signal]), scope)
+          const controller = authenticatedPlatformRole(invocation.peer) === 'member' ? members.controller : this
+          for await (const frame of scopedControl(Reflect.apply(original, controller ?? this, [scope.signal]), scope)) {
+            members.discover(invocation.peer, frame.type === 'baseline' ? Object.keys(frame.value.projections) : [frame.sessionId])
+            yield frame
+          }
           return
         }
         const scope = authorize.nativeSessionScope(invocation.peer, signal, `session/${method}`)
@@ -237,12 +323,11 @@ export async function bindNativeSessionAccess(ctx: Context, authorize: SessionAc
   ctx.effect(() => {
     const restore = wrapNativeMethods(ctx.sessionController, [...writes, ...query, ...streams],
       (method, original) => streams.has(method) ? stream(method, original) : unary(method, original))
-    membersCanRead = true
-    refreshMemberAccess?.()
+    const disable = members.enable()
     return () => {
-      membersCanRead = false
-      refreshMemberAccess?.()
+      disable()
       restore()
     }
   })
+  return members.rememberHistory
 }

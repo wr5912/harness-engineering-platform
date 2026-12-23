@@ -135,10 +135,13 @@ test('新部署初始化两位管理员，邀请注册、本人改密及成员�
   assert.deepEqual(competing.map(item => item.status).sort(), [303, 400])
   assert.equal((await redeem('bob-test', bobInvite, firstPassword)).status, 303)
   const expiry = await issue('expired-test', 'invite')
+  const expiredReset = await issue('alice-test', 'reset')
   const stored = JSON.parse(readFileSync(accountPath, 'utf8'))
   stored.codes.find(item => item.username === 'expired-test').expires = Date.now() - 1
+  stored.codes.find(item => item.username === 'alice-test' && item.purpose === 'reset').expires = Date.now() - 1
   writeFileSync(accountPath, JSON.stringify(stored))
   assert.equal((await redeem('expired-test', expiry, firstPassword)).status, 400)
+  assert.equal((await redeem('alice-test', expiredReset, resetPassword)).status, 400)
   const [alice, second, bob] = await Promise.all([
     login('alice-test', firstPassword), login('alice-test', firstPassword), login('bob-test', firstPassword),
   ])
