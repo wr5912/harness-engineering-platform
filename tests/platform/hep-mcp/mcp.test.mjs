@@ -27,6 +27,22 @@ const compositionHandler = fileURLToPath(new URL('../../../packages/host/hep-mcp
 const compositionProtocol = fileURLToPath(new URL('../../../packages/host/hep-mcp/src/composition-protocol.ts', import.meta.url))
 const compositionFixture = fileURLToPath(new URL('../../support/fixtures/mcp-compositions.json', import.meta.url))
 
+test('首页连接计数覆盖全量启用连接并独立于组合定义读取', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'mcp-connection-count-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const file = join(root, 'compositions.json')
+  await writeFile(file, 'invalid JSON')
+  const { createMcpHandler } = await loadMcpModule()
+  const servers = Array.from({ length: 65 }, (_, index) => ({
+    id: 'service-' + index, url: 'http://127.0.0.1:1/mcp', enabled: index > 1,
+  }))
+  const rpc = createMcpHandler(root, { compositionsFile: file, servers: () => servers })
+  assert.deepEqual((await rpc('list', { view: 'connection-count' })).value, { connection_count: 63 })
+  assert.equal((await rpc('list', {})).ok, false)
+  servers[0].enabled = true
+  assert.equal((await rpc('list', { view: 'connection-count' })).value.connection_count, 64)
+})
+
 function legacyContract(workflow, responseMode = 'accepted') {
   const contract = { schemaVersion: 1, inputSchema: workflow.inputSchema, outputSchema: { type: 'object' }, responseMode }
   return { contract, contractDigest: compositionContractDigest(contract), sourceDigest: workflow.sourceDigest }

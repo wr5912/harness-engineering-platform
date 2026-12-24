@@ -138,9 +138,10 @@ test('原生插件 resource 保留请求与 Peer，只有成功脚本经过转�
   await root.plugin(createMountedWebServer(NativeWebServer, '/hep/'), { host: '127.0.0.1', port: 0 })
   const server = root.webServer, origin = `http://127.0.0.1:${server.port}`
   const peer = { signal: new AbortController().signal }, requests = []
-  root.on('webserver/authorize', () => ({ kind: 'allow', peer }))
-  const source = "fetch('/plugins/dsh-codex-connect/task?sessionId=fixture')"
-  server.register({ kind: 'prefix', path: '/plugins', resource: async (request, admitted) => {
+  let permitted = true
+  root.on('webserver/authorize', () => permitted ? { kind: 'allow', peer } : { kind: 'deny', status: 403 })
+  let source = "fetch('/plugins/dsh-codex-connect/task?sessionId=fixture')"
+  server.register({ kind: 'prefix', path: '/plugins', auth: 'required', resource: async (request, admitted) => {
     requests.push({ request, peer: admitted })
     const path = new URL(request.url).pathname
     const headers = { 'x-resource': 'native', 'cache-control': 'public,max-age=31536000,immutable' }
@@ -150,20 +151,45 @@ test('原生插件 resource 保留请求与 Peer，只有成功脚本经过转�
     if (path.endsWith('/data')) return new Response(Uint8Array.of(0, 255, 123), { headers: { ...headers, 'content-type': 'application/octet-stream', 'content-length': '3' } })
     return new Response(request.method === 'HEAD' ? null : source, { headers: { ...headers, 'content-type': 'application/javascript', 'content-length': String(Buffer.byteLength(source)) } })
   } })
-  const script = await server.readResource(new Request(origin + '/hep/plugins/client.js?rev=fixture', { headers: { 'x-fixture': 'kept' } }), peer)
+  const versioned = origin + '/hep/plugins/client.js?rev=abcdef012345'
+  const script = await server.readResource(new Request(versioned, { headers: { 'x-fixture': 'kept' } }), peer)
   assert.equal(requests[0].peer, peer)
   assert.equal(new URL(requests[0].request.url).pathname, '/plugins/client.js')
-  assert.equal(new URL(requests[0].request.url).search, '?rev=fixture')
+  assert.equal(new URL(requests[0].request.url).search, '?rev=abcdef012345')
   assert.equal(requests[0].request.headers.get('x-fixture'), 'kept')
   assert.equal(script.status, 200)
   assert.equal(script.headers.get('x-resource'), 'native')
-  assert.equal(script.headers.get('cache-control'), 'no-store')
+  assert.equal(script.headers.get('cache-control'), 'private, no-cache')
   assert.equal(script.headers.get('content-length'), null)
   assert.match(await script.text(), /__harnessSiteUrl/)
-  const head = await fetch(origin + '/hep/plugins/client.js?rev=fixture', { method: 'HEAD' })
+  const etag = script.headers.get('etag')
+  assert.match(etag, /^W\/"hep-js-[a-f0-9]{64}"$/)
+  const head = await fetch(versioned, { method: 'HEAD' })
   assert.equal(head.status, 200)
-  assert.equal(head.headers.get('cache-control'), 'no-store')
+  assert.equal(head.headers.get('cache-control'), 'private, no-cache')
+  assert.equal(head.headers.get('etag'), etag)
   assert.equal(await head.text(), '')
+  const conditional = await fetch(versioned, { headers: { 'if-none-match': etag } })
+  assert.equal(conditional.status, 304)
+  assert.equal(await conditional.text(), '')
+  permitted = false
+  assert.equal((await fetch(versioned, { headers: { 'if-none-match': etag } })).status, 403)
+  permitted = true
+  source = "fetch('/api/fresh-revision')"
+  const newer = await fetch(versioned.replace('abcdef', 'fedcba'), { headers: { 'if-none-match': etag } })
+  assert.equal(newer.status, 200)
+  assert.notEqual(newer.headers.get('etag'), etag)
+  assert.match(await newer.text(), /api\/fresh-revision/)
+  source = "fetch('/plugins/dsh-codex-connect/task?sessionId=fixture')"
+  const unversioned = origin + '/hep/plugins/client.js'
+  const first = await fetch(unversioned)
+  assert.equal(first.headers.get('cache-control'), 'no-store')
+  assert.match(await first.text(), /sessionId=fixture/)
+  source = "fetch('/api/current')"
+  const updated = await fetch(unversioned, { headers: { 'if-none-match': etag } })
+  assert.equal(updated.status, 200)
+  assert.equal(updated.headers.get('etag'), null)
+  assert.match(await updated.text(), /api\/current/)
   for (const [path, status, body] of [['missing', 404, 'missing'], ['cached', 304, ''], ['rejected', 405, 'method']]) {
     const response = await fetch(origin + '/hep/plugins/' + path)
     assert.equal(response.status, status)

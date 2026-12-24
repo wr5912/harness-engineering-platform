@@ -4,18 +4,27 @@ import type { PlatformAccountRole } from '@harness-engineering-platform/hep-cont
 import { CHANNEL } from '@harness-engineering-platform/hep-context/platform-rpc'
 import { platformTheme } from './theme.ts'
 
-export function useWorkspaceRole(rpc: ClientConnectionRpc) {
-  const [role, setRole] = useState<PlatformAccountRole | 'unavailable'>()
+export type WorkspaceAccount = { role: PlatformAccountRole | 'unavailable'; username: string; error?: string }
+
+export function useWorkspaceAccount(rpc: ClientConnectionRpc) {
+  const [account, setAccount] = useState<WorkspaceAccount>()
   useEffect(() => {
     const active = new AbortController()
     const signal = AbortSignal.any([active.signal, AbortSignal.timeout(10_000)])
     void rpc.call(CHANNEL, 'auth/current', {}, signal).then(result => {
       if (active.signal.aborted) return
-      setRole(result.ok ? (result.value as { role?: PlatformAccountRole }).role ?? 'admin' : 'unavailable')
-    }).catch(() => { if (!active.signal.aborted) setRole('unavailable') })
+      if (!result.ok) {
+        setAccount({ role: 'unavailable', username: '', error: result.error.message })
+        return
+      }
+      const { role, username } = result.value as { role?: PlatformAccountRole; username: string }
+      setAccount({ role: role ?? 'admin', username })
+    }).catch(() => {
+      if (!active.signal.aborted) setAccount({ role: 'unavailable', username: '', error: '账号读取失败' })
+    })
     return () => active.abort()
   }, [rpc])
-  return role
+  return account
 }
 
 type MemberWorkspaceProps = {

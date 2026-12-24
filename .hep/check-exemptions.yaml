@@ -1,1 +1,18 @@
-[]
+- id: C-REV-01
+  path: packages/client/hep-platform-client/src/agents/business-client.tsx
+  reason: 智能体页仍集中管理导航和编辑状态。拆出来源读取和资产展示后，主组件从 268 行降至 261 行，认知复杂度从 62 降至 56。
+  expires: '2027-01-14'
+  findings:
+    max-lines-per-function:
+      - 99581d08c8c6eb6342fbf0369cb7c88d4acc818257c4baadf5ea5d36c1fddc7e
+    sonarjs/cognitive-complexity:
+      - 716be5cfb9e1f22023c8db2d61d63086a353827df6fdb90b2dc985c921393389
+- id: C-REV-01
+  path: packages/client/hep-platform-client/src/client.tsx
+  reason: 平台页面入口仍包含原生布局和助手上下文。复用同一账号读取后，主组件从 300 行降至 291 行，认知复杂度维持 79。
+  expires: '2027-01-14'
+  findings:
+    max-lines-per-function:
+      - 6a38a50e19c996cd0d5f9ff75ef44117156d82543ed529e428b754956fa85873
+    sonarjs/cognitive-complexity:
+      - b47b5358bb9a53cd4ae81ddf02b60c509c8b609f67dad0492179edd3047616a6

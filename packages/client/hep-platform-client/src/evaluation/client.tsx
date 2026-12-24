@@ -353,7 +353,7 @@ export function EvaluationPage({ rpc, updates, onAssistant, onContext, target, o
   async function loadAgents() {
     const request = ++listRequest.current
     setRunListReady(false)
-    try { const value = await call('list'); if (request === listRequest.current) { setAssetScope(value.root || ''); setAgents(value.agents ?? []); setExperiments([...(value.experiments ?? []), ...(value.historical_experiments ?? [])]); setAgentsError(''); if (!(value.agents ?? []).length) setRunListReady(true) } }
+    try { const value = await call('list', { view: 'catalog' }); if (request === listRequest.current) { setAssetScope(value.root || ''); setAgents(value.agents ?? []); setExperiments([...(value.experiments ?? []), ...(value.historical_experiments ?? [])]); setAgentsError(''); if (!(value.agents ?? []).length) setRunListReady(true) } }
     catch (error) { if (request === listRequest.current) { setAgentsError((error as Error).message); setRunListReady(true) } }
   }
   async function loadJobs() {

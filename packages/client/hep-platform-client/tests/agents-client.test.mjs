@@ -39,7 +39,7 @@ function page({ active = true, target, intercept, updates } = {}) {
       if (override !== undefined) return await override
       if (endpoint === 'agents/business/list') return { ok: true, value: { agents: ['first-agent', 'second-agent'].map(id => catalog(id)), errors: {} } }
       if (endpoint === 'agents/compute-variants/list') return { ok: true, value: { variants: [], errors: {} } }
-      if (endpoint === 'agents/business/detail') return { ok: true, value: { ...catalog(payload.agent_id), source_id: payload.source, tag: 'v1' } }
+      if (endpoint === 'agents/business/detail') return { ok: true, value: { ...catalog(payload.agent_id), source_id: payload.source, tag: payload.source.includes('@') ? 'v1' : null } }
       if (endpoint === 'agents/runs/index') return { ok: true, value: { experiments: ['001', '002'].map(version => ({ experiment_id: `EXP-${payload.agent_id}-${version}`, runs: [{ run_id: 'run-11111111-1111-4111-8111-111111111111', status: 'completed', effective_verdict: 'failed', created_at: '2026-10-20T08:00:00Z' }] })) } }
       if (endpoint === 'agents/runs/show') return { ok: true, value: { run_id: payload.run_id, manifest: { status: 'completed' }, cases: [{ case_id: 'CASE-008', frozen: { title: '完整读取分页台账' }, trials: [{ verdict: 'failed' }] }, { case_id: 'CASE-012', frozen: { title: '台账服务异常处理' }, trials: [{ verdict: 'inconclusive' }] }] } }
       if (endpoint === 'agents/edit/read') return { ok: true, value: { path: payload.path, kind: payload.path === 'candidate' ? 'directory' : 'text', content: '原始正文', sha256: 'a'.repeat(64), size: 12, editable: !payload.experiment_id.includes('@') } }
@@ -64,6 +64,9 @@ test('保留左侧智能体和变体页签，详情的四个页签读取业务�
   assert.deepEqual(tabs.filter(node => node.props.id.startsWith('agent-tab-')).map(node => ui.text(node)), ['概览', '描述与技能', 'Harness 资产', '低算力变体'])
   assert.deepEqual(tabs.filter(node => node.props.id.startsWith('agent-list-tab-')).map(node => ui.text(node).trim().split(' ')[0]), ['智能体', '变体'])
   assert.ok(ui.calls.some(call => call.endpoint === 'agents/business/list'))
+  assert.equal(ui.calls.find(call => call.endpoint === 'agents/business/list').payload.view, 'catalog')
+  assert.deepEqual(ui.calls.filter(call => call.endpoint === 'agents/business/detail').map(call => call.payload.source), ['business:first-agent'])
+  assert.equal(ui.rawNodes(ui.render()).some(node => node.type?.name === 'AssetTree'), false)
   assert.equal(ui.calls.some(call => call.endpoint === 'agents/list'), false)
   assert.match(ui.text(ui.render()), /当前工作树/)
   const version = ui.rawNodes(ui.render()).find(node => node.props?.className === 'agent-version-choice')

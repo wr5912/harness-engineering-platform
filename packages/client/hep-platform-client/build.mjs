@@ -18,6 +18,8 @@ export function platformClientBuildOptions(programRoot, client, plugins) {
     platform: 'browser',
     target: 'es2022',
     format: 'cjs',
+    minifyWhitespace: true,
+    minifySyntax: true,
     loader: { '.svg': 'dataurl', '.woff2': 'dataurl' },
     external: ['react', 'react/jsx-runtime', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
     legalComments: 'none',

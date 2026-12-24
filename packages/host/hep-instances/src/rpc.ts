@@ -21,7 +21,7 @@ import type { InstanceActionReceipt, InstanceActionRequest, InstanceOperation, M
 import { businessAccess, businessAccessPath, preflightGatewayRegistration } from '../contracts/gateway-registration.ts'
 import { instanceDesiredSource } from './desired-source.ts'
 import { parseCommandOutput, runDsh } from './commands.ts'
-import { assertKnownForMutation, deleteRegistration, instanceDetail, instanceLogs, instanceState, instanceUrl, listInstances, manifestFor, observedRegistrations } from './observations.ts'
+import { assertKnownForMutation, deleteRegistration, instanceDetail, instanceLogs, instanceState, instanceUrl, listInstances, manifestFor, observedInstanceList, observedRegistrations } from './observations.ts'
 import { actionRequest, assertName, assertSource, modelSelection, optionalBoolean, optionalPort, payloadObject } from './request.ts'
 import { runtimeImageAction } from './runtime-image-rpc.ts'
 import { failure, instanceError, ok } from './replies.ts'
@@ -33,7 +33,7 @@ import { createInstanceOperationStore, createPostgresInstanceOperationStore, Ins
 
 const MODEL_PREVIEW_KEY = randomBytes(32)
 const INSTANCE_PREVIEW_ENV = { HEP_INSTANCE_PREVIEW_KEY: randomBytes(32).toString('hex') }
-const instanceDatabaseEndpoints = new Set(['start-operation', 'list', 'registrations', 'url', 'detail', 'preview', 'batch-preview', 'run', 'batch',
+const instanceDatabaseEndpoints = new Set(['start-operation', 'url', 'detail', 'preview', 'batch-preview', 'run', 'batch',
   'sdk-enrollment/preview', 'sdk-enrollment/register'])
 
 type WorkspaceCapability = {
@@ -649,7 +649,7 @@ export function createInstancesHandler(assetRoot: string, modelPolicy?: ModelPol
       const receipt = await operations().read(object.operation_id, { name, operation: operation as InstanceOperation })
       return receipt ? ok(receipt) : failure('not_found', '当前无法找到原操作回执；请核对实例状态和日志，平台不会重新执行原操作')
     },
-    list: async (_payload, signal) => ok(await listInstances(assetRoot, signal)),
+    list: (_payload, signal) => observedInstanceList(assetRoot, signal, reader),
     overview: (_payload, signal) => observedRegistrations(assetRoot, 'overview', signal, reader),
     registrations: (_payload, signal) => observedRegistrations(assetRoot, 'registrations', signal, reader),
     sources: async (_payload, signal) => ok(await listSources(assetRoot, signal, directory, variants)),

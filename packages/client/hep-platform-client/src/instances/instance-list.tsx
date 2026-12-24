@@ -274,7 +274,7 @@ type UseListRefreshOptions = Pick<ResolvedInstancePageProps, 'active' | 'updates
   Pick<InstancePageState,
   'instanceView' | 'listLoaded' | 'detailName' | 'instanceInvalidation' |
     'operationLifetime' | 'currentListRead' | 'listRequest' | 'detailRequest' |
-    'sourceRequest' | 'sourceRunRequest' | 'modelRequest'
+    'sourceRequest' | 'sourceRunRequest' | 'modelRequest' | 'creationAccess' | 'instanceModelEdit'
 > &
   Pick<ReturnType<typeof createListReader>, 'refresh'> &
   Pick<ReturnType<typeof createCatalogReads>, 'loadSources' | 'loadModels'> &
@@ -282,11 +282,11 @@ type UseListRefreshOptions = Pick<ResolvedInstancePageProps, 'active' | 'updates
 
 export function useListRefresh(input: UseListRefreshOptions) {
   const {
-    active, instanceView, refresh, listLoaded, loadSources, loadModels, detailName, openDetail,
+    active, instanceView, refresh, listLoaded, loadSources, loadModels, detailName, openDetail, creationAccess, instanceModelEdit,
     updates, instanceInvalidation, operationLifetime, currentListRead, listRequest,
     detailRequest, sourceRequest, sourceRunRequest, modelRequest,
   } = input
-  const changedDomains = useRef(new Set<string>())
+  const changedDomains = useRef(new Set<string>(['agents', 'catalog']))
 
   const refreshChanged = useQueuedRefresh(active && instanceView === 'managed', async () => {
     const domains = [...changedDomains.current]
@@ -294,7 +294,8 @@ export function useListRefresh(input: UseListRefreshOptions) {
     const reads: Promise<unknown>[] = []
     if (!domains.length || domains.includes('instances')) reads.push(refresh({ quiet: listLoaded }))
     if (domains.some(domain => ['agents', 'catalog'].includes(domain))) {
-      reads.push(loadSources(), loadModels(false))
+      reads.push(loadSources())
+      if (creationAccess || detailName.current || instanceModelEdit) reads.push(loadModels(false))
       if (detailName.current && !domains.includes('instances')) reads.push(openDetail(detailName.current, true))
     }
     await Promise.allSettled(reads)
@@ -304,8 +305,17 @@ export function useListRefresh(input: UseListRefreshOptions) {
 
   refreshChangedRef.current = refreshChanged
 
+  const creating = creationAccess !== null
+  const selectedInstance = detailName.current
   useEffect(() => {
-    if (!active || instanceView !== 'managed' || typeof document === 'undefined') return
+    if (active && instanceView === 'managed' && (creating || selectedInstance)) background('读取实例页面模型目录', loadModels)
+  }, [active, instanceView, creating, selectedInstance])
+
+  useEffect(() => {
+    if (!active || instanceView !== 'managed') return
+    changedDomains.current.add('instances')
+    background('instances/client/initial', () => refreshChangedRef.current())
+    if (typeof document === 'undefined') return
     const check = () => {
       if (document.visibilityState !== 'visible') return
       changedDomains.current.add('instances')
@@ -314,7 +324,6 @@ export function useListRefresh(input: UseListRefreshOptions) {
     const timer = window.setInterval(check, 30_000)
     window.addEventListener('focus', check)
     document.addEventListener('visibilitychange', check)
-    check()
     return () => {
       window.clearInterval(timer)
       window.removeEventListener('focus', check)
@@ -332,8 +341,6 @@ export function useListRefresh(input: UseListRefreshOptions) {
 
   useEffect(() => {
     operationLifetime.current = new AbortController()
-    for (const domain of ['instances', 'agents', 'catalog']) changedDomains.current.add(domain)
-    background('instances/client/initial', refreshChanged)
     return () => { operationLifetime.current?.abort(); currentListRead.current = null; listRequest.current++; detailRequest.current++; sourceRequest.current++; sourceRunRequest.current++; modelRequest.current++ }
   }, [])
 
@@ -346,7 +353,7 @@ type InstanceListFiltersProps = { view: Pick<InstancePageModel,
   'detailName' | 'query' | 'setQuery' | 'filter' | 'setFilter' | 'sourceFilter' |
     'setSourceFilter' | 'onNavigate' | 'sources' | 'agentName' | 'assetFilter' |
     'setAssetFilter' | 'refresh' | 'loading' | 'listLoaded' | 'creationAccess' | 'busy' |
-    'createOpener' | 'loadModels' | 'loadSources' | 'setCreationAccess' |
+    'createOpener' | 'loadSources' | 'setCreationAccess' |
     'missingRuntimeImageNotice' | 'refreshError' | 'scopedInstances' | 'stateSegments' |
     'lastListAt'
 > }
@@ -355,7 +362,7 @@ export function InstanceListFilters({ view }: InstanceListFiltersProps) {
   const {
     detailName, query, setQuery, filter, setFilter, sourceFilter, setSourceFilter, onNavigate,
     sources, agentName, assetFilter, setAssetFilter, refresh, loading, listLoaded,
-    creationAccess, busy, createOpener, loadModels, loadSources, setCreationAccess,
+    creationAccess, busy, createOpener, loadSources, setCreationAccess,
     missingRuntimeImageNotice, refreshError, scopedInstances, stateSegments, lastListAt,
   } = view
   return (
@@ -372,7 +379,7 @@ export function InstanceListFilters({ view }: InstanceListFiltersProps) {
           <label className="instance-filter-field">资产生效<select aria-label="资产生效筛选" value={assetFilter} onChange={event => setAssetFilter(event.target.value)} className="instance-field-input"><option value="all">全部资产状态</option>{Object.entries(assetLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
           <button type="button" className="instance-clear-filter" onClick={() => { setQuery(''); setFilter('existing'); setSourceFilter(''); setAssetFilter('all'); onNavigate?.({ page: 'instances' }) }}>清除筛选</button>
           <div className="instance-toolbar-actions"><button type="button" onClick={() => { background('instances/client/manual-refresh', refresh) }} disabled={loading} className="instance-button">刷新列表{loading && listLoaded ? <LoadingIndicator label="读取实例列表" /> : null}</button>
-        <button type="button" className="harness-primary" aria-haspopup="dialog" aria-expanded={Boolean(creationAccess)} aria-controls="instance-create" disabled={busy} onClick={event => { createOpener.current = event.currentTarget; background('instances/client/refresh', () => refresh({ quiet: true })); background('instances/client/loadModels', loadModels); background('instances/client/loadSources', loadSources); setCreationAccess(defaultCreationAccess) }}>新建实例</button></div>
+        <button type="button" className="harness-primary" aria-haspopup="dialog" aria-expanded={Boolean(creationAccess)} aria-controls="instance-create" disabled={busy} onClick={event => { createOpener.current = event.currentTarget; background('instances/client/refresh', () => refresh({ quiet: true })); background('instances/client/loadSources', loadSources); setCreationAccess(defaultCreationAccess) }}>新建实例</button></div>
         </div>
         {!creationAccess && missingRuntimeImageNotice}
         {listLoaded && <div className="instance-state-overview" aria-busy={loading}><DistributionChart title="实例状态分布" description={`${refreshError ? '上次观察；当前状态待核对。' : ''}当前搜索、来源与资产筛选下共 ${scopedInstances.length} 项登记；状态仅筛选下方列表。`} variant="bars" totalLabel="项登记" emptyText="当前搜索、来源与资产筛选范围没有实例登记。"

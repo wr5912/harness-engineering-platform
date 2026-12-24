@@ -93,6 +93,22 @@ test('不把局部同名 fetch 当作浏览器 fetch，也不保留修改前的 
   assert.equal(transformClientUrls(shadowed), shadowed)
 })
 
+test('词法作用域延后判定，保留块外全局调用与嵌套参数', () => {
+  const original = `function local() {
+    function use() { fetch('/api/shadowed'); }
+    var fetch = value => value;
+    use();
+  }
+  local();
+  fetch(String(new URL('/api/outer', 'http://fixture.local')));
+  (() => {
+    const window = { fetch: value => value };
+    window.fetch('/api/also-shadowed');
+  })();`
+  const calls = execute(original)
+  assert.deepEqual(calls.map(call => call.input), ['http://fixture.local/assistant/api/outer'])
+})
+
 for (const base of ['/hep/', '/agents/example/instances/test/']) test(`${base} 插件账号、代理与更新请求跟随站点基址，保留外部和已挂载路径`, () => {
   const calls = execute(`
     const path='/plugins/dsh-openai-codex/auth/status';

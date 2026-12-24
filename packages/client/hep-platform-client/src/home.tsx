@@ -70,6 +70,14 @@ function saveComposer(key: string, mode: HomeMode, drafts: Record<HomeMode, stri
   if (mode !== 'general' || Object.values(drafts).some(Boolean)) sessionStorage.setItem(key, JSON.stringify({ mode, drafts }))
   else sessionStorage.removeItem(key)
 }
+type McpConnections = { connection_count?: number; connections?: unknown[] }
+
+function connectionCount(value: McpConnections): number {
+  const count = value.connection_count ?? (Array.isArray(value.connections) ? value.connections.length : undefined)
+  if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) throw new Error('连接数量无效')
+  return count
+}
+
 function ShortcutIcon({ mode }: { mode: Exclude<HomeMode, 'general'> }) {
   return <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     {mode === 'build' ? <><path d="m12 2 9 5-9 5-9-5 9-5Zm-9 5v10l9 5 9-5V7M12 12v10"/></> : mode === 'evaluate' ? <><path d="M4 19V5m4 14v-6m4 6V9m4 10v-9m4 9v-4M3 19h18"/></> : mode === 'improve' ? <><path d="m12 2 1.7 6.3L20 10l-6.3 1.7L12 18l-1.7-6.3L4 10l6.3-1.7L12 2ZM19 17l.7 2.3L22 20l-2.3.7L19 23l-.7-2.3L16 20l2.3-.7L19 17Z"/></> : <><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01M11 7.5h7M11 16.5h7"/></>}
@@ -230,7 +238,7 @@ export function HomePage({ catalog, account, rpc, updates, sessions, assistant, 
     const read = async <T,>(endpoint: string, unavailable: string, accept: (value: T) => void, reject: (message: string) => void) => {
       const signal = AbortSignal.timeout(10_000)
       try {
-        const result = await rpc.call(CHANNEL, endpoint, {}, signal)
+        const result = await rpc.call(CHANNEL, endpoint, endpoint === 'mcp/list' ? { view: 'connection-count' } : {}, signal)
         if (!current()) return
         if (result.ok) accept(result.value as T)
         else reject(signal.aborted ? unavailable : result.error.message)
@@ -262,8 +270,8 @@ export function HomePage({ catalog, account, rpc, updates, sessions, assistant, 
       setMcp(previous => ({ phase: 'pending', value: previous.value }))
       setRiskState(previous => ({ ...previous, phase: 'pending' }))
       reads.push(
-        read<{ connections: unknown[] }>('mcp/list', '无法连接 MCP 查询，请刷新重试。',
-          value => setMcp({ phase: 'ready', value: value.connections.length }),
+        read<McpConnections>('mcp/list', '无法连接 MCP 查询，请刷新重试。',
+          value => setMcp({ phase: 'ready', value: connectionCount(value) }),
           error => setMcp(previous => ({ phase: 'error', value: previous.value, error }))),
         read<{ riskFacts: RiskFact[]; configuration?: { riskAssessment?: { configured?: unknown } } }>('mcp/control/status', '网关风险摘要暂不可读。', value => {
           const enabled = value.configuration?.riskAssessment?.configured

@@ -11,12 +11,13 @@ import { failure as fail } from '@harness-engineering-platform/hep-context/rpc-r
 
 type ModelRoute = Pick<ModelSelection, 'provider' | 'model'>
 type MapValue = Record<string, unknown>
+type ModelSettings = { ns: string; value: unknown }[]
 
 export interface ModelsDependencies {
   modelCatalog(): Promise<ModelCatalog>
-  settingsNamespaces?(): readonly { ns: string; value: unknown }[]
-  providerReadiness(providers: readonly string[]): Promise<Record<string, ProviderReadiness>>
-  modelIssues?(catalog: ModelCatalog): Record<string, string>
+  settingsNamespaces?(): ModelSettings
+  providerReadiness(providers: readonly string[], settings: ModelSettings): Promise<Record<string, ProviderReadiness>>
+  modelIssues?(catalog: ModelCatalog, settings: ModelSettings): Record<string, string>
   currentSelection(): ModelSelection
   saveSelection(selection: ModelSelection): Promise<void>
 }
@@ -90,10 +91,12 @@ const platformOnlyProviders = (readiness: Record<string, ProviderReadiness>) =>
 async function updateBusinessDefault(root: string, programRoot: string, deps: ModelsDependencies, body: MapValue, signal: AbortSignal) {
   const selected = selection(body.selection)
   if (typeof body.revision !== 'string' || !/^[a-f0-9]{64}$/.test(body.revision)) throw new ModelsError('invalid_request', '业务默认模型配置修订摘要无效')
-  const catalog = configuredModelCatalog(await deps.modelCatalog(), deps.settingsNamespaces?.() ?? [])
-  const issue = deps.modelIssues?.(catalog)?.[JSON.stringify([selected.provider, selected.model])]
+  const installed = await deps.modelCatalog()
+  const settings = deps.settingsNamespaces?.() ?? []
+  const catalog = configuredModelCatalog(installed, settings)
+  const issue = deps.modelIssues?.(catalog, settings)?.[JSON.stringify([selected.provider, selected.model])]
   if (issue) throw new ModelsError('model_unavailable', issue)
-  const readiness = await deps.providerReadiness(catalog.groups.map(group => group.id))
+  const readiness = await deps.providerReadiness(catalog.groups.map(group => group.id), settings)
   if (!businessCatalogRoutes(catalog, platformOnlyProviders(readiness)).some(item => item.provider === selected.provider && item.model === selected.model)) {
     throw new ModelsError('model_unavailable', '该模型不在当前可用于业务智能体的目录中')
   }
@@ -116,10 +119,12 @@ export function createModelsHandler(assetRoot: string, deps: ModelsDependencies,
     try {
       const body = object(payload ?? {}, '请求参数')
       if (endpoint === 'list') {
-        const catalog = configuredModelCatalog(await deps.modelCatalog(), deps.settingsNamespaces?.() ?? [])
-        const providerReadiness = await deps.providerReadiness(catalog.groups.map(group => group.id))
+        const installed = await deps.modelCatalog()
+        const settings = deps.settingsNamespaces?.() ?? []
+        const catalog = configuredModelCatalog(installed, settings)
+        const providerReadiness = await deps.providerReadiness(catalog.groups.map(group => group.id), settings)
         const business = readBusinessDefault(root, programRoot)
-        const issues = deps.modelIssues?.(catalog) ?? {}
+        const issues = deps.modelIssues?.(catalog, settings) ?? {}
         return ok({ catalog, provider_readiness: providerReadiness, platform_default: deps.currentSelection(),
           model_unavailable: issues,
           business_allowed: businessCatalogRoutes(catalog, platformOnlyProviders(providerReadiness)).filter(item => !issues[JSON.stringify([item.provider, item.model])]),

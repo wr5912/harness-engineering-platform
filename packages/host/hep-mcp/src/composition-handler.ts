@@ -67,7 +67,9 @@ export function createMcpHandler(assetRoot: string, options: {
       const denied = connections.managerRequirement(endpoint, payload)
       if (denied) return denied
       switch (endpoint) {
-        case 'list': return success(await commandState.listState())
+        case 'list': return (payload as { view?: unknown } | undefined)?.view === 'connection-count'
+          ? success({ connection_count: registry.openapi.size + registry.mcp.size })
+          : success(await commandState.listState())
         case 'compositionTools': return await compositionTools(commandState, payload, signal)
         case 'bindCompositionDrafts': return await bindCompositionDrafts(commandState, payload)
         case 'callBoundDraftComposition': return await callBoundDraftComposition(commandState, payload, signal)

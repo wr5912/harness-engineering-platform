@@ -70,6 +70,22 @@ function fixture(t) {
     set catalog(value) { currentCatalog = value }, set readiness(value) { readiness = value } }
 }
 
+test('同次读取的模型授权和兼容性使用同一份设置', async t => {
+  const fx = fixture(t)
+  let reads = 0
+  const checked = []
+  fx.deps.settingsNamespaces = () => [{ ns: 'fixture', value: ++reads }]
+  fx.deps.providerReadiness = async (_providers, settings) => { checked.push(settings); return {} }
+  fx.deps.modelIssues = (_catalog, settings) => { checked.push(settings); return {} }
+  assert.equal((await fx.rpc('list')).ok, true)
+  assert.equal(reads, 1)
+  assert.equal(checked.length, 2)
+  assert.equal(checked[0], checked[1])
+  assert.equal((await fx.rpc('list')).ok, true)
+  assert.equal(reads, 2)
+  assert.notEqual(checked[0], checked[2])
+})
+
 test('业务可用模型从当前可路由目录派生，排除账号和仅平台模型，旧 Agent 标记不生效', async t => {
   const fx = fixture(t)
   const result = await fx.rpc('list')

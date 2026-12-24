@@ -15,7 +15,7 @@ import { background } from '@harness-engineering-platform/hep-context/background
 import type { ModuleStatus, PlatformModuleId } from '@harness-engineering-platform/hep-context/module-state'
 import { CHANNEL, DATABASE_BROWSER_NAMESPACE, type DatabaseBrowserSettings, type PageId, type PlatformNavigation, type PlatformPageProps } from '@harness-engineering-platform/hep-context/platform-rpc'
 import { navigationHash, readNavigation } from '@harness-engineering-platform/hep-web/navigation'
-import { createPlatformUpdates, type PlatformUpdates } from '@harness-engineering-platform/hep-web/realtime'
+import { createPlatformUpdates, PLATFORM_EVENT_CURSOR, type PlatformEventCursor, type PlatformUpdates } from '@harness-engineering-platform/hep-web/realtime'
 import { createCatalog, type Catalog } from './catalog.ts'
 import { ModuleStatusPage } from './modules/client.tsx'
 import { HomePage } from './home.tsx'
@@ -32,7 +32,7 @@ import { LOGIN_THEME_DRAFT, PlatformLogo, ThemeIcon } from '@harness-engineering
 import { BrandingSettingsRow, useBranding, type BrandingForm } from './branding.tsx'
 import { BRANDING_NAMESPACE, DEFAULT_BRANDING, type BrandingSettings } from '@harness-engineering-platform/hep-branding/defaults'
 import { DatabasePage } from './database/client.tsx'
-import { MemberWorkspace, useWorkspaceRole } from './member-workspace.tsx'
+import { MemberWorkspace, useWorkspaceAccount, type WorkspaceAccount } from './member-workspace.tsx'
 import { DatabaseSettingsRow, useDatabaseSettings, type DatabaseSettingsForm } from './database/settings.tsx'
 import { BusinessRepositorySettingsRow } from './business-repository-settings.tsx'
 import { PlatformUpdateSettingsRow } from './platform-update-settings.tsx'
@@ -152,7 +152,7 @@ type PlatformProps = PlatformPageProps & PropsRuntime<'shell.overlay'> & PropsRe
   showNativeConversation: (visible: boolean, afterHidden?: () => void) => void
 }
 
-function PlatformPage({ catalog, rpc, assistant, updates, theme, brandingForm, databaseSettingsForm, enterConversation, showNativeConversation, SessionProvider, renderSlot, useSessionStatus, sessions }: PlatformProps) {
+function PlatformPage({ account, catalog, rpc, assistant, updates, theme, brandingForm, databaseSettingsForm, enterConversation, showNativeConversation, SessionProvider, renderSlot, useSessionStatus, sessions }: PlatformProps & { account: WorkspaceAccount }) {
   const branding = useBranding(brandingForm).value?.branding ?? DEFAULT_BRANDING
   useEffect(() => { document.title = branding.name }, [branding.name])
   const databaseSettings = useDatabaseSettings(databaseSettingsForm)
@@ -172,7 +172,6 @@ function PlatformPage({ catalog, rpc, assistant, updates, theme, brandingForm, d
   const resizeStart = useRef<{ x: number; width: number } | null>(null)
   const [nativeMode, setNativeMode] = useState(false)
   const [unread, setUnread] = useState(false)
-  const [account, setAccount] = useState<{ username: string; error?: string }>({ username: '' })
   const [modules, setModules] = useState<{ rows?: ModuleStatus[]; error?: string }>({})
   useEffect(() => {
     let active = true
@@ -229,14 +228,6 @@ function PlatformPage({ catalog, rpc, assistant, updates, theme, brandingForm, d
   const contexts = useRef<Record<string, AssistantContext>>({})
   const assistantState = useSyncExternalStore(assistant.subscribe, assistant.getSnapshot)
   const assets = useSyncExternalStore(catalog.subscribe, catalog.getSnapshot).inventory
-  useEffect(() => {
-    let active = true
-    void rpc.call(CHANNEL, 'auth/current', {}, AbortSignal.timeout(10_000)).then(result => {
-      if (!active) return
-      setAccount(result.ok ? { username: (result.value as { username: string }).username } : { username: '', error: result.error.message })
-    }).catch(() => { if (active) setAccount({ username: '', error: '账号读取失败' }) })
-    return () => { active = false }
-  }, [rpc])
   useEffect(() => { if (assets?.root) background('刷新管理助手工作区', () => assistant.refreshRepositories()) }, [assistant, assets?.root])
   useEffect(() => { assistant.restore() }, [assistant, assets?.root])
   const status = useSessionStatus(value => assistantState.sessionId ? value.get(assistantState.sessionId) : undefined)
@@ -339,7 +330,7 @@ function PlatformPage({ catalog, rpc, assistant, updates, theme, brandingForm, d
     const refresh = () => {
       const current = ++request
       setIdentityRows(null)
-      void rpc.call('/harness-platform', 'agents/list', {}).then(result => {
+      void rpc.call(CHANNEL, 'agents/list', { view: 'catalog' }).then(result => {
         if (!active || current !== request) return
         const value = result.ok ? result.value as Partial<IdentityRows> : null
         setIdentityRows(value && Array.isArray(value.agents) && Array.isArray(value.experiments)
@@ -454,7 +445,8 @@ function PlatformPage({ catalog, rpc, assistant, updates, theme, brandingForm, d
 }
 
 function PlatformSite(props: PlatformProps) {
-  const role = useWorkspaceRole(props.rpc)
+  const account = useWorkspaceAccount(props.rpc)
+  const role = account?.role
   const { catalog, updates, setSettingsLauncherTarget } = props
   useLayoutEffect(() => {
     if (!role || role === 'member') return
@@ -466,9 +458,9 @@ function PlatformSite(props: PlatformProps) {
     background('读取平台资产', () => catalog.refresh())
     return updates.start()
   }, [catalog, role, updates])
-  if (!role) return <p role="status">正在读取账号…</p>
+  if (!account) return <p role="status">正在读取账号…</p>
   if (role === 'member') return <MemberWorkspace enterConversation={props.enterConversation} showNativeConversation={props.showNativeConversation}/>
-  return <PlatformPage {...props}/>
+  return <PlatformPage {...props} account={account}/>
 }
 
 function AssistantIcon() {
@@ -557,7 +549,8 @@ export function apply(ctx: ClientContext) {
     useEffect(() => { complete() }, [complete])
     return null
   })))
-  const updates = createPlatformUpdates(ctx.connection)
+  const initialCursor = (globalThis as { [PLATFORM_EVENT_CURSOR]?: PlatformEventCursor })[PLATFORM_EVENT_CURSOR]
+  const updates = createPlatformUpdates(ctx.connection, { initialCursor })
   const databaseSettingsForm = ctx.configForms.get<DatabaseBrowserSettings>(DATABASE_BROWSER_NAMESPACE)
   const launcherTarget = createSettingsLauncherTarget()
   const catalog = createCatalog(ctx.connection.rpc, updates)

@@ -14,10 +14,10 @@ export function registerModelSettings(ctx: Context) {
   modules.register(ctx, 'models', managedRpc(assetRoot, notify, 'models', createModelsHandler(assetRoot, {
     modelCatalog: () => ctx.modelController.catalog(),
     settingsNamespaces: () => ctx.settingsController.describe().namespaces,
-    modelIssues: catalog => modelCompatibilityIssues(catalog, ctx.settingsController),
-    providerReadiness: providers => modelProviderReadiness(providers, {
+    modelIssues: (catalog, settings) => modelCompatibilityIssues(catalog, ctx.settingsController, settings),
+    providerReadiness: (providers, settings) => modelProviderReadiness(providers, {
       settingsController: ctx.settingsController, credentials: ctx.credentials, llm: ctx.llm,
-    }, managedModelCredential(defaultProgramRoot(), assetRoot)),
+    }, managedModelCredential(defaultProgramRoot(), assetRoot), settings),
     currentSelection: () => ctx.agentDefaultModel.currentSelection(),
     saveSelection: value => ctx.agentDefaultModel.saveSelection(value as Parameters<typeof ctx.agentDefaultModel.saveSelection>[0]),
   }, defaultProgramRoot())))

@@ -436,7 +436,7 @@ export function BusinessControlPage({ rpc, updates, active = true, target, onNav
     const readAgents = async () => {
       const id = ++request
       try {
-        const response = await rpc.call(CHANNEL, 'agents/list', {})
+        const response = await rpc.call(CHANNEL, 'agents/list', { view: 'catalog' })
         if (disposed || id !== request) return
         if (response.ok) { setAgentCatalog(response.value as AgentCatalog); setAgentCatalogError('') }
         else setAgentCatalogError(response.error.message)

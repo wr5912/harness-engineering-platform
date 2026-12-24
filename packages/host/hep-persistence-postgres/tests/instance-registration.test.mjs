@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
@@ -47,16 +47,15 @@ test('冻结程序从公开源读取文件登记，同一函数可由冷宿主�
   const programFiles = [
     'packages/host/hep-persistence-postgres/package.json',
     'packages/host/hep-persistence-postgres/contracts/instance-registration.ts',
-    'packages/host/hep-context/contracts/paths.ts',
-    'packages/host/hep-context/contracts/strict-json.ts',
-    'packages/host/hep-context/contracts/program-io.ts',
-    'packages/host/hep-context/contracts/environment.ts', 'packages/host/hep-context/contracts/environment-schema.ts', 'packages/host/hep-context/contracts/config-lock.ts',
-    'packages/host/hep-context/contracts/migration-file.ts',
   ]
   for (const path of programFiles) {
     const destination = join(f.program, path)
     mkdirSync(dirname(destination), { recursive: true })
     copyFileSync(new URL('../../../../' + path, import.meta.url), destination)
+  }
+  for (const directory of ['contracts', 'resources']) {
+    const path = 'packages/host/hep-context/' + directory
+    cpSync(new URL('../../../../' + path, import.meta.url), join(f.program, path), { recursive: true })
   }
   mkdirSync(join(f.directory, 'invalid'))
   writeFileSync(join(f.directory, 'invalid/instance.json'), '[]\n')

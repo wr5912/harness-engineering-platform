@@ -329,25 +329,35 @@ export function businessAgentIdentities(root: string, signal: AbortSignal) {
   return { agents: Object.keys(entries).sort().map(id => entries[id]!), source_catalog: { errors } }
 }
 
+function describeBusinessSource({ source, harness }: ReturnType<typeof resolveBusinessSource>) {
+  const id = source.agent_id as string
+  return {
+    id, name: harness.agent.name ?? id, notes: harness.agent.notes ?? null,
+    source_id: source.source_id as string, repository: source.business_repository as string,
+    path: dataPath(source.repository_root, source.asset_root), tag: source.tag ?? null,
+    source_path: source.source_path, profile: source.profile,
+    ...(source.variant_id ? { variant_id: source.variant_id } : {}),
+  }
+}
+
 export function businessDetail(root: string, selector: string, revision?: { branch: string | null; commit: string | null; asset_commit: string | null; dirty: boolean; versions: ReturnType<typeof businessVersions> }, snapshot?: { files: string[]; digest: string }) {
-  const { source, harness } = resolveBusinessSource(root, selector)
-  const repository = source.repository_root, id = source.agent_id as string
-  const directory = dataPath(repository, source.asset_root), identity = businessIdentity(selector)
+  const resolved = resolveBusinessSource(root, selector)
+  const { source, harness } = resolved
+  const summary = describeBusinessSource(resolved)
+  const { id, path: directory, repository: origin } = summary
+  const identity = businessIdentity(selector)
   const rootExcluded = businessAssetRootExclusions(identity.variantId), paths = businessGitPathspec(identity)
   const files = snapshot?.files ?? candidateFiles(directory, [], rootExcluded).sort()
-  const origin = source.business_repository
   const info = (args: string[]) => {
     const result = spawnSync('git', args, { cwd: origin, encoding: 'utf8' })
     return result.status === 0 ? result.stdout.trim() : null
   }
-  return { id, name: harness.agent.name ?? id, notes: harness.agent.notes ?? null, source_id: source.source_id,
-    repository: origin, path: directory, tag: source.tag ?? null, source_path: source.source_path,
-    ...(identity.variantId ? { variant_id: identity.variantId } : {}),
+  return { ...summary,
     ...(revision ?? { branch: source.tag ? null : info(['branch', '--show-current']), commit: source.source_commit ?? info(['rev-parse', 'HEAD']),
     asset_commit: source.source_commit ?? readBusinessAssetHistory(origin, identity, info(['log', '-1', '--format=%H', '--', ...paths])),
     dirty: !source.tag && Boolean(info(['status', '--porcelain', '--', ...paths])),
     versions: businessVersions(root, id) }),
-    digest: snapshot?.digest ?? `sha256:${candidateDigest(directory, rootExcluded)}`, profile: source.profile, harness, files }
+    digest: snapshot?.digest ?? `sha256:${candidateDigest(directory, rootExcluded)}`, harness, files }
 }
 
 export function businessList(root: string) {
@@ -381,6 +391,25 @@ export async function businessVersionCatalogAsync(root: string, ids: string[], s
     if (checked[index] === 'blob') result[row.id]!.push({ tag: row.tag, commit: row.commit, source_id: `business:${row.id}@${encodeURIComponent(row.tag)}` })
   })
   return result
+}
+
+export async function businessCatalogAsync(root: string, signal?: AbortSignal, worktreeStatus = false) {
+  const repository = businessAgentsRoot(root)
+  const { entries, errors } = activeBusinessAgents(readBusinessManifest(repository), id => {
+    signal?.throwIfAborted()
+    return resolveBusinessSource(root, id, repository)
+  })
+  signal?.throwIfAborted()
+  const ids = Object.keys(entries).sort()
+  const versions = await businessVersionCatalogAsync(root, ids, signal)
+  const agents = await Promise.all(ids.map(async id => {
+    const agent = describeBusinessSource(entries[id]!)
+    if (!worktreeStatus) return { ...agent, versions: versions[id]! }
+    const dirty = await gitAsync(repository, ['--no-optional-locks', 'status', '--porcelain', '--', ...businessGitPathspec({ id })], signal)
+      .then(Boolean, () => { signal?.throwIfAborted(); return false })
+    return { ...agent, versions: versions[id]!, dirty }
+  }))
+  return { repository, errors, agents }
 }
 
 export async function businessListAsync(root: string, signal?: AbortSignal) {

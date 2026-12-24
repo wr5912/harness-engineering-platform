@@ -88,6 +88,35 @@ function deferred() {
   return { promise, resolve }
 }
 
+test('首次打开托管实例页只读取一次列表，聚焦和实例变更仍触发重读', async () => {
+  const events = new Map()
+  const ui = page({ browser: {
+    document: { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} },
+    window: {
+      setInterval() { return 1 }, clearInterval() {},
+      addEventListener(type, handler) { events.set(type, handler) },
+      removeEventListener(type) { events.delete(type) },
+    },
+  } })
+  const listReads = () => ui.calls.filter(call => call.endpoint === 'instances/list').length
+  await ui.settle()
+  assert.equal(listReads(), 1)
+  assert.ok(ui.calls.some(call => call.endpoint === 'instances/sources'))
+  assert.equal(ui.calls.filter(call => call.endpoint === 'models/list').length, 0)
+  openCreate(ui)
+  await ui.settle()
+  assert.equal(ui.calls.filter(call => call.endpoint === 'models/list').length, 1)
+  const afterOpen = listReads()
+  events.get('focus')()
+  await ui.settle()
+  assert.equal(listReads(), afterOpen + 1)
+  ui.invalidate()
+  await ui.settle()
+  assert.equal(listReads(), afterOpen + 2)
+  ui.unmount()
+  assert.equal(events.has('focus'), false)
+})
+
 test('手动刷新与通知共用在途列表读取，后续后台同步不保持按钮忙碌', async () => {
   const manual = deferred(), queued = deferred()
   let listening = false, requested = 0

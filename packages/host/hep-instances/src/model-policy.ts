@@ -63,8 +63,9 @@ function thinkingFormat(value: unknown): string | undefined {
   return typeof format === 'string' && format ? format : undefined
 }
 
-export function modelCompatibilityIssues(catalog: ModelCatalog, settings: Services['settingsController']): Record<string, string> {
-  const pi = record(settings.describe().namespaces.find(item => item.ns === 'llm-pi-ai')?.value)
+export function modelCompatibilityIssues(catalog: ModelCatalog, settings: Services['settingsController'],
+  namespaces: readonly SettingsView[] = settings.describe().namespaces): Record<string, string> {
+  const pi = record(namespaces.find(item => item.ns === 'llm-pi-ai')?.value)
   const providers = record(pi.providers), issues: Record<string, string> = {}
   for (const group of catalog.groups) {
     const source = record(providers[group.id])
@@ -159,11 +160,12 @@ async function providerConnection(provider: string, namespaces: SettingsView[], 
   }
 }
 
-export async function modelProviderReadiness(providers: readonly string[], services: ConnectionServices, managed?: ReturnType<typeof managedModelCredential>): Promise<Record<string, ProviderReadiness>> {
+export async function modelProviderReadiness(providers: readonly string[], services: ConnectionServices,
+  managed?: ReturnType<typeof managedModelCredential>, providedNamespaces?: SettingsView[]): Promise<Record<string, ProviderReadiness>> {
   let namespaces: SettingsView[]
   let directory: ReturnType<Services['llm']['listConfigurableProviders']>
   try {
-    namespaces = services.settingsController.describe().namespaces
+    namespaces = providedNamespaces ?? services.settingsController.describe().namespaces
     directory = services.llm.listConfigurableProviders()
   } catch {
     return Object.fromEntries(providers.map(provider => [provider, unknownConnection(provider).readiness]))
@@ -248,7 +250,7 @@ export async function projectModelPolicy(assetRoot: string, agentId: string, ser
       managed?.provider === group.id && requiredProviders.has(group.id) ? managed.read() : undefined))
   }
   const platformOnly = new Set([...connections].filter(([, connection]) => connection.readiness.state === 'platform_only').map(([provider]) => provider))
-  const issues = modelCompatibilityIssues(catalog, services.settingsController)
+  const issues = modelCompatibilityIssues(catalog, services.settingsController, namespaces)
   const routes = businessCatalogRoutes(catalog, platformOnly).filter(isProjected)
     .filter(item => !issues[JSON.stringify([item.provider, item.model])]).filter(item => !localRoutes.some(local => sameRoute(item, local)))
   const allowed = [...routes, ...localRoutes.filter(isProjected)]

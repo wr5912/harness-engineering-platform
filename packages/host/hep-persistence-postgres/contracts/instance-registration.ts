@@ -8,6 +8,7 @@ import { programPackageEntry } from '../../hep-context/contracts/program-io.ts'
 type Registration = Record<string, any>
 export type InstanceRegistrationReader = {
   list(name?: string): Promise<Registration[]>
+  hasInstances?(): Promise<boolean>
   check(): Promise<void>
 }
 const instanceName = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
@@ -18,6 +19,7 @@ export function postgresInstanceRegistry(programRoot: string): boolean {
 
 type InstanceProgramBackends = {
   database: Pick<typeof import('./instance-database.ts'), 'listInstances' | 'checkInstanceDatabase'>
+    & Partial<Pick<typeof import('./instance-database.ts'), 'hasInstances'>>
   registry: ReturnType<typeof import('@harness-engineering-platform/hep-instances/postgres-registry').createPostgresRegistry>
 }
 
@@ -100,6 +102,13 @@ export async function listInstanceRegistrationEntries(programRoot: string, dataR
 export async function listInstanceRegistrations(programRoot: string, dataRoot: string, reader?: InstanceRegistrationReader): Promise<Registration[]> {
   const entries = await listInstanceRegistrationEntries(programRoot, dataRoot, { reader })
   return entries.map(({ name, payload }) => payload.name === undefined ? { ...payload, name } : payload)
+}
+
+export async function hasPostgresInstanceRegistrations(programRoot: string, dataRoot: string, reader?: InstanceRegistrationReader) {
+  if (reader) return reader.hasInstances ? reader.hasInstances() : (await reader.list()).length > 0
+  const url = requiredPostgresUrl(programRoot)
+  const database = await loadProgramInstanceBackend(programRoot, 'database')
+  return database.hasInstances ? database.hasInstances(dataRoot, url) : (await database.listInstances(dataRoot, url)).length > 0
 }
 
 export async function savePostgresInstanceRegistration(programRoot: string, dataRoot: string, record: Registration) {

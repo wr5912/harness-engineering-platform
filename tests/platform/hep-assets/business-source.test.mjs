@@ -15,7 +15,7 @@ import { registerProgramPluginSources } from '../../support/program-plugin-sourc
 const program = new URL('../../../', import.meta.url)
 const sources = registerProgramPluginSources(program)
 test.after(() => sources.deregister())
-const { businessList, businessListAsync, businessDetail, businessDetailAsync, businessRead, businessSource, businessSourceSelector,
+const { businessCatalogAsync, businessList, businessListAsync, businessDetail, businessDetailAsync, businessRead, businessSource, businessSourceSelector,
   runtimeSource, businessAsset, businessEdit } = await import('@harness-engineering-platform/hep-assets/source')
 const { frozenBusinessRunIdentity } = await import('@harness-engineering-platform/hep-evaluation/run-owner')
 const { readEvaluationRun } = await import('@harness-engineering-platform/hep-evaluation/legacy-evaluation')
@@ -67,6 +67,18 @@ test('业务目录是主线事实源，Git 和工作树变化可区分，Git tag
   git(['tag', 'release/v1'])
   git(['tag', '-a', 'release/annotated', '-m', 'annotated release'])
   assert.deepEqual(await businessListAsync(data), businessList(data))
+  const withTags = businessList(data).agents[0]
+  const cards = await businessCatalogAsync(data, undefined, true)
+  assert.deepEqual(cards.errors, {})
+  const [card] = cards.agents
+  assert.deepEqual(card.versions, withTags.versions)
+  assert.equal(card.dirty, true)
+  assert.equal(card.name, changed.name)
+  const unpublishable = join(agent, 'unpublishable-link')
+  symlinkSync(join(agent, 'harness.yaml'), unpublishable)
+  assert.ok(!Object.hasOwn((await businessCatalogAsync(data)).agents[0], 'digest'))
+  await assert.rejects(businessListAsync(data), /不能包含符号链接/)
+  rmSync(unpublishable)
   assert.deepEqual(await businessDetailAsync(data, 'test-agent'), businessDetail(data, 'test-agent'))
   assert.deepEqual(await businessDetailAsync(data, 'test-agent@release%2Fannotated'), businessDetail(data, 'test-agent@release%2Fannotated'))
   const tagged = businessList(data).agents[0].versions.find(version => version.tag === 'release/v1')

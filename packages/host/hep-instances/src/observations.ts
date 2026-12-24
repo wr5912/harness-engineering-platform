@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { instanceStateRoot } from '@harness-engineering-platform/hep-context/paths'
 import { programRoot, workspaceIdentity } from '@harness-engineering-platform/hep-context/workspace'
 import { businessGatewayEntry } from '@harness-engineering-platform/hep-instances/business-access'
-import { listInstanceRegistrations, postgresInstanceRegistry, readInstanceRegistration, type InstanceRegistrationReader } from '@harness-engineering-platform/hep-persistence-postgres/instance-registration'
+import { hasPostgresInstanceRegistrations, postgresInstanceRegistry, readInstanceRegistration, type InstanceRegistrationReader } from '@harness-engineering-platform/hep-persistence-postgres/instance-registration'
 import { pendingInstanceDelete } from '../contracts/business-instance.ts'
 import { businessAccess } from '../contracts/gateway-registration.ts'
 import { instanceState as normalizeInstanceState } from '../contracts/state.ts'
@@ -19,6 +19,16 @@ type InstanceRecord = Record<string, unknown> & {
   source_id?: unknown
   home_volume?: unknown
   home_preserved?: unknown
+}
+
+function instanceListing(assetRoot: string, instances: InstanceRecord[], observedAt = new Date().toISOString()) {
+  return {
+    schema_version: '1.0' as const,
+    workspace_id: workspaceIdentity(assetRoot).id,
+    observed_at: observedAt,
+    state_root: instanceStateRoot(assetRoot),
+    instances,
+  }
 }
 
 async function readJson(path: string): Promise<Record<string, unknown> | null> {
@@ -61,25 +71,24 @@ export async function listInstances(assetRoot: string, signal?: AbortSignal, tar
   const result = await runDsh(assetRoot, ['ps', '--all', ...(target ? ['--name', target.name] : []), ...(target?.lifecycleOnly ? ['--lifecycle-only'] : [])], signal)
   const parsed = JSON.parse(result.stdout || '{}') as { instances?: Record<string, unknown>[] }
   const observedAt = new Date().toISOString()
-  const gatewayRows = await businessAccess(assetRoot, false).then(value => value.gateway.instances as Record<string, unknown>[], () => [])
+  const rows = parsed.instances ?? []
+  const gatewayRows = rows.some(row => row.business_gateway)
+    ? await businessAccess(assetRoot, false).then(value => value.gateway.instances as Record<string, unknown>[], () => [])
+    : []
   const gatewayUrl = async (instance: Record<string, unknown>): Promise<string | undefined> => {
     if (!instance.business_gateway || typeof instance.agent_id !== 'string' || typeof instance.name !== 'string') return undefined
     try { return await businessGatewayEntry(assetRoot, instance.agent_id, instance.name) }
     catch { return undefined }
   }
-  return {
-    schema_version: '1.0',
-    workspace_id: workspaceIdentity(assetRoot).id,
-    observed_at: observedAt,
-    state_root: instanceStateRoot(assetRoot),
-    instances: await Promise.all((parsed.instances || []).map(async instance => ({ observed_at: observedAt, ...instance, state: normalizeInstanceState(instance.state),
-      ...(instance.business_gateway ? {
-        access_mode: gatewayRows.find(row => row.instanceId === instance.name && row.agentId === instance.agent_id)?.accessMode ?? instance.access_mode,
-        access_protocol: gatewayRows.find(row => row.instanceId === instance.name && row.agentId === instance.agent_id)?.accessProtocol ?? instance.access_protocol ?? 'http',
-        identity_mode: gatewayRows.find(row => row.instanceId === instance.name && row.agentId === instance.agent_id)?.identityMode ?? instance.identity_mode,
-        access_url: await gatewayUrl(instance),
-      } : {}) }) as InstanceRecord)),
-  }
+  const instances = await Promise.all(rows.map(async instance => {
+    const observed = { observed_at: observedAt, ...instance, state: normalizeInstanceState(instance.state) }
+    if (!instance.business_gateway) return observed
+    const gateway = gatewayRows.find(row => row.instanceId === instance.name && row.agentId === instance.agent_id)
+    return { ...observed, access_mode: gateway?.accessMode ?? instance.access_mode,
+      access_protocol: gateway?.accessProtocol ?? instance.access_protocol ?? 'http',
+      identity_mode: gateway?.identityMode ?? instance.identity_mode, access_url: await gatewayUrl(instance) }
+  }))
+  return instanceListing(assetRoot, instances, observedAt)
 }
 
 export async function instanceState(assetRoot: string, name: string, signal?: AbortSignal): Promise<string | null> {
@@ -117,11 +126,13 @@ export async function detail(assetRoot: string, name: string, signal?: AbortSign
   }
 }
 
-async function overviewAvailability(assetRoot: string, signal: AbortSignal, reader?: InstanceRegistrationReader) {
+async function emptyPostgresObservation<T>(assetRoot: string, signal: AbortSignal, empty: () => T, reader?: InstanceRegistrationReader) {
+  const program = programRoot()
+  if (!postgresInstanceRegistry(program)) return
   try {
-    const registrations = await listInstanceRegistrations(programRoot(), assetRoot, reader)
+    const hasInstances = await hasPostgresInstanceRegistrations(program, assetRoot, reader)
     if (signal.aborted) return failure('aborted', '实例操作已取消')
-    if (!registrations.length) return ok({ instances: [] })
+    if (!hasInstances) return ok(empty())
   } catch (error) {
     if (signal.aborted) return failure('aborted', '实例操作已取消')
     const problem = error as NodeJS.ErrnoException
@@ -131,11 +142,16 @@ async function overviewAvailability(assetRoot: string, signal: AbortSignal, read
   }
 }
 
+export async function observedInstanceList(assetRoot: string, signal: AbortSignal, reader?: InstanceRegistrationReader) {
+  return await emptyPostgresObservation(assetRoot, signal, () => instanceListing(assetRoot, []), reader)
+    ?? ok(await listInstances(assetRoot, signal))
+}
+
 export async function observedRegistrations(assetRoot: string, endpoint: string, signal: AbortSignal, reader?: InstanceRegistrationReader) {
-  if (endpoint === 'overview' && postgresInstanceRegistry(programRoot())) {
-    const early = await overviewAvailability(assetRoot, signal, reader)
-    if (early) return early
-  }
+  const early = await emptyPostgresObservation(assetRoot, signal, () => endpoint === 'overview'
+    ? { instances: [] }
+    : { observed_at: new Date().toISOString(), instances: [] }, reader)
+  if (early) return early
   const result = await runDsh(assetRoot, ['ps', '--all', '--lifecycle-only'], signal)
   const { instances } = JSON.parse(result.stdout) as { instances: Array<Record<string, unknown>> }
   if (endpoint === 'overview') return ok({ instances: instances.map(row => ({ state: normalizeInstanceState(row.state) })) })

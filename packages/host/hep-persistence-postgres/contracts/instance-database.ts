@@ -21,9 +21,9 @@ export async function assertInstanceAuthority(db: InstanceStore, workspace: Inst
 }
 
 export async function useInstanceDatabase<T>(dataRoot: string, urlFile: string,
-  operation: (db: InstanceStore, workspace: InstanceScope) => Promise<T>): Promise<T> {
+  operation: (db: InstanceStore, workspace: InstanceScope) => Promise<T>, read: UseReadStore = withReadStore): Promise<T> {
   const workspace = workspaceIdentity(dataRoot)
-  return withReadStore(urlFile, async db => {
+  return read(urlFile, async db => {
     await assertInstanceAuthority(db, workspace)
     return operation(db, workspace)
   })
@@ -31,14 +31,21 @@ export async function useInstanceDatabase<T>(dataRoot: string, urlFile: string,
 
 export async function listInstances(dataRoot: string, urlFile: string, name?: string, read: UseReadStore = withReadStore) {
   if (name !== undefined && !isInstanceName(name)) throw new Error('实例名无效')
-  const workspace = workspaceIdentity(dataRoot)
-  return read(urlFile, async db => {
-    await assertInstanceAuthority(db, workspace)
+  return useInstanceDatabase(dataRoot, urlFile, async (db, workspace) => {
     const matchName = name === undefined ? sql`true` : sql`name = ${name}`
     const result = await sql<RegisteredInstance>`select id, payload from hep.instances
       where workspace_id = ${workspace.id} and deleted_at is null and ${matchName} order by name`.execute(db)
     return result.rows
-  })
+  }, read)
+}
+
+export function hasInstances(dataRoot: string, urlFile: string, read: UseReadStore = withReadStore): Promise<boolean> {
+  return useInstanceDatabase(dataRoot, urlFile, async (db, workspace) => {
+    const result = await sql<{ present: boolean }>`select exists (
+      select 1 from hep.instances where workspace_id = ${workspace.id} and deleted_at is null
+    ) as present`.execute(db)
+    return result.rows[0]!.present
+  }, read)
 }
 
 export function checkInstanceDatabase(dataRoot: string, urlFile: string, read: UseReadStore = withReadStore) {

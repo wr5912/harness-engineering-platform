@@ -41,7 +41,9 @@ function fixture({ legacyInstance } = {}) {
   const adapter = join(root, 'packages/runtime/hep-business-runtime/adapter')
   const business = join(root, 'business-agents'), candidate = join(business, 'agents/real-agent')
   const priorBusinessRoot = process.env.HARNESS_BUSINESS_AGENTS_ROOT
+  const priorInstanceRoot = process.env.HARNESS_INSTANCE_STATE_ROOT
   process.env.HARNESS_BUSINESS_AGENTS_ROOT = business
+  process.env.HARNESS_INSTANCE_STATE_ROOT = join(state, 'dsh-dev')
   const git = args => {
     const result = spawnSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=验收', '-c', 'user.email=audit@example.test', ...args], { cwd: business, encoding: 'utf8' })
     assert.equal(result.status, 0, result.stderr)
@@ -201,7 +203,7 @@ if (args[0] === 'ps') {
   out({name:args[1], deleted:true, home_preserved:true})
 } else if (args[0] === 'url') {
   if (!['running-one', 'new-business'].includes(args[1])) { process.stderr.write('实例没有运行中的容器'); process.exit(1) }
-  const manifest = JSON.parse(require('node:fs').readFileSync(require('node:path').join(process.env.XDG_STATE_HOME, 'dsh-dev', args[1], 'instance.json')))
+  const manifest = JSON.parse(require('node:fs').readFileSync(require('node:path').join(process.env.HARNESS_INSTANCE_STATE_ROOT, args[1], 'instance.json')))
   const entry = manifest.business_control ? JSON.parse(require('node:fs').readFileSync(require('node:path').join(process.env.HARNESS_ASSET_ROOT, 'config/business-access.json'))).gateway.publicOrigin + '/agents/' + manifest.agent_id + '/instances/' + args[1] + '/' : ''
   process.stdout.write(manifest.url_override || entry || ('http://127.0.0.1:' + manifest.port + (manifest.unsafe_no_auth ? '/' : '/?token=transient-test-token')))
 } else {
@@ -242,6 +244,8 @@ try {
     restoreProgram()
     if (priorBusinessRoot === undefined) delete process.env.HARNESS_BUSINESS_AGENTS_ROOT
     else process.env.HARNESS_BUSINESS_AGENTS_ROOT = priorBusinessRoot
+    if (priorInstanceRoot === undefined) delete process.env.HARNESS_INSTANCE_STATE_ROOT
+    else process.env.HARNESS_INSTANCE_STATE_ROOT = priorInstanceRoot
     rmSync(root, { recursive: true, force: true })
   } }
 }
@@ -341,9 +345,9 @@ test('生命周期短受理返回后断线不取消操作，原 ID 跨 handler �
 
 test('PG 模式回执服务不可用时，正式 RPC 不写文件也不派发', async t => {
   const fx = fixture()
-  mkdirSync(join(fx.root, 'packages/tooling/hep-deploy/platform-support'))
-  symlinkSync(new URL('../', import.meta.url), join(fx.root, 'packages/tooling/hep-deploy/platform-support/plugin'), 'dir')
   t.after(fx.cleanup)
+  mkdirSync(join(fx.root, 'packages/tooling/hep-deploy/platform-support'), { recursive: true })
+  symlinkSync(new URL('../', import.meta.url), join(fx.root, 'packages/tooling/hep-deploy/platform-support/plugin'), 'dir')
   setEnvironment({ root: fx.root, entries: ['HEP_INSTANCE_PG_ENABLED=true'] })
   const handler = createInstancesHandler(fx.root, undefined, { async check() {}, async list() { return [] } })
   const request = { operation_id: randomUUID(), operation: 'delete', name: 'operation-target', expected_instance_id: 'a'.repeat(32) }
@@ -353,6 +357,53 @@ test('PG 模式回执服务不可用时，正式 RPC 不写文件也不派发', 
   assert.equal((await call('operation')).error?.code, 'postgres_unavailable')
   assert.equal(existsSync(join(fx.root, '.hep/state/instance-operations')), false)
   assert.equal(existsSync(join(fx.root, 'packages/runtime/hep-business-runtime/adapter/dsh-dev.calls')), false)
+})
+
+test('权威登记为空时三种列表不启动观察进程，读取失败与取消各自返回错误', async t => {
+  const fx = fixture()
+  t.after(fx.cleanup)
+  setEnvironment({ root: fx.root, entries: ['HEP_INSTANCE_PG_ENABLED=true'] })
+  let hasInstances = false
+  let unavailable = false
+  const reader = {
+    async list() { assert.fail('判断是否有登记时不得读取实例载荷') },
+    async hasInstances() {
+      if (unavailable) throw new Error('连接超时')
+      return hasInstances
+    },
+    async check() {},
+  }
+  const handler = createInstancesHandler(fx.root, undefined, reader)
+  const call = (endpoint, signal = new AbortController().signal) => handler(endpoint, {}, signal)
+  for (const endpoint of ['list', 'overview', 'registrations']) {
+    const reply = await call(endpoint)
+    assert.equal(reply.ok, true, JSON.stringify(reply))
+    assert.deepEqual(reply.value.instances, [])
+    if (endpoint === 'list') {
+      assert.equal(reply.value.schema_version, '1.0')
+      assert.equal(reply.value.workspace_id, 'workspace-fixture')
+      assert.ok(reply.value.state_root)
+    }
+    if (endpoint !== 'overview') assert.ok(Number.isFinite(Date.parse(reply.value.observed_at)))
+  }
+  const commandLog = join(fx.root, 'packages/runtime/hep-business-runtime/adapter/dsh-dev.calls')
+  assert.equal(existsSync(commandLog), false)
+  unavailable = true
+  for (const endpoint of ['list', 'overview', 'registrations']) {
+    const reply = await call(endpoint)
+    assert.equal(reply.error?.code, 'postgres_unavailable')
+  }
+  assert.equal(existsSync(commandLog), false)
+  unavailable = false
+  const controller = new AbortController()
+  const canceled = call('list', controller.signal)
+  controller.abort()
+  assert.equal((await canceled).error?.code, 'aborted')
+  hasInstances = true
+  assert.ok((await call('list')).value.instances.some(row => row.name === 'running-one' && row.state === 'running'))
+  assert.ok((await call('registrations')).ok)
+  assert.deepEqual(readFileSync(commandLog, 'utf8').trim().split('\n').map(JSON.parse),
+    [['ps', '--all'], ['ps', '--all', '--lifecycle-only']])
 })
 
 test('生命周期回执区分未受理、真实失败和查询目标不符，敏感输出不落盘', async t => {

@@ -15,13 +15,13 @@ async function until(check, timeoutMs = 250) {
   assert.ok(check(), '事件流未完成预期的状态转换')
 }
 
-function connection() {
+function connection(initialCursor) {
   const requests = [], streams = []
   let generationListener, generationDisposals = 0
   const updates = createPlatformUpdates({ generation: { subscribe(listener) {
     generationListener = listener
     return () => { generationDisposals++; generationListener = undefined }
-  } } }, { retryMs: 0, fetch: async (url, init) => {
+  } } }, { retryMs: 0, initialCursor, fetch: async (url, init) => {
     assert.equal(url, 'api/harness-platform/events')
     assert.equal(init.credentials, 'same-origin')
     assert.equal(init.method ?? 'GET', 'GET')
@@ -36,6 +36,36 @@ function connection() {
   } })
   return { updates, requests, streams, generation: () => generationListener?.(), disposals: () => generationDisposals }
 }
+
+test('同一文档版本的首帧不重读，文档生成后的变化和断线仍触发核对', async t => {
+  const cursor = { generation: 'fixture-boot', revision: 12 }
+  const snapshot = value => `data: ${JSON.stringify({ ...value, snapshot: true, domains: PLATFORM_DOMAINS, ids: [] })}\n\n`
+  const initial = connection(cursor)
+  t.after(() => initial.updates.stop())
+  initial.updates.start()
+  await until(() => initial.streams[0]?.body.locked)
+  initial.streams[0].send(snapshot(cursor))
+  await until(() => initial.updates.getSnapshot().connected)
+  assert.deepEqual(initial.updates.getSnapshot().domains, [])
+  initial.streams[0].send(frame(13, ['instances'], ['fixture-instance']))
+  await until(() => initial.updates.getSnapshot().domains[0] === 'instances')
+  initial.streams[0].close()
+  await until(() => initial.streams[1]?.body.locked)
+  initial.streams[1].send(snapshot(cursor))
+  await until(() => initial.updates.getSnapshot().connected)
+  assert.deepEqual(initial.updates.getSnapshot().domains, PLATFORM_DOMAINS)
+
+  for (const changed of [{ ...cursor, revision: 13 }, { ...cursor, generation: 'new-boot' }]) {
+    const fixture = connection(cursor)
+    t.after(() => fixture.updates.stop())
+    fixture.updates.start()
+    await until(() => fixture.streams[0]?.body.locked)
+    fixture.streams[0].send(snapshot(changed))
+    await until(() => fixture.updates.getSnapshot().connected)
+    assert.deepEqual(fixture.updates.getSnapshot().domains, PLATFORM_DOMAINS)
+    fixture.updates.stop()
+  }
+})
 
 test('事件流跨 chunk 解析 CRLF 帧，忽略未知领域、非法标识和无效 JSON', async t => {
   const fixture = connection()

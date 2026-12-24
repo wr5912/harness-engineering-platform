@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { load as loadYaml } from 'js-yaml'
-import { businessDetailAsync, businessIdentity, businessListAsync, businessAgentIdentities } from '@harness-engineering-platform/hep-assets/source'
+import { businessCatalogAsync, businessDetailAsync, businessIdentity, businessListAsync, businessAgentIdentities } from '@harness-engineering-platform/hep-assets/source'
 import { readFixedAsset } from './fixed-asset.ts'
 import type { AssetOperations } from './assets.ts'
 import { AssetOperationError } from '@harness-engineering-platform/hep-assets/asset-error'
@@ -79,8 +79,8 @@ async function agentDescription(root: string, payload: JsonMap, signal?: AbortSi
     description: typeof preset.description === 'string' ? preset.description : null, skills })
 }
 
-async function list(root: string, businessVariantList: AssetViews['listVariants'], signal?: AbortSignal) {
-  const source = await businessListAsync(root, signal)
+async function list(root: string, businessVariantList: AssetViews['listVariants'], signal: AbortSignal, catalog: boolean) {
+  const source = await (catalog ? businessCatalogAsync(root, signal) : businessListAsync(root, signal))
   const variants = businessVariantList(root, signal).variants
   const agents = source.agents.map(agent => ({ ...agent, source_id: agent.source_id, active_experiment: agent.source_id,
     version_count: agent.versions.length, manifest: { name: agent.name, description: agent.notes, active_experiment: agent.source_id } }))
@@ -144,7 +144,7 @@ export function createAssetRequest(root: string, views: AssetViews) {
         return ok(assets().documentOperation(endpoint.slice('documents/'.length), body))
       }
       switch (endpoint) {
-        case 'business/list': return ok(await assets().listAgents())
+        case 'business/list': return ok(await assets().listAgents(body.view === 'catalog'))
         case 'business/detail': return ok(await assets().readAgent(optionalString(body, 'source') ?? agentIdField(body)))
         case 'business/read': return ok(assets().readFile(optionalString(body, 'source') ?? agentIdField(body), stringField(body, 'path')))
         case 'business/quality': {
@@ -157,7 +157,7 @@ export function createAssetRequest(root: string, views: AssetViews) {
           return ok(await assets().checkAgentQuality(agentIdField(body), { path: optionalString(body, 'path'), offset, expectedWorktree }))
         }
         case 'research/read-reference': return ok(assets().describeKnowledge(body.topic))
-        case 'list': return await list(root, views.listVariants, signal)
+        case 'list': return await list(root, views.listVariants, signal, body.view === 'catalog')
         case 'identity':
           if (Object.keys(body).length) throw new RpcError('invalid_request', '智能体身份目录不接受查询参数')
           return ok(businessAgentIdentities(root, signal))

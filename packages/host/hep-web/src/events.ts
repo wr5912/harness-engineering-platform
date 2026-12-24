@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { existsSync, readdirSync, statSync, watch } from 'node:fs'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
@@ -7,7 +8,7 @@ import { instanceStateRoot, localBusinessPaths, workspaceLocalPath } from '@harn
 import { businessAgentsRoot, workspaceConfigPath, workspaceIdentity } from '@harness-engineering-platform/hep-context/workspace'
 import { gatewayProjectionPath } from '@harness-engineering-platform/hep-instances/route-projection'
 import { evaluationEnabled, evaluationStaging } from '@harness-engineering-platform/hep-persistence-postgres/evaluation-registration'
-import { PLATFORM_DOMAINS, type PlatformDomain } from '../contracts/realtime.ts'
+import { PLATFORM_DOMAINS, PLATFORM_EVENT_CURSOR, type PlatformDomain } from '../contracts/realtime.ts'
 
 export type PlatformInvalidation = { revision: number; domains: PlatformDomain[]; ids: string[] }
 type Options = { docker?: boolean; stateRoot?: string; minIntervalMs?: number }
@@ -19,7 +20,7 @@ const CONTAINER_LIFECYCLE_EVENTS = new Set(['create', 'start', 'stop', 'restart'
 export function createPlatformEvents(assetRoot: string, options: Options = {}) {
   const root = resolve(assetRoot)
   const minIntervalMs = options.minIntervalMs ?? 1000
-  let revision = 0
+  const cursor = { generation: randomUUID(), revision: 0 }
   let started = false
   let disposed = false
   let lastSent = 0
@@ -42,7 +43,7 @@ export function createPlatformEvents(assetRoot: string, options: Options = {}) {
     pending = setTimeout(() => {
       pending = undefined
       lastSent = Date.now()
-      const event = { revision: ++revision, domains: [...pendingDomains], ids: [...pendingIds] }
+      const event = { revision: ++cursor.revision, domains: [...pendingDomains], ids: [...pendingIds] }
       pendingDomains.clear(); pendingIds.clear()
       for (const listener of listeners) listener(event)
     }, wait)
@@ -236,7 +237,7 @@ export function createPlatformEvents(assetRoot: string, options: Options = {}) {
     const body = new ReadableStream<Uint8Array>({
       start(controller) {
         let closed = false
-        const send = (event: PlatformInvalidation) => {
+        const send = (event: PlatformInvalidation & { generation?: string; snapshot?: true }) => {
           if (!closed) controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`))
         }
         const heartbeat = setInterval(() => { if (!closed) controller.enqueue(encoder.encode(': keepalive\n\n')) }, 15_000)
@@ -250,7 +251,7 @@ export function createPlatformEvents(assetRoot: string, options: Options = {}) {
         listeners.add(send); streams.add(cleanup)
         const aborted = () => cleanup()
         request.signal.addEventListener('abort', aborted, { once: true })
-        send({ revision, domains: [...PLATFORM_DOMAINS], ids: [] })
+        send({ ...cursor, domains: [...PLATFORM_DOMAINS], ids: [], snapshot: true })
         if (request.signal.aborted) cleanup()
       },
       cancel() { cleanup(false) },
@@ -261,8 +262,15 @@ export function createPlatformEvents(assetRoot: string, options: Options = {}) {
     notify, start, dispose, fetch,
     subscribe(listener: (event: PlatformInvalidation) => void) { listeners.add(listener); return () => { listeners.delete(listener) } },
     register(ctx: Context) {
-      ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/api/harness-platform/events', resource: managementReadResource(fetch) }))
+      registerEventRoutes(ctx, fetch, cursor)
       ctx.effect(() => { start(); return dispose })
     },
   }
+}
+
+function registerEventRoutes(ctx: Context, fetch: (request: Request) => Promise<Response>, cursor: { generation: string; revision: number }) {
+  ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/api/harness-platform/events', resource: managementReadResource(fetch) }))
+  ctx.on('webserver/index-inject', table => {
+    table.push({ kind: 'global', name: PLATFORM_EVENT_CURSOR, value: { ...cursor } })
+  })
 }

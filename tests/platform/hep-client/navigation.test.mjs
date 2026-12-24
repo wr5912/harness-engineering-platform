@@ -105,7 +105,7 @@ const shellViews = {
   './theme.ts': 'export const platformTheme = ""',
   './conversation.ts': 'export const prepareConversation = () => {}; export const bindNewConversation = () => {}',
   './assistant/client.tsx': 'export const AssistantConversation = () => null; export const createAssistant = () => {}',
-  '@harness-engineering-platform/hep-web/realtime': 'export const createPlatformUpdates = () => {}',
+  '@harness-engineering-platform/hep-web/realtime': 'export const createPlatformUpdates = () => {}; export const PLATFORM_EVENT_CURSOR = "__HEP_PLATFORM_EVENT_CURSOR__"',
   '@harness-engineering-platform/hep-web/appearance': 'export const LOGIN_THEME_DRAFT = "theme"; export const PlatformLogo = () => null; export const ThemeIcon = () => null',
 }
 async function clientModule(path, exports, stubs) {
@@ -125,6 +125,7 @@ async function clientModule(path, exports, stubs) {
 
 function renderPage(source, component, props, initialHash = '#/mcp') {
   props = {
+    account: { role: 'admin', username: 'fixture' },
     brandingForm: { subscribe() {}, getSnapshot: () => ({ value: { branding: { name: '测试平台', subtitle: '' } } }) },
     databaseSettingsForm: { subscribe() {}, getSnapshot: () => ({ status: 'ready', value: { databaseBrowserEnabled: false } }) },
     ...props,

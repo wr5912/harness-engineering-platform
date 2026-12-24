@@ -69,7 +69,10 @@ function home({ example = false, exampleCase = true, exampleTools = true, declar
       if (intercepted !== undefined) return await intercepted
       if (method === 'home/runs') return { ok: true, value: runsFixture ?? (noRuns ? [] : [{ id: runId, agent_id: 'alpha', experiment_id: experiment, status: runStatus, effective_verdict: runVerdict, created_at: '2026-10-16T00:00:00Z' }]) }
       if (method === 'instances/overview') return { ok: true, value: { instances: [] } }
-      if (method === 'mcp/list') return { ok: true, value: { connections: [] } }
+      if (method === 'mcp/list') {
+        assert.equal(body.view, 'connection-count')
+        return { ok: true, value: { connection_count: 0 } }
+      }
       if (method === 'mcp/control/status') return { ok: true, value: { configuration: { riskAssessment: { configured: true } }, riskFacts: [] } }
       if (method === 'agents/eval/list') return { ok: true, value: { runs: controlsFixture, errors: [] } }
       if (method === 'agents/identity') return { ok: true, value: { agents: agentsFixture } }
@@ -161,6 +164,18 @@ test('原生会话请求完成早于快照发布时不报错，迟到的有效�
     session.phase = 'ready'; await ui.settle()
     assert.doesNotMatch(ui.text(), /会话列表暂不可读/)
     assert.equal(ui.label('继续处理').props['aria-busy'], false)
+  } finally { ui.cleanup() }
+})
+
+test('首页在服务端回退后仍从完整连接列表显示准确数量', async () => {
+  const ui = home({ intercept(method, body) {
+    if (method !== 'mcp/list') return
+    assert.equal(body.view, 'connection-count')
+    return { ok: true, value: { connections: [{ id: 'one' }, { id: 'two' }] } }
+  } })
+  try {
+    await ui.settle()
+    assert.match(ui.text(ui.label('工作区概况')), /MCP 已登记连接\s*2/)
   } finally { ui.cleanup() }
 })
 

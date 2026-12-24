@@ -12,9 +12,40 @@ function requiredConnection(file: string | undefined) {
   return file
 }
 
+function instancePersistence(scope: () => WorkspaceScope, use: ReturnType<typeof createReadPool>['use'],
+  store: Pick<typeof import('../contracts/postgres-store.ts'), 'databaseUrlFile' | 'sql'>,
+  database: Pick<typeof import('../contracts/instance-database.ts'), 'assertInstanceAuthority' | 'checkInstanceDatabase' | 'hasInstances' | 'listInstances'>) {
+  const connection = (programRoot: string) => requiredConnection(store.databaseUrlFile(programRoot))
+  return {
+    async list(name?: string) {
+      const { dataRoot, programRoot } = scope()
+      const records = await database.listInstances(dataRoot, connection(programRoot), name, use)
+      return records.map(record => record.payload)
+    },
+    hasInstances() {
+      const { dataRoot, programRoot } = scope()
+      return database.hasInstances(dataRoot, connection(programRoot), use)
+    },
+    check() {
+      const { dataRoot, programRoot } = scope()
+      return database.checkInstanceDatabase(dataRoot, connection(programRoot), use)
+    },
+    operationReceipts() {
+      const { dataRoot, programRoot } = scope()
+      const withinScope: typeof use = (_file, operation) => {
+        const current = scope()
+        if (current.dataRoot !== dataRoot || current.programRoot !== programRoot) throw new Error('实例操作回执的工作区已变化')
+        return use(connection(programRoot), operation)
+      }
+      return instanceOperationRepository(dataRoot, connection(programRoot), withinScope,
+        { sql: store.sql, assertInstanceAuthority: database.assertInstanceAuthority })
+    },
+  }
+}
+
 export async function createPlatformPersistence(scope: () => WorkspaceScope) {
   const [
-    { createFeedbackStore }, { evaluationDatabase }, { recentEvaluationRuns }, { assertInstanceAuthority, checkInstanceDatabase, listInstances },
+    { createFeedbackStore }, { evaluationDatabase }, { recentEvaluationRuns }, instanceDatabase,
     { appendAuditEvent }, rawStore, { trainingRequestRepository },
   ] = await Promise.all([
     import('@harness-engineering-platform/hep-persistence-postgres/feedback-store'),
@@ -26,7 +57,6 @@ export async function createPlatformPersistence(scope: () => WorkspaceScope) {
     import('@harness-engineering-platform/hep-persistence-postgres/training-requests'),
   ])
   const { databaseUrlFile } = rawStore
-  const operationStore = { sql: rawStore.sql, assertInstanceAuthority }
   const contractStore = { sql: rawStore.sql, createStore: rawStore.createStore, readDatabaseUrl: rawStore.readDatabaseUrl, appendAuditEvent }
   const pool = createReadPool(rawStore)
   function currentScope() {
@@ -40,26 +70,7 @@ export async function createPlatformPersistence(scope: () => WorkspaceScope) {
         return recentEvaluationRuns(dataRoot, requiredConnection(evaluationDatabase(programRoot)), agentIds, limit, pool.use)
       },
     },
-    instances: {
-      async list(name?: string) {
-        const { dataRoot, programRoot } = currentScope()
-        const records = await listInstances(dataRoot, requiredConnection(databaseUrlFile(programRoot)), name, pool.use)
-        return records.map(record => record.payload)
-      },
-      check() {
-        const { dataRoot, programRoot } = currentScope()
-        return checkInstanceDatabase(dataRoot, requiredConnection(databaseUrlFile(programRoot)), pool.use)
-      },
-      operationReceipts() {
-        const { dataRoot, programRoot } = currentScope()
-        const use: typeof pool.use = (_file, operation) => {
-          const current = currentScope()
-          if (current.dataRoot !== dataRoot || current.programRoot !== programRoot) throw new Error('实例操作回执的工作区已变化')
-          return pool.use(requiredConnection(databaseUrlFile(programRoot)), operation)
-        }
-        return instanceOperationRepository(dataRoot, requiredConnection(databaseUrlFile(programRoot)), use, operationStore)
-      },
-    },
+    instances: instancePersistence(currentScope, pool.use, rawStore, instanceDatabase),
     feedback() {
       const { dataRoot, programRoot } = currentScope()
       const file = evaluationDatabase(programRoot)

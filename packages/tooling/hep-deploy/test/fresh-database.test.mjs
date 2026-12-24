@@ -15,6 +15,7 @@ import { reconcileBusinessAuthority } from '@harness-engineering-platform/hep-bu
 import { corePostgresImage, corePostgresPaths, corePostgresResources, initializeCorePostgres, purgeCorePostgres } from '@harness-engineering-platform/hep-deploy/postgres-core'
 import { evaluationDatabase } from '@harness-engineering-platform/hep-persistence-postgres/evaluation-registration'
 import { createFeedbackStore } from '@harness-engineering-platform/hep-persistence-postgres/feedback-store'
+import { hasInstances } from '@harness-engineering-platform/hep-persistence-postgres/instance-database'
 import { createStore, readDatabaseUrl } from '@harness-engineering-platform/hep-persistence-postgres/postgres-store'
 import { businessEdit } from '@harness-engineering-platform/hep-assets/source'
 import { createBusinessRepository, isolateBusinessEnvironment } from '../../../../tests/support/business-workspace.mjs'
@@ -78,6 +79,7 @@ test('离线首次安装按权威顺序激活空数据库，评测反馈可以�
   assert.deepEqual(await activateFreshDatabase(prefix, data, selectedImage), { status: 'requires-migration', reason: 'registered-workspace' })
   const database = evaluationDatabase(prefix)
   assert.equal(database, local.appUrlFile)
+  assert.equal(await hasInstances(data, database), false)
   assert.deepEqual((await reconcileBusinessAuthority(data, database)).issues, [])
   const feedback = createFeedbackStore(data, database)
   assert.deepEqual(await feedback.list(), [])
@@ -98,6 +100,7 @@ test('离线首次安装按权威顺序激活空数据库，评测反馈可以�
     assert.ok(rows.every(row => Number(row.row_count) === 0))
     await sql`insert into hep.instances (id, workspace_id, name, agent_id, mode, status)
       values ('instance-fixture', ${workspaceId}, ${input.instance_id}, ${input.agent_id}, 'explicit', 'running')`.execute(db)
+    assert.equal(await hasInstances(data, database), true)
     const turns = [{ id: input.message_id, inputs: [], replies: [], tools: [] }]
     const trace = { body: '{}', sha256: 'sha256:' + 'a'.repeat(64) }
     const { feedback: older } = await feedback.receive({ ...input, idempotency_key: 'older', turn_evidence: turns, note: '原始反馈' }, trace)
@@ -120,6 +123,7 @@ test('离线首次安装按权威顺序激活空数据库，评测反馈可以�
     assert.deepEqual((await list({ case_association: 'unlinked', state: 'missing' })).map(row => row.id), [unlinked.id])
 
     await sql`update hep.instances set status = 'deleted', deleted_at = now() where id = 'instance-fixture'`.execute(db)
+    assert.equal(await hasInstances(data, database), false)
     const archived = await feedback.get(older.id)
     assert.equal(archived.note, '原始反馈')
     assert.deepEqual(archived.turn_evidence, turns)
