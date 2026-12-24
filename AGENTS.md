@@ -61,4 +61,4 @@
 - 【判断】区分文件与构建、静态与 Mock、实际 DSH 和页面、真实业务 Run、现场部署与远端同步。写清每项已验证结果、失败和未知，保留回执。界面、运行、部署的具体交付规则分别见[插件](packages/tooling/hep-deploy/platform-support/plugin/AGENTS.md)、[运行时](packages/runtime/hep-business-runtime/adapter/AGENTS.md)和[部署](packages/tooling/hep-deploy/AGENTS.md)。
 - TypeScript 新增代码见 C-TS-01，测试发现见 C-TEST-01，复杂度见 C-REV-01，异步与外壳依赖隔离见 C-ISO-01、C-ISO-02。
 
-跨仓研发上下文和共享开发 Skill 由 [hep-lab](https://github.com/wr5912/hep-lab/tree/feat/PLATFORM-quasi-production-20261122) 维护。从此仓启动时使用本仓入口与目标目录规则，核对实际加载。
+七仓集成时，从本仓启动 Codex 先读 `../AGENTS.md` 的「研发任务分流」，按控制仓路径读取相应 Skill。其余研发沿本仓规则执行。控制仓入口见 [hep-lab](https://github.com/wr5912/hep-lab/tree/feat/PLATFORM-quasi-production-20261122)。
