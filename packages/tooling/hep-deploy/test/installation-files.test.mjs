@@ -102,7 +102,7 @@ test('五仓归档缺少业务仓时，在发布前停止并保留空目标', t 
   rmSync(f.installed, { recursive: true })
   mkdirSync(f.installed, { mode: 0o711 })
   const before = lstatSync(f.installed)
-  assert.throws(() => restoreDirectories(f.location, f.backup, [incomplete]), /缺少仓库根|五仓目录缺失/u)
+  assert.throws(() => restoreDirectories(f.location, f.backup, [incomplete]), /缺少仓库根|工作区目录缺失/u)
   assert.equal(lstatSync(f.installed).ino, before.ino)
   assert.equal(lstatSync(f.installed).mode, before.mode)
   assert.deepEqual(readdirSync(f.installed), [])

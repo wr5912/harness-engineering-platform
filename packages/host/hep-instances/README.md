@@ -24,6 +24,6 @@
 
 `instances/sources` 按请求读取当前工作区的 [Cordis 变体来源目录](contracts/variant-sources.ts)。未装载匹配目录时，仍可列出普通业务来源。
 
-受控 SDK 登记从冻结 Harness 的 `dsh/managed/web-profile.seed.patch.yml` 读取显式 `nativeBusiness` 分组。预览绑定来源、机器主体、提供方和当前通过校验的原生只读组。提交重新核对同一选择。运行时从实例登记读取发布组和机器身份，使用当前 SDK 操作代次。
+受控 SDK 登记从冻结 Harness 的 [配置组合](../hep-mcp/contracts/harness-connections.ts) 读取显式 `nativeBusiness` 分组。预览绑定来源、机器主体、提供方和当前通过校验的原生只读组。提交重新核对同一选择。运行时从实例登记读取发布组和机器身份，使用当前 SDK 操作代次。
 
 从程序仓运行 `node packages/tooling/hep-deploy/dsh/typecheck.mts --package H07` 检查插件与公开 TypeScript 合同。`packages/tooling/hep-deploy/platform-support/test.sh test-plugin` 构建并执行插件回归。

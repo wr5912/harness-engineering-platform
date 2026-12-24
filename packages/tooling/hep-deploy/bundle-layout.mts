@@ -267,7 +267,7 @@ export function programCliLayout(program: string): CliApplicationLayout | undefi
   return 'apps-cli-v2'
 }
 
-/** 平台 ZIP 根与五仓工作区使用同一相对布局；安装材料独立存放。 */
+/** 打包暂存路径。安装数据根由介质声明的目录版本决定。 */
 export const bundlePaths = {
   program: 'harness-engineering-platform',
   data: 'manager-workspace/harness-engineering-platform-data',

@@ -78,7 +78,7 @@ export function managerTasksRoot(dataRoot: string, create = false) {
   }
   const workspace = requireLayoutIdentity(dirname(root))
   if (scope.roots.data !== join(workspace, workspaceDirectoryLayout(workspace).repositories.data)) {
-    throw new Error('任务文件数据根与五仓布局不一致')
+    throw new Error('任务文件数据根与安装清单声明的布局不一致')
   }
   return create ? ensureDirectory(workspace, taskLayout) : directoryAt(workspace, taskLayout)
 }

@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { feedbackEvidenceActions, feedbackReadActions } from '@harness-engineering-platform/hep-context/platform-rpc'
 export { feedbackEvidenceActions, feedbackReadActions } from '@harness-engineering-platform/hep-context/platform-rpc'
-import { retiredResearchAction } from '@harness-engineering-platform/hep-assets/agent-actions'
+import { researchTopics, retiredResearchAction } from '@harness-engineering-platform/hep-assets/agent-actions'
 import { businessCasesSchema } from '@harness-engineering-platform/hep-assistant-tools/business-cases'
 import { DECISION_EXTRACTION_CONTRACT } from '@harness-engineering-platform/hep-evaluation/decision-contract'
 
@@ -181,7 +181,7 @@ const hints: Record<AssistantDomain, Hint[]> = {
     ['documents/status', 'operation_id', '只读查询原整理状态与逐文件摘要。'],
     ['documents/recover', 'operation_id expected_plan_sha256', '先 status 核对原操作，仅恢复本次涉及且未被并行修改的文件；保留其他改动。'],
     ['documents/read', 'path cursor limit source_sha256', '只读当前数据工作区文档或当前会话附件。path 使用工作区相对路径或模型输入中原生附件 read_path；不传 Session ID。支持 Markdown/TXT、文本 PDF、DOCX。按 blocks 的页/段号及片段偏移引用来源；has_more=true 时用 next_cursor 与 source_sha256 连续读取，不能将首段当作全文。扫描件、图片及复杂排版以 warnings 为准；不执行文件，也不创建知识资产。'],
-    ['research/read-reference', 'topic', 'topic=controlled-improvement/evaluation-and-evidence/inheritance-and-fusion/compute-variants/decision-samples。'],
+    ['research/read-reference', 'topic', `topic=${researchTopics.join('/')}。`],
     ['research/validate', 'experiment_id'], ['legacy/inspect', 'path', '仅检查 data evolution/history/imports 内的既有材料，不执行旧代码。'],
     ['new', 'agent_id name description role evaluation_cases profile', '先查 tasks/capabilities 复用已有能力；evaluation_cases 使用实际业务测试，ID 使用单段大写场景缩写和 001～999 三位序号（如 U-CHAT-001），身份测试由平台创建；inputs 为单轮字符串或按轮次排列的字符串数组，多行文字不等于多轮。'],
     ['sdk/start', 'source instance_id input session_id request_id', '启动同容器官方 TypeScript SDK 调试。request_id 固定，重试必须保持同一请求；刷新只用 sdk/status 查询，不重放输入。'],

@@ -21,7 +21,7 @@ function workspaceLocks(business: string, indexedDeclarations: string[] = [], in
     const candidate = path.split('/').slice(0, 2).join('/')
     const metadata = new Map<string, BusinessArtifact>()
     const artifacts = readBusinessArtifactLocks(dataPath(business, candidate), metadata)
-    if (!artifacts.length || !metadata.has(path.split('/').slice(2).join('/'))) throw new Error(`五仓业务制品声明与所选 Profile 不一致：${path}`)
+    if (!artifacts.length || !metadata.has(path.split('/').slice(2).join('/'))) throw new Error(`业务制品声明与所选 Profile 不一致：${path}`)
     return { candidate, artifacts, metadata }
   })
 }

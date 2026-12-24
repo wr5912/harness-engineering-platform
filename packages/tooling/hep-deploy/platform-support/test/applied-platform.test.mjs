@@ -66,7 +66,7 @@ test('无效候选配置和启动绑定身份拒绝继续读取或覆盖', t => 
   const f = fixture(t)
   const binding = writeAppliedPlatform(f.program, f.data, f.binding)
   const original = readFileSync(f.path)
-  assert.throws(() => writeAppliedPlatform(f.program, f.data, { ...f.binding, managerRoot: f.root }), /不符合五仓布局/)
+  assert.throws(() => writeAppliedPlatform(f.program, f.data, { ...f.binding, managerRoot: f.root }), /不符合安装清单声明的布局/)
   f.write('config/sites.json', { platform: '/hep/', assistant: 'assistant' })
   assert.throws(() => writeAppliedPlatform(f.program, f.data, f.binding), /assistant 基址无效/)
   f.write('workspace.json', { schemaVersion: 1, id: 'no-identity' })
@@ -312,7 +312,7 @@ function prepareLauncherFixture(t) {
   f.env.HEP_OFFLINE = '0'
   for (const file of [
     'packages/tooling/hep-deploy/profile/native-store.mts', 'packages/tooling/hep-deploy/mcp-store-prepare.mts',
-    'packages/tooling/hep-deploy/manager-skill-profile.mts', 'packages/host/hep-context/contracts/directory-layout.ts',
+    'packages/tooling/hep-deploy/manager-workspace-mount.mts', 'packages/host/hep-context/contracts/directory-layout.ts',
     'packages/tooling/hep-deploy/extensions/entries.mts', 'packages/host/hep-mcp/contracts/workflow-imports.ts',
     'packages/host/hep-context/contracts/paths.ts',
     'packages/host/hep-context/contracts/workspace.ts', 'packages/host/hep-context/contracts/manager-home.ts',

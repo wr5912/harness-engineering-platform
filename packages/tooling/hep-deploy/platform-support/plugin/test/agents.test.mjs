@@ -1796,6 +1796,12 @@ test('研究资料按固定主题从管理助手 HOME 读取，拒绝任意路�
     assert.equal(value.path, path)
     assert.equal(value.sha256, createHash('sha256').update(readFileSync(join(home, path))).digest('hex'))
     assert.match(value.content, /固定来源/)
+    const reviewPath = 'docs/harness-research/agent-review.md'
+    write(join(home, reviewPath), '# 业务智能体审查\n')
+    const review = await rpc(handler, 'research/read-reference', { topic: 'agent-review' })
+    assert.equal(review.path, reviewPath)
+    assert.equal(review.content, '# 业务智能体审查\n')
+    assert.equal(review.sha256, sha256File(join(home, reviewPath)))
     await assert.rejects(() => rpc(handler, 'research/read-reference', { topic: '../../AGENTS' }), /invalid_request/)
     await assert.rejects(() => rpc(handler, 'research/read-reference', { topic: 'decision-samples' }), /not_found/)
     write(join(home, 'docs/harness-research/compute-variants.md'), 'a'.repeat(128 * 1024 + 1))

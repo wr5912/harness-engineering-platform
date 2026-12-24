@@ -346,7 +346,7 @@ function readInstalledWorkspaceIdentity(path: string) {
 
 function verifyWorkspaceInstallation(path: string, identity = readInstalledWorkspaceIdentity(path)) {
   if (!identity.validSources) {
-    fail('invalid_manifest', path, '完整安装清单须声明五仓来源和对应的相对路径')
+    fail('invalid_manifest', path, '完整安装清单须声明随包仓库来源和对应的相对路径')
   }
 }
 
@@ -584,7 +584,7 @@ export function requirePlatformLayout(programRoot: string, dataRoot: string, man
   if (resolve(programRoot) !== join(root, contract.repositories.program)
     || resolve(dataRoot) !== join(root, repositories.data)
     || managerHome !== undefined && resolve(managerHome) !== join(root, contract.repositories.managerHome)) {
-    fail('workspace_root_mismatch', root, '程序、数据及管理 HOME 须归属于同一五仓工作区')
+    fail('workspace_root_mismatch', root, '程序、数据及管理 HOME 须归属于同一工作区')
   }
   return requireLayoutIdentity(root)
 }

@@ -37,7 +37,7 @@ MCP 服务及组合执行器在平台运行。这里仅保存原生 MCP 客户�
 
 `./dsh-dev sdk-prepare` 初始化 HOME、检查当前模型配置并生成 SDK 调用选项，成功返回 `{"prepared":true}`。这个命令无需输入文件，生成选项后即退出。模型配置缺失时先执行 `./dsh-dev configure`。`./dsh-dev sdk-run --input-file <JSON>` 会使用同一准备入口，然后提交任务。
 
-普通 SDK 任务使用可写工作区。`./dsh-dev sdk-run --input-file <JSON> --read-only` 为本次任务只读挂载同一工作区，单次执行的 `.tmp/<UUID>/` 仍可写。该参数适用于 v4.4 的安装目录。
+普通 SDK 任务使用可写工作区。`./dsh-dev sdk-run --input-file <JSON> --read-only` 为本次任务只读挂载同一工作区，单次执行的 `.tmp/<UUID>/` 仍可写。使用前核对当前安装器的参数说明。
 
 ### 本地受控 SDK
 

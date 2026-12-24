@@ -77,7 +77,7 @@ export const businessCouplingCheck: Check = {
   run(context) {
     const dataRoot = process.env.HARNESS_ASSET_ROOT, business = process.env.HARNESS_BUSINESS_AGENTS_ROOT
       || (dataRoot ? businessAgentsRoot(dataRoot) : undefined)
-    if (!business) throw Error('业务耦合检查需要五仓环境或 HARNESS_BUSINESS_AGENTS_ROOT')
+    if (!business) throw Error('业务耦合检查需要集成工作区或 HARNESS_BUSINESS_AGENTS_ROOT')
     const manifest = parse(readFileSync(join(business, 'manifest.yaml'), 'utf8'))
     const ids = manifest?.agents?.map((entry: { agent_id: string }) => entry.agent_id)
     return businessCouplingFindings(context, ids ?? [])

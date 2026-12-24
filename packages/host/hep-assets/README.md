@@ -6,7 +6,7 @@
 - `./assets` 提供业务资产操作、管理请求、预览、语法检查、固定资产读取和文档整理。管理路由与 CLI 也通过此入口发现任务能力、预览和执行资产装配。
 - `./agent-actions` 提供已停用研究动作的判定，供管理请求和助手动作目录共用。
 - `./business-asset-contract` 可在编译前读取并验证业务仓工作树或固定提交的合同。兼容范围由本包 `package.json` 中的 `hepAssetContract` 声明。
-- `./local-capabilities` 解析业务资产 `dsh/managed/role-tool-matrix.yaml` 中的本地工具和模型路由声明，供实例装配、模型投影和评测读取冻结证据时使用。
+- `./local-capabilities` 解析业务资产 `role-tool-matrix.yaml` 中的本地工具和模型路由声明，供实例装配、模型投影和评测读取冻结证据时使用。
 - `./candidate-files` 枚举候选文件、计算快照摘要，并校验装配文件。同步和异步快照记录文件内容与执行位。
 - `./harness-runtime-config` 解析 `harness.yaml` 的模型、Preset、角色指令与工作区声明，供独立 SDK 和来源目录使用。
 - `./harness-runtime` 核对固定来源身份和引用文件，并保留原解析出口。

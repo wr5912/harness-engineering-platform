@@ -300,7 +300,7 @@ function revalidateCommittedSources(prefix: string, manifest: Manifest) {
 export function inspectUpdate(target: Target) {
   if (![target.prefix, target.dataRoot].every(path => path.startsWith('/') && !/[\r\n\0]/.test(path))) throw new Error('安装路径必须为绝对路径')
   if (existsSync(workspaceLocalPath(target.prefix, 'applied-platform.json'))) {
-    throw new Error('该五仓安装使用整包升级与 update --component')
+    throw new Error('该平台安装使用整包升级与 update --component')
   }
   const manifest: Manifest = JSON.parse(readFileSync(workspaceLocalPath(target.prefix, 'installation.json'), 'utf8'))
   if (manifest.schemaVersion !== 1) throw new Error('安装清单无效')
@@ -742,7 +742,7 @@ export function updateRemote(ssh: string | undefined, target: Target, programRoo
       writeFileSync(bundle, Buffer.from(remote(`exportHistory(${JSON.stringify(target.dataRoot)})`), 'base64'))
       git(root, 'fetch', '--no-tags', bundle, 'HEAD'); git(root, 'reset', '--hard', state.data)
       const home = managerHome(fullDataRoot)
-      // 历史合仓来源按数据提交读取；现行五仓从独立管理 HOME 的已提交资产生成最小更新。
+      // 历史合仓来源按数据提交读取；当前从独立管理 HOME 的已提交资产生成最小更新。
       dataHistorySource = existsSync(join(home, '.git')) ? home : fullDataRoot
       sourceManagerHomeCommit = refreshMinimalData(root, dataHistorySource, fullDataRoot)
       dataRoot = root

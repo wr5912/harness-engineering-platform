@@ -109,8 +109,8 @@ test('五仓快照保留业务 tags、独立 HOME 和现场状态，HEAD 模式�
     assert.equal(existsSync(join(home, '.hep/state/home')), false)
     assert.equal(workspaceTargets({ workspace }, '/opt/hep/harness-engineering-platform', '/opt/hep/manager-workspace/harness-engineering-platform-data').root, '/opt/hep')
     assert.equal(workspaceTargets({ workspace }, '/opt/hep lab/harness-engineering-platform', '/opt/hep lab/manager-workspace/harness-engineering-platform-data').root, '/opt/hep lab')
-    assert.throws(() => workspaceTargets({ workspace }, '/opt/hep/program', '/opt/hep/manager-workspace/harness-engineering-platform-data'), /五仓包的程序目录/)
-    assert.throws(() => workspaceTargets({ workspace }, '/opt/hep/harness-engineering-platform', '/other/data'), /五仓包的数据目录/)
+    assert.throws(() => workspaceTargets({ workspace }, '/opt/hep/program', '/opt/hep/manager-workspace/harness-engineering-platform-data'), /平台包的程序目录/)
+    assert.throws(() => workspaceTargets({ workspace }, '/opt/hep/harness-engineering-platform', '/other/data'), /平台包的数据目录/)
     for (const alias of ['program', 'data', 'workspace']) assert.equal(existsSync(join(staging, alias)), false)
   } finally { rmSync(root, { recursive: true, force: true }) }
 })

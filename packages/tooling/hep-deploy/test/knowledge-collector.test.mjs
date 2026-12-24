@@ -225,7 +225,7 @@ test('完整平台同步打包接入使用冻结管理快照，并清理暂存�
   assert.equal(existsSync(join(f.root, '.knowledge-result.json')), false)
 })
 
-test('两仓 main 文档引用使用本包冻结快照，包括尚未提交的内容', t => {
+test('未登记分支的历史介质按 main 链接读取冻结快照，包括尚未提交的内容', t => {
   const f = fixture(t)
   const url = 'https://github.com/wr5912/harness-engineering-platform/blob/main/packages/host/hep-compute-variants/tools/compute-assets.md'
   const dataUrl = 'https://github.com/wr5912/platform-manager-dsh-home/blob/main/docs/research.md'
@@ -282,4 +282,26 @@ test('完整平台复用资源目录中按摘要核对的知识；损坏的背�
   assert.ok(rejected.warnings.some(item => item.code === 'unavailable_reference'))
   assert.equal(existsSync(join(f.root, '.knowledge-input.json')), false)
   assert.equal(existsSync(join(f.root, '.knowledge-result.json')), false)
+})
+
+
+test('离线资料仅绑定对应仓库声明的完整分支，不把同名文件当作其他版本', t => {
+  const f = fixture(t)
+  f.write('.hep/sources.json', JSON.stringify({ repositories: {
+    platform: { ref: 'feat/my-work' }, data: { ref: 'release/assets' },
+  } }))
+  const program = 'https://github.com/wr5912/harness-engineering-platform/blob/'
+  const data = 'https://github.com/wr5912/harness-engineering-platform-data/blob/'
+  const control = 'https://github.com/wr5912/hep-lab/blob/feat/control/'
+  f.write('.hep/workspace.lock.yaml', JSON.stringify({ repositories: { workspace: { ref: 'feat/control' } } }))
+  f.write('REVIEW.md', '七仓审查')
+  const selected = [program + 'feat/my-work/docs/current.md', data + 'release/assets/docs/current.md', control + 'REVIEW.md']
+  const ignored = [control + '.hep/sources.json', program + 'main/docs/current.md', data + 'feat/my-work/docs/current.md',
+    program + 'feat/my-work/%2e%2e%2Fplatform-manager-dsh-home/AGENTS.md']
+  f.write('platform-manager-dsh-home/AGENTS.md', [...selected, ...ignored].map(url => '[资料](' + url + ')').join('\n'))
+  f.write('harness-engineering-platform/docs/current.md', '程序说明')
+  f.write('manager-workspace/harness-engineering-platform-data/docs/current.md', '数据说明')
+  const result = collectPlatformKnowledge(f.root)
+  const index = JSON.parse(readFileSync(join(f.root, result.path), 'utf8'))
+  assert.deepEqual(index.sources.map(item => item.url).sort(), selected.sort())
 })

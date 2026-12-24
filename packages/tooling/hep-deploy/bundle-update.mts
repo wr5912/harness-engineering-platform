@@ -67,7 +67,7 @@ function completeInstallation(prefix: string, dataRoot: string): InstallationLoc
   if (containedBy(expectedRoot, installationHome())) throw new Error('旧安装根不能是账户主目录或其父目录')
   if (!lstatSync(workspaceLocalPath(prefix, 'installation.json'), { throwIfNoEntry: false })?.isFile()) throw new Error('更新源缺少已有安装清单')
   const location = installedLocation(prefix, dataRoot)
-  if (location.roots[0]?.id !== 'workspace' || location.roots[0].path !== expectedRoot || location.home !== expectedHome) throw new Error('更新源须为完整五仓安装')
+  if (location.roots[0]?.id !== 'workspace' || location.roots[0].path !== expectedRoot || location.home !== expectedHome) throw new Error('更新源须为完整平台安装')
   for (const path of [prefix, dataRoot, expectedRoot, expectedHome, join(expectedRoot, bundlePaths.business)]) {
     assertRealInstallationDirectory(path)
     const git = join(path, '.git')
@@ -86,11 +86,11 @@ function completeInstallation(prefix: string, dataRoot: string): InstallationLoc
 function assertUpdatePaths(options: UpdateOptions, previousRoot: string, targets: ReturnType<typeof workspaceTargets>, relocating: boolean) {
   if (targets && containedBy(previousRoot, realpathSync(options.bundleRoot))) throw new Error('安装介质须位于旧安装根之外')
   if (!relocating) return
-  if (!targets) throw new Error('搬迁安装需要完整五仓介质')
+  if (!targets) throw new Error('搬迁安装需要完整平台介质')
   if (options.skipPrepare) throw new Error('迁入规范路径需要完成离线 prepare')
   const sameRoot = previousRoot === targets.root
   if (!sameRoot && (containedBy(previousRoot, targets.root) || containedBy(targets.root, previousRoot))) {
-    throw new Error('新旧五仓安装根不能相互嵌套')
+    throw new Error('新旧平台安装根不能相互嵌套')
   }
   // 同根切换保留安装根的规范路径，搬开整棵旧树前只检查新数据目录的占用。
   assertRealInstallationDirectory(sameRoot ? resolve(options.dataRoot) : targets.root, true)

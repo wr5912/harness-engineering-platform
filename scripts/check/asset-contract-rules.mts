@@ -14,7 +14,7 @@ const businessPythonSuite = 'tools/test_check_agents.py'
 function roots() {
   const data = process.env.HARNESS_ASSET_ROOT
   const business = process.env.HARNESS_BUSINESS_AGENTS_ROOT || (data ? businessAgentsRoot(data) : undefined)
-  if (!business) throw Error('业务合同检查需要五仓环境或 HARNESS_BUSINESS_AGENTS_ROOT')
+  if (!business) throw Error('业务合同检查需要集成工作区或 HARNESS_BUSINESS_AGENTS_ROOT')
   return { assets: resolve(data ?? business), business: resolve(business) }
 }
 

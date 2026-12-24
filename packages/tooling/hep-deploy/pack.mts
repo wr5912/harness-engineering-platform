@@ -218,7 +218,7 @@ function copyData(dataRoot: string, staging: string, assets: string, workingTree
     ...(externalHome ? [businessArtifactStoreDirectory] : []),
     ...deploymentInstanceStatePaths], true)
   assertPackagedMcpGroups(join(target, 'mcp/manager.json'))
-  if (!externalHome) throw new Error('完整平台包需要五仓工作区及已登记的管理助手 HOME')
+  if (!externalHome) throw new Error('完整平台包需要集成工作区及已登记的管理助手 HOME')
   const targetHome = join(staging, bundlePaths.managerHome)
   checkPackagedManagementHost(staging, targetHome, externalHome)
   initializeDeploymentInstanceState(target)

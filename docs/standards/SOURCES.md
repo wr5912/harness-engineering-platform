@@ -6,7 +6,7 @@
 
 ## 数据仓库索引参考
 
-[Karpathy 的 LLM Wiki](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f) 于 2026-11-05 查阅，作为数据仓库知识整理与导航的思想来源。项目采用范围及强制约定只在数据仓库的[层级索引与按需阅读](https://github.com/wr5912/harness-engineering-platform-data/blob/main/AGENTS.md#层级索引与按需阅读)维护，不依赖远程原文运行。
+[Karpathy 的 LLM Wiki](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f) 于 2026-11-05 查阅，作为数据仓库知识整理与导航的思想来源。数据维护规则见[数据仓研发指引](https://github.com/wr5912/harness-engineering-platform-data/blob/feat/PLATFORM-quasi-production-20261122/AGENTS.md)。
 
 ## 目录与资产模型参考
 

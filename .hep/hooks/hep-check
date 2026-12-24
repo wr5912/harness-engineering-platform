@@ -56,7 +56,7 @@ fi
 . "$check_interpreters"
 check_node="${HEP_NODE:-$(hep_find_interpreter node || true)}"
 if ! hep_interpreter_compatible node "$check_node"; then
-  echo 'hep check: 需要 Node.js 24.9+' >&2
+  echo 'hep check: 未找到工作区支持的 Node.js，请先加载 tools/hep-env.sh 并检查解释器' >&2
   exit 2
 fi
 exec "$check_node" "$check_program/$check_entry" --root "$repository" "$@"

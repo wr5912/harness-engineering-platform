@@ -125,7 +125,7 @@ export function inspectBundle(options: InstallOptions, updating = false) {
   const workspace = workspaceTargets(manifest, prefix, dataRoot)
   const repositories = inspectInstallationRepositories(bundleRoot, manifest, { prefix, dataRoot, workspaceRoot: workspace?.root })
   if (workspace) assertRealInstallationDirectory(workspace.root, !updating)
-  if (workspace && (bundleRoot === workspace.root || bundleRoot.startsWith(workspace.root + sep))) throw new Error('安装包解包目录须在五仓安装目录之外')
+  if (workspace && (bundleRoot === workspace.root || bundleRoot.startsWith(workspace.root + sep))) throw new Error('安装包解包目录须在平台安装目录之外')
   if (workspace) assertBundledManagerWorkspace(bundleRoot)
   if (options.publicUrl && !options.host) throw new Error('--public-url 需要同时指定 --host')
   if (options.publicUrl) {
@@ -425,7 +425,7 @@ function configurePlatformEnvironment(context: InstallContext) {
 function restoreInstallationRepositories({ options, bundleRoot, manifest, report, workspace, previousMappings, businessArtifacts,
   businessOutputs, repositories }: InstallContext) {
   const { prefix, dataRoot, warnings } = report
-  // HOME 状态枚举和五仓恢复都使用已安装、已核验的随包 Git。
+  // HOME 状态枚举和整包恢复都使用已安装、已核验的随包 Git。
   if (workspace && options.preserveFrom?.managerHome) {
     copyManagerState(options.preserveFrom.managerHome, workspace.managerHome, 'update')
     report.rewritten.push(...rewriteKnownPaths(dataRoot, previousMappings, file => file.startsWith(workspace.managerHome + sep)).changed)

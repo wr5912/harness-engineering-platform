@@ -1,6 +1,6 @@
 # 仓库检查
 
-五仓入口为 `tools/hep-lab check`，程序仓入口为 `packages/tooling/hep-deploy/platform-support/hep check`。`--changed` 缩小文件扫描范围，棘轮仍按整仓计数。`--json` 提供门禁发现的位置和每项耗时。`--strict` 立即按规则模式处理发现的问题。
+七仓联合入口为 `tools/hep-lab check`，程序仓入口为 `packages/tooling/hep-deploy/platform-support/hep check`。`--changed` 缩小文件扫描范围，棘轮仍按整仓计数。`--json` 提供门禁发现的位置和每项耗时。`--strict` 立即按规则模式处理发现的问题。
 
 `--inventory` 在 L 执行点盘点命中并保留门禁判定和退出码。报告包含未豁免命中、有效豁免覆盖和过期豁免登记。加 `--json` 可查看各文件计数、逐条位置、棘轮基线、检查器版本和工作树摘要。盘点期间工作树摘要变化会报错。盘点不写入棘轮基线。
 
@@ -69,7 +69,7 @@ packages/tooling/hep-deploy/platform-support/hep check --json
 在已准备检查依赖和平台构建依赖的程序检出中运行
 `node scripts/check/distribute.mts --out-dir <新目录> --archive <hep-check.tar.gz>`。
 包目录包含版本、平台来源提交、入口 `bin/hep-check` 以及用于 H、L 检查的同版规则与 Node 依赖。
-`C-CON-05` 核对业务仓暂存的本地入口及各阶段的延期清单。五仓工作区直接使用当前检查器。独立检出使用 1.0.5 或更新版本的检查包，业务 Git hook 在缺少适用版本时运行本仓检查并报告待补验规则。
+`C-CON-05` 核对业务仓暂存的本地入口及各阶段的延期清单。集成工作区直接使用当前检查器。独立检出使用 1.0.5 或更新版本的检查包，业务 Git hook 在缺少适用版本时运行本仓检查并报告待补验规则。
 检查版本使用 `hep check --version` 或包入口的 `--version`。
 工作区同步按程序提交生成业务缓存，并将 `.hep/state/hep-check/current` 指向已准备版本。
 独立检出的安装位置和本地检查见业务仓 README。

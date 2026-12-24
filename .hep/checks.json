@@ -62,33 +62,30 @@
       "packages/runtime/hep-business-runtime/adapter/test-managed-launch-environment.mts",
       "packages/runtime/hep-business-runtime/adapter/test-image-*.mts",
       "packages/runtime/hep-business-runtime/adapter/test-runtime-fonts.mts",
-      "packages/tooling/hep-deploy/platform-support/mcp/security-operations/src/diagnostic-atoms.test.mjs",
-      "packages/tooling/hep-deploy/platform-support/mcp/security-operations/src/reports/conclusion.test.mjs",
-      "packages/tooling/hep-deploy/platform-support/mcp/security-operations/src/reports/real-run-render.test.mjs",
-      "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/inspection-{chat-artifact,no-match-report,operations}.offline.test.mjs",
-      "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/soc-discovery-errors.test.mjs"
+      "../harness-engineering-platform-data/mcp/extensions/security-operations/src/diagnostic-atoms.test.mjs",
+      "../harness-engineering-platform-data/mcp/extensions/security-operations/tests/soc-discovery-errors.test.mjs"
     ],
     "test-composition-contract": [
       "packages/host/hep-mcp/tests/mcp-composition-providers.test.mjs",
-      "../manager-workspace/harness-engineering-platform-data/mcp/tests/troubleshooting-business-access/controlled-diagnostic-proposal.test.mjs",
-      "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/asset-alerts.test.mjs",
-      "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/evaluation-source.test.mjs",
-      "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/inspection-{completion,frozen-bundle,provenance,scope-rules-baseline,soc-contract}.offline.test.mjs",
-      "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/native-lifecycle.test.mjs",
-      "../manager-workspace/harness-engineering-platform-data/mcp/shared/threat-judgement/tests/published.test.mjs"
+      "../harness-engineering-platform-data/mcp/tests/troubleshooting-business-access/controlled-diagnostic-proposal.test.mjs",
+      "../harness-engineering-platform-data/mcp/extensions/security-operations/tests/asset-alerts.test.mjs",
+      "../harness-engineering-platform-data/mcp/extensions/security-operations/tests/evaluation-source.test.mjs",
+      "../harness-engineering-platform-data/mcp/extensions/security-operations/tests/inspection-{completion,frozen-bundle,provenance,scope-rules-baseline,soc-contract}.offline.test.mjs",
+      "../harness-engineering-platform-data/mcp/extensions/security-operations/tests/native-lifecycle.test.mjs",
+      "../harness-engineering-platform-data/mcp/shared/threat-judgement/tests/published.test.mjs"
     ],
     "test-composition-runtime": [
       "tests/platform/hep-mcp/mcp-composition-version.test.mjs",
       "packages/host/hep-mcp/tests/mcp-lfx-worker-lifecycle.test.mts",
       "packages/host/hep-mcp/tests/mcp-lfx-worker.test.mts",
-      "../manager-workspace/harness-engineering-platform-data/mcp/tests/asset-discovery/discovery-graph.test.mts",
-      "../manager-workspace/harness-engineering-platform-data/mcp/tests/asset-discovery/discovery-native.offline.test.mjs",
-      "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/policy-response.test.mjs",
-      "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/test.mjs",
-      "../manager-workspace/harness-engineering-platform-data/mcp/shared/threat-judgement/tests/{published,incident}.test.mjs"
+      "../harness-engineering-platform-data/mcp/tests/asset-discovery/discovery-graph.test.mts",
+      "../harness-engineering-platform-data/mcp/tests/asset-discovery/discovery-native.offline.test.mjs",
+      "../harness-engineering-platform-data/mcp/extensions/security-operations/tests/policy-response.test.mjs",
+      "../harness-engineering-platform-data/mcp/extensions/security-operations/tests/test.mjs",
+      "../harness-engineering-platform-data/mcp/shared/threat-judgement/tests/{published,incident}.test.mjs"
     ],
     "test-report-browser": [
-      "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/inspection-report-browser.offline.test.mjs"
+      "../harness-engineering-platform-data/mcp/extensions/security-operations/tests/inspection-report-browser.offline.test.mjs"
     ],
     "test-store": [
       "packages/tooling/hep-deploy/test/postgres/core.test.mjs",
@@ -135,9 +132,7 @@
       "tests/platform/hep-web/*.test.mjs",
       "tests/delivery/*.test.mjs",
       "packages/{host,provider,client,runtime}/*/tests/**/*.test.mjs",
-      "packages/{host,provider,client,runtime}/*/tests/**/*.test.mts",
-      "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/native-soc-body.test.mjs",
-      "../manager-workspace/harness-engineering-platform-data/mcp/extensions/security-operations/tests/threat-bridge.test.mjs"
+      "packages/{host,provider,client,runtime}/*/tests/**/*.test.mts"
     ],
     "test-feedback": [
       "tests/platform/hep-feedback/*.test.mjs",
@@ -154,8 +149,6 @@
       "packages/tooling/hep-deploy/platform-support/test/resilience-postgres.test.mts"
     ],
     "test-research": [
-      "packages/host/hep-compute-variants/tools/test_*.mjs",
-      "packages/host/hep-compute-variants/tools/test_*.mts",
       "scripts/check/validate-repository.test.mjs",
       "packages/host/hep-evaluation/tests/test_evaluation_contract.mjs",
       "tests/platform/hep-evaluation/test_validate_experiment.mjs",

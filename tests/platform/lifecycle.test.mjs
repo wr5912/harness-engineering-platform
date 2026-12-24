@@ -703,7 +703,7 @@ test('统一启动入口切换数据根时重新定位管理 HOME', t => {
   f.env.HARNESS_ASSET_ROOT = f.data
   const missing = f.cli(...args)
   assert.equal(missing.status, 78, missing.stderr || missing.stdout)
-  assert.match(missing.stderr, /须归属于同一五仓工作区/)
+  assert.match(missing.stderr, /须归属于同一工作区/)
   assert.deepEqual(readdirSync(inheritedHome), [])
   delete f.env.HARNESS_MANAGER_DSH_HOME
   const same = f.cli(...args)

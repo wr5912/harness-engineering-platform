@@ -38,7 +38,7 @@ export function assertRealInstallationDirectory(path: string, empty = false): vo
   }
   if (!info.isDirectory() || realpathSync(existing) !== existing) throw new Error(`安装路径须为真实目录：${existing}`)
   if (existing === path && process.geteuid && info.uid !== process.geteuid()) throw new Error(`安装目录不属于当前账户：${path}`)
-  if (empty && existing === path && readdirSync(path).length) throw new Error(`五仓安装目录已存在且非空：${path}`)
+  if (empty && existing === path && readdirSync(path).length) throw new Error(`平台安装目录已存在且非空：${path}`)
 }
 
 export const managerSubscriptionsState = 'plugins/subscriptions'
@@ -128,10 +128,10 @@ export function packWorkspace(program: string, data: string, staging: string, wo
 export function workspaceTargets(manifest: Manifest, prefix: string, dataRoot: string): { root: string; managerHome: string; business: string } | undefined {
   if (!manifest.workspace) return undefined
   const root = dirname(resolve(prefix))
-  if (basename(resolve(prefix)) !== bundlePaths.program) throw new Error(`五仓包的程序目录须为 ${bundlePaths.program}`)
+  if (basename(resolve(prefix)) !== bundlePaths.program) throw new Error(`平台包的程序目录须为 ${bundlePaths.program}`)
   const dataPath = workspaceInstallDataPath(manifest.workspace.directoryLayoutVersion)
   if (resolve(dataRoot) !== join(root, dataPath)) {
-    throw new Error(`五仓包的数据目录须符合安装介质声明的 ${dataPath}`)
+    throw new Error(`平台包的数据目录须符合安装介质声明的 ${dataPath}`)
   }
   return { root, managerHome: join(root, bundlePaths.managerHome), business: join(root, bundlePaths.business) }
 }

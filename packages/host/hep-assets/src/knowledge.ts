@@ -4,8 +4,9 @@ import { managerHome } from '@harness-engineering-platform/hep-context/manager-h
 import { redactText } from '@harness-engineering-platform/hep-context/redaction'
 import { containedResearchPath } from '@harness-engineering-platform/hep-assets/asset-files'
 import { AssetOperationError } from '@harness-engineering-platform/hep-assets/asset-error'
+import { researchTopics } from '@harness-engineering-platform/hep-assets/agent-actions'
 
-const TOPICS = new Set(['controlled-improvement', 'evaluation-and-evidence', 'inheritance-and-fusion', 'compute-variants', 'decision-samples'])
+const TOPICS = new Set<string>(researchTopics)
 
 export function readResearchReference(root: string, topic: unknown) {
   if (typeof topic !== 'string' || !TOPICS.has(topic)) throw new AssetOperationError('invalid_request', '请选择已有的研究主题')

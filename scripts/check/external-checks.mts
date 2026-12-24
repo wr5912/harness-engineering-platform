@@ -23,7 +23,7 @@ export const externalChecks: Check[] = [
   { id: 'C-EXT-02', mode: 'block', scope: 'files', points: ['B'], async run(context) {
     const data = process.env.HARNESS_ASSET_ROOT
     const business = process.env.HARNESS_BUSINESS_AGENTS_ROOT || (data ? businessAgentsRoot(data) : undefined)
-    if (!business) throw Error('构建前请用五仓环境或 HARNESS_BUSINESS_AGENTS_ROOT 明确业务仓')
+    if (!business) throw Error('构建前请用集成工作区或 HARNESS_BUSINESS_AGENTS_ROOT 明确业务仓')
     const { checkDshApi } = await import('../../packages/tooling/hep-deploy/dsh/api.mts')
     return checkDshApi(context.root, resolve(business), undefined, undefined, data).findings
   } },

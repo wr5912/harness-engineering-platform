@@ -30,7 +30,7 @@ test('五仓数据根要求自己的实体管理 HOME，拒绝回退、覆盖和
   const env = { HOME: root, HARNESS_ASSET_ROOT: data }
   assert.throws(() => managerHome(data, env), /缺少已登记的实体管理助手 HOME/)
   const override = managerHome(data, { ...env, HARNESS_MANAGER_DSH_HOME: legacy })
-  assert.throws(() => requirePlatformLayout(program, data, override), /须归属于同一五仓工作区/)
+  assert.throws(() => requirePlatformLayout(program, data, override), /须归属于同一工作区/)
   symlinkSync(legacy, home, 'dir')
   assert.throws(() => managerHome(data, env), /缺少已登记的实体管理助手 HOME/)
   rmSync(home)

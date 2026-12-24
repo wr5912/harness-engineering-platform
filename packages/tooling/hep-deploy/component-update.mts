@@ -508,11 +508,11 @@ export async function updateComponent(options: UpdateOptions) {
   }
   const prefix = resolve(options.prefix), workspace = dirname(prefix)
   if (prefix !== join(workspace, bundlePaths.program) || !existsSync(workspaceLocalPath(prefix, 'applied-platform.json'))) {
-    throw new Error('组件更新需要具有启动快照的五仓离线安装，请先完成整包部署迁移')
+    throw new Error('组件更新需要具有启动快照的平台离线安装，请先完成整包部署迁移')
   }
   const installed = readManifest(workspaceLocalPath(prefix, 'installation.json'))
   if (!installed.workspace?.repositories.some(item => item.name === 'business') || !installed.data?.commit) {
-    throw new Error('当前安装清单没有完整的五仓来源')
+    throw new Error('当前安装清单没有完整的随包仓库来源')
   }
   const data = join(workspace, workspaceInstallDataPath(installed.workspace.directoryLayoutVersion))
   const business = join(workspace, bundlePaths.business)

@@ -55,7 +55,7 @@ function workspaceRoot(location: InstallationLocation, layoutVersion: number) {
     || location.prefix !== join(root.path, bundlePaths.program) || location.home !== join(root.path, bundlePaths.managerHome)
     || ![contract.schemaVersion, contract.splitWorkspace.version].includes(layoutVersion)
     || location.dataRoot !== join(root.path, workspaceInstallDataPath(layoutVersion))) {
-    throw new Error('待恢复操作的五仓安装路径无效')
+    throw new Error('待恢复操作的平台安装路径无效')
   }
   return root.path
 }

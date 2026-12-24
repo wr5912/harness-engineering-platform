@@ -134,7 +134,7 @@ export function initializeTestWorkspace(root: string, { split = false } = {}) {
   return paths
 }
 
-/** 安装夹具以五仓来源清单替代开发态的 Git 工作树身份。 */
+/** 安装夹具以随包仓库来源清单替代开发态的 Git 工作树身份。 */
 export function useInstallationFixtureIdentity(root: string) {
   const { repositories, version } = workspaceDirectoryLayout(root)
   const commit = 'a'.repeat(40), origin = 'file:///workspace-fixture'

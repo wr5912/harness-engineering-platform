@@ -22,13 +22,33 @@ export function collectPlatformKnowledge(staging: string, cacheDir?: string): Ru
   const roots = managementKnowledgeRoots(data, home)
   if (!roots.length) return undefined
   const program = join(staging, bundlePaths.program)
+  // 用介质中冻结的来源登记匹配完整分支名，保留无来源登记的历史介质语义。
+  const sourcesFile = join(staging, '.hep/sources.json')
+  const sources = existsSync(sourcesFile) ? JSON.parse(readFileSync(sourcesFile, 'utf8')).repositories : undefined
+  const lockFile = join(staging, '.hep/workspace.lock.yaml')
+  const workspaceRef = existsSync(lockFile) ? JSON.parse(readFileSync(lockFile, 'utf8')).repositories?.workspace?.ref : undefined
+  const bindings = [
+    ['platform', 'harness-engineering-platform', program],
+    ['data', 'harness-engineering-platform-data', data],
+    ['platform_manager_dsh_home', 'platform-manager-dsh-home', home],
+  ] as const
   const localSources = inspectKnowledge({ roots, mode: 'offline' }).references.flatMap(reference => {
     const url = new URL(reference.url)
-    if (url.hostname !== 'github.com') return []
-    for (const [repository, root] of [['harness-engineering-platform', program], ['harness-engineering-platform-data', data], ['platform-manager-dsh-home', home]]) {
-      const prefix = `/wr5912/${repository}/blob/main/`
-      if (!url.pathname.startsWith(prefix)) continue
-      const path = resolve(root, decodeURIComponent(url.pathname.slice(prefix.length)))
+    if (url.origin !== 'https://github.com') return []
+    let pathname: string
+    try { pathname = decodeURIComponent(url.pathname) } catch { return [] }
+    // 控制仓只提供公开审查原则，不能按任意 URL 读取介质根下的文件。
+    if (workspaceRef && pathname === `/wr5912/hep-lab/blob/${workspaceRef}/REVIEW.md`) {
+      const path = join(staging, 'REVIEW.md')
+      return existsSync(path) ? [{ url: reference.url, path, required: false }] : []
+    }
+    for (const [key, repository, root] of bindings) {
+      const ref = sources?.[key]?.ref ?? 'main'
+      const prefix = `/wr5912/${repository}/blob/${ref}/`
+      if (!pathname.startsWith(prefix)) continue
+      const suffix = pathname.slice(prefix.length)
+      if (suffix.split('/').some(part => !part || part === '.' || part === '..')) return []
+      const path = resolve(root, suffix)
       return path.startsWith(resolve(root) + sep) && existsSync(path) ? [{ url: reference.url, path, required: false }] : []
     }
     return []
@@ -36,6 +56,7 @@ export function collectPlatformKnowledge(staging: string, cacheDir?: string): Ru
   for (const [root, label] of [[program, 'program'], [data, 'data']]) {
     if (localSources.some(source => source.path.startsWith(resolve(root) + sep))) roots.push({ root, label, include: [] })
   }
+  if (localSources.some(source => source.path === join(staging, 'REVIEW.md'))) roots.push({ root: staging, label: 'control', include: [] })
   if (cacheDir && existsSync(cacheDir)) roots.push({ root: resolve(cacheDir), label: 'prepared-knowledge', include: [] })
   const input = join(staging, '.knowledge-input.json'), output = join(staging, '.knowledge-result.json')
   const outDir = join(data, platformKnowledgeDirectory)

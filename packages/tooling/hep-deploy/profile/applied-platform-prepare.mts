@@ -60,7 +60,7 @@ export function writeAppliedPlatform(programRoot: string, dataRoot: string, { ma
   const split = splitWorkspaceForData(root)
   if (!installedWorkspaceBinding(root, managerRoot, businessRoot)
     || scope?.workspaceRoot !== (split ? '../manager-workspace' : '..') || scope.defaultRepositoryId !== 'manager-workspace') {
-    throw new Error('已安装平台的管理工作区和业务仓路径不符合五仓布局。')
+    throw new Error('已安装平台的管理工作区和业务仓路径不符合安装清单声明的布局。')
   }
   if (!isSitePath(sites?.platform)) throw new Error('工作区 config/sites.json 的 platform 基址无效。')
   if (!isSitePath(sites.assistant)) throw new Error('工作区 config/sites.json 的 assistant 基址无效。')

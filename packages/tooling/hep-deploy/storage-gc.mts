@@ -27,7 +27,7 @@ function workspace(dataRoot: string) {
 
 export async function runGc(options: GcOptions) {
   const control = requirePlatformLayout(options.programRoot, options.dataRoot)
-  if (options.controlRoot && resolve(options.controlRoot) !== control) throw Error('清理控制仓须与程序和数据根属于同一五仓工作区')
+  if (options.controlRoot && resolve(options.controlRoot) !== control) throw Error('清理控制仓须与程序和数据根属于同一工作区')
   requireLayout(control)
   const roots = localRoots(options.programRoot, options.dataRoot, control)
   const configuredRoot = loadEnvironment({ root: roots.programRoot }).HEP_DATA_ROOT?.value

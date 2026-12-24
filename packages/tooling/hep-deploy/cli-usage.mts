@@ -14,7 +14,7 @@ export const usage = `用法：
     写入已发布的冻结编排源制品和数据工作区内容锁。pack 可用同一 --artifacts-dir 读取。
 
   dsh-deploy runtime-image-{readiness|list|inspect|validate|register|import|select|sync|usage|update-instance|rollback|prune}
-    管理本机标准 Runtime 镜像；只记录环境默认值和实例回执，不修改五仓源码。
+    管理本机标准 Runtime 镜像；只记录环境默认值和实例回执，不修改工作区源码。
 
   dsh-deploy pack-platform-update --release-root <HEAD 冻结安装介质目录> --signing-key <签名私钥> --out <制品 ZIP>
     从完整安装介质选取程序、平台插件和预置管理资产并签名。
