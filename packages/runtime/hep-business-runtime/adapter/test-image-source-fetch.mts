@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
-import { spawn, spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, symlinkSync, writeFileSync } from 'node:fs'
 import { delimiter, dirname, join, resolve } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { temporaryDirectory } from '../../../../tests/support/testkit.mts'
 
 const shell = fileURLToPath(new URL('./build-image.sh', import.meta.url))
 const fetchSource = readFileSync(shell, 'utf8').split("<<'FETCH_SOURCE'\n")[1].split('\nFETCH_SOURCE')[0]
@@ -13,9 +13,7 @@ const programRoot = resolve(import.meta.dirname, '../../../..')
 const commitId = 'a'.repeat(40)
 
 function fixture(t: TestContext) {
-  const directory = mkdtempSync(join(tmpdir(), 'hep-image-source-fetch-'))
-  t.after(() => rmSync(directory, { recursive: true, force: true }))
-  return directory
+  return temporaryDirectory(t, 'hep-image-source-fetch-')
 }
 
 function programFixture(directory: string) {
@@ -27,9 +25,7 @@ function programFixture(directory: string) {
 }
 
 function git(directory: string, ...args: string[]) {
-  const result = spawnSync('git', ['-C', directory, ...args], { encoding: 'utf8', timeout: 10_000 })
-  assert.equal(result.status, 0, result.stderr)
-  return result.stdout.trim()
+  return execFileSync('git', ['-C', directory, ...args], { encoding: 'utf8', timeout: 10_000 }).trim()
 }
 
 function commitAsset(directory: string, value: string) {
