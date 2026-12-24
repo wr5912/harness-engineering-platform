@@ -45,6 +45,33 @@ test('原生来源可省略任务种子，声明的实体种子仍计入来源�
   assert.notEqual(businessSourceDigest(businessSourcePaths(seeded)), withoutSeed)
 })
 
+test('原生业务预览接受无插件来源，空目录与物化制品保持来源摘要一致', t => {
+  const { root, sourcePaths, preview } = fixture(t)
+  const managed = join(root, 'native-plugins')
+  const native = { ...sourcePaths, managed, harness_schema_version: '3.0' }
+  const paths = businessSourcePaths(native)
+  const planned = preview({ sourcePaths: paths })
+  assert.equal(planned.source_digest, businessSourceDigest(paths))
+  assert.equal(existsSync(managed), false)
+  assert.throws(() => businessSourceDigest(businessSourcePaths({ ...native, harness_schema_version: '1.0' })), /业务资产缺失/)
+  assert.equal(businessSourceDigest(businessSourcePaths({ ...native, harness_schema_version: '2.0' })), planned.source_digest)
+
+  const artifact = join(root, 'plugin-entry.mjs')
+  writeFileSync(artifact, 'export const name = "fixture"\n')
+  const supplied = businessSourceDigest(paths, new Map([['plugin/index.mjs', { sourcePath: artifact }]]))
+  mkdirSync(managed)
+  assert.equal(businessSourceDigest(paths), planned.source_digest)
+  mkdirSync(join(managed, 'plugin'))
+  writeFileSync(join(managed, 'plugin/index.mjs'), readFileSync(artifact))
+  assert.equal(businessSourceDigest(paths), supplied)
+  assert.notEqual(supplied, planned.source_digest)
+
+  const linked = join(root, 'linked-plugins')
+  symlinkSync(join(root, 'missing-target'), linked)
+  assert.throws(() => businessSourceDigest(businessSourcePaths({ ...native, managed: linked })), /符号链接/)
+  assert.throws(() => businessSourceDigest(businessSourcePaths({ ...native, managed: artifact })), /普通目录/)
+})
+
 function publicFixture(t, requestedPreset) {
   const f = fixture(t), { dataRoot, directory, name, agentId } = f.plan, bin = join(f.root, 'bin')
   const source = join(f.root, 'business-agents'), agent = join(source, 'agents', agentId)

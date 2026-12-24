@@ -20,7 +20,7 @@ import { createCompositionReader, publishedCompositionReadBinding } from '../../
 import { workspaceConfigPath } from '../../../host/hep-context/contracts/workspace.ts'
 import { mcpRuntimeCatalogPath, readMcpRuntimeCatalog } from '../../../host/hep-mcp/contracts/runtime-catalog.ts'
 import { parseLocalCapabilities, type LocalModelRoute } from '../../../host/hep-assets/contracts/local-capabilities.ts'
-import { businessPluginDirectory } from '../../../host/hep-assets/contracts/harness-runtime-config.ts'
+import { businessPluginDirectory, nativeHarnessHome } from '../../../host/hep-assets/contracts/harness-runtime-config.ts'
 import { bindRuntimeBundle, businessRuntimeEntry, businessRuntimeManifest, verifiedRuntimeBundleRoot } from './runtime-bundle.mts'
 import { isReplaceableMcpDeclaration, managedMcpDeclarations, sdkNativeMcpGroupDeclarations } from './managed-mcp-seed.mts'
 import { scopedManagedMcpCatalog } from './managed-mcp-catalog.mts'
@@ -166,16 +166,19 @@ interface BusinessTarget {
   startupModes?: { identity_mode?: 'development' | 'published'; access_mode?: 'anonymous' | 'authenticated'; access_protocol?: BusinessAccessProtocol }
 }
 
-type BusinessSource = NonNullable<BusinessRenderInput['sourcePaths']> & { workspace?: string; presets: string }
+type BusinessSourcePaths = { workspace?: string; presets?: string; managed?: string; optionalManaged?: true }
+type BusinessSource = BusinessSourcePaths & { presets: string }
 export type BusinessPreviewInput = BusinessTarget & {
   sourcePaths: BusinessSource; profileManifest: string; profileSeed?: string; runtimeSettings?: string; feedbackMode?: boolean
   sourceCandidate?: string; sourceRef?: string; sourcePath?: string
 }
 
-/** 原生 Harness 可以省略任务种子；来源身份始终取已冻结的资产。 */
+/** 原生 Harness 的任务种子和自定义插件按各自合同装载。 */
 export function businessSourcePaths({ workspace, presets, managed, harness_schema_version }: Record<string, any>): BusinessSource {
-  if (harness_schema_version === '3.0' && !lstatSync(workspace, { throwIfNoEntry: false })) return { presets, managed }
-  return { workspace, presets, managed }
+  const paths: BusinessSource = { presets, managed }
+  if (harness_schema_version !== '3.0' || lstatSync(workspace, { throwIfNoEntry: false })) paths.workspace = workspace
+  if (nativeHarnessHome(harness_schema_version)) paths.optionalManaged = true
+  return paths
 }
 
 export function readLocalCapabilities(managed: string): { localTools: string[]; localModelRoutes: LocalModelRoute[] } {
@@ -187,22 +190,28 @@ export function readLocalCapabilities(managed: string): { localTools: string[]; 
 }
 
 /** 固定实际装载资产的内容身份；依赖按其锁文件纳入，安装缓存不回流资产。 */
-export function businessSourceDigest(paths: Record<string, string>, managedOverlay = new Map<string, { sourcePath: string }>()): string {
+export function businessSourceDigest({ optionalManaged, ...paths }: BusinessSourcePaths, managedOverlay = new Map<string, { sourcePath: string }>()): string {
   const hash = createHash('sha256')
-  function visit(root: string, relative: string, overlay?: typeof managedOverlay): void {
+  function visit(root: string, relative: string, overlay?: typeof managedOverlay, optionalDirectory = false): void {
     const absolute = overlay?.get(relative)?.sourcePath ?? join(root, relative), state = lstatSync(absolute, { throwIfNoEntry: false })
     if (state?.isSymbolicLink()) throw new Error('业务资产中存在未固定的符号链接')
-    if (state?.isDirectory() || !state) {
-      const names = new Set(state ? readdirSync(absolute) : []), prefix = relative ? relative + '/' : ''
-      for (const path of overlay?.keys() ?? []) {
-        if (path.startsWith(prefix)) names.add(path.slice(prefix.length).split('/', 1)[0]!)
-      }
-      if (!state && !names.size) throw new Error('业务资产缺失')
-      for (const name of [...names].sort()) if (!managedProjectionExcluded.includes(name)) visit(root, join(relative, name), overlay)
-    } else if (state.isFile()) hash.update(relative).update('\0').update(readFileSync(absolute)).update('\0')
-    else throw new Error('业务资产类型不支持')
+    if (state?.isFile() && !optionalDirectory) {
+      hash.update(relative).update('\0').update(readFileSync(absolute)).update('\0')
+      return
+    }
+    if (state && !state.isDirectory()) throw new Error(optionalDirectory ? '业务插件资产必须是普通目录' : '业务资产类型不支持')
+    const names = new Set(state ? readdirSync(absolute) : []), prefix = relative ? relative + '/' : ''
+    for (const path of overlay?.keys() ?? []) {
+      if (path.startsWith(prefix)) names.add(path.slice(prefix.length).split('/', 1)[0]!)
+    }
+    if (!state && !names.size && !optionalDirectory) throw new Error('业务资产缺失')
+    const selected = [...names].filter(name => !managedProjectionExcluded.includes(name)).sort()
+    for (const name of selected) visit(root, join(relative, name), overlay)
   }
-  for (const [kind, root] of Object.entries(paths).sort()) { hash.update(kind).update('\0'); visit(root, '', kind === 'managed' ? managedOverlay : undefined) }
+  for (const [kind, root] of Object.entries(paths).sort()) {
+    hash.update(kind).update('\0')
+    visit(root, '', kind === 'managed' ? managedOverlay : undefined, kind === 'managed' && optionalManaged === true)
+  }
   return `sha256:${hash.digest('hex')}`
 }
 
