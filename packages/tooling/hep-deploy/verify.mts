@@ -201,7 +201,7 @@ export async function verifyDeployment(options: VerifyOptions): Promise<{ checks
   const data = inspectDataRoot(dataRoot)
   try {
     const paths = verifyFrozenLfxDirectories(dataRoot)
-    if (paths.length) checks.push({ id: 'frozen-lfx-sources', status: 'ok', paths, detail: `已核对 ${paths.length} 个冻结组合源制品` })
+    checks.push({ id: 'frozen-lfx-sources', status: 'ok', paths, detail: `已核对 ${paths.length} 个冻结组合源制品` })
   } catch (error) {
     checks.push({ id: 'frozen-lfx-sources', status: 'mismatch', detail: error instanceof Error ? error.message : String(error) })
   }

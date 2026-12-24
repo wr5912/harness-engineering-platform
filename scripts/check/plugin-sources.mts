@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { lstatSync, readFileSync, realpathSync } from 'node:fs'
+import { globSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
 import { isBuiltin } from 'node:module'
 import { parseArgs } from 'node:util'
@@ -24,6 +24,7 @@ type CordisList = 'entries' | 'patches'
 const repositoryPaths = { platform: 'dsh-platform-plugins', business: 'manager-workspace/dsh-business-plugins' } as const
 const sha = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u
 const packageDirectory = /^packages\/[a-z0-9-]+\/[a-z0-9-]+\/package\.json$/u
+const packageGlob = 'packages/*/*'
 const runtimeSource = /\.(?:[mc]?[jt]s|[jt]sx)$/u
 const testSource = /(?:^|\/)(?:tests?|fixtures)\/|\.(?:spec|test)\./u
 const packageVersion = /^\d+\.\d+\.\d+(?:-[a-z0-9.-]+)?(?:\+[a-z0-9.-]+)?$/iu
@@ -129,11 +130,20 @@ export function readPluginSourcePackages(base: string, domain: Domain, source: S
   const { root, identity, files } = checkedGitSource(base, domain, source)
   const workspace = parse(strictFile(root, 'pnpm-workspace.yaml'))
   const lock = parse(strictFile(root, 'pnpm-lock.yaml'))
-  if (!Array.isArray(workspace?.packages) || !workspace.packages.includes('packages/*/*') || !lock?.importers) {
+  if (!Array.isArray(workspace?.packages) || workspace.packages.length !== 1
+    || workspace.packages[0] !== packageGlob || !lock?.importers) {
     throw new Error(`插件仓须有覆盖 packages/*/* 的工作区和依赖锁：${source.path}`)
   }
-  const candidates = files.filter(path => packageDirectory.test(path))
+  const candidates = globSync(packageGlob + '/package.json', { cwd: root }).sort()
   if (!candidates.length) throw new Error(`插件仓没有可核对的包：${source.path}`)
+  const tracked = new Set(files)
+  for (const path of candidates) {
+    if (!packageDirectory.test(path)) throw new Error(`插件包目录名称无效：${path}`)
+    if (!tracked.has(path)) throw new Error(`插件包未登记于 Git：${path}`)
+  }
+  const declarations = new Set(candidates)
+  const missing = files.find(path => packageDirectory.test(path) && !declarations.has(path))
+  if (missing) throw new Error(`插件包声明缺少实体文件：${missing}`)
   return { identity, packages: candidates.map(file => checkedPackage(root, file, files, domain, source, lock.importers)) }
 }
 

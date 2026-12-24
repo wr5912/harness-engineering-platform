@@ -6,7 +6,7 @@ import { checkRole } from './repository-checks.mts'
 import type { Check, Context, Finding } from './types.mts'
 
 const sourceLocation = /^(?:packages\/tooling\/hep-deploy\/platform-support\/plugin\/src|packages\/(?:host|provider|client|runtime)\/[^/]+\/src|apps\/web\/dsh-adapter\/src|packages\/runtime\/hep-business-runtime\/adapter|plugins|agents\/[^/]+\/(?:dsh\/managed|dsh-home\/profiles\/(?:web|sdk)\/harness-bundle\/plugins))\//
-const pluginPackageLocation = /^packages\/[a-z0-9-]+\/[a-z0-9-]+\//u
+const pluginPackageLocation = /^packages\/[^/]+\/[^/]+\//u
 const sourceFile = /\.(?:[cm]?[tj]s|tsx|jsx|css)$/
 const generated = /(?:^|\/)(?:node_modules|lib|dist|test|tests|fixtures|evidence)(?:\/|$)|\.test\.[cm]?[tj]sx?$|(?:^|\/)test_[^/]+\.[cm]?[tj]sx?$/
 function sourceBoundary(context: Context): Finding[] {

@@ -11,7 +11,7 @@ import { assertGitBundle, collectSystemGit } from './git.mts'
 import { verifyDockerResourceFiles } from './docker-resources.mts'
 import { expectedImage, inspectImage, inspectImageArchive, saveImage, verifyImageInfo } from './image.mts'
 import { inspectDataRoot } from './data.mts'
-import { snapshotRepository } from './repository.mts'
+import { snapshotRepository, repositorySnapshotPolicy } from './repository.mts'
 import { collectPlatformKnowledge } from './knowledge/platform.mts'
 import { copyDataState, deploymentInstanceStatePaths, initializeDeploymentInstanceState } from './state.mts'
 import { managerHome } from '../../host/hep-context/contracts/manager-home.ts'
@@ -405,6 +405,7 @@ function platformArchiveManifest(options: PackOptions, input: {
   const files = archiveEntries(staging)
   return {
     schemaVersion: 1,
+    gitSnapshotPolicy: repositorySnapshotPolicy,
     package: {
       name: `harness-engineering-platform-${version}-${commit.slice(0, 12)}-${options.arch}`,
       version,

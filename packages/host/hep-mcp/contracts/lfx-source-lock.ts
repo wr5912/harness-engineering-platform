@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path'
 import { workspaceLocalRelativePath } from '../../hep-context/contracts/paths.ts'
 import { dataPath, sha256 } from '../../hep-assets/contracts/asset-files.ts'
 import { currentCompositionVersion, readCompositions, type Catalog } from './composition-catalog.ts'
+import { lfxCompositionId as compositionId, lfxFlowDigest as digest } from './lfx-python-path.ts'
 
 export type FrozenCompositionAsset = { id: string; publishedVersionId: string; flowDigest: string; sha256: string; bytes: number }
 type FrozenFlow = Pick<FrozenCompositionAsset, 'id' | 'flowDigest'>
@@ -12,8 +13,6 @@ const sourceNamespace = 'lfx-compositions'
 export const frozenCompositionSourceDirectory = workspaceLocalRelativePath('artifacts', sourceNamespace)
 export const compositionCatalogPath = 'mcp/compositions.json'
 export const maxTrackedCompositionBytes = 1024 * 1024
-const digest = /^[a-f0-9]{64}$/
-const compositionId = /^[a-z0-9-]{1,80}$/
 
 export const frozenRetentionPath = 'mcp/frozen-retention.json'
 

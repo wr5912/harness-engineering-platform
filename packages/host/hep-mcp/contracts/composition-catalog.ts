@@ -8,6 +8,7 @@ import { compositionConfig, type CompositionConfig } from './composition-config.
 import { compositionQueries } from './composition-queries.ts'
 import { compositionContractDigest, compositionReadProofDigest, validateCompositionContract, type CompositionContract, type CompositionReadProof } from './composition-contract.ts'
 import { COMPOSITION_SERVICE_ID, isReservedCompositionToolName, type PublishedCompositionReadBinding } from './connections.ts'
+import { lfxCompositionId } from './lfx-python-path.ts'
 export type { CompositionConfig, CompositionProviderReference, CompositionStep, ThreatBindings, ThreatStage } from './composition-config.ts'
 
 export type LegacyCompositionContract = { contract: CompositionContract; contractDigest: string; sourceDigest: string }
@@ -189,7 +190,7 @@ function compositionPaths(document: any): { id: string; path: string }[] {
   if (!Array.isArray(document.compositions)) throw new Error('组合包索引无效')
   const ids = new Set<string>()
   for (const item of document.compositions) {
-    if (!item || typeof item.id !== 'string' || !/^[a-z0-9-]{1,80}$/.test(item.id) || item.path !== `compositions/${item.id}/composition.json` || ids.has(item.id)) throw new Error('组合包索引无效')
+    if (!item || typeof item.id !== 'string' || !lfxCompositionId.test(item.id) || item.path !== `compositions/${item.id}/composition.json` || ids.has(item.id)) throw new Error('组合包索引无效')
     ids.add(item.id)
   }
   return document.compositions

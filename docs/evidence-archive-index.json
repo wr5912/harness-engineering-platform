@@ -1,114 +1,186 @@
 {
   "schemaVersion": 1,
-  "description": "已归档的历史验收回执和媒体，按 SHA-256 保存在工作区证据存储。",
+  "description": "历史验收媒体的程序仓 Git 来源和原始字节摘要。",
   "media": [
     {
       "formerPath": "packages/tooling/hep-deploy/platform-support/plugin/test/evidence/business-control-20261019/gateway-subject-a.png",
       "object": ".hep-lab/evidence/artifacts/sha256/fc1b2ae2e71565a598dfd3e371d62d3220820888a7825e5fe1b28b2e800ba203",
       "bytes": 1021644,
-      "sha256": "fc1b2ae2e71565a598dfd3e371d62d3220820888a7825e5fe1b28b2e800ba203"
+      "sha256": "fc1b2ae2e71565a598dfd3e371d62d3220820888a7825e5fe1b28b2e800ba203",
+      "git": {
+        "commit": "14b884b5f03725fc8d384aacf9603490ac8c69ab",
+        "path": "platform/plugin/test/evidence/business-control-20261019/gateway-subject-a.png"
+      }
     },
     {
       "formerPath": "packages/tooling/hep-deploy/platform-support/plugin/test/evidence/business-control-20261019/gateway-subject-b.png",
       "object": ".hep-lab/evidence/artifacts/sha256/8789e7f4fc595277aaeb250b9cc85cb0773aa3c30388b71844ba018397ba6330",
       "bytes": 1021574,
-      "sha256": "8789e7f4fc595277aaeb250b9cc85cb0773aa3c30388b71844ba018397ba6330"
+      "sha256": "8789e7f4fc595277aaeb250b9cc85cb0773aa3c30388b71844ba018397ba6330",
+      "git": {
+        "commit": "14b884b5f03725fc8d384aacf9603490ac8c69ab",
+        "path": "platform/plugin/test/evidence/business-control-20261019/gateway-subject-b.png"
+      }
     },
     {
       "formerPath": "packages/tooling/hep-deploy/platform-support/plugin/test/evidence/dark-theme-20261103/reference.png",
       "object": ".hep-lab/evidence/artifacts/sha256/709cf6305816464b1683761bd9b427aea6183ab4edff0f7b1e8e478309ef24ee",
       "bytes": 1535415,
-      "sha256": "709cf6305816464b1683761bd9b427aea6183ab4edff0f7b1e8e478309ef24ee"
+      "sha256": "709cf6305816464b1683761bd9b427aea6183ab4edff0f7b1e8e478309ef24ee",
+      "git": {
+        "commit": "14b884b5f03725fc8d384aacf9603490ac8c69ab",
+        "path": "platform/plugin/test/evidence/dark-theme-20261103/reference.png"
+      }
     },
     {
       "formerPath": "packages/tooling/hep-deploy/platform-support/plugin/test/evidence/ui-workbench-20261016/ui-motion.webm",
       "object": ".hep-lab/evidence/artifacts/sha256/963cf65b0f2b729263c52d16102ebb6bc3cc7142bda62edcdc77a86b7b29fba8",
       "bytes": 2659986,
-      "sha256": "963cf65b0f2b729263c52d16102ebb6bc3cc7142bda62edcdc77a86b7b29fba8"
+      "sha256": "963cf65b0f2b729263c52d16102ebb6bc3cc7142bda62edcdc77a86b7b29fba8",
+      "git": {
+        "commit": "14b884b5f03725fc8d384aacf9603490ac8c69ab",
+        "path": "platform/plugin/test/evidence/ui-workbench-20261016/ui-motion.webm"
+      }
     },
     {
       "formerPath": "packages/tooling/hep-deploy/platform-support/plugin/test/evidence/mcp-openapi-https-20261117/README.md",
       "object": ".hep-lab/evidence/artifacts/sha256/edd6254583a702b79bf902f0efe5d72d44613c0fb4ab4347f5760676633f87f5",
       "bytes": 8550,
-      "sha256": "edd6254583a702b79bf902f0efe5d72d44613c0fb4ab4347f5760676633f87f5"
+      "sha256": "edd6254583a702b79bf902f0efe5d72d44613c0fb4ab4347f5760676633f87f5",
+      "git": {
+        "commit": "14b884b5f03725fc8d384aacf9603490ac8c69ab",
+        "path": "platform/plugin/test/evidence/mcp-openapi-https-20261117/README.md"
+      }
     },
     {
       "formerPath": "packages/tooling/hep-deploy/platform-support/plugin/test/evidence/mcp-openapi-https-20261117/browser/https-connected.png",
       "object": ".hep-lab/evidence/artifacts/sha256/ad8c6618382f60bc30d8420798b6bb293170b3a934e2c3a31e87c22f504aa584",
       "bytes": 149033,
-      "sha256": "ad8c6618382f60bc30d8420798b6bb293170b3a934e2c3a31e87c22f504aa584"
+      "sha256": "ad8c6618382f60bc30d8420798b6bb293170b3a934e2c3a31e87c22f504aa584",
+      "git": {
+        "commit": "14b884b5f03725fc8d384aacf9603490ac8c69ab",
+        "path": "platform/plugin/test/evidence/mcp-openapi-https-20261117/browser/https-connected.png"
+      }
     },
     {
       "formerPath": "packages/tooling/hep-deploy/platform-support/plugin/test/evidence/mcp-openapi-https-20261117/browser/mobile-dark.png",
       "object": ".hep-lab/evidence/artifacts/sha256/c67cf2041a75f148e7d586b95f2becc5729356917c80a031d62951073bd579c6",
       "bytes": 126828,
-      "sha256": "c67cf2041a75f148e7d586b95f2becc5729356917c80a031d62951073bd579c6"
+      "sha256": "c67cf2041a75f148e7d586b95f2becc5729356917c80a031d62951073bd579c6",
+      "git": {
+        "commit": "14b884b5f03725fc8d384aacf9603490ac8c69ab",
+        "path": "platform/plugin/test/evidence/mcp-openapi-https-20261117/browser/mobile-dark.png"
+      }
     },
     {
       "formerPath": "packages/tooling/hep-deploy/platform-support/plugin/test/evidence/mcp-openapi-https-20261117/browser/result.json",
       "object": ".hep-lab/evidence/artifacts/sha256/2bb766cee6e0d21f6a36c3ffff36358ec3e43e8f1a50747440b96e99a2f0814e",
       "bytes": 266,
-      "sha256": "2bb766cee6e0d21f6a36c3ffff36358ec3e43e8f1a50747440b96e99a2f0814e"
+      "sha256": "2bb766cee6e0d21f6a36c3ffff36358ec3e43e8f1a50747440b96e99a2f0814e",
+      "git": {
+        "commit": "14b884b5f03725fc8d384aacf9603490ac8c69ab",
+        "path": "platform/plugin/test/evidence/mcp-openapi-https-20261117/browser/result.json"
+      }
     },
     {
       "formerPath": "packages/tooling/hep-deploy/platform-support/plugin/test/evidence/mcp-openapi-https-20261117/browser/strict-certificate-error.png",
       "object": ".hep-lab/evidence/artifacts/sha256/50401f414e8207d1ffa347d00b2461e615ac8a0c5f7e12dd8ee3a3a43a80b7d7",
       "bytes": 153828,
-      "sha256": "50401f414e8207d1ffa347d00b2461e615ac8a0c5f7e12dd8ee3a3a43a80b7d7"
+      "sha256": "50401f414e8207d1ffa347d00b2461e615ac8a0c5f7e12dd8ee3a3a43a80b7d7",
+      "git": {
+        "commit": "14b884b5f03725fc8d384aacf9603490ac8c69ab",
+        "path": "platform/plugin/test/evidence/mcp-openapi-https-20261117/browser/strict-certificate-error.png"
+      }
     },
     {
       "formerPath": "packages/tooling/hep-deploy/platform-support/plugin/test/evidence/mcp-openapi-https-20261117/business-access.log",
       "object": ".hep-lab/evidence/artifacts/sha256/567a93f940a114eae5fbe6a0213bdf391231c217aeb0ce6ec3a8102822367e6e",
       "bytes": 28179,
-      "sha256": "567a93f940a114eae5fbe6a0213bdf391231c217aeb0ce6ec3a8102822367e6e"
+      "sha256": "567a93f940a114eae5fbe6a0213bdf391231c217aeb0ce6ec3a8102822367e6e",
+      "git": {
+        "commit": "14b884b5f03725fc8d384aacf9603490ac8c69ab",
+        "path": "platform/plugin/test/evidence/mcp-openapi-https-20261117/business-access.log"
+      }
     },
     {
       "formerPath": "packages/tooling/hep-deploy/platform-support/plugin/test/evidence/mcp-openapi-https-20261117/https-focused.log",
       "object": ".hep-lab/evidence/artifacts/sha256/9b43e9eed7787b4f22a700a38a5811e7e8014fc0a72cbceedcee4232e8f22f97",
       "bytes": 2606,
-      "sha256": "9b43e9eed7787b4f22a700a38a5811e7e8014fc0a72cbceedcee4232e8f22f97"
+      "sha256": "9b43e9eed7787b4f22a700a38a5811e7e8014fc0a72cbceedcee4232e8f22f97",
+      "git": {
+        "commit": "14b884b5f03725fc8d384aacf9603490ac8c69ab",
+        "path": "platform/plugin/test/evidence/mcp-openapi-https-20261117/https-focused.log"
+      }
     },
     {
       "formerPath": "packages/tooling/hep-deploy/platform-support/plugin/test/evidence/mcp-openapi-https-20261117/mcp-regression.log",
       "object": ".hep-lab/evidence/artifacts/sha256/62cbbf3ba74f2126040c536152d278948d0b91c0d2b89a64f69e0928dd8e7eec",
       "bytes": 26540,
-      "sha256": "62cbbf3ba74f2126040c536152d278948d0b91c0d2b89a64f69e0928dd8e7eec"
+      "sha256": "62cbbf3ba74f2126040c536152d278948d0b91c0d2b89a64f69e0928dd8e7eec",
+      "git": {
+        "commit": "14b884b5f03725fc8d384aacf9603490ac8c69ab",
+        "path": "platform/plugin/test/evidence/mcp-openapi-https-20261117/mcp-regression.log"
+      }
     },
     {
       "formerPath": "packages/tooling/hep-deploy/platform-support/plugin/test/evidence/mcp-openapi-https-20261117/plugin-build.log",
       "object": ".hep-lab/evidence/artifacts/sha256/72ca8282eeef77b42c02136e63ac7a897fe85d46a294a63538787d9bc105234c",
       "bytes": 50,
-      "sha256": "72ca8282eeef77b42c02136e63ac7a897fe85d46a294a63538787d9bc105234c"
+      "sha256": "72ca8282eeef77b42c02136e63ac7a897fe85d46a294a63538787d9bc105234c",
+      "git": {
+        "commit": "14b884b5f03725fc8d384aacf9603490ac8c69ab",
+        "path": "platform/plugin/test/evidence/mcp-openapi-https-20261117/plugin-build.log"
+      }
     },
     {
       "formerPath": "packages/tooling/hep-deploy/platform-support/plugin/test/evidence/mcp-openapi-https-20261117/springfox/generated-swagger.json",
       "object": ".hep-lab/evidence/artifacts/sha256/11d637edff819558a1c25158119d06cb1e97efd35293ebb4b36bde035abaf3f1",
       "bytes": 4231,
-      "sha256": "11d637edff819558a1c25158119d06cb1e97efd35293ebb4b36bde035abaf3f1"
+      "sha256": "11d637edff819558a1c25158119d06cb1e97efd35293ebb4b36bde035abaf3f1",
+      "git": {
+        "commit": "14b884b5f03725fc8d384aacf9603490ac8c69ab",
+        "path": "platform/plugin/test/evidence/mcp-openapi-https-20261117/springfox/generated-swagger.json"
+      }
     },
     {
       "formerPath": "packages/tooling/hep-deploy/platform-support/plugin/test/evidence/mcp-openapi-https-20261117/springfox/java.log",
       "object": ".hep-lab/evidence/artifacts/sha256/e329c2f234f6fba225b5e1fbdab9b6aed984a43c8021fd633fc5cbaccebbe69e",
       "bytes": 125885,
-      "sha256": "e329c2f234f6fba225b5e1fbdab9b6aed984a43c8021fd633fc5cbaccebbe69e"
+      "sha256": "e329c2f234f6fba225b5e1fbdab9b6aed984a43c8021fd633fc5cbaccebbe69e",
+      "git": {
+        "commit": "14b884b5f03725fc8d384aacf9603490ac8c69ab",
+        "path": "platform/plugin/test/evidence/mcp-openapi-https-20261117/springfox/java.log"
+      }
     },
     {
       "formerPath": "packages/tooling/hep-deploy/platform-support/plugin/test/evidence/mcp-openapi-https-20261117/springfox/resolved-dependencies.json",
       "object": ".hep-lab/evidence/artifacts/sha256/69c1705bcbe63101bd1a37974d883f904ba93c2550c96e5fe2db3b0be6833b6f",
       "bytes": 863,
-      "sha256": "69c1705bcbe63101bd1a37974d883f904ba93c2550c96e5fe2db3b0be6833b6f"
+      "sha256": "69c1705bcbe63101bd1a37974d883f904ba93c2550c96e5fe2db3b0be6833b6f",
+      "git": {
+        "commit": "14b884b5f03725fc8d384aacf9603490ac8c69ab",
+        "path": "platform/plugin/test/evidence/mcp-openapi-https-20261117/springfox/resolved-dependencies.json"
+      }
     },
     {
       "formerPath": "packages/tooling/hep-deploy/platform-support/plugin/test/evidence/mcp-openapi-https-20261117/springfox/result.json",
       "object": ".hep-lab/evidence/artifacts/sha256/72072be2ebe5d61c8ec9213362524fb33e25648e33ccc67a9103e2bfed0853ee",
       "bytes": 851,
-      "sha256": "72072be2ebe5d61c8ec9213362524fb33e25648e33ccc67a9103e2bfed0853ee"
+      "sha256": "72072be2ebe5d61c8ec9213362524fb33e25648e33ccc67a9103e2bfed0853ee",
+      "git": {
+        "commit": "14b884b5f03725fc8d384aacf9603490ac8c69ab",
+        "path": "platform/plugin/test/evidence/mcp-openapi-https-20261117/springfox/result.json"
+      }
     },
     {
       "formerPath": "packages/tooling/hep-deploy/platform-support/plugin/test/evidence/mcp-openapi-https-20261117/springfox/runtime-consumer.json",
       "object": ".hep-lab/evidence/artifacts/sha256/1653f5bbc4ac0fb0c0a6f2c9256e9e5f4406ebb917a2edc3628dec477c37b6e9",
       "bytes": 200,
-      "sha256": "1653f5bbc4ac0fb0c0a6f2c9256e9e5f4406ebb917a2edc3628dec477c37b6e9"
+      "sha256": "1653f5bbc4ac0fb0c0a6f2c9256e9e5f4406ebb917a2edc3628dec477c37b6e9",
+      "git": {
+        "commit": "14b884b5f03725fc8d384aacf9603490ac8c69ab",
+        "path": "platform/plugin/test/evidence/mcp-openapi-https-20261117/springfox/runtime-consumer.json"
+      }
     }
   ]
 }

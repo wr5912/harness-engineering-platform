@@ -31,7 +31,7 @@ function fixture(t) {
   git('config', 'user.email', 'fixture@example.invalid')
   const { test_suites } = JSON.parse(readFileSync(join(project, '.hep/checks.json'), 'utf8'))
   write('.hep/checks.json', JSON.stringify({ test_suites, checks: ['C-DATA-01', 'C-SSOT-01', 'C-SSOT-06', 'C-COMMIT-01', 'C-SEC-01',
-    'C-PORT-01', 'C-DOC-02', 'C-TEST-01', 'C-TEST-02', 'C-REV-01', 'C-TS-01'] }))
+    'C-PORT-01', 'C-DOC-01', 'C-DOC-02', 'C-TEST-01', 'C-TEST-02', 'C-REV-01', 'C-TS-01'] }))
   write('.hep/check-exemptions.yaml', '[]\n')
   write('.hep/ratchet.json', '{}\n')
   write('README.md', '# 建立测试仓\n')
@@ -150,6 +150,28 @@ test('C-TEST-02 拒绝增加源码文本断言，保留行为结果断言', t =>
   assert.equal(result.status, 1)
   assert.deepEqual(result.rule.findings.filter(item => item.path !== '.hep/ratchet.json').map(item => [item.path, item.line]),
     [['sample.test.mjs', 2], ['test_sample.py', 2]])
+})
+
+test('C-DOC-01 检查过程目录的清单及审计快照，保留明确在途的计划', t => {
+  const { check, write } = fixture(t)
+  const plan = '.hep/plans/fixture/PLAN.md', rows = '.hep/plans/fixture/checks.jsonl'
+  write(rows, '{}\n')
+  assert.equal(check('C-DOC-01').rule.findings[0]?.path, plan)
+  write(plan, '---\nstatus: active\npurpose: 追踪当前安装合同\n---\n# 计划\n')
+  assert.equal(check('C-DOC-01').status, 0)
+  write('.hep/test-audit.json', '{"lifecycle":{"purpose":"历史盘点","status":"done","completedAt":"2000-01-01"}}')
+  assert.ok(check('C-DOC-01').rule.findings.some(item => item.path === '.hep/test-audit.json'))
+})
+
+test('C-DOC-02 从固定 Git 对象读取历史路径，拒绝标签和改写后的路径', t => {
+  const { check, write, git } = fixture(t)
+  const sha = git('rev-parse', 'HEAD').trim()
+  write('.hep/history.md', `原件 \`git show ${sha}:README.md\`\n`)
+  assert.equal(check('C-DOC-02').status, 0)
+  write('.hep/history.md', `原件 \`git show ${sha}:docs/README.md\`\n失效标签 \`git show old:README.md\`\n`)
+  const result = check('C-DOC-02')
+  assert.equal(result.status, 1)
+  assert.deepEqual(result.rule.findings.map(item => item.line), [1, 2])
 })
 
 test('C-DOC-02 校验缺失文件和同文件链接锚点', t => {

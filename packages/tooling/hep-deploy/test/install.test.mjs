@@ -1719,7 +1719,7 @@ async function checkPlatformActivation(t, roots, archive, key, signingKey, git) 
   }
 }
 
-test('五仓 ZIP 交付固定业务制品，任务文件与回滚目录的摘要一致，准备失败时恢复原目录', async t => {
+test('完整平台 ZIP 保留登记的业务版本和固定制品，准备失败时恢复原目录', async t => {
   const fixture = fiveRepoArtifactSource()
   const { program, business, data, assetsDir, arch, git, repository } = fixture
   const candidate = 'agents/fixture', assets = 'dsh-home/profiles/web/harness-bundle/plugins/voice/assets'
@@ -1763,6 +1763,9 @@ test('五仓 ZIP 交付固定业务制品，任务文件与回滚目录的摘要
     [candidate + '/' + legacyChecksums]: checksumData(older), ...oldPaths,
   })
   git(business, 'tag', 'inline-v1')
+  write(join(data, 'registry/agents/fixture.yaml'), 'source_ref: business:fixture@inline-v1\n')
+  git(data, 'add', 'registry/agents/fixture.yaml')
+  git(data, 'commit', '-m', '登记要随介质交付的业务版本')
   const publish = name => {
     const out = join(root, name), media = out + '-unpacked'
     const result = pack({ programRoot: program, dataRoot: data, assetsDir, arch, out, includeImage: false, includeData: true })
@@ -1774,6 +1777,7 @@ test('五仓 ZIP 交付固定业务制品，任务文件与回滚目录的摘要
     return { ...options(media, join(target, bundlePaths.program)), dataRoot: join(target, bundlePaths.data), skipImage: true }
   }
   const legacy = publish('inline-media')
+  assert.equal(legacy.manifest.gitSnapshotPolicy, 'shallow-v1')
   assert.equal(existsSync(join(legacy.media, medium)), false)
   assert.equal(existsSync(join(legacy.media, bundlePaths.program, '.tmp')), false)
   const keys = generateKeyPairSync('ed25519'), privateKey = join(root, 'inline-release.key'), publicKey = join(root, 'inline-release.pub')

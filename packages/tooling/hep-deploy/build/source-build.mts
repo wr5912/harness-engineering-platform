@@ -1,21 +1,11 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, realpathSync, statSync, readFileSync } from 'node:fs'
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { extensionArtifact, workspaceExtensionPaths } from '../extensions/entries.mts'
 import { managerHome } from '../../../host/hep-context/contracts/manager-home.ts'
 import { defaultAssetRoot, defaultProgramRoot } from '../../../host/hep-context/contracts/paths.ts'
-import { businessAgentsRoot } from '../../../host/hep-context/contracts/workspace.ts'
-
-function managerWorkspace(dataRoot: string): string {
-  if (process.env.HARNESS_MANAGER_WORKSPACE_ROOT) return resolve(process.env.HARNESS_MANAGER_WORKSPACE_ROOT)
-  try {
-    const { workspaceRoot } = JSON.parse(readFileSync(join(dataRoot, 'config/assistant-workspace.json'), 'utf8'))
-    if (typeof workspaceRoot === 'string' && workspaceRoot && !isAbsolute(workspaceRoot)) return resolve(dataRoot, workspaceRoot)
-  } catch { /* 独立数据工作区也能编译程序。 */ }
-  const parent = dirname(dataRoot)
-  return basename(parent) === 'manager-workspace' ? parent : dataRoot
-}
+import { businessAgentsRoot, managerWorkspaceRoot } from '../../../host/hep-context/contracts/workspace.ts'
 
 function extensions(programRoot: string, dataRoot: string) {
   const descriptor = join(dataRoot, 'workspace.json')
@@ -45,7 +35,7 @@ function buildCommand(label: string, command: string, args: string[], options: {
 function workspaceBuildBindings(dataRoot: string) {
   return {
     DSH_HOME: managerHome(dataRoot), HARNESS_ASSET_ROOT: dataRoot, HARNESS_BUSINESS_AGENTS_ROOT: businessAgentsRoot(dataRoot),
-    HARNESS_MANAGER_WORKSPACE_ROOT: managerWorkspace(dataRoot), HARNESS_SITES_CONFIG: join(dataRoot, 'config/sites.json'),
+    HARNESS_MANAGER_WORKSPACE_ROOT: managerWorkspaceRoot(dataRoot), HARNESS_SITES_CONFIG: join(dataRoot, 'config/sites.json'),
   }
 }
 

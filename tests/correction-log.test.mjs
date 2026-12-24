@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { temporaryDirectory } from './support/testkit.mts'
 
 const script = fileURLToPath(new URL('../.agents/skills/ai-correction-log/scripts/record-correction.mts', import.meta.url))
-const logDirectory = 'AI纠错记录'
+const logDirectory = 'docs/AI纠错记录'
 
 function validRecord(overrides = {}) {
   return {
@@ -84,7 +84,7 @@ test('同日相同纠正跳过，另一条仅追加到已有字节之后', t => 
 
 test('保留未带换行的既有有效 JSON，并在新行追加', t => {
   const repo = root(t), file = dayFile(repo), prior = JSON.stringify(validRecord())
-  mkdirSync(dirname(file))
+  mkdirSync(dirname(file), { recursive: true })
   writeFileSync(file, prior)
   success(run(repo, validRecord({ AI错误要点: '补充另一条历史记录' })))
   assert.equal(dayLines(repo).length, 2)
@@ -139,7 +139,7 @@ for (const [field, value, fragment] of [
 
 test('当天损坏文件的原字节完全保留，合法重复也不掩盖后续坏行', t => {
   const repo = root(t), file = dayFile(repo), data = `${JSON.stringify(validRecord())}\n{not json}\n`
-  mkdirSync(dirname(file))
+  mkdirSync(dirname(file), { recursive: true })
   writeFileSync(file, data)
   const result = run(repo, validRecord())
   assert.equal(result.status, 4)
@@ -154,7 +154,7 @@ test('拒绝日文件被目录或链接占用', t => {
   assert.equal(directory.status, 4)
   assert.match(directory.stderr, /记录路径被目录或链接占用/)
   const repo = root(t), file = dayFile(repo), target = join(repo, 'outside.jsonl')
-  mkdirSync(dirname(file))
+  mkdirSync(dirname(file), { recursive: true })
   symlinkSync(target, file)
   const linked = run(repo, validRecord())
   assert.equal(linked.status, 4)

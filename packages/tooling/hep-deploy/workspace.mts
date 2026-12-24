@@ -2,6 +2,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync,
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { copyTree, run, safeRelative } from './fsutil.mts'
 import { snapshotRepository } from './repository.mts'
+import { businessSnapshotReferences } from './business-snapshot.mts'
 import type { Manifest } from './manifest.mts'
 import { managerHomeSource } from '../../host/hep-context/contracts/manager-home.ts'
 import { isHepLabLocalFile, isHepLabRoot } from '../../host/hep-context/contracts/paths.ts'
@@ -110,8 +111,9 @@ export function packWorkspace(program: string, data: string, staging: string, wo
     ['business', businessRoot, bundlePaths.business],
   ] as const) {
     const target = join(staging, path)
+    const refs = name === 'business' ? businessSnapshotReferences(source, run('git', ['-C', source, 'rev-parse', 'HEAD']).trim(), data) : undefined
     const repository = snapshotRepository(source, target, join(staging, bundlePaths.repositories, `${name}.bundle`),
-      { workingTree, ...workspaceSnapshotOptions(name, root) })
+      { workingTree, refs, ...workspaceSnapshotOptions(name, root) })
     if (name === 'control') verifyPackagedControlWorkspace(target)
     rmSync(join(target, '.git'), { recursive: true, force: true })
     if (name === 'manager-home') {

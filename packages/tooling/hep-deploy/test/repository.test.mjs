@@ -5,8 +5,10 @@ import { join, relative } from 'node:path'
 import test from 'node:test'
 import { run } from '../fsutil.mts'
 import { inspectFrozenBundleRevision, restoreRepository, snapshotRepository } from '../repository.mts'
+import { businessSnapshotReferences } from '../business-snapshot.mts'
+import { isBusinessAncestor, readBusinessAssetHistory } from '../../../host/hep-assets/contracts/business-git-history.ts'
 
-test('仓库快照保留历史和 origin，排除工作树改动；安装不覆盖路径映射', () => {
+test('仓库快照保留原 HEAD 和 origin，排除旧对象及工作树改动', () => {
   const root = mkdtempSync(join(tmpdir(), 'hep-repository-'))
   try {
     const source = join(root, 'source'), snapshot = join(root, 'snapshot'), installed = join(root, 'installed')
@@ -32,7 +34,9 @@ test('仓库快照保留历史和 origin，排除工作树改动；安装不覆�
     assert.equal(statSync(join(snapshot, 'asset')).mode & 0o777, 0o644)
     assert.equal(result.dirty, true)
     assert.equal(readFileSync(join(snapshot, 'asset'), 'utf8'), 'second')
-    assert.equal(run('git', ['-C', snapshot, 'rev-list', '--count', 'HEAD']).trim(), '2')
+    assert.equal(run('git', ['-C', snapshot, 'rev-list', '--count', 'HEAD']).trim(), '1')
+    const previous = git('rev-parse', 'HEAD^')
+    assert.throws(() => run('git', ['-C', snapshot, 'cat-file', '-e', previous]))
     mkdirSync(installed)
     writeFileSync(join(installed, 'asset'), 'remapped')
     restoreRepository(installed, bundle, result.commit, result.origin)
@@ -40,6 +44,48 @@ test('仓库快照保留历史和 origin，排除工作树改动；安装不覆�
     assert.equal(run('git', ['-C', installed, 'remote', 'get-url', 'origin']).trim(), result.origin)
     assert.equal(run('git', ['-C', installed, 'rev-parse', 'HEAD']).trim(), result.commit)
   } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+test('精简介质保留登记的业务标签、资产提交和版本关系，排除无关历史', t => {
+  const root = mkdtempSync(join(tmpdir(), 'hep-business-snapshot-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const source = join(root, 'business'), data = join(root, 'data'), checkout = join(root, 'checkout')
+  const git = (repository, ...args) => run('git', ['-C', repository, ...args]).trim()
+  for (const repository of [source, data]) {
+    mkdirSync(repository)
+    git(repository, 'init', '-b', 'main')
+    git(repository, 'config', 'user.name', 'test fixture')
+    git(repository, 'config', 'user.email', 'fixture@example.invalid')
+    git(repository, 'remote', 'add', 'origin', 'https://example.invalid/' + relative(root, repository))
+  }
+  const save = (repository, path, body) => {
+    const file = join(repository, path)
+    mkdirSync(join(file, '..'), { recursive: true })
+    writeFileSync(file, body)
+    git(repository, 'add', '-A')
+    git(repository, 'commit', '-qm', '登记 ' + path)
+    return git(repository, 'rev-parse', 'HEAD')
+  }
+  const old = save(source, 'retired.md', '仅历史')
+  rmSync(join(source, 'retired.md'))
+  const business = save(source, 'agents/demo/harness.yaml', 'specification')
+  git(source, 'tag', '-a', 'keep-selected', '-m', '已登记业务版本')
+  const head = save(source, 'README.md', '使用入口')
+  git(source, 'tag', 'unrelated')
+  save(data, 'registry/agents/demo.yaml', 'source_ref: business:demo@keep-selected\n')
+  const refs = businessSnapshotReferences(source, head, data)
+  const bundle = join(root, 'business.bundle')
+  const original = snapshotRepository(source, checkout, bundle, { refs })
+  rmSync(source, { recursive: true })
+  const installed = join(root, 'installed')
+  mkdirSync(installed)
+  restoreRepository(installed, bundle, original.commit, original.origin, true, original.branch)
+  assert.equal(git(installed, 'rev-parse', 'HEAD'), head)
+  assert.equal(git(installed, 'tag', '--list'), 'keep-selected')
+  assert.equal(git(installed, 'rev-parse', 'keep-selected^{commit}'), business)
+  assert.equal(readBusinessAssetHistory(installed, { id: 'demo' }, head), business)
+  assert.ok(isBusinessAncestor(installed, 'keep-selected', 'HEAD'))
+  assert.throws(() => git(installed, 'cat-file', '-e', old))
 })
 
 test('当前工作树快照包含增改删、链接和可执行权限，排除忽略文件并保留 Git 基线', () => {
@@ -93,7 +139,9 @@ test('浅克隆离线快照保留提交、标签和历史边界，可在无原�
     writeFileSync(join(upstream, 'asset'), 'second'); git('commit', '-am', 'second'); git('tag', 'v2')
     run('git', ['clone', '--quiet', '--depth', '1', `file://${upstream}`, source])
     const bundle = join(root, 'repository.bundle'), snapshot = join(root, 'snapshot')
-    const result = snapshotRepository(source, snapshot, bundle)
+    const result = snapshotRepository(source, snapshot, bundle, {
+      refs: [{ ref: 'refs/tags/v2', object: git('rev-parse', 'v2') }],
+    })
     assert.equal(readFileSync(join(snapshot, 'asset'), 'utf8'), 'second')
     assert.equal(run('git', ['-C', snapshot, 'rev-parse', '--is-shallow-repository']).trim(), 'true')
     rmSync(source, { recursive: true }); rmSync(upstream, { recursive: true })
@@ -140,7 +188,9 @@ process.exit(result.status ?? 1);
   const snapshots = []
   for (const [label, directory] of [['shallow', source], ['linked', linked]]) {
     const bundle = join(root, `${label}.bundle`), snapshot = join(root, `${label}-snapshot`)
-    const result = snapshotRepository(relative(process.cwd(), directory), snapshot, bundle)
+    const result = snapshotRepository(relative(process.cwd(), directory), snapshot, bundle, {
+      refs: [{ ref: 'refs/tags/v2', object: git('rev-parse', 'v2') }],
+    })
     assert.equal(existsSync(`${bundle}.shallow`), true, label)
     assert.equal(run('git', ['-C', snapshot, 'rev-parse', '--symbolic-full-name', 'HEAD']).trim(), label === 'linked' ? 'HEAD' : 'refs/heads/main')
     assert.equal(run('git', ['-C', snapshot, 'rev-parse', '--is-shallow-repository']).trim(), 'true')

@@ -12,7 +12,9 @@ import { inspectFrozenCompositions, materializeFrozenCompositionSources, publish
 import { archiveOutputScratch, assertArchiveDestination, copyTree, publishArchive, readJson, run, zipCreate, zipExtract } from './fsutil.mts'
 import { acquireInstallationGuard, installationLockRoot } from './installation-lock.mts'
 import { collectEntries, readManifest, sha256File, sha256Text, verifyEntries, type Manifest } from './manifest.mts'
-import { repositoryOrigin, restoreRepository } from './repository.mts'
+import { readRepositorySnapshot, repositoryOrigin, repositorySnapshotPolicy, restoreRepository, snapshotMetadataSuffix,
+  writeRepositorySnapshot, type SnapshotReference } from './repository.mts'
+import { businessSnapshotReferences, verifyBundledBusinessVersions } from './business-snapshot.mts'
 import { inspectWorkspaceBusinessArtifacts, packWorkspaceBusinessArtifacts, restoreWorkspaceBusinessArtifacts } from './workspace-artifacts.mts'
 import { workspaceInstallDataPath } from './workspace.mts'
 
@@ -41,7 +43,8 @@ function installedComponentRef(component: Component, manifest: Manifest) {
 type PackOptions = { component: Component; commit: string; environment: string; out: string; programRoot: string; dataRoot: string }
 type UpdateOptions = { component: Component; prefix: string; bundle?: string; dryRun?: boolean; rollback?: boolean }
 type Bundle = { schema_version: 1; component: Component; commit: string; program_commit: string; environment: string; arch: Manifest['package']['arch'];
-  origin: string; extensions?: ExtensionOutput[]; frozenCompositions?: Manifest['frozenCompositions']; files: Manifest['files'] }
+  origin: string; gitSnapshotPolicy?: typeof repositorySnapshotPolicy; extensions?: ExtensionOutput[];
+  frozenCompositions?: Manifest['frozenCompositions']; files: Manifest['files'] }
 type AppliedComponent = { commit: string; generation: string; previous?: string; extensions?: ExtensionOutput[] }
 type Applied = { schema_version: 1; components: Partial<Record<Component, AppliedComponent>> }
 type Journal = { schema_version: 1; component: Component; ref: string; from: string; to: string; changed: string[]; next: AppliedComponent }
@@ -112,24 +115,6 @@ function assertRepository(root: string) {
   }
 }
 
-function createBundle(source: string, commit: string, file: string, scratch: string) {
-  mkdirSync(dirname(file), { recursive: true })
-  if (head(source) === commit) {
-    // 现有检出可能是浅克隆，Git bundle 需要连同浅边界保留。
-    git(source, 'bundle', 'create', file, 'HEAD')
-    const shallow = resolve(source, git(source, 'rev-parse', '--git-path', 'shallow').trim())
-    if (existsSync(shallow)) copyTree(shallow, file + '.shallow')
-    return
-  }
-  mkdirSync(scratch)
-  git(scratch, 'init', '--bare', '--quiet')
-  git(scratch, 'fetch', '--quiet', '--no-tags', '--update-shallow', '--', source, commit)
-  git(scratch, 'update-ref', '--no-deref', 'HEAD', commit)
-  git(scratch, 'bundle', 'create', file, 'HEAD')
-  const shallow = join(scratch, 'shallow')
-  if (existsSync(shallow)) copyTree(shallow, file + '.shallow')
-}
-
 function restore(root: string, file: string, commit: string, origin: string) {
   mkdirSync(root, { recursive: true })
   restoreRepository(root, file, commit, origin, true, null)
@@ -158,6 +143,16 @@ function manifestFor(bundle: Bundle): Manifest {
   return { ...common, data: { commit: bundle.commit }, frozenCompositions: bundle.frozenCompositions } as Manifest
 }
 
+function materializeComponentPair(component: Component, source: string, peerSource: string, commit: string, peerCommit: string,
+  files: { bundle: string; peerBundle: string; candidate: string; peerRoot: string }) {
+  const refs = component === businessComponent ? businessSnapshotReferences(source, commit, peerSource) : undefined
+  const peerRefs = component === dataComponent ? businessSnapshotReferences(peerSource, peerCommit, source, commit) : undefined
+  writeRepositorySnapshot(source, files.bundle, commit, null, refs)
+  restore(files.candidate, files.bundle, commit, repositoryOrigin(source))
+  writeRepositorySnapshot(peerSource, files.peerBundle, peerCommit, null, peerRefs)
+  restore(files.peerRoot, files.peerBundle, peerCommit, repositoryOrigin(peerSource))
+}
+
 export async function packComponent(options: PackOptions) {
   const { component, commit, environment } = options
   if (!isComponent(component) || !commitOf(commit)) throw new Error('更新包须指定组件及完整 Git 提交')
@@ -180,14 +175,13 @@ export async function packComponent(options: PackOptions) {
     const peerRoot = join(staging, componentPath(component === businessComponent ? dataComponent : businessComponent))
     const peerSource = component === businessComponent ? data : business
     const peerCommit = head(peerSource)
-    createBundle(source, commit, file, join(temporary, 'git'))
-    restore(candidate, file, commit, origin)
-    const peerFile = join(temporary, 'peer.bundle')
-    createBundle(peerSource, peerCommit, peerFile, join(temporary, 'peer-git'))
-    restore(peerRoot, peerFile, peerCommit, repositoryOrigin(peerSource))
+    materializeComponentPair(component, source, peerSource, commit, peerCommit, {
+      bundle: file, peerBundle: join(temporary, 'peer.bundle'), candidate, peerRoot,
+    })
     const selectedData = component === dataComponent ? candidate : peerRoot
     const arch = componentEnvironment(selectedData, environment)
-    const manifest: Bundle = { schema_version: 1, component, commit, program_commit: programCommit, environment, arch, origin, files: [] }
+    const manifest: Bundle = { schema_version: 1, gitSnapshotPolicy: repositorySnapshotPolicy,
+      component, commit, program_commit: programCommit, environment, arch, origin, files: [] }
     if (component === businessComponent) {
       verifyBusinessCatalog(selectedData, candidate)
       // 准备过程使用隔离 Git 工作树，物料缓存按内容寻址。
@@ -253,7 +247,7 @@ function inspectMedia(root: string, component: Component, installed: Manifest) {
     if (typeof path !== 'string' || seen.has(path) || path === manifestName
       || path.split('/').some(part => !part || part === '.' || part === '..' || ['.git', '.local', '.hep', '.tmp', 'node_modules'].includes(part))
       || /[\\\r\n\0]/.test(path)
-      || ![repositoryBundle, repositoryBundle + '.shallow'].includes(path)
+      || ![repositoryBundle, repositoryBundle + '.shallow', repositoryBundle + snapshotMetadataSuffix].includes(path)
         && !path.startsWith(componentPath(component) + '/')
         && !path.startsWith(bundlePaths.offline + (component === businessComponent ? '/business-artifacts/' : '/lfx-artifacts/'))
         && !(component === dataComponent && path.startsWith(bundlePaths.offline + '/component-extensions/'))) {
@@ -264,6 +258,10 @@ function inspectMedia(root: string, component: Component, installed: Manifest) {
   if (!seen.has(repositoryBundle)) throw new Error('组件 Git 介质缺失')
   const problems = verifyEntries(root, bundle.files, [manifestName])
   if (problems.length) throw new Error(`组件文件摘要或权限校验失败：${problems.slice(0, 8).join('、')}`)
+  if (bundle.gitSnapshotPolicy !== undefined && bundle.gitSnapshotPolicy !== repositorySnapshotPolicy) {
+    throw Error('组件安装清单声明了不支持的 Git 快照策略')
+  }
+  readRepositorySnapshot(join(root, repositoryBundle), bundle.commit, null, bundle.gitSnapshotPolicy === repositorySnapshotPolicy)
   const candidate = join(root, componentPath(component))
   const businessPath = relative(workspaceInstallDataPath(installed.workspace?.directoryLayoutVersion), bundlePaths.business)
   return { root, bundle, candidate, generation: sha256File(receipt), artifact: verifyPayload(root, bundle, businessPath) }
@@ -377,10 +375,11 @@ function prepareSwitch(repository: string, comparison: string, component: Compon
   return paths
 }
 
-function fetchComponent(repository: string, media: Media) {
+function fetchComponent(repository: string, media: Media, checkout: string) {
   const bundle = join(media.root, repositoryBundle)
-  // 目标 Git 只补入对象，保持远端、分支、tags 和其他仓库原位。
-  git(repository, 'fetch', '--quiet', '--no-tags', '--update-shallow', '--no-write-fetch-head', '--', bundle, 'HEAD')
+  const snapshot = readRepositorySnapshot(bundle, media.bundle.commit, null)
+  const refs = snapshot?.refs.map(({ ref }) => `${ref}:${ref}`) ?? []
+  git(repository, 'fetch', '--atomic', '--quiet', '--no-tags', '--update-shallow', '--no-write-fetch-head', '--', checkout, 'HEAD', ...refs)
   if (git(repository, 'rev-parse', '--verify', `${media.bundle.commit}^{commit}`).trim() !== media.bundle.commit) {
     throw new Error('目标 Git 没有收到指定组件提交')
   }
@@ -476,16 +475,18 @@ function checkInlineArtifacts(media: Media, data: string, business: string, chan
 function verifyPeer(component: Component, candidate: string, data: string, business: string) {
   if (component === businessComponent) {
     verifyBusinessCatalog(data, candidate)
+    verifyBundledBusinessVersions(data, candidate)
     verifyBusinessImports(data, candidate)
   } else {
     immediatelyAvailableData(candidate, relative(data, business))
+    verifyBundledBusinessVersions(candidate, business)
     verifyBusinessImports(candidate, business)
   }
 }
 
-function checkoutPrior(root: string, commit: string, staging: string, origin: string) {
+function checkoutPrior(root: string, commit: string, staging: string, origin: string, refs?: SnapshotReference[]) {
   const bundle = join(staging, 'prior.bundle')
-  createBundle(root, commit, bundle, join(staging, 'prior-git'))
+  writeRepositorySnapshot(root, bundle, commit, null, refs)
   const tree = join(staging, 'prior')
   restore(tree, bundle, commit, origin)
   return tree
@@ -535,6 +536,30 @@ export async function updateComponent(options: UpdateOptions) {
   } finally { release() }
 }
 
+function prepareComponentCheckout(input: { component: Component; repository: string; data: string; temporary: string },
+  commit: string, origin: string, media?: Media) {
+  const { component, repository, data, temporary } = input
+  if (!media) {
+    const refs = component === businessComponent ? businessSnapshotReferences(repository, commit, data) : undefined
+    return checkoutPrior(repository, commit, temporary, origin, refs)
+  }
+  const checkout = join(temporary, 'checkout')
+  restore(checkout, join(media.root, repositoryBundle), commit, origin)
+  assertPayloadMatchesGit(media, checkout)
+  if (component === businessComponent) copyPackagedBusinessBuilds(media, checkout)
+  return checkout
+}
+
+function copyPackagedBusinessBuilds(media: Media, checkout: string) {
+  for (const { build, files } of media.artifact.businessOutputs!.main) {
+    const relative = build.root.slice(media.candidate.length + 1)
+    for (const file of files) {
+      const target = join(checkout, relative, file.path)
+      if (!existsSync(target)) copyTree(join(build.root, file.path), target)
+    }
+  }
+}
+
 function applyComponent(input: { component: Component; prefix: string; data: string; business: string; repository: string;
   installed: Manifest; temporary: string; rollback?: boolean; dryRun?: boolean; archive?: string }) {
   const { component, prefix, data, business, repository, installed, temporary, rollback, dryRun } = input
@@ -575,21 +600,7 @@ function applyComponent(input: { component: Component; prefix: string; data: str
   }
   if (original.generation === recorded.generation) return { status: 'unchanged', ...result }
 
-  const checkout = media ? join(temporary, 'checkout') : checkoutPrior(repository, to, temporary, origin)
-  if (media) {
-    restore(checkout, join(media.root, repositoryBundle), to, origin)
-    assertPayloadMatchesGit(media, checkout)
-    if (media.bundle.component === businessComponent) {
-      // 已认证业务生成制品也可被数据仓引用，在隔离候选中一起核对。
-      for (const { build, files } of media.artifact.businessOutputs!.main) {
-        const relative = build.root.slice(media.candidate.length + 1)
-        for (const file of files) {
-          const target = join(checkout, relative, file.path)
-          if (!existsSync(target)) copyTree(join(build.root, file.path), target)
-        }
-      }
-    }
-  }
+  const checkout = prepareComponentCheckout(input, to, origin, media)
   const compare = comparisonRepository(repository, checkout, temporary)
   const changed = prepareSwitch(repository, compare, component, from, to)
   if (media) checkInlineArtifacts(media, data, business, changed)
@@ -603,7 +614,7 @@ function applyComponent(input: { component: Component; prefix: string; data: str
   if (media) {
     retainGeneration(prefix, component, next, { root: media.root })
     restoreComponentArtifacts(media, data, checkout)
-    fetchComponent(repository, media)
+    fetchComponent(repository, media, checkout)
   }
   git(repository, 'read-tree', '-n', '-m', '-u', from, to)
   if (head(repository) !== from || gitRef(repository) !== ref) throw new Error('组件分支在应用前变化')

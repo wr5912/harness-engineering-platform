@@ -31,6 +31,13 @@ function check(sources: Record<string, string>, files = Object.keys(sources)) {
   })
 }
 
+test('LFX 门禁枚举到名称不合规的编排目录', async () => {
+  const paths = ['mcp/compositions/has-Caps/flow.json', 'mcp/compositions/has_underscore/flow.json',
+    `mcp/compositions/${'a'.repeat(81)}/src/step.py`]
+  const findings = await check(Object.fromEntries(paths.map(path => [path, '{}'])))
+  assert.deepEqual(findings.map(item => item.path), paths)
+})
+
 test('LFX 门禁拒绝联调绑定中保存的草稿配置', async () => {
   const binding = 'mcp/tests/bindings/fixture.json'
   const [finding] = await check({ [binding]: JSON.stringify({ compositions: [{ id: 'demo', config: { workflow: 'demo' } }] }) })

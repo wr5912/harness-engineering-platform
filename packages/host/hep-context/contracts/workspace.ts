@@ -108,7 +108,11 @@ export interface AssistantWorkspaceScope {
 export function managerWorkspaceRoot(assetRoot: string): string {
   const root = resolve(assetRoot)
   const split = splitWorkspaceForData(root)
-  if (split) return split.manager
+  if (split) {
+    const explicit = process.env.HARNESS_MANAGER_WORKSPACE_ROOT
+    if (explicit && resolve(explicit) !== split.manager) throw new Error('管理工作区环境变量与分离布局不一致')
+    return split.manager
+  }
   const applied = appliedPlatform(root)
   if (applied) return applied.managerRoot
   const explicit = process.env.HARNESS_MANAGER_WORKSPACE_ROOT

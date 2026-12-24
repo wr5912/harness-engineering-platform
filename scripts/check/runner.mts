@@ -10,7 +10,7 @@ import { registryIds, rules } from './rules.mts'
 import type { Check, Context, Finding, Point } from './types.mts'
 import { isHepLabRoot } from '../../packages/host/hep-context/contracts/paths.ts'
 import { allocatePublicationScratch } from '../../packages/host/hep-context/contracts/migration-file.ts'
-import { bundlePaths } from '../../packages/tooling/hep-deploy/bundle-layout.mts'
+import { workspaceDirectoryLayout } from '../../packages/host/hep-context/contracts/directory-layout.ts'
 
 const day = 86_400_000
 const graceEnds = '2026-11-29'
@@ -193,8 +193,8 @@ function updateBaseline(path: string, previous: string, next: Baseline) {
   if (readFileSync(path, 'utf8') !== previous) throw Error('棘轮基线已发生并发变更，请重跑检查')
   const repository = dirname(dirname(path))
   const workspace = [dirname(repository), dirname(dirname(repository))].find(root => isHepLabRoot(root)
-    && [bundlePaths.managerHome, bundlePaths.business].some(member => join(root, member) === repository))
-  const scratch = allocatePublicationScratch(workspace ? join(workspace, bundlePaths.program) : repository)
+    && Object.values(workspaceDirectoryLayout(root).repositories).some(member => join(root, member) === repository))
+  const scratch = allocatePublicationScratch(workspace ?? repository)
   try {
     if (statSync(scratch.path).dev !== statSync(dirname(path)).dev) throw Error('棘轮基线须与工作区暂存位于同一文件系统')
     const staged = join(scratch.path, 'ratchet.json')
@@ -235,7 +235,8 @@ function verifyRatchet({ id, metrics }: Check, findings: Finding[], current?: Co
 }
 
 type RatchetState = { current: Baseline; persisted: Baseline; next: Baseline }
-type CheckPolicy = { grace: boolean; options: RepositoryCheckOptions; activeExemptions: Exemption[]; expiredExemptions: Exemption[] }
+type CheckPolicy = { grace: boolean; options: RepositoryCheckOptions; activeExemptions: Exemption[]; expiredExemptions: Exemption[];
+  staleExemptions: Finding[] }
 
 function applyRatchet(check: Check, findings: Finding[], { current, persisted, next }: RatchetState, initialize = false) {
   const { id } = check
@@ -255,6 +256,7 @@ function applyRatchet(check: Check, findings: Finding[], { current, persisted, n
 
 async function inspectCheck(check: Check, context: Context, policy: CheckPolicy, ratchets: RatchetState) {
   const { findings, accepted } = await checkFindings(check, context, policy.activeExemptions)
+  if (check.id === 'C-DOC-01') findings.push(...policy.staleExemptions)
   const inventory = policy.options.inventory ? findingInventory(findings, accepted,
     policy.expiredExemptions.filter(item => item.id === check.id).length, ratchets.current[check.id]) : undefined
   const ratchet = check.mode === 'ratchet' ? applyRatchet(check, findings, ratchets, policy.options.initialize) : undefined
@@ -320,7 +322,11 @@ async function applicableChecks(root: string, context: Context, point: Point, op
   if (options.id && !checks.length) throw Error(`${options.id} 在当前执行点不适用`)
   const expiredExemptions = configured.filter(item => item.expires < limit
     && (!options.inventory || checks.some(check => check.id === item.id)))
-  return { checks, activeExemptions, expiredExemptions, limit }
+  const tracked = new Set(context.allFiles)
+  const staleExemptions = checks.some(check => check.id === 'C-DOC-01') ? configured
+    .filter(item => item.expires < limit || !tracked.has(item.path))
+    .map(item => ({ path: exemptionsPath, message: `${item.id} 的豁免已到期或目标退出检查范围：${item.path}` })) : []
+  return { checks, activeExemptions, expiredExemptions, staleExemptions, limit }
 }
 
 function readRatchetState(context: Context, checks: Check[]) {
@@ -347,10 +353,10 @@ export async function checkRepository(root: string, options: RepositoryCheckOpti
   const context = repositoryContext(root, point, !!options.changed, !!options.messagePath)
   const source = options.recordSource || options.inventory ? checkSource(context) : undefined
   if (options.messagePath) context.commitMessage = readCommitMessage(context, options.messagePath)
-  const { checks, activeExemptions, expiredExemptions, limit } = await applicableChecks(root, context, point, options, now)
+  const { checks, activeExemptions, expiredExemptions, staleExemptions, limit } = await applicableChecks(root, context, point, options, now)
   const ratchet = readRatchetState(context, checks)
   const grace = point === 'L' && !options.strict && limit < graceEnds
-  const results = await runChecks(checks, context, { options, grace, activeExemptions, expiredExemptions }, ratchet)
+  const results = await runChecks(checks, context, { options, grace, activeExemptions, expiredExemptions, staleExemptions }, ratchet)
   if (point === 'H' && !options.id && !options.messagePath) {
     const findings = verifyStagedBaseline(context)
     if (findings.length) results.unshift({ id: 'C-REV-01', mode: 'ratchet', status: 'fail', findings, accepted: [], durationMs: 0 })

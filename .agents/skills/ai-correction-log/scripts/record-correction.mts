@@ -169,7 +169,10 @@ try {
   else {
     const repo = projectRoot(args.repo)
     const record = validate(loadRecord(args.json, args.file), args.time)
-    const result = save(join(repo, 'AI纠错记录'), `${record.时间.slice(0, 10)}.jsonl`, record)
+    const docs = join(repo, 'docs')
+    mkdirSync(docs, { recursive: true })
+    if (realpathSync(docs) !== docs) fail('纠错记录的 docs 须为实体目录', 4)
+    const result = save(join(docs, 'AI纠错记录'), `${record.时间.slice(0, 10)}.jsonl`, record)
     process.stdout.write(`${JSON.stringify(result)}\n`)
   }
 } catch (error) {

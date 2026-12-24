@@ -1,12 +1,79 @@
-import { chmodSync, closeSync, constants, cpSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync,
-  readSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, constants, cpSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readlinkSync,
+  readSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { networkInterfaces } from 'node:os'
 import { StringDecoder } from 'node:string_decoder'
+import { pathToFileURL } from 'node:url'
 import { run, safeRelative } from './fsutil.mts'
 
 const fullCommit = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u
 const maxBundleHeaderBytes = 64 * 1024 * 1024
+export const repositorySnapshotPolicy = 'shallow-v1' as const
+export const snapshotMetadataSuffix = '.snapshot.json'
+export type SnapshotReference = { ref: string; object: string }
+type SnapshotMetadata = {
+  policy: typeof repositorySnapshotPolicy
+  commit: string
+  branch: string | null
+  refs: SnapshotReference[]
+  shallow: string[]
+}
+
+const git = (source: string, ...args: string[]) =>
+  run('git', ['--no-replace-objects', '-C', source, ...args]).trim()
+const setOfLines = (text: string) => text.split('\n').filter(Boolean).sort()
+const equalList = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((item, i) => item === b[i])
+const shippedRef = /^refs\/(?:tags\/|hep\/(?:versions|asset|ancestors)\/).+$/u
+function referenceNames(metadata: SnapshotMetadata) {
+  return ['HEAD', ...(metadata.branch === null ? [] : ['refs/heads/' + metadata.branch]), ...metadata.refs.map(item => item.ref)]
+}
+
+function checkSnapshotObjects(root: string, metadata: SnapshotMetadata) {
+  const actual = setOfLines(git(root, 'cat-file', '--batch-all-objects', '--batch-check=%(objectname)'))
+  const expected = setOfLines(git(root, 'rev-list', '--objects', '--no-object-names', 'HEAD', '--all'))
+  if (!equalList(actual, expected)) throw Error('精简 Git 快照含未声明或缺失的对象')
+  const required = new Set([metadata.commit, ...metadata.refs.map(item => git(root, 'rev-parse', item.ref + '^{commit}'))])
+  const commits = setOfLines(git(root, 'rev-list', 'HEAD', '--all'))
+  if (!equalList(commits, [...required].sort())) throw Error('精简 Git 快照含未声明的历史提交')
+}
+
+function shallowEntries(root: string): string[] {
+  const path = resolve(root, git(root, 'rev-parse', '--git-path', 'shallow'))
+  return existsSync(path) ? setOfLines(readFileSync(path, 'utf8')) : []
+}
+
+/** 在独立浅仓中保留所选原始对象，生成可断网恢复的 Git bundle。 */
+export function writeRepositorySnapshot(source: string, file: string, commit: string, branch: string | null,
+  refs: SnapshotReference[] = []) {
+  const origin = pathToFileURL(resolve(source)).href
+  const bundle = resolve(file)
+  if (!fullCommit.test(commit)) throw Error('Git 快照须指定完整提交')
+  for (const { ref, object } of refs) {
+    if (!shippedRef.test(ref) || !fullCommit.test(object)) throw Error('Git 快照引用无效')
+    git(source, 'check-ref-format', ref)
+  }
+  if (new Set(refs.map(item => item.ref)).size !== refs.length) throw Error('Git 快照引用重复')
+  mkdirSync(dirname(bundle), { recursive: true })
+  const scratch = mkdtempSync(join(dirname(bundle), '.git-snapshot-'))
+  try {
+    git(scratch, 'init', '--bare', '--quiet', '--object-format=' + git(source, 'rev-parse', '--show-object-format'))
+    const main = branch === null ? 'refs/hep/snapshot-head' : 'refs/heads/' + branch
+    git(scratch, 'check-ref-format', main)
+    const specifications = [`${commit}:${main}`, ...refs.map(({ ref, object }) => `${ref.startsWith('refs/tags/') ? ref : object}:${ref}`)]
+    git(scratch, 'fetch', '--quiet', '--depth=1', '--no-tags', '--no-recurse-submodules', '--', origin, ...specifications)
+    if (branch === null) {
+      git(scratch, 'update-ref', '--no-deref', 'HEAD', commit)
+      git(scratch, 'update-ref', '-d', main)
+    } else git(scratch, 'symbolic-ref', 'HEAD', main)
+    for (const { ref, object } of refs) if (git(scratch, 'rev-parse', ref) !== object) throw Error(`打包期间 Git 引用变化：${ref}`)
+    const metadata: SnapshotMetadata = { policy: repositorySnapshotPolicy, commit, branch, refs, shallow: shallowEntries(scratch) }
+    checkSnapshotObjects(scratch, metadata)
+    git(scratch, 'bundle', 'create', bundle, ...referenceNames(metadata))
+    if (metadata.shallow.length) writeFileSync(bundle + '.shallow', metadata.shallow.join('\n') + '\n', { flag: 'wx' })
+    writeFileSync(bundle + snapshotMetadataSuffix, JSON.stringify(metadata) + '\n', { flag: 'wx' })
+    return metadata
+  } finally { rmSync(scratch, { recursive: true, force: true }) }
+}
 
 export function repositoryOrigin(source: string): string {
   const remotes = run('git', ['-C', source, 'remote']).trim().split('\n')
@@ -27,6 +94,7 @@ type SnapshotOptions = {
   workingTree?: boolean
   runtimeFile?: (path: string) => boolean
   includeWorkingFile?: (path: string) => boolean
+  refs?: SnapshotReference[]
 }
 
 function copyWorkingFile(source: string, target: string, relative: string, runtimeFile: SnapshotOptions['runtimeFile']) {
@@ -69,12 +137,7 @@ export function snapshotRepository(source: string, target: string, bundle: strin
   try {
     mkdirSync(target, { recursive: true })
     mkdirSync(join(bundle, '..'), { recursive: true })
-    // bundle 保留原始历史；工作树快照不会生成提交或带入被忽略的缓存和 HOME。
-    const refs = branch === null ? ['HEAD'] : ['HEAD', 'refs/heads/' + branch]
-    run('git', ['-C', source, 'bundle', 'create', bundle, ...refs, '--tags'])
-    // bundle 不携带浅克隆边界；离线恢复必须同时保留原始 shallow 信息。
-    const shallow = resolve(source, run('git', ['-C', source, 'rev-parse', '--git-path', 'shallow']).trim())
-    if (existsSync(shallow)) writeFileSync(`${bundle}.shallow`, readFileSync(shallow))
+    writeRepositorySnapshot(source, bundle, commit, branch, options.refs)
     restoreRepository(target, bundle, commit, origin, !workingTree, branch)
     if (workingTree) copyWorkingTree(source, target, options)
     if (run('git', ['-C', source, 'rev-parse', 'HEAD']).trim() !== commit || currentBranch(source) !== branch) {
@@ -95,6 +158,39 @@ export function validateBundledBranch(target: string, bundle: string, commit: st
   run('git', ['check-ref-format', ref])
   const declared = run('git', ['-C', target, 'bundle', 'list-heads', bundle, ref]).trim()
   if (declared !== commit + ' ' + ref) throw new Error('Git Bundle 的分支与打包时提交不符')
+}
+
+function regularText(path: string) {
+  if (!lstatSync(path).isFile()) throw Error(`Git 快照附加文件须为普通文件：${path}`)
+  return readFileSync(path, 'utf8')
+}
+
+export function readRepositorySnapshot(bundle: string, commit: string, branch: string | null | undefined, required = false) {
+  const path = bundle + snapshotMetadataSuffix
+  if (!lstatSync(path, { throwIfNoEntry: false })) {
+    if (required) throw Error(`Git 介质缺少精简快照清单：${basename(bundle)}`)
+    return
+  }
+  const metadata = JSON.parse(regularText(path)) as SnapshotMetadata
+  if (metadata?.policy !== repositorySnapshotPolicy || metadata.commit !== commit
+    || branch !== undefined && metadata.branch !== branch || metadata.branch !== null && typeof metadata.branch !== 'string'
+    || !Array.isArray(metadata.refs) || !metadata.refs.every(item => item && shippedRef.test(item.ref) && fullCommit.test(item.object))
+    || !Array.isArray(metadata.shallow) || !metadata.shallow.every(value => fullCommit.test(value))) {
+    throw Error(`Git 介质的精简快照清单无效：${basename(bundle)}`)
+  }
+  const declared = referenceNames(metadata)
+  if (new Set(declared).size !== declared.length || new Set(metadata.shallow).size !== metadata.shallow.length) throw Error('Git 快照重复声明引用或边界')
+  const shallow = bundle + '.shallow'
+  const actual = lstatSync(shallow, { throwIfNoEntry: false }) ? setOfLines(regularText(shallow)) : []
+  if (!equalList(actual, [...metadata.shallow].sort())) throw Error('Git 介质浅克隆边界与清单不符')
+  const [signature, ...header] = bundleHeaderLines(bundle)
+  if (signature !== '# v2 git bundle' && signature !== '# v3 git bundle') throw Error('Git Bundle 格式无效')
+  if (header.some(line => line.startsWith('-'))) throw Error('精简 Git 快照需要独立的离线对象')
+  const refs = header.filter(line => !line.startsWith('@')).sort()
+  const expected = [...declared.filter(ref => !shippedRef.test(ref)).map(ref => `${commit} ${ref}`),
+    ...metadata.refs.map(({ object, ref }) => `${object} ${ref}`)].sort()
+  if (!equalList(refs, expected)) throw Error('Git 介质的引用与精简快照清单不符')
+  return metadata
 }
 
 function* bundleHeaderLines(bundle: string) {
@@ -147,12 +243,15 @@ export function restoreRepository(target: string, bundle: string, commit: string
   branch?: string | null): void {
   if (existsSync(join(target, '.git'))) throw new Error(`目标已有 Git 元数据：${target}`)
   validateBundledBranch(target, bundle, commit, branch)
+  const metadata = readRepositorySnapshot(bundle, commit, branch ?? undefined)
   const git = (args: string[]) => run('git', ['-c', 'core.hooksPath=/dev/null', '-C', target, ...args])
-  git(['init', '--quiet'])
-  if (existsSync(`${bundle}.shallow`)) writeFileSync(join(target, '.git/shallow'), readFileSync(`${bundle}.shallow`))
-  git(['fetch', '--quiet', bundle, 'HEAD', 'refs/tags/*:refs/tags/*'])
+  git(['init', '--quiet', ...(commit.length === 64 ? ['--object-format=sha256'] : [])])
+  if (existsSync(`${bundle}.shallow`)) writeFileSync(join(target, '.git/shallow'), regularText(`${bundle}.shallow`))
+  const refs = metadata ? metadata.refs.map(({ ref }) => `${ref}:${ref}`) : ['refs/tags/*:refs/tags/*']
+  git(['fetch', '--quiet', '--no-tags', '--', bundle, 'HEAD', ...refs])
   if (branch === null) git(['update-ref', '--no-deref', 'HEAD', commit])
   else git(['symbolic-ref', 'HEAD', 'refs/heads/' + (branch ?? 'main')])
   git(['reset', checkout ? '--hard' : '--mixed', commit])
   git(['remote', 'add', 'origin', origin])
+  if (metadata) checkSnapshotObjects(target, metadata)
 }

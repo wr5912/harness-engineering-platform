@@ -5,6 +5,7 @@ import { writeWorkspaceFile } from '../../hep-context/contracts/paths.ts'
 import { readCompositions, type Catalog, type CompositionConfig } from './composition-catalog.ts'
 import type { LfxBundle } from './composition-runtime.ts'
 import { decodeFrozenLfxBundle, flowChildren } from './lfx-bundle.ts'
+import { lfxCompositionId } from './lfx-python-path.ts'
 import { compositionCatalogPath, frozenBundlePath, frozenObjectStore, frozenSourceLockPath, frozenSourceLocks, frozenStoredObject, frozenVersionRefs, readFrozenObject, readFrozenSourceLock } from './lfx-source-lock.ts'
 
 export function lfxBundleDependencies(bundle: LfxBundle, config: CompositionConfig): { compositionId: string; versionId: string }[] {
@@ -19,7 +20,7 @@ export function loadLockedLfxBundle(root: string, ref: { id: string; flowDigest:
 }
 
 export function loadFrozenLfxBundle(root: string, id: string, flowDigest: string, catalog?: Catalog): LfxBundle {
-  if (!/^[a-z0-9-]{1,80}$/.test(id)) throw new Error('LFX 编排身份无效')
+  if (!lfxCompositionId.test(id)) throw new Error('LFX 编排身份无效')
   const ref = { id, flowDigest }
   return loadLockedLfxBundle(root, ref, catalog) ?? decodeFrozenLfxBundle(readFileSync(dataPath(root, frozenBundlePath(ref))), flowDigest)
 }

@@ -1,4 +1,4 @@
-import { lstatSync, mkdirSync, realpathSync, renameSync } from 'node:fs'
+import { lstatSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { nativeManagementPackages } from '../../host/hep-context/contracts/plugin-catalog.ts'
 import { dshSourceLockPath } from '../../host/hep-context/contracts/source-lock.ts'
@@ -9,7 +9,8 @@ import { offlineManifestByteLimit, readManifest, sha256File, verifyEntries, type
 import { componentArchives, platformLayoutResource, platformUpdateTarget, writePlatformUpdateManifest } from './platform-update-manifest.mts'
 import { managerSeedPaths, writeUpdateInventory } from './platform-update-preview.mts'
 import { assertOfflineProgramDependencies } from './program-dependencies.mts'
-import { validateBundledBranch } from './repository.mts'
+import { readRepositorySnapshot, repositorySnapshotPolicy, restoreRepository, snapshotMetadataSuffix,
+  validateBundledBranch, writeRepositorySnapshot } from './repository.mts'
 import { assertFullOfflineManifest, workspaceInstallDataPath } from './workspace.mts'
 
 const isWithin = (root: string, path: string) => path === root || isSubpath(root, path)
@@ -51,12 +52,15 @@ function repositoryInputs(release: string, stage: string, manifest: Manifest) {
   const sources = ['program.bundle', 'manager-home.bundle']
   for (const file of sources) {
     copyArchiveEntry(release, join(stage, file), join(directory, file))
-    const shallow = file + '.shallow'
-    if (manifest.files.some(entry => entry.path === join(directory, shallow))) {
-      copyArchiveEntry(release, join(stage, shallow), join(directory, shallow))
+    for (const suffix of ['.shallow', snapshotMetadataSuffix]) {
+      const extra = file + suffix
+      if (manifest.files.some(entry => entry.path === join(directory, extra))) {
+        copyArchiveEntry(release, join(stage, extra), join(directory, extra))
+      }
     }
   }
-  verifySlice(stage, manifest, directory, path => sources.includes(path.replace(/\.shallow$/, '')))
+  verifySlice(stage, manifest, directory, path => sources.some(file =>
+    ['', '.shallow', snapshotMetadataSuffix].some(suffix => path === file + suffix)))
   return stage
 }
 
@@ -75,7 +79,18 @@ function stageProgram(release: string, program: string, manifest: Manifest, repo
   for (const path of ['.git', '.hep/state', '.tmp']) {
     if (lstatSync(join(checkout, path), { throwIfNoEntry: false })) throw new Error(`程序制品包含本机数据：${path}`)
   }
-  for (const name of ['program.bundle', 'program.bundle.shallow']) {
+  const bundle = join(repositories, 'program.bundle')
+  const { commit, branch } = manifest.package
+  const snapshot = readRepositorySnapshot(bundle, commit, branch, manifest.gitSnapshotPolicy === repositorySnapshotPolicy)
+  if (!snapshot) {
+    const source = mkdtempSync(join(repositories, 'legacy-source-'))
+    try {
+      restoreRepository(source, bundle, commit, manifest.source.programOrigin ?? bundle, false, branch)
+      writeRepositorySnapshot(source, join(program, 'program.bundle'), commit, branch ?? null)
+    } finally { rmSync(source, { recursive: true }) }
+    return { checkout, files }
+  }
+  for (const name of ['program.bundle', 'program.bundle.shallow', 'program.bundle' + snapshotMetadataSuffix]) {
     const source = join(repositories, name)
     if (lstatSync(source, { throwIfNoEntry: false })) renameSync(source, join(program, name))
   }

@@ -1,5 +1,7 @@
-import { spawnSync } from 'node:child_process'
-import { dirname, posix } from 'node:path'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { dirname, join, posix } from 'node:path'
+import { existsSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 import { parse } from 'yaml'
@@ -8,15 +10,33 @@ import type { Check, Context, Finding } from './types.mts'
 const DAY_MS = 24 * 60 * 60 * 1000
 const processExpiry = 14 * DAY_MS
 
+function processOwner(path: string) {
+  const plan = /^(\.hep\/plans\/[^/]+)\/.+\.(?:md|json|jsonl)$/.exec(path)
+  return plan ? plan[1] + '/PLAN.md' : path === '.hep/test-audit.json' ? path : undefined
+}
+
+function processState(data: string | undefined, path: string) {
+  if (path.endsWith('.json')) return JSON.parse(data ?? '{}').lifecycle
+  const frontMatter = data?.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)?.[1]
+  return frontMatter && /^status:/m.test(frontMatter) ? parse(frontMatter) : undefined
+}
+
 function completedProcessDocs(context: Context): Finding[] {
   const findings: Finding[] = []
-  for (const path of context.files.filter(path => path.endsWith('.md'))) {
-    const data = context.read(path)?.toString('utf8')
-    const frontMatter = data?.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)?.[1]
-    if (!frontMatter || !/^status:/m.test(frontMatter)) continue
+  const documents = context.files.filter(path => path.endsWith('.md'))
+  const paths = new Map(documents.map(path => [path, false]))
+  for (const path of context.allFiles) {
+    const owner = processOwner(path)
+    if (owner && context.read(path)) paths.set(owner, true)
+  }
+  for (const [path, required] of paths) {
     try {
-      const value = parse(frontMatter)
-      if (value.status !== 'done') continue
+      const value = processState(context.read(path)?.toString('utf8'), path)
+      if (required && (!['active', 'done'].includes(value?.status) || typeof value?.purpose !== 'string' || !value.purpose.trim())) {
+        findings.push({ path, line: 1, message: '受管过程材料需要在计划正文或审计 lifecycle 声明 status 和 purpose' })
+        continue
+      }
+      if (value?.status !== 'done') continue
       const date = value.completedAt ?? context.git(['log', '-1', '--format=%cs', '--', path]).trim()
       if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date))) {
         findings.push({ path, line: 1, message: '完成的过程文档需要 ISO 日期 completedAt' })
@@ -27,6 +47,69 @@ function completedProcessDocs(context: Context): Finding[] {
       findings.push({ path, line: 1, message: '修正过程文档 YAML 元数据' })
     }
   }
+  return findings
+}
+
+function shippedSnapshotLimitsHistory(root: string) {
+  if (!existsSync(join(root, '.git/shallow'))) return false
+  const candidates = [root, dirname(root), dirname(dirname(root))]
+  for (const candidate of candidates) {
+    const base = join(candidate, 'harness-engineering-platform')
+    const path = join(base, '.hep/state/installation.json')
+    if (existsSync(path) && JSON.parse(readFileSync(path, 'utf8'))?.gitSnapshotPolicy === 'shallow-v1') return true
+  }
+  return false
+}
+
+function verifyHistoryObject(context: Context, commit: string, path: string, limited = false) {
+  if (!/^[a-f0-9]{40}$/.test(commit) || !path || path.split('/').some(segment => !segment || segment === '.' || segment === '..')
+    || /[\\\r\n\0]/.test(path)) throw Error('归档引用须使用完整提交和原仓内路径')
+  const spec = commit + ':' + path
+  let type: string
+  try { type = context.git(['cat-file', '-t', commit]).trim() }
+  catch (error) { if (limited) return; throw error }
+  if (type !== 'commit' || context.git(['cat-file', '-t', spec]).trim() !== 'blob') {
+    throw Error(`历史对象类型不符：${spec}`)
+  }
+  return spec
+}
+
+function archiveCommandFindings(context: Context, limited: boolean): Finding[] {
+  const findings: Finding[] = []
+  const indexes = ['.hep/history.md', 'docs/ARCHIVE.md', 'docs/adr/0008-dsh-dev-store-boundary.md', 'README.md']
+  for (const path of indexes.filter(path => context.files.includes(path))) {
+    const source = context.read(path)?.toString('utf8') ?? ''
+    for (const match of source.matchAll(/`git show (?:'([^']+)'|"([^"]+)"|([^\s`]+))`/g)) {
+      const reference = match[1] ?? match[2] ?? match[3]!
+      const split = reference.indexOf(':')
+      try { verifyHistoryObject(context, reference.slice(0, split), reference.slice(split + 1), limited) }
+      catch { findings.push({ path, line: source.slice(0, match.index).split('\n').length, message: `归档无法按原提交与路径回读：${reference}` }) }
+    }
+  }
+  return findings
+}
+
+function verifyArchiveMedia(context: Context, limited: boolean, index: string) {
+  const { media } = JSON.parse(context.read(index)?.toString('utf8') ?? '{}')
+  if (!Array.isArray(media)) throw Error('归档媒体清单缺失')
+  for (const item of media) {
+    const { commit, path } = item.git ?? {}
+    const spec = verifyHistoryObject(context, commit, path, limited)
+    if (!spec) continue
+    if (!Number.isSafeInteger(item.bytes) || item.bytes < 0) throw Error(`原件字节数无效：${path}`)
+    const raw = execFileSync('git', ['--no-replace-objects', '-C', context.root, 'cat-file', 'blob', spec],
+      { stdio: ['ignore', 'pipe', 'pipe'], timeout: 5000, maxBuffer: 32 * 1024 * 1024 })
+    if (raw.length !== item.bytes || createHash('sha256').update(raw).digest('hex') !== item.sha256) throw Error(`归档原件摘要不符：${path}`)
+  }
+}
+
+export function archiveReferences(context: Context): Finding[] {
+  const limited = shippedSnapshotLimitsHistory(context.root)
+  const findings = archiveCommandFindings(context, limited)
+  const index = 'docs/evidence-archive-index.json'
+  if (!context.files.includes(index)) return findings
+  try { verifyArchiveMedia(context, limited, index) }
+  catch (error) { findings.push({ path: index, message: (error as Error).message }) }
   return findings
 }
 

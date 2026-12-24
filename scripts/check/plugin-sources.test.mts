@@ -66,6 +66,16 @@ function fixture(t: Parameters<typeof temporaryDirectory>[0]) {
   return { root, lock, platform, business, businessDir, writePlatform, writeBusiness, freeze, bundle }
 }
 
+test('插件来源枚举发现 pnpm 工作区中的非法包路径', t => {
+  const { root, lock } = fixture(t)
+  const platform = join(root, lock.platform.path)
+  save(platform, 'packages/text/Orphan_Package/package.json', '{"name":"@hep-platform/orphan-package","version":"1.0.0"}')
+  git(platform, 'add', '-A')
+  git(platform, '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', '登记错误的包目录')
+  lock.platform.commit = git(platform, 'rev-parse', 'HEAD')
+  assert.throws(() => verifyPluginSources(root, lock), /插件包目录名称无效：packages\/text\/Orphan_Package/)
+})
+
 test('七仓插件来源按各自工作树和冻结提交核对，公开平台包先于业务包', t => {
   const f = fixture(t)
   assert.deepEqual(verifyPluginSources(f.root, f.lock).dependencyOrder, [platformPackage, businessPackage])

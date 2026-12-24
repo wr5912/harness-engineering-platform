@@ -15,6 +15,7 @@ import { readBusinessAssetContract, readBusinessManifest, validateAuthoredBusine
   validateBusinessAsset, validateBusinessHarness, verifyBusinessAssetCatalog } from '@harness-engineering-platform/hep-assets/business-asset-contract'
 import { businessExport } from '@harness-engineering-platform/hep-assets/business-module'
 import { assetText } from './asset-text.ts'
+import { readBusinessAssetHistory } from '../contracts/business-git-history.ts'
 import { validateAssetSyntax } from './asset-syntax.ts'
 import { tryConfigLock } from '@harness-engineering-platform/hep-context/config-lock'
 import { withPublicationScratch, publishStagedDirectory } from '@harness-engineering-platform/hep-context/migration-file'
@@ -343,7 +344,8 @@ export function businessDetail(root: string, selector: string, revision?: { bran
     repository: origin, path: directory, tag: source.tag ?? null, source_path: source.source_path,
     ...(identity.variantId ? { variant_id: identity.variantId } : {}),
     ...(revision ?? { branch: source.tag ? null : info(['branch', '--show-current']), commit: source.source_commit ?? info(['rev-parse', 'HEAD']),
-    asset_commit: source.source_commit ?? info(['log', '-1', '--format=%H', '--', ...paths]), dirty: !source.tag && Boolean(info(['status', '--porcelain', '--', ...paths])),
+    asset_commit: source.source_commit ?? readBusinessAssetHistory(origin, identity, info(['log', '-1', '--format=%H', '--', ...paths])),
+    dirty: !source.tag && Boolean(info(['status', '--porcelain', '--', ...paths])),
     versions: businessVersions(root, id) }),
     digest: snapshot?.digest ?? `sha256:${candidateDigest(directory, rootExcluded)}`, profile: source.profile, harness, files }
 }
@@ -396,7 +398,8 @@ export async function businessListAsync(root: string, signal?: AbortSignal) {
       info(['log', '-1', '--format=%H', '--', ...paths]), info(['status', '--porcelain', '--', ...paths]),
       candidateSnapshotAsync(join(catalog.repository, catalog.sources[id]!.asset_root), signal, businessAssetRootExclusions()),
     ])
-    return businessDetail(root, id, { branch, commit, asset_commit, dirty: Boolean(dirty), versions: versions[id]! }, snapshot)
+    return businessDetail(root, id, { branch, commit,
+      asset_commit: readBusinessAssetHistory(catalog.repository, { id }, asset_commit), dirty: Boolean(dirty), versions: versions[id]! }, snapshot)
   }))
   return { repository: catalog.repository, errors: catalog.errors, agents }
 }
@@ -416,7 +419,9 @@ export async function businessDetailAsync(root: string, selector: string, signal
     businessVersionCatalogAsync(root, [id], signal),
     candidateSnapshotAsync(join(source.repository_root, source.asset_root), signal, businessAssetRootExclusions(identity.variantId)),
   ])
-  return businessDetail(root, selector, { branch, commit, asset_commit, dirty: Boolean(dirty), versions: versions[id]! }, snapshot)
+  return businessDetail(root, selector, { branch, commit,
+    asset_commit: source.source_commit ?? readBusinessAssetHistory(source.business_repository, identity, asset_commit),
+    dirty: Boolean(dirty), versions: versions[id]! }, snapshot)
 }
 
 function assetContent(bytes: Buffer): string | null {

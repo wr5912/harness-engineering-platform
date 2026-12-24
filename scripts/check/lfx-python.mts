@@ -9,7 +9,7 @@ import { lfxBundleDependencies, loadFrozenLfxBundle } from '../../packages/host/
 import { lfxDigest } from '../../packages/host/hep-mcp/contracts/lfx-bundle-digest.ts'
 import type { LfxBundle } from '../../packages/host/hep-mcp/contracts/composition-runtime.ts'
 import { compositionCatalogPath, frozenBundlePath, frozenRetentionPath, frozenSourceLockPath, frozenVersionRefs, obsoleteFrozenCompositionObjects } from '../../packages/host/hep-mcp/contracts/lfx-source-lock.ts'
-import { lfxDraftFlowPath } from '../../packages/host/hep-mcp/contracts/lfx-python-path.ts'
+import { lfxCompositionId, lfxDraftFlowPath } from '../../packages/host/hep-mcp/contracts/lfx-python-path.ts'
 import { readLfxPythonSources, validateLfxPythonBundle } from '../../packages/host/hep-mcp/contracts/lfx-python-assets.ts'
 import type { Check, Context, Finding } from './types.mts'
 
@@ -98,6 +98,12 @@ export const lfxPythonCheck: Check = {
     const files = new Set(allFiles)
     const readSource = (path: string) => files.has(path) ? read(path) : undefined
     const python = process.env.HEP_LFX_PYTHON ?? process.env.HEP_PYTHON
+    const compositionPaths = new Map<string, string>()
+    for (const path of allFiles) {
+      const id = /^mcp\/compositions\/([^/]+)\//.exec(path)?.[1]
+      if (id && !lfxCompositionId.test(id) && !compositionPaths.has(id)) compositionPaths.set(id, path)
+    }
+    const invalidPaths = [...compositionPaths.values()].map(path => ({ path, message: 'LFX 编排目录身份无效' }))
     const drafts = allFiles.flatMap(path => {
       const composition = lfxDraftFlowPath.exec(path)?.[1]
       if (!composition) return []
@@ -115,6 +121,6 @@ export const lfxPythonCheck: Check = {
       }
     })
     const bindings = allFiles.filter(path => /^mcp\/tests\/bindings\/[^/]+\.json$/.test(path)).flatMap(path => checkDraftBinding(path, readSource))
-    return [...drafts, ...bindings, ...checkPublished(root, files, readSource, python)]
+    return [...invalidPaths, ...drafts, ...bindings, ...checkPublished(root, files, readSource, python)]
   },
 }

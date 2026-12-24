@@ -8,7 +8,7 @@ import { restoreRepository } from '../repository.mts'
 import { copyManagerState, packWorkspace, workspaceTargets } from '../workspace.mts'
 import { managerHome } from '../../../host/hep-context/contracts/manager-home.ts'
 
-test('五仓快照保留业务 tags、独立 HOME 和现场状态，HEAD 模式不混入 Harness 改动', () => {
+test('完整安装快照保留登记的业务标签和 HOME，排除未声明历史', () => {
   const root = mkdtempSync(join(tmpdir(), 'hep five repos '))
   const write = (path, content) => { mkdirSync(join(path, '..'), { recursive: true }); writeFileSync(path, content) }
   const git = (path, ...args) => run('git', ['-C', path, ...args]).trim()
@@ -30,7 +30,7 @@ test('五仓快照保留业务 tags、独立 HOME 和现场状态，HEAD 模式�
     })
     repository(home, { 'profiles/harness-platform/package.json': '{}', 'AGENTS.md': 'committed', '.credentials.yaml': 'fixture-secret', '.gitignore': 'sessions/\nnode_modules/\n/plugins/subscriptions/\n' })
     const plugins = ['agents/example/dsh/managed/runtime.mjs',
-      'agents/example/variants/VAR-r1.1/dsh-home/profiles/web/harness-bundle/plugins/runtime.mjs']
+      'agents/example/variants/VAR-r1-1/dsh-home/profiles/web/harness-bundle/plugins/runtime.mjs']
     const privateFile = 'agents/example/dsh-home/.credentials.yaml'
     repository(business, { 'agents/example/harness.yaml': 'native', [privateFile]: 'fixture-private',
       ...Object.fromEntries(plugins.map(path => [path, 'export {}'])) }, 'gitlab')
@@ -49,6 +49,7 @@ test('五仓快照保留业务 tags、独立 HOME 和现场状态，HEAD 模式�
     write(join(manager, '.manager-workspace'), 'working marker')
     write(join(root, developmentSkill), 'working skill')
     const staging = join(root, 'staging'), data = join(root, 'manager-workspace/harness-engineering-platform-data')
+    repository(data, { 'registry/agents/example.yaml': 'source_ref: business:example@example-v1\n' })
     const previous = process.env.HARNESS_MANAGER_DSH_HOME
     process.env.HARNESS_MANAGER_DSH_HOME = home
     let workspace
@@ -73,8 +74,12 @@ test('五仓快照保留业务 tags、独立 HOME 和现场状态，HEAD 模式�
       git(root, 'tag', '-a', 'fixture-old-release', '-m', 'fixture')
       git(root, 'checkout', 'main')
       git(root, 'branch', '-D', 'fixture-old-tag-source')
-      assert.throws(() => packWorkspace(join(root, 'harness-engineering-platform'), data, join(staging, 'tagged')),
-        /随包控制仓 Git 包含 manager-workspace 越界文件.*handoff-fixture\/draft.md/)
+      const unstaged = join(staging, 'tagged')
+      const oldCommit = git(root, 'rev-parse', 'fixture-old-release^{commit}')
+      const control = packWorkspace(join(root, 'harness-engineering-platform'), data, unstaged).repositories[0]
+      restoreRepository(unstaged, join(unstaged, 'install/repositories/control.bundle'), control.commit, control.origin)
+      assert.throws(() => git(unstaged, 'cat-file', '-e', oldCommit))
+      assert.equal(git(unstaged, 'tag', '--list'), '')
     }
     finally { if (previous === undefined) delete process.env.HARNESS_MANAGER_DSH_HOME; else process.env.HARNESS_MANAGER_DSH_HOME = previous }
     for (const file of plugins) {

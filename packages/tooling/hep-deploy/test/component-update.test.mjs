@@ -79,8 +79,13 @@ function fixture(t, { split = false, delivery, dataBranch, businessBranch } = {}
     if (branch === null) git(to, 'switch', '--detach')
   }
   const installation = join(prefix, '.hep/state/installation.json')
+  const installRepositories = [{ name: 'business', path: bundlePaths.business, commit: businessCommit, branch: businessBranch,
+    origin: git(business, 'remote', 'get-url', 'origin') },
+  { name: 'control', path: '.', commit: programCommit, origin: 'https://example.invalid/control.git' },
+  { name: 'manager-home', path: bundlePaths.managerHome, commit: programCommit, origin: 'https://example.invalid/manager-home.git' }]
   json(installation, { schemaVersion: 1, package: { commit: programCommit, arch: 'amd64' }, files: [],
-    data: { commit: dataCommit, branch: dataBranch }, workspace: { repositories: [{ name: 'business', commit: businessCommit, branch: businessBranch }],
+    source: { programOrigin: git(program, 'remote', 'get-url', 'origin'), dataOrigin: git(data, 'remote', 'get-url', 'origin') },
+    data: { commit: dataCommit, branch: dataBranch }, workspace: { repositories: installRepositories,
       ...(split && { directoryLayoutVersion: directoryContract.splitWorkspace.version }) } })
   const bootFile = join(prefix, '.hep/state/applied-platform.json')
   json(bootFile, { boot: 'original' })

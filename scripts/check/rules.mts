@@ -5,7 +5,7 @@ import { basename, dirname, isAbsolute, join, matchesGlob, posix, relative, reso
 import { fileURLToPath } from 'node:url'
 import { parse } from 'yaml'
 import { pluginCatalogCheck } from './plugin-catalog.mts'
-import { docRules } from './doc-rules.mts'
+import { archiveReferences, docRules } from './doc-rules.mts'
 import { sourceAssertionsCheck } from './source-assertions.mts'
 import { agentsInstructionsCheck } from './agents-instructions.mts'
 import { pathsCheck } from './path-rules.mts'
@@ -208,9 +208,11 @@ function markdownLinkFinding(root: string, path: string, node: MarkdownNode, anc
   }
 }
 
-async function markdownChecks({ root, files, read }: Context) {
+async function markdownChecks(context: Context) {
+  const { root, files, read } = context
+  const findings = archiveReferences(context)
   const mdFiles = files.filter(path => markdown.test(path) && !/(?:^|\/)(?:test|tests)\/evidence\//.test(path))
-  if (!mdFiles.length) return []
+  if (!mdFiles.length) return findings
   const [{ unified }, { default: remarkParse }, { default: Slugger }] = await Promise.all([
     import('unified'), import('remark-parse'), import('github-slugger'),
   ])
@@ -229,7 +231,6 @@ async function markdownChecks({ root, files, read }: Context) {
     anchors.set(path, values)
     return values
   }
-  const findings: Finding[] = []
   for (const path of mdFiles) {
     const bytes = read(path)
     if (!bytes?.length) continue

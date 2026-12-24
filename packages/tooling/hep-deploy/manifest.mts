@@ -44,6 +44,7 @@ export interface DataEntry {
 
 export interface Manifest {
   schemaVersion: 1
+  gitSnapshotPolicy?: 'shallow-v1'
   package: {
     name: string
     version: string

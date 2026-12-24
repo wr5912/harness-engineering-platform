@@ -1,7 +1,5 @@
 {
   "schemaVersion": 2,
-  "document": "11-data-persistence.md",
-  "heading": "12. 五仓目标目录与清理边界",
   "repositories": {
     "control": ".",
     "program": "harness-engineering-platform",
@@ -22,10 +20,11 @@
     "agent-id": "[a-z0-9]+(?:-[a-z0-9]+)*",
     "skill-id": "[a-z0-9]+(?:-[a-z0-9]+)*",
     "instance-id": "[A-Za-z0-9][A-Za-z0-9_.-]{0,127}",
-    "variant-id": "VAR-[A-Za-z0-9][A-Za-z0-9_.-]{0,89}",
+    "variant-id": "VAR-[A-Za-z0-9][A-Za-z0-9_-]{0,90}",
     "release-id": "[A-Za-z0-9][A-Za-z0-9_.-]{0,127}",
-    "flow-id": "[A-Za-z0-9][A-Za-z0-9_.-]{0,127}",
+    "flow-id": "[a-z0-9-]{1,80}",
     "digest": "(?:sha256-)?[a-f0-9]{64}",
+    "flow-digest": "[a-f0-9]{64}",
     "plugin-profile-id": "[a-f0-9]{64}",
     "host-plugin-overlay": "overlay-[a-f0-9]{64}\\.yml",
     "plugin-release-archive": "plugin-[a-f0-9]{64}\\.tgz",
@@ -181,7 +180,7 @@
         "evolution/evidence": "评测证据",
         "evolution/runs": "评测运行资料",
         "mcp/compositions/<flow-id>/src": "组合源码合同",
-        "mcp/compositions/<flow-id>/versions/<digest>": "冻结组合合同",
+        "mcp/compositions/<flow-id>/versions/<flow-digest>": "冻结组合合同",
         "mcp/extensions": "MCP 扩展",
         "mcp/shared": "组合共享资产",
         "mcp/docs": "MCP 文档",
@@ -189,6 +188,9 @@
         "mcp/node_modules": "数据仓 MCP 包管理器",
         ".hep/state/credentials": "平台账号及本机凭据",
         ".hep/state/gateway-tls/acme": "Certbot 账号与证书签发状态"
+      },
+      "checks": {
+        "mcp/compositions/<flow-id>/versions/<flow-digest>": "frozen-lfx-sources"
       },
       "directories": [
         ".hep/state/artifacts/host-plugin-profiles/<plugin-profile-id>/archives",
@@ -456,6 +458,10 @@
       "owned": {
         ".": "实例持久任务文件",
         ".tmp/<UUID>": "单次业务任务暂存"
+      },
+      "checks": {
+        ".": "instance-project-workspace",
+        ".tmp/<UUID>": "instance-task-scratch"
       },
       "strictFiles": [
         ".tmp"

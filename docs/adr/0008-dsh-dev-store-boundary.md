@@ -27,7 +27,7 @@ graph LR
 
 ## 写入位置与归属
 
-以下为平台提交 `0d0a68c1` 的 `packages/runtime/hep-business-runtime/adapter/dsh-dev`。共核对 67 个文件、目录、锁及原子替换调用点。表中保留原行号，便于用 `git show 0d0a68c1:packages/runtime/hep-business-runtime/adapter/dsh-dev` 回看。调用方对 TypeScript、Docker 和 HOME 的写入在归属列一并记录。
+以下为平台提交 `0d0a68c14e9c9e31fdb9193c3615a7a925f6c9d0` 的 `runtime/adapters/dsh-container/dsh-dev`。共核对 67 个文件、目录、锁及原子替换调用点。表中保留原行号，便于用 `git show 0d0a68c14e9c9e31fdb9193c3615a7a925f6c9d0:runtime/adapters/dsh-container/dsh-dev` 回看。调用方对 TypeScript、Docker 和 HOME 的写入在归属列一并记录。
 
 | 调用方 | 原行号 | 迁移去向 |
 | --- | --- | --- |

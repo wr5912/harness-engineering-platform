@@ -1,6 +1,6 @@
 ---
 name: ai-correction-log
-description: 用户反馈纠错时，把问题要点按天追加到项目根目录 AI纠错记录/YYYY-MM-DD.jsonl。适用于识别纠错输入、抽取要点并在本轮回复后只写一次记录。
+description: 用户反馈纠错时，把问题要点按天追加到项目的 docs/AI纠错记录/YYYY-MM-DD.jsonl。适用于识别纠错输入、抽取要点并在本轮回复后只写一次记录。
 ---
 
 # AI 纠错自动记录

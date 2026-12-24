@@ -12,13 +12,15 @@ import pluginCatalog from '../resources/plugin-catalog.json' with { type: 'json'
 import { readMountEntries, sameDirectoryMount, type MountEntry } from './paths.ts'
 import { businessPluginRepositoryPath, declaredBusinessPluginSource } from './business-plugin-source.ts'
 import { readInstallationIdentity, type InstalledWorkspaceIdentity } from './installed-workspace-identity.ts'
+import { DirectoryLayoutError, failLayout as fail, type LayoutIssue } from './directory-layout-error.ts'
 
-export type LayoutIssue = { code: string; path: string; message: string }
+export { DirectoryLayoutError, type LayoutIssue } from './directory-layout-error.ts'
 type Segment = string | RegExp
 type Rule = {
   path: string
   pattern: Segment[]
   owner: string | null
+  ownerId?: string
   children: Rule[]
   strictFiles?: boolean
   forbiddenChildren?: string[]
@@ -30,6 +32,7 @@ type Layout = { rules: Rule[]; roots: Rule[]; files: FileRule[] }
 type LayoutDefinition = {
   directories?: string[]
   owned?: Record<string, string>
+  checks?: Record<string, string>
   strictFiles?: string[]
   files?: string[]
   sockets?: string[]
@@ -57,20 +60,6 @@ type WorkspaceSeed = { seed?: string }
 
 export const contract: LayoutContract = manifest
 if (contract.schemaVersion !== 2) throw new Error('目录合同版本不受支持')
-
-export class DirectoryLayoutError extends Error {
-  readonly issues: LayoutIssue[]
-
-  constructor(issues: LayoutIssue[]) {
-    super(issues.map(issue => `${issue.path}：${issue.message}`).join('\n'))
-    this.name = 'DirectoryLayoutError'
-    this.issues = issues
-  }
-}
-
-function fail(code: string, path: string, message: string): never {
-  throw new DirectoryLayoutError([{ code, path, message }])
-}
 
 function segments(path: string) {
   if (typeof path !== 'string' || !path || isAbsolute(path) || /[\\:\u0000-\u001f\u007f]/u.test(path)) {
@@ -141,6 +130,9 @@ export function workspaceDirectoryLayout(root: string) {
     || declared !== undefined && installed !== undefined && declared !== installed) {
     fail('invalid_layout_version', root, '工作区来源与安装清单的目录合同版本无效或不一致')
   }
+  if (installation && version === splitVersion && !installation.identity.validSources) {
+    verifyWorkspaceInstallation(installation.path, installation.identity)
+  }
   const plugins = developmentPluginSources(sources, version, installation)
   const split = version === splitVersion
   const repositories = split ? splitRepositories : contract.repositories
@@ -189,7 +181,11 @@ function compile(name: string, includes: [string, string][], gc = contract.gc): 
     if (prefix) add(prefix)
     const pathAt = (path: string) => path === '.' ? prefix : [prefix, path].filter(Boolean).join('/')
     for (const path of layout.directories ?? []) add(pathAt(path))
-    for (const [path, owner] of Object.entries(layout.owned ?? {})) add(pathAt(path)).owner = owner
+    for (const [path, owner] of Object.entries(layout.owned ?? {})) {
+      const rule = add(pathAt(path))
+      rule.owner = owner
+      rule.ownerId = layout.checks?.[path] ?? `${name}:${path}`
+    }
     for (const path of layout.strictFiles ?? []) add(pathAt(path)).strictFiles = true
     for (const [kind, paths] of [['file', layout.files], ['socket', layout.sockets]] as const) {
       for (const path of paths ?? []) files.push({ pattern: pattern(pathAt(path)), kind })
@@ -501,7 +497,7 @@ function inspectDirectoryEntry(base: string, path: string, relativePath: string,
 
 export function inspectLayout(root: string, name = 'workspace') {
   const issues: LayoutIssue[] = []
-  const delegated: { path: string; owner: string; status: 'not_checked' }[] = []
+  const delegated: { path: string; owner: string; ownerId: string; status: 'not_checked' }[] = []
   const base = resolve(root)
   let mountPoints: string[] | undefined
   let layout: Layout
@@ -517,7 +513,7 @@ export function inspectLayout(root: string, name = 'workspace') {
   }
   function walk(parts: string[], parent: string, ownerRule?: Rule) {
     if (ownerRule?.owner && ownerRule.owner !== 'Git') {
-      delegated.push({ path: parts.join('/'), owner: ownerRule.owner, status: 'not_checked' })
+      delegated.push({ path: parts.join('/'), owner: ownerRule.owner, ownerId: ownerRule.ownerId ?? ownerRule.path, status: 'not_checked' })
       if (!ownerRule.children.length && !ownerRule.forbiddenChildren?.length) return
     }
     if (ownerRule?.owner === 'Git') return

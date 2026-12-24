@@ -1,6 +1,6 @@
 #!/bin/sh
 if [ -z "${HEP_DSH:-}" ] || [ ! -x "$HEP_DSH" ]; then
-  echo "hep: 请先加载统一环境，或通过 platform/hep 执行平台命令" >&2
+  echo "hep: 请先加载统一环境，或通过 packages/tooling/hep-deploy/platform-support/hep 执行平台命令" >&2
   exit 2
 fi
 exec "$HEP_DSH" "$@"

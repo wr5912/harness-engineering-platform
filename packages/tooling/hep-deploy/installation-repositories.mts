@@ -2,7 +2,7 @@ import { join } from 'node:path'
 import { bundlePaths } from './bundle-layout.mts'
 import { run } from './fsutil.mts'
 import type { Manifest } from './manifest.mts'
-import { inspectFrozenBundleRevision, restoreRepository } from './repository.mts'
+import { inspectFrozenBundleRevision, readRepositorySnapshot, repositorySnapshotPolicy, restoreRepository } from './repository.mts'
 import { assertFullOfflineManifest } from './workspace.mts'
 
 type Repository = { name: string; path: string; origin: string; commit?: string; branch?: string | null }
@@ -22,6 +22,9 @@ function repositories(manifest: Manifest, { prefix, dataRoot, workspaceRoot }: T
 }
 
 export function inspectInstallationRepositories(bundleRoot: string, manifest: Manifest, targets: Targets) {
+  if (manifest.gitSnapshotPolicy !== undefined && manifest.gitSnapshotPolicy !== repositorySnapshotPolicy) {
+    throw Error('安装清单声明了不支持的 Git 快照策略')
+  }
   const frozen = manifest.package.actual_commit !== undefined || manifest.workspace?.directoryLayoutVersion === 3
   if (frozen) {
     if (!manifest.package.actual_commit || manifest.package.actual_commit !== manifest.package.commit) {
@@ -31,10 +34,16 @@ export function inspectInstallationRepositories(bundleRoot: string, manifest: Ma
     if (!manifest.source.programOrigin || manifest.data && !manifest.source.dataOrigin) throw new Error('安装清单缺少仓库来源')
   }
   const inputs = repositories(manifest, targets)
-  if (frozen) {
-    for (const repo of inputs) inspectFrozenBundleRevision(bundlePath(bundleRoot, repo.name), repo.commit, repo.branch)
-  }
+  if (frozen) inspectFrozenInputs(bundleRoot, inputs, manifest.gitSnapshotPolicy === repositorySnapshotPolicy)
   return { inputs, frozen }
+}
+
+function inspectFrozenInputs(bundleRoot: string, inputs: Repository[], shallow: boolean) {
+  for (const repo of inputs) {
+    const path = bundlePath(bundleRoot, repo.name)
+    inspectFrozenBundleRevision(path, repo.commit, repo.branch)
+    if (shallow) readRepositorySnapshot(path, repo.commit!, repo.branch, true)
+  }
 }
 
 export function restoreInstallationRepository(bundleRoot: string, repo: Repository, frozen: boolean, warnings: string[]) {

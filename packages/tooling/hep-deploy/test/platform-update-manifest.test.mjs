@@ -85,7 +85,7 @@ function cliWorkspace() {
   return { cli, command, programRoot, target }
 }
 
-test('部署 CLI 用当前五仓、锁版 DSH 和宿主架构核对签名制品', t => {
+test('部署 CLI 按安装布局、锁版 DSH 和宿主架构核对签名制品', t => {
   const { cli, target } = cliWorkspace()
   const { bundle, trustedKey, signed } = fixture(t, target)
   signed()

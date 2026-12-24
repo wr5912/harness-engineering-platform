@@ -11,7 +11,7 @@ import { managerProfileProject } from './program-dependencies.mts'
 import { managerWorkspaceDescriptor } from './profile/manager-context.mts'
 import { overlayName, profileSourcesName, readManagementProjection } from './profile/management-projection.mts'
 import { renderPreparedProfileProjection } from './profile/prepare.mts'
-import { validateBundledBranch } from './repository.mts'
+import { readRepositorySnapshot, snapshotMetadataSuffix, validateBundledBranch } from './repository.mts'
 
 const migrationRoots = ['packages/host/hep-persistence-postgres/resources/migrations', 'platform/store/migrations']
 export const programMigrationPath = (path: string) => migrationRoots.some(prefix => path === prefix || path.startsWith(prefix + '/'))
@@ -97,13 +97,14 @@ export function stagePlatformUpdate(media: string, verified: ReturnType<typeof v
   for (const [name, root] of Object.entries({ program, managerHome, platformPlugins: plugins })) {
     tarExtract(join(media, verified.components[name].archive), root, { preservePermissions: true })
   }
-  const expected = new Set(['checkout', inventoryName, 'program.bundle', 'program.bundle.shallow'])
+  const expected = new Set(['checkout', inventoryName, 'program.bundle', 'program.bundle.shallow', 'program.bundle' + snapshotMetadataSuffix])
   if (readdirSync(program).some(path => !expected.has(path))) throw new Error('程序归档包含清单外的入口')
   const bundle = join(program, 'program.bundle'), checkout = join(program, 'checkout')
   if (!lstatSync(bundle, { throwIfNoEntry: false })?.isFile()) throw new Error('程序归档缺少 Git 制品')
   const shallow = lstatSync(bundle + '.shallow', { throwIfNoEntry: false })
   if (shallow && !shallow.isFile()) throw new Error('程序 Git shallow 记录须为普通文件')
   validateBundledBranch(programRoot, bundle, verified.components.program.commit, null)
+  readRepositorySnapshot(bundle, verified.components.program.commit, undefined)
   verifyPayload(checkout, plan.inventories.program)
   verifyPayload(managerHome, plan.inventories.managerHome, [inventoryName])
   verifyPayload(plugins, plan.inventories.platformPlugins, [inventoryName])

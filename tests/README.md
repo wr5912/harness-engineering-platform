@@ -17,7 +17,7 @@ packages/tooling/hep-deploy/platform-support/test.sh test-unit
   packages/runtime/hep-business-runtime/adapter/test_module_boundary.mjs
 ```
 
-业务 Harness 的测试随资产保存在业务仓库 `manager-workspace/business-agents/agents/security-operations-expert/tests/`。仍由 pytest 驱动的业务 Harness、管理助手 Skill 和 LFX 测试统一运行工作区 `tools/test/python.sh`。
+业务 Harness 的测试随资产保存在业务仓库 `manager-workspace/business-agents/agents/security-operations-expert/tests/`。仍由 pytest 驱动的业务 Harness、管理助手 Skill 和 LFX 测试统一运行工作区 `tests/python.sh`。
 
 [平台生命周期回归](platform/lifecycle.test.mjs)由 `test-runtime` 调度，使用[共享私有程序根夹具](support/resilience-program.mts)验证产品入口、初始化、重启和恢复。
 
