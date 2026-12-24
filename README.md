@@ -39,6 +39,6 @@ source ./tools/hep-env.sh --inherit
 
 ## 研发入口
 
-- [协作约定](AGENTS.md) · [平台设计](docs/platform-design/README.md) · [程序审查](docs/项目审查原则.md)
+- [协作约定](AGENTS.md) · [平台设计](docs/platform-design/README.md) · [七仓审查原则](https://github.com/wr5912/hep-lab/blob/feat/PLATFORM-quasi-production-20261122/REVIEW.md)
 - [命令行](apps/cli/README.md) · [工程检查](scripts/check/README.md) · [平台验收](docs/acceptance.md)
-- [规范来源](docs/standards/SOURCES.md) · [适用范围](docs/standards/PROJECT-INTERPRETATION.md)
+- [规范来源与适用范围](docs/standards/SOURCES.md#适用范围)

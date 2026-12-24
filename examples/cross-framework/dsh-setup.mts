@@ -10,7 +10,7 @@ import { readDshSourceLock } from '@harness-engineering-platform/hep-context/sou
 
 if (!process.argv[2] || !process.argv[3] || !process.argv[4]) throw new Error('用法：dsh-setup <隔离数据根> <样本状态目录> <DSH专用凭据文件>')
 const root = resolve(process.argv[2]), sample = resolve(process.argv[3]), credentialFile = resolve(process.argv[4]), id = 'remote-dsh-sample'
-if (!root.includes('/.hep/state/') || !sample.includes('/.hep/state/')) throw new Error('样本只允许使用独立 .local 数据目录')
+if (!root.includes('/.hep/state/') || !sample.includes('/.hep/state/')) throw new Error('样本只允许使用独立 .hep/state/ 数据目录')
 const endpoints = readSampleEndpoints(root)
 const target = JSON.parse(readFileSync(join(sample, 'target.json'), 'utf8'))
 if (target.commit !== 'bb6cdc38265d7e445b9ae6e18ff025cc918a9b87' || target.version !== '0.3.0-rc.1') throw new Error('DSH 样本版本与锁定来源不一致')

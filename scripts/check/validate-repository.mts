@@ -19,7 +19,7 @@ export const STANDARD_COPIES = {
 }
 const REQUIRED_ROOT_FILES = [
   'README.md', 'AGENTS.md', 'VERSION.md', 'CHANGELOG.md', '.gitignore', '.codex/config.toml', 'docs/acceptance.md',
-  'docs/项目审查原则.md', 'docs/AI纠错经验总结.md', 'docs/项目术语表.md', 'docs/standards/SOURCES.md',
+  'docs/项目术语表.md', 'docs/standards/SOURCES.md',
   'docs/standards/PROJECT-INTERPRETATION.md',
 ]
 const REQUIRED_SKILLS = {

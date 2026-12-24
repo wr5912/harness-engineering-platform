@@ -32,7 +32,7 @@
 ## 文档与数据质量
 
 - 文档归档、相对链接和行为测试见 C-DOC-01、C-DOC-02、C-DOC-03。生成物和记录分别见 C-SSOT-06、C-SEC-01。
-- 【判断】代码描述实现，测试验证行为。文档保留设计理由、公开约定、使用与恢复方法。通过类型、Schema、CLI 帮助或目录合同可查的内容直接引用。README 说明当前用途、必要边界和入口；设计、原始资料与证据各归属其来源。失效文档及导出件在替代和引用同步后退出。采用[归档索引](docs/ARCHIVE.md)、[项目术语表](docs/项目术语表.md)及[当前设计入口](docs/platform-design/README.md)。
+- 【判断】执行[七仓文档原则](https://github.com/wr5912/hep-lab/blob/feat/PLATFORM-quasi-production-20261122/REVIEW.md#文档保留与退役)。已实现功能优先用命名、类型、诊断和测试讲清行为。审查新增与保留材料，精简为边界、设计理由、必要操作与恢复条件。见[设计入口](docs/platform-design/README.md)、[术语](docs/项目术语表.md)及[归档](docs/ARCHIVE.md)。
 - 【判断】业务文档先定位其 Agent，再经统一的[归属及校验合同](docs/platform-design/03_存储架构与数据契约.md#业务文档归属与校验)写入或导出。技能、组合与数据索引遵循[管理 HOME 的层级入口](https://github.com/wr5912/platform-manager-dsh-home/blob/feat/PLATFORM-quasi-production-20261122/AGENTS.md#层级索引与按需阅读)。
 - 【判断】密码、Token、API Key（含 LLM API Key）、证书和私钥可按任务需要随所属配置提交。每份凭据仅有一个所有者，平台内部密钥不得注入业务实例。普通日志、研究证据、Memory 和纠错记录保持无凭据。C-SEC-01。
 - 【判断】Memory 仅辅助当前可信研发上下文。易变事实回到源码或现场核对；长期规则和运行记录各写其事实源。用户指出错误并要求修正时，按 `.agents/skills/ai-correction-log/SKILL.md` 追加一条适用经验，原记录保持原样。
@@ -49,7 +49,7 @@
 
 ## 开始工作前
 
-【判断】确认用户要讨论、审查还是实施，核对真实对象、工作树和直接消费者。审查代码、方案、文档和 Harness 前读取[项目审查原则](docs/项目审查原则.md)，查直接相关的[纠错经验](docs/AI纠错经验总结.md)和[规范适用范围](docs/standards/PROJECT-INTERPRETATION.md)。
+【判断】确认用户要讨论、审查还是实施，核对真实对象、工作树和直接消费者。审查代码、方案、文档和 Harness 前读取[七仓审查原则](https://github.com/wr5912/hep-lab/blob/feat/PLATFORM-quasi-production-20261122/REVIEW.md)，查直接相关的[纠错记录](docs/AI纠错记录/)和[规范适用范围](docs/standards/SOURCES.md#适用范围)。
 
 ## 界面交付质量
 

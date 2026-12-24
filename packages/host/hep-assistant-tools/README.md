@@ -1,10 +1,8 @@
 # hep-assistant-tools
 
-管理助手工具（H11）。DSH 管理 Profile 从包根装载，`src/index.ts` 注册路由、投影和工具。`src/assistant.ts` 处理请求和操作，`src/assistant-projection.ts` 从原生 Session 事件恢复会话状态，`src/assistant-output.ts` 负责脱敏与模型回执。文档读取保留 H11 的会话与路径约束，解析使用[共享文档工具](../../tooling/hep-document-parser/README.md)。
+H11 将管理请求交给原生 DSH 会话，通过[注册入口](src/index.ts)装配工具。恢复状态以原生会话事件为准。读取文档与附件先核对会话、路径和工作区权限，再交[共享解析器](../../tooling/hep-document-parser/README.md)处理。
 
-`./business-cases` 定义管理助手提交业务用例的输入字段和校验，使用 H02 的用例编号合同。C01 读取 `./assistant-view` 与 `./repositories` 的公开合同。H11 包类型检查直接覆盖三项公开合同。
-
-H11 通过 H01 公开合同装载原生 DSH 模块、解析程序和本地工作区路径，以及核对登记仓库的远端身份与可选传输地址。
+[公开合同](package.json)供界面和管理请求共用。业务用例编号沿用 H02 的约束。修改工具时核对真实可见范围、结果脱敏、冷会话恢复及卸载。
 
 | 功能 | 验收入口 |
 | --- | --- |

@@ -12,11 +12,7 @@
 
 平台事件订阅、Run 下载和安装包下载要求已认证的管理身份。退出登录或改密撤销该会话时，其事件订阅和进行中的下载随之结束。
 
-智能体 RPC 沿用 `agents/` 路径。资产、工程、算力变体和评测插件各自通过 Cordis 注册对应处理器。相关插件缺席或卸载时，其动作返回 `unavailable`，其他已装载域继续处理请求。
-
-实例列表监听 [H07 路由投影合同](../hep-instances/contracts/route-projection.ts)提供的文件路径。投影被原子替换时，管理站点发出实例刷新通知。
-
-管理站点通过 H01 公开合同解析 DSH Runtime、工作区和本地路径，通过 [H14 评测登记合同](../hep-persistence-postgres/contracts/evaluation-registration.ts)选择评测事件监听目录。监听器只读取配置和文件事件。
+[管理宿主](package.json)按插件生命周期注册路由。某插件缺席或卸载时，相应动作返回 `unavailable`。排查实例列表未刷新时核对 [H07 路由投影](../hep-instances/contracts/route-projection.ts)，评测事件核对 [H14 登记](../hep-persistence-postgres/contracts/evaluation-registration.ts)。
 
 | 功能 | 验收入口 |
 | --- | --- |

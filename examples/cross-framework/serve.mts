@@ -6,7 +6,7 @@ import { startFixture } from './fixture.ts'
 import { createAgentAccessHandler, createExternalAccessHandler } from '@harness-engineering-platform/hep-instances/instance-access'
 
 const root = resolve(process.argv[2] ?? '')
-if (!process.argv[2] || !root.includes('/.hep/state/')) throw new Error('请显式提供 .local 下的隔离数据根')
+if (!process.argv[2] || !root.includes('/.hep/state/')) throw new Error('请显式提供 .hep/state/ 下的隔离数据根')
 const host = process.argv[3] ?? '127.0.0.1'
 mkdirSync(join(root, 'config'), { recursive: true, mode: 0o700 })
 mkdirSync(workspaceLocalPath(root, 'credentials'), { recursive: true, mode: 0o700 })

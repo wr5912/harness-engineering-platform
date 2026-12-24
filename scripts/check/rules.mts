@@ -33,7 +33,7 @@ const markdown = /\.md$/i
 const generated = /(?:^|\/)(?:node_modules|__pycache__|lib|dist|artifacts|evidence|screenshots?)(?:\/|$)|\.(?:log|tsbuildinfo)$|(?:^|\/)screenshot[-_.][^/]+$/i
 const machineLocal = /(?:^|\/)(?:node_modules|\.tmp|\.local|\.pnpm-store|\.ruff_cache|\.pytest_cache|\.code-review-graph|__pycache__|\.hep\/(?:cache|state|toolchain|operations|evidence|releases))(?:\/|$)/
 const businessPackageOutput = /^packages\/tooling\/hep-deploy\/platform-support\/plugin\/business\/(?:packages\/|runtime-layout\.json$)/
-const records = /(?:^|\/)(?:mcp-probe-results|evidence|logs?|memory|memories|AI纠错记录)(?:\/|$)|\.log$|(?:^|\/)(?:MEMORY|AI纠错经验总结)\.md$/i
+const records = /(?:^|\/)(?:mcp-probe-results|evidence|logs?|memory|memories|AI纠错记录)(?:\/|$)|\.log$|(?:^|\/)MEMORY\.md$/i
 const tests = /(?:^|\/)(?:test|test[-_][^/]*)\.(?:[cm]?[tj]sx?|py)$|\.test\.[cm]?[tj]sx?$|_test\.py$/
 const sources = /\.(?:[cm]?[tj]sx?|sh|py|ya?ml|json|toml|env)$|(?:^|\/)dsh-(?:dev|eval|deploy|platform)$/
 

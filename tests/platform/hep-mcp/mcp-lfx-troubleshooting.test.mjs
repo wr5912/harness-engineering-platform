@@ -4,5 +4,5 @@ import { pathToFileURL } from 'node:url'
 
 const root = process.env.HARNESS_ASSET_ROOT
 for (const id of ['troubleshooting-business-access', 'troubleshooting-device-offline']) {
-  await import(pathToFileURL(join(root, 'mcp/compositions', id, 'tests/python-workflow.test.mjs')))
+  await import(pathToFileURL(join(root, 'mcp/tests', id, 'python-workflow.test.mjs')))
 }
