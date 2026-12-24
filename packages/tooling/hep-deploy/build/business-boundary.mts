@@ -33,6 +33,8 @@ const sharedInputs = [
   'packages/host/hep-context/contracts/paths.ts',
   'packages/host/hep-context/contracts/migration-file.ts',
   'packages/host/hep-context/contracts/directory-layout.ts',
+  'packages/host/hep-context/contracts/directory-layout-error.ts',
+  'packages/host/hep-context/contracts/directory-layout-segments.ts',
   'packages/host/hep-context/contracts/installed-workspace-identity.ts',
   'packages/host/hep-context/contracts/business-plugin-source.ts',
   'packages/host/hep-context/contracts/strict-json.ts',

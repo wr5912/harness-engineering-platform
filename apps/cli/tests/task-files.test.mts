@@ -44,6 +44,7 @@ test('冻结程序装入工作区锁及 H01 文件合同后能通过实际 CLI �
     'packages/host/hep-context/contracts/manager-task-files.ts', 'packages/host/hep-context/contracts/paths.ts',
     'packages/host/hep-context/contracts/applied-platform.ts', 'packages/host/hep-context/contracts/workspace.ts',
     'packages/host/hep-context/contracts/directory-layout.ts', 'packages/host/hep-context/resources/directory-layout.json',
+    'packages/host/hep-context/contracts/directory-layout-error.ts',
     'packages/host/hep-context/resources/plugin-catalog.json', 'packages/host/hep-context/contracts/config-lock.ts', 'packages/host/hep-context/contracts/strict-json.ts',
     'packages/host/hep-context/package.json']) {
     const target = join(program, file)

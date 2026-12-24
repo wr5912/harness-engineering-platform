@@ -1,10 +1,10 @@
-import layout from '../../hep-context/resources/directory-layout.json' with { type: 'json' }
+import { directorySegments } from '../../hep-context/contracts/directory-layout-segments.ts'
 
 const sharedPrefix = '@mcp/shared/'
-export const lfxCompositionId = new RegExp(`^${layout.segments['flow-id']}$`, 'u')
-export const lfxFlowDigest = new RegExp(`^${layout.segments['flow-digest']}$`, 'u')
-export const lfxDraftFlowPath = new RegExp(`^(mcp/compositions/${layout.segments['flow-id']})/flow\\.json$`, 'u')
-export const lfxFrozenDirectory = new RegExp(`^mcp/compositions/${layout.segments['flow-id']}/versions/${layout.segments['flow-digest']}$`, 'u')
+export const lfxCompositionId = new RegExp(`^${directorySegments['flow-id']}$`, 'u')
+export const lfxFlowDigest = new RegExp(`^${directorySegments['flow-digest']}$`, 'u')
+export const lfxDraftFlowPath = new RegExp(`^(mcp/compositions/${directorySegments['flow-id']})/flow\\.json$`, 'u')
+export const lfxFrozenDirectory = new RegExp(`^mcp/compositions/${directorySegments['flow-id']}/versions/${directorySegments['flow-digest']}$`, 'u')
 
 export function lfxPythonModulePath(composition: string, name: string, entry: unknown): string {
   const path = lfxDeclaredSourcePath(composition, name, entry)

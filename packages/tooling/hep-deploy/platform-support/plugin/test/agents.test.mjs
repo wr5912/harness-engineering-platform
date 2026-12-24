@@ -92,6 +92,7 @@ function fixture({ actualProgram = false } = {}) {
     'packages/host/hep-assets/contracts/harness-runtime.ts', 'packages/host/hep-assets/contracts/harness-preset-projection.ts',
     'packages/host/hep-assets/contracts/harness-runtime-config.ts',
     'packages/host/hep-assets/contracts/business-identity.ts', 'packages/host/hep-assets/contracts/candidate-path.ts',
+    'packages/host/hep-context/contracts/directory-layout-segments.ts', 'packages/host/hep-context/resources/directory-layout.json',
     'packages/host/hep-context/contracts/workspace.ts',
     'packages/runtime/hep-business-runtime/adapter/instance-startup.json',
     'packages/runtime/hep-business-runtime/adapter/mcp-fixture.mts', 'packages/runtime/hep-business-runtime/adapter/instance-assets.mts',

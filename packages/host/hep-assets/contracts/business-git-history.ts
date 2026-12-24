@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { type BusinessIdentity } from './business-identity.ts'
+import type { BusinessIdentity } from './business-identity.ts'
 
 const sha = /^[a-f0-9]{40}$/
 export const businessAssetHistoryRef = (commit: string, identity: BusinessIdentity) =>

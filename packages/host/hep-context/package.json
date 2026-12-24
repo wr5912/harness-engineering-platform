@@ -29,6 +29,7 @@
     "./paths": "./contracts/paths.ts",
     "./repository-fast-forward": "./contracts/repository-fast-forward.ts",
     "./directory-layout": "./contracts/directory-layout.ts",
+    "./directory-layout-segments": "./contracts/directory-layout-segments.ts",
     "./program-io": "./contracts/program-io.ts",
     "./sha256-file": "./contracts/sha256-file.ts",
     "./file-entries": "./contracts/file-entries.ts",

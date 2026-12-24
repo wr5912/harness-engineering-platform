@@ -1,7 +1,7 @@
-import layout from '../../hep-context/resources/directory-layout.json' with { type: 'json' }
+import { directorySegments } from '../../hep-context/contracts/directory-layout-segments.ts'
 
 export const BUSINESS_AGENT_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
-export const BUSINESS_VARIANT_ID = new RegExp(`^${layout.segments['variant-id']}$(?![\\s\\S])`, 'u')
+export const BUSINESS_VARIANT_ID = new RegExp(`^${directorySegments['variant-id']}$(?![\\s\\S])`, 'u')
 
 export type BusinessIdentity = { id: string; tag?: string; variantId?: string }
 

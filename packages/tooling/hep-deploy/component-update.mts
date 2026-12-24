@@ -560,6 +560,25 @@ function copyPackagedBusinessBuilds(media: Media, checkout: string) {
   }
 }
 
+function readApplicationMedia(input: {
+  component: Component; prefix: string; installed: Manifest; temporary: string; archive?: string
+}, prior?: ReturnType<typeof readGeneration>) {
+  const { component, prefix, installed, temporary } = input
+  if (prior?.baseline) return
+  if (prior) {
+    const media = inspectMedia(join(generationDirectory(prefix, component, prior.generation), 'media'), component, installed)
+    if (media.generation !== prior.generation || media.bundle.commit !== prior.commit) throw new Error('回滚介质和保留的应用代次不符')
+    return media
+  }
+  const archive = resolve(input.archive!)
+  if (!lstatSync(archive, { throwIfNoEntry: false })?.isFile()) throw new Error('组件更新包必须是普通文件')
+  const checksum = archive + '.sha256'
+  if (existsSync(checksum) && readFileSync(checksum, 'utf8').split(/\s+/)[0] !== sha256File(archive)) throw new Error('组件 ZIP 的 SHA-256 校验失败')
+  const root = join(temporary, 'media')
+  zipExtract(archive, root)
+  return inspectMedia(root, component, installed)
+}
+
 function applyComponent(input: { component: Component; prefix: string; data: string; business: string; repository: string;
   installed: Manifest; temporary: string; rollback?: boolean; dryRun?: boolean; archive?: string }) {
   const { component, prefix, data, business, repository, installed, temporary, rollback, dryRun } = input
@@ -574,19 +593,7 @@ function applyComponent(input: { component: Component; prefix: string; data: str
   const origin = repositoryOrigin(repository)
   if (rollback && !current?.previous) throw new Error('组件没有可回滚的已应用代次')
   const prior = rollback ? readGeneration(prefix, component, current!.previous!) : undefined
-  let media: Media | undefined
-  if (prior && !prior.baseline) {
-    media = inspectMedia(join(generationDirectory(prefix, component, prior.generation), 'media'), component, installed)
-    if (media.generation !== prior.generation || media.bundle.commit !== prior.commit) throw new Error('回滚介质和保留的应用代次不符')
-  } else if (!rollback) {
-    const archive = resolve(input.archive!)
-    if (!lstatSync(archive, { throwIfNoEntry: false })?.isFile()) throw new Error('组件更新包必须是普通文件')
-    const checksum = archive + '.sha256'
-    if (existsSync(checksum) && readFileSync(checksum, 'utf8').split(/\s+/)[0] !== sha256File(archive)) throw new Error('组件 ZIP 的 SHA-256 校验失败')
-    const root = join(temporary, 'media')
-    zipExtract(archive, root)
-    media = inspectMedia(root, component, installed)
-  }
+  const media = readApplicationMedia(input, prior)
   if (media && media.bundle.origin !== origin) throw new Error('组件更新包来源与已安装 Git 仓不一致')
   if (media && componentEnvironment(data, media.bundle.environment) !== media.bundle.arch) throw new Error('更新包环境与当前部署条件不符')
   const to = media?.bundle.commit ?? prior!.commit

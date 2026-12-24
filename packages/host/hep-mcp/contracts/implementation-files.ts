@@ -23,6 +23,7 @@ export function mcpImplementationFiles(programRoot: string): string[] {
       'packages/tooling/hep-deploy/build/platform-bundles.mts', 'packages/tooling/hep-deploy/platform-support/plugin/package.json', 'packages/tooling/hep-deploy/platform-support/plugin/pnpm-lock.yaml',
       'packages/tooling/hep-deploy/build/runtime-bundles.mts', 'packages/tooling/hep-deploy/build/business-boundary.mts',
       'packages/host/hep-context/contracts/platform-entry.ts', 'packages/host/hep-assets/contracts/business-identity.ts',
+      'packages/host/hep-context/resources/directory-layout.json',
       'packages/host/hep-instances/package.json', 'packages/host/hep-instances/contracts/registration-identity.ts',
       'packages/host/hep-instances/contracts/business-instance.ts', 'packages/host/hep-instances/contracts/business-access.ts',
       'packages/host/hep-instances/contracts/gateway-registration.ts',

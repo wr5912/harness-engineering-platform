@@ -27,6 +27,7 @@ test('冻结程序无 H02、包链接或编译制品时可发布 H01 入口并�
     'packages/host/hep-context/contracts/temporary-gc-tree.ts',
     'packages/host/hep-context/contracts/business-plugin-source.ts', 'packages/host/hep-context/contracts/installed-workspace-identity.ts',
     'packages/host/hep-context/contracts/directory-layout.ts', 'packages/host/hep-context/resources/directory-layout.json',
+    'packages/host/hep-context/contracts/directory-layout-error.ts',
     'packages/host/hep-context/resources/plugin-catalog.json',
   ]) {
     const target = join(program, path)

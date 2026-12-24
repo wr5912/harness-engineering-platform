@@ -14,6 +14,8 @@ test('冻结程序从实例包公开合同核验工作区、固定业务来源�
     'packages/host/hep-instances/package.json',
     'packages/host/hep-instances/contracts/registration-identity.ts',
     'packages/host/hep-assets/contracts/business-identity.ts',
+    'packages/host/hep-context/contracts/directory-layout-segments.ts',
+    'packages/host/hep-context/resources/directory-layout.json',
     'packages/host/hep-context/contracts/workspace.ts',
     'packages/host/hep-context/contracts/strict-json.ts',
     'packages/host/hep-context/contracts/applied-platform.ts',
