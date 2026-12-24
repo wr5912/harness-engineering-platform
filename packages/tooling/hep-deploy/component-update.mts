@@ -561,22 +561,23 @@ function copyPackagedBusinessBuilds(media: Media, checkout: string) {
 }
 
 function readApplicationMedia(input: {
-  component: Component; prefix: string; installed: Manifest; temporary: string; archive?: string
-}, prior?: ReturnType<typeof readGeneration>) {
-  const { component, prefix, installed, temporary } = input
+  component: Component; prefix: string; data: string; installed: Manifest; temporary: string; archive?: string
+}, origin: string, prior?: ReturnType<typeof readGeneration>) {
+  const { component, prefix, data, installed, temporary } = input
   if (prior?.baseline) return
-  if (prior) {
-    const media = inspectMedia(join(generationDirectory(prefix, component, prior.generation), 'media'), component, installed)
-    if (media.generation !== prior.generation || media.bundle.commit !== prior.commit) throw new Error('回滚介质和保留的应用代次不符')
-    return media
+  const root = prior ? join(generationDirectory(prefix, component, prior.generation), 'media') : join(temporary, 'media')
+  if (!prior) {
+    const archive = resolve(input.archive!)
+    if (!lstatSync(archive, { throwIfNoEntry: false })?.isFile()) throw new Error('组件更新包必须是普通文件')
+    const checksum = archive + '.sha256'
+    if (existsSync(checksum) && readFileSync(checksum, 'utf8').split(/\s+/)[0] !== sha256File(archive)) throw new Error('组件 ZIP 的 SHA-256 校验失败')
+    zipExtract(archive, root)
   }
-  const archive = resolve(input.archive!)
-  if (!lstatSync(archive, { throwIfNoEntry: false })?.isFile()) throw new Error('组件更新包必须是普通文件')
-  const checksum = archive + '.sha256'
-  if (existsSync(checksum) && readFileSync(checksum, 'utf8').split(/\s+/)[0] !== sha256File(archive)) throw new Error('组件 ZIP 的 SHA-256 校验失败')
-  const root = join(temporary, 'media')
-  zipExtract(archive, root)
-  return inspectMedia(root, component, installed)
+  const media = inspectMedia(root, component, installed)
+  if (prior && (media.generation !== prior.generation || media.bundle.commit !== prior.commit)) throw new Error('回滚介质和保留的应用代次不符')
+  if (media.bundle.origin !== origin) throw new Error('组件更新包来源与已安装 Git 仓不一致')
+  if (componentEnvironment(data, media.bundle.environment) !== media.bundle.arch) throw new Error('更新包环境与当前部署条件不符')
+  return media
 }
 
 function applyComponent(input: { component: Component; prefix: string; data: string; business: string; repository: string;
@@ -593,9 +594,7 @@ function applyComponent(input: { component: Component; prefix: string; data: str
   const origin = repositoryOrigin(repository)
   if (rollback && !current?.previous) throw new Error('组件没有可回滚的已应用代次')
   const prior = rollback ? readGeneration(prefix, component, current!.previous!) : undefined
-  const media = readApplicationMedia(input, prior)
-  if (media && media.bundle.origin !== origin) throw new Error('组件更新包来源与已安装 Git 仓不一致')
-  if (media && componentEnvironment(data, media.bundle.environment) !== media.bundle.arch) throw new Error('更新包环境与当前部署条件不符')
+  const media = readApplicationMedia(input, origin, prior)
   const to = media?.bundle.commit ?? prior!.commit
   const original = current ?? { commit: from, generation: sha256Text(JSON.stringify({ component, baseline: from, program: installed.package.commit })) }
   const recorded = media ? { commit: to, generation: media.generation, extensions: installedExtensions(media) } : prior!
@@ -623,9 +622,17 @@ function applyComponent(input: { component: Component; prefix: string; data: str
     restoreComponentArtifacts(media, data, checkout)
     fetchComponent(repository, media, checkout)
   }
+  const transaction: Journal = { schema_version: 1, component, ref, from, to, changed, next }
+  commitComponentApplication(input, transaction, media)
+  return { status: rollback ? 'rolled-back' : 'applied', ...result, changed }
+}
+
+function commitComponentApplication(input: { prefix: string; data: string; business: string; repository: string },
+  transaction: Journal, media?: Media) {
+  const { prefix, data, business, repository } = input
+  const { from, to, ref } = transaction
   git(repository, 'read-tree', '-n', '-m', '-u', from, to)
   if (head(repository) !== from || gitRef(repository) !== ref) throw new Error('组件分支在应用前变化')
-  const transaction: Journal = { schema_version: 1, component, ref, from, to, changed, next }
   durableJson(prefix, journalPath(prefix), transaction)
   try { completeTransaction(prefix, data, business, transaction, media) }
   catch (error) {
@@ -637,7 +644,6 @@ function applyComponent(input: { component: Component; prefix: string; data: str
     }
     throw new Error(`组件应用失败，已恢复到 ${from}：${reason}`, { cause: error })
   }
-  return { status: rollback ? 'rolled-back' : 'applied', ...result, changed }
 }
 
 function clearTransaction(prefix: string) {
