@@ -4,10 +4,11 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
-import { repositoryContext } from '../check/git-files.mts'
-import { rules } from '../check/rules.mts'
+import { repositoryContext } from '../../../../../scripts/check/git-files.mts'
+import { rules } from '../../../../../scripts/check/rules.mts'
+import { inspectLayout } from '../../../../host/hep-context/contracts/directory-layout.ts'
 
-test('本地存储检查识别被 Git 忽略的旧状态目录', async t => {
+test('版本检查和实体目录合同分别核对 Git 内容及本地布局', async t => {
   const root = mkdtempSync(join(tmpdir(), 'hep-storage-boundary-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const git = (...args: string[]) => execFileSync('git', ['-C', root, ...args])
@@ -30,7 +31,10 @@ test('本地存储检查识别被 Git 忽略的旧状态目录', async t => {
   }
   assert.deepEqual(await staged(), [])
   const live = () => check.run(repositoryContext(root, 'L', false, false))
-  assert.deepEqual((await live()).map(item => item.path), ['.local', 'mcp/.local'])
+  assert.deepEqual(await live(), [])
+  const program = join(root, 'harness-engineering-platform')
+  mkdirSync(join(program, '.local/check-tools'), { recursive: true })
+  assert.ok(inspectLayout(root).issues.some(item => item.path === 'harness-engineering-platform/.local'))
   rmSync(join(root, '.local'), { recursive: true })
   rmSync(join(root, 'mcp/.local'), { recursive: true })
   assert.deepEqual(await live(), [])

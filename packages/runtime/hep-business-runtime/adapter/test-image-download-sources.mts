@@ -6,7 +6,8 @@ import { delimiter, dirname, join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-const platform = fileURLToPath(new URL('../../../tooling/hep-deploy/platform-support/', import.meta.url))
+const program = fileURLToPath(new URL('../../../../', import.meta.url))
+const platform = join(program, 'packages/tooling/hep-deploy/platform-support')
 const aliyun = 'http://mirrors.aliyun.com/debian', official = 'http://deb.debian.org/debian'
 const defaultNpm = 'https://registry.npmmirror.com', defaultPip = 'https://mirrors.aliyun.com/pypi/simple/'
 const registries = ['HEP_NPM_REGISTRY', 'npm_config_registry', 'NPM_CONFIG_REGISTRY', 'pnpm_config_registry', 'PNPM_CONFIG_REGISTRY', 'COREPACK_NPM_REGISTRY']
@@ -36,7 +37,7 @@ for (const [selected, npm, pip] of choices) {
     for (const file of ['apps/cli/package.json', 'apps/cli/paths.mts', 'packages/host/hep-context/contracts/paths.ts']) {
       const target = join(root, file)
       mkdirSync(dirname(target), { recursive: true })
-      copyFileSync(join(platform, '../../../../runtime/adapters', file), target)
+      copyFileSync(join(program, file), target)
     }
     const script = '. "$1"; shift; "$HEP_NODE" -e \'console.log(JSON.stringify(Object.fromEntries(process.argv.slice(1).map(key => [key, process.env[key]]))))\' "$@"'
     const result = spawnSync('bash', ['-eu', '-c', script, 'download-sources', join(platform, 'runtime-env.sh'), ...registries, ...pipAndApt],

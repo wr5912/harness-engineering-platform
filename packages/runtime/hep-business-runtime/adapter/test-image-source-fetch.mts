@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { delimiter, join, resolve } from 'node:path'
+import { delimiter, dirname, join, resolve } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -21,10 +21,8 @@ function fixture(t: TestContext) {
 function programFixture(directory: string) {
   const program = join(directory, 'program')
   mkdirSync(program, { recursive: true })
-  for (const source of ['platform', 'packages']) {
-    const target = join(program, source)
-    if (!existsSync(target)) symlinkSync(join(programRoot, source), target, 'dir')
-  }
+  const packages = join(program, 'packages')
+  if (!existsSync(packages)) symlinkSync(join(programRoot, 'packages'), packages, 'dir')
   return program
 }
 
@@ -87,20 +85,23 @@ console.error('Receiving objects: 100%');`,
   return { result, calls }
 }
 
-test('镜像按 TMPDIR 集中暂存并在源码获取失败后只清理本批', t => {
+test('镜像按统一入口提供的 TMPDIR 暂存并在源码获取失败后只清理本批', t => {
   const directory = fixture(t), program = join(directory, 'program'), adapter = join(program, 'packages/runtime/hep-business-runtime/adapter')
   mkdirSync(adapter, { recursive: true })
   const script = join(adapter, 'build-image.sh')
   copyFileSync(shell, script)
   const platform = join(program, 'packages/tooling/hep-deploy/platform-support'), binary = join(directory, 'bin')
-  mkdirSync(platform)
+  mkdirSync(platform, { recursive: true })
   mkdirSync(binary)
   writeFileSync(join(platform, 'tool-env.sh'), 'HEP_NODE="$FIXTURE_TOOL"\nHEP_APT_MIRROR=http://deb.debian.org/debian\n'
-    + 'HEP_NPM_REGISTRY=https://npm.example/\nHEP_PIP_INDEX_URL=https://pip.example/simple/\n')
+    + 'HEP_NPM_REGISTRY=https://npm.example/\nHEP_PIP_INDEX_URL=https://pip.example/simple/\n'
+    + 'hep_command_storage() { TMPDIR=$(cd -- "$TMPDIR" && pwd -P); export TMPDIR; }\n')
   const tool = join(binary, 'fixture-tool')
   writeFileSync(tool, String.raw`#!/bin/bash
 set -eu
 case "$1" in
+  */apps/cli/dsh.mts|*/scripts/check/runner.mts) ;;
+  buildx) test "$2" = version ;;
   */image-identity.mts)
     case "$2" in
       --image-metadata) test -d "$4"; printf '%s\n' "$4" >> "$FIXTURE_CONTEXTS"; printf '%s\n' '{"repository":"file:///fixture","commit":"fixture","tree":"fixture","pnpm_lock_sha256":"fixture","package_manager":"pnpm@10","node_base":"node:fixture","platform":"linux/amd64","cli_version":"fixture","local_image_tag":"runtime:fixture","build_fingerprint":"fixture","image_input_digests":{}}' ;;
@@ -113,6 +114,7 @@ case "$1" in
     printf '%s\n' "$4" >> "$FIXTURE_CONTEXTS"
     printf 'fixture fetch failure\n' >&2
     exit 37 ;;
+  *) exit 2 ;;
 esac
 `, { mode: 0o755 })
   symlinkSync(tool, join(binary, 'docker'))
@@ -127,9 +129,10 @@ esac
   assert.match(result.stderr, /fixture fetch failure/)
   const [runtime, source] = readFileSync(contexts, 'utf8').trim().split('\n')
   assert.notEqual(runtime, source)
-  assert.equal(resolve(runtime, '../../../../runtime/adapters'), resolve(source, '../../../../runtime/adapters'))
-  assert.equal(resolve(runtime, '../../../../runtime'), parent)
-  assert.ok(!existsSync(resolve(runtime, '../../../../runtime/adapters')))
+  const staging = dirname(runtime)
+  assert.equal(staging, dirname(source))
+  assert.equal(dirname(staging), parent)
+  assert.ok(!existsSync(staging))
   assert.deepEqual(readdirSync(parent), ['keep'])
   assert.equal(readFileSync(join(parent, 'keep'), 'utf8'), 'unrelated')
 })

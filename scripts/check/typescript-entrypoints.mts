@@ -445,18 +445,23 @@ function checkSharedTestSupport(read: Context['read'], allFiles: readonly string
   ], [retired, retiredTest], '测试套件和合同门禁须使用当前 tests/support 入口')]
 }
 
-function checkMcpMaintenanceEntrypoints(read: Context['read']): Finding[] {
+function checkMaintenanceEntrypoints(read: Context['read']): Finding[] {
   const prepare = 'packages/tooling/hep-deploy/mcp-store-prepare.mts'
   const registry = 'apps/cli/mcp-registry.mts'
-  const required = [prepare, registry].flatMap(path => read(path) ? [] : [{ path, message: '缺少 MCP 维护入口' }])
+  const imports = ['evaluation', 'business']
+  const required = [prepare, registry, ...imports.map(name => `apps/cli/${name}-import.mts`)]
+    .flatMap(path => read(path) ? [] : [{ path, message: '缺少维护入口' }])
+  const retired = imports.map(name => `packages/tooling/hep-deploy/platform-support/store/${name}-import-cli.mts`)
+    .filter(path => read(path)).map(path => ({ path, message: '数据导入维护入口由产品 CLI 提供' }))
   const callers = [
     ['packages/tooling/hep-deploy/profile/prepare.mts', prepare, "'platform/mcp-store-prepare.mts'"],
     ['packages/tooling/hep-deploy/native-mcp-home.mts', "new URL('./mcp-store-prepare.mts', import.meta.url)", 'platform/mcp-store-prepare.mts'],
     ['apps/cli/hep.mts', "join(CLI_ROOT, 'mcp-registry.mts')", 'store/mcp-credentials-cli.mts'],
+    ...imports.map(name => ['apps/cli/hep.mts', `join(CLI_ROOT, '${name}-import.mts')`, `store/${name}-import-cli.mts`]),
   ]
-  return [...required, ...callers.flatMap(([path, target, retired]) => {
+  return [...required, ...retired, ...callers.flatMap(([path, target, retired]) => {
     const source = read(path)?.toString('utf8') ?? ''
-    return source.includes(target) && !source.includes(retired) ? [] : [{ path, message: `MCP 维护须调用当前入口 ${target}` }]
+    return source.includes(target) && !source.includes(retired) ? [] : [{ path, message: `维护命令须调用当前入口 ${target}` }]
   })]
 }
 
@@ -571,7 +576,7 @@ export function checkProductCli(read: Context['read'], allFiles: readonly string
   }
   findings.push(...checkEngineeringScripts(read, launcher))
   findings.push(...checkSharedTestSupport(read, allFiles))
-  findings.push(...checkMcpMaintenanceEntrypoints(read))
+  findings.push(...checkMaintenanceEntrypoints(read))
   findings.push(...checkDshMaintenanceEntrypoints(read, launcher))
   findings.push(...checkTypeScriptProjects(read))
   findings.push(...checkGcEntrypoints(read, launcher))

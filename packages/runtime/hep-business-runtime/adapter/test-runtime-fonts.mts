@@ -3,16 +3,14 @@ import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 
-test('标准镜像携带中文字体，Chromium 仅在 standalone 构建阶段安装', () => {
+test('同一标准 Runtime 为托管和独立安装提供中文字体和 Chromium', () => {
   const dockerfile = readFileSync(new URL('./Dockerfile', import.meta.url), 'utf8')
-  const [common, targets] = dockerfile.split('FROM runtime-common AS managed')
-  const runtime = common.split('FROM ${DSH_NODE_BASE} AS runtime-common')[1]
-  const [managed, standalone] = targets.split('FROM runtime-common AS standalone')
-  assert.match(runtime, /install -y --no-install-recommends fontconfig fonts-noto-cjk/)
-  assert.doesNotMatch(runtime + managed, /chromium/)
-  assert.match(standalone, /install -y --no-install-recommends chromium/)
-  assert.match(standalone, /chromium --version/)
-  assert.match(standalone, /USER node/)
+  const stages = dockerfile.match(/^FROM .+ AS [a-z-]+$/gm)
+  assert.deepEqual(stages, ['FROM ${DSH_NODE_BASE} AS build', 'FROM ${DSH_NODE_BASE} AS runtime'])
+  const runtime = dockerfile.split(stages![1])[1]
+  assert.match(runtime.replaceAll('\\\n', ''), /install -y --no-install-recommends\s+ca-certificates chromium fontconfig fonts-noto-cjk/)
+  assert.match(runtime, /chromium --version/)
+  assert.match(runtime, /USER node/)
   assert.match(runtime, /fc-cache -f/)
   assert.ok(runtime.includes("fc-match -f '%{family}\\n' 'sans-serif:lang=zh-cn'"))
   assert.ok(runtime.includes("grep -Eq 'Noto.*CJK'"))

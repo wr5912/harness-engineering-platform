@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempDisposableSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, posix } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { repositoryContext } from './git-files.mts'
@@ -17,7 +17,8 @@ const programRoot = fileURLToPath(new URL('../../', import.meta.url))
 const { read: readOptional, allFiles } = repositoryContext(programRoot, 'L', false, false)
 const read = (path: string) => readOptional(path)!
 const catalogPath = pluginCatalogSourcePath
-const profilePath = 'packages/tooling/hep-deploy/platform-support/profile/cordis.patch.yml'
+const platformSupport = 'packages/tooling/hep-deploy/platform-support'
+const profilePath = `${platformSupport}/profile/cordis.patch.yml`
 
 test('产品 CLI 门禁只允许一个执行入口及原样转发', () => {
   assert.deepEqual(checkProductCli(readOptional), [])
@@ -522,7 +523,7 @@ test('当前插件目录不依赖旧入口，兼容路径仅允许指向 H01 资
     assert.deepEqual(verify(context).map(issue => issue.path), [historical])
   }
   unlinkSync(link)
-  symlinkSync('../../' + catalogPath, link)
+  symlinkSync(posix.relative(posix.dirname(historical), catalogPath), link)
   for (const context of contexts) {
     assert.equal(context.read(historical), undefined)
     assert.deepEqual(verify(context), [])
@@ -534,7 +535,8 @@ test('当前插件目录不依赖旧入口，兼容路径仅允许指向 H01 资
 test('当前 Runtime 源码不能导入旧插件目录', () => {
   const fixture = workspaceFixture()
   const path = 'packages/runtime/hep-business-runtime/adapter/standalone/bootstrap.mts'
-  fixture.set(path, 'import catalog from "../../../../packages/tooling/hep-deploy/platform-support/plugin/catalog.json" with { type: "json" }; export { catalog }')
+  const former = posix.relative(posix.dirname(path), `${platformSupport}/plugin/catalog.json`)
+  fixture.set(path, `import catalog from "${former}" with { type: "json" }; export { catalog }`)
   assert.ok(checkPluginCatalog(fixture.read, [...fixture.files.keys()]).some(issue =>
     issue.path === path && issue.message.includes('@harness-engineering-platform/hep-context/plugin-catalog-data')))
 })
@@ -618,28 +620,28 @@ test('存储和部署入口禁止直接执行原始 PostgreSQL 操作，保留�
 
 test('当前源码不得直接导入仅供旧制品的存储、实例和 MCP 转发', () => {
   const fixture = workspaceFixture()
-  fixture.set('platform/workflow-probe.mts', 'export { api } from "./plugin/src/mcp/action-api.ts"')
-  fixture.set('platform/diagnostic-probe.mts', 'await import("./plugin/src/mcp/controlled-diagnostic-proposal.ts")')
-  fixture.set('platform/inspection-probe.mts', 'export { tools } from "./plugin/src/mcp/inspection/index.ts"')
-  fixture.set('platform/status-probe.mts', 'await import("./store/store.mts")')
-  fixture.set('platform/instance-probe.mts', 'export { saveInstance } from "./store/instances.mts"')
-  fixture.set('platform/mcp-probe.mts', 'export { saveMcpRegistry } from "./store/mcp-credentials.mts"')
-  fixture.set('platform/pool-probe.mts', 'export { withReadStore } from "./store/read-pool.mts"')
-  fixture.set('platform/feedback-probe.mts', 'export { createFeedbackStore } from "./store/feedback.mts"')
-  fixture.set('platform/authority-probe.mts', 'export { reconcileBusinessAuthority } from "./store/business-control.mts"')
+  fixture.set(`${platformSupport}/workflow-probe.mts`, 'export { api } from "./plugin/src/mcp/action-api.ts"')
+  fixture.set(`${platformSupport}/diagnostic-probe.mts`, 'await import("./plugin/src/mcp/controlled-diagnostic-proposal.ts")')
+  fixture.set(`${platformSupport}/inspection-probe.mts`, 'export { tools } from "./plugin/src/mcp/inspection/index.ts"')
+  fixture.set(`${platformSupport}/status-probe.mts`, 'await import("./store/store.mts")')
+  fixture.set(`${platformSupport}/instance-probe.mts`, 'export { saveInstance } from "./store/instances.mts"')
+  fixture.set(`${platformSupport}/mcp-probe.mts`, 'export { saveMcpRegistry } from "./store/mcp-credentials.mts"')
+  fixture.set(`${platformSupport}/pool-probe.mts`, 'export { withReadStore } from "./store/read-pool.mts"')
+  fixture.set(`${platformSupport}/feedback-probe.mts`, 'export { createFeedbackStore } from "./store/feedback.mts"')
+  fixture.set(`${platformSupport}/authority-probe.mts`, 'export { reconcileBusinessAuthority } from "./store/business-control.mts"')
   const storeImportCases = ['business-permission-audit', 'native-schedule', 'external-invocations', 'external-management',
     'evaluation-registration', 'evaluation']
-    .map(name => [`platform/${name}-probe.mts`, `await import("./store/${name}.mts")`])
+    .map(name => [`${platformSupport}/${name}-probe.mts`, `await import("./store/${name}.mts")`])
   for (const [path, source] of storeImportCases) fixture.set(path, source)
-  fixture.set('platform/training-probe.mts', 'export { trainingRequestRepository } from "./store/compute-training.mts"')
-  fixture.set('platform/receipts-probe.mts', 'export { instanceOperationRepository } from "./store/instance-operations.mts"')
-  fixture.set('platform/legacy-selector.mts', 'await import(pathToFileURL(join(program, "packages/tooling/hep-deploy/platform-support/store/instances.mts")).href)')
+  fixture.set(`${platformSupport}/training-probe.mts`, 'export { trainingRequestRepository } from "./store/compute-training.mts"')
+  fixture.set(`${platformSupport}/receipts-probe.mts`, 'export { instanceOperationRepository } from "./store/instance-operations.mts"')
+  fixture.set(`${platformSupport}/legacy-selector.mts`, 'await import(pathToFileURL(join(program, "packages/tooling/hep-deploy/platform-support/store/instances.mts")).href)')
   const issues = checkPluginCatalog(fixture.read, [...fixture.files.keys()])
-  assert.deepEqual(issues.map(({ path }) => path), ['platform/workflow-probe.mts', 'platform/diagnostic-probe.mts', 'platform/inspection-probe.mts',
-    'platform/status-probe.mts', 'platform/instance-probe.mts', 'platform/mcp-probe.mts',
-    'platform/pool-probe.mts', 'platform/feedback-probe.mts', 'platform/authority-probe.mts',
+  assert.deepEqual(issues.map(({ path }) => path), [`${platformSupport}/workflow-probe.mts`, `${platformSupport}/diagnostic-probe.mts`, `${platformSupport}/inspection-probe.mts`,
+    `${platformSupport}/status-probe.mts`, `${platformSupport}/instance-probe.mts`, `${platformSupport}/mcp-probe.mts`,
+    `${platformSupport}/pool-probe.mts`, `${platformSupport}/feedback-probe.mts`, `${platformSupport}/authority-probe.mts`,
     ...storeImportCases.map(([path]) => path),
-    'platform/training-probe.mts', 'platform/receipts-probe.mts'])
+    `${platformSupport}/training-probe.mts`, `${platformSupport}/receipts-probe.mts`])
   assert.ok(issues.every(({ message }) => message.includes('仅供旧制品兼容')))
 })
 
@@ -1073,7 +1075,7 @@ test('当前源码禁止依赖为旧制品保留的聚合', () => {
   ].flatMap(name => [
     [`packages/host/hep-mcp/src/legacy-${name}.mts`, `@harness-engineering-platform/harness-platform/${name}`],
     [`apps/cli/legacy-${name}.mts`, `../../packages/tooling/hep-deploy/platform-support/plugin/src/support/${name}.ts`],
-    [`platform/bootstrap/legacy-${name}.mts`, `../plugin/lib/support-${name}.js`],
+    [`${platformSupport}/bootstrap/legacy-${name}.mts`, `../plugin/lib/support-${name}.js`],
   ])
   for (const [path, specifier] of imports) fixture.set(path, `import '${specifier}'`)
   const findings = checkPluginCatalog(fixture.read, [...fixture.files.keys()])
@@ -1124,7 +1126,7 @@ test('管理 Host Bundle 门禁拦截层级顺序漂移、双入口和后置模�
 test('管理 Host Bundle 的历史兼容入口只接受指向同一源的相对符号链接', () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), 'hep-check-management-host-'))
   const legacy = 'packages/tooling/hep-deploy/platform-support/plugin/management-host.patch.yml', retired = 'packages/tooling/hep-deploy/platform-support/plugin/cordis.patch.yml'
-  const link = join(scratch.path, legacy), target = '../../' + managementHostPatch
+  const link = join(scratch.path, legacy), target = posix.relative(posix.dirname(legacy), managementHostPatch)
   mkdirSync(dirname(link), { recursive: true })
   const findings = () => checkManagementHostBundle({ root: scratch.path, read: readOptional })
   assert.ok(findings().some(issue => issue.path === legacy))
@@ -1145,7 +1147,7 @@ test('平台源码通过精确存量登记收口反向私有引用，节点迁�
   const verify = () => checkPluginCatalog(fixture.read, [...fixture.files.keys()])
   const caller = 'packages/tooling/hep-deploy/platform-support/plugin/src/support/existing-fixture.ts'
   const target = 'packages/host/hep-assets/src/index.ts'
-  const relativeTarget = '../../../../' + target
+  const relativeTarget = posix.relative(posix.dirname(caller), target)
   const importedType = `export type { AssetOperations } from "${relativeTarget}"`
   fixture.set(caller, importedType)
   assert.ok(verify().some(issue => issue.path === caller && issue.message.includes('私有')))
@@ -1261,7 +1263,7 @@ for (const [node, domain, previous, published] of [
 ]) {
   test(`${node} 禁止恢复${domain}旧转发及其生产引用`, () => {
     const retired = `packages/tooling/hep-deploy/platform-support/plugin/src/${previous}`
-    const consumer = 'platform/contract-probe.mts'
+    const consumer = `${platformSupport}/contract-probe.mts`
     const overrides = new Map([
       [retired, Buffer.from(`export * from '@harness-engineering-platform/${published}'`)],
       [consumer, Buffer.from(`export * from './plugin/src/${previous}'`)],
