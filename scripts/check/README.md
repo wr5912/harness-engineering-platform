@@ -28,7 +28,7 @@ packages/tooling/hep-deploy/platform-support/hep check --json
 
 打包机可预缓存已锁定的 pnpm 依赖并追加 `--offline`。gitleaks 按系统和架构验证完整制品 SHA-256 后写入 `.hep/state/check-tools/`。现场预备的 gitleaks 可由 `HEP_GITLEAKS` 指定。
 
-质量工具安装到程序仓的 `.hep/state/check-tools/quality/`。`C-CON-04` 通过当前 Node 运行程序仓和业务仓的资产合同测试，使用各仓锁定的 Node 依赖。
+质量工具安装到程序仓的 `.hep/state/check-tools/quality/`。`C-CON-04` 使用当前 Node 和工作区 Python 分别运行两仓的资产合同测试。集成环境可从控制仓运行 `./tests/python.sh --run ./tools/hep-lab check`，使用隔离的测试依赖。
 
 `tools/hep-lab workspace init` 为包含检查配置的工作树启用 `.hep/hooks`。`pre-commit` 检查暂存文件，`commit-msg` 检查提交说明，`pre-push` 调用同一全量检查入口。业务仓使用离线发布包，各仓完整工作区检查仍使用同一规则实现。其他子仓单独检出时可通过 `HEP_CHECK_PROGRAM_ROOT` 指定匹配的程序仓。
 

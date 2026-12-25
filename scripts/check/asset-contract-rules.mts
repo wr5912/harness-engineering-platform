@@ -1,5 +1,4 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
 import { basename, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { businessAgentsRoot } from '../../packages/host/hep-context/contracts/workspace.ts'
@@ -8,7 +7,6 @@ import type { Check, Context, Finding } from './types.mts'
 
 const contractPath = 'contract/asset-contract.v1.schema.json'
 const platformSuite = 'tests/platform/hep-assets/business-asset-contract.test.mjs'
-const businessSuite = 'tools/check-agents.test.mjs'
 const businessPythonSuite = 'tools/test_check_agents.py'
 
 function roots() {
@@ -26,9 +24,9 @@ function suite(args: string[], cwd: string, path: string, env: NodeJS.ProcessEnv
 }
 
 function businessContractSuite(business: string, env: NodeJS.ProcessEnv): Finding[] {
-  if (existsSync(resolve(business, businessSuite))) return suite(['--test-name-pattern', 'asset_contract_fixtures', businessSuite], business, businessSuite, env)
-  const result = spawnSync('pytest', ['-q', '-p', 'no:cacheprovider', `${businessPythonSuite}::test_asset_contract_fixtures`], {
-    cwd: business, encoding: 'utf8', timeout: 45_000, env: { ...env, PYTHONDONTWRITEBYTECODE: '1' },
+  if (!env.HEP_PYTHON) throw Error('请加载工作区环境并准备业务仓 tools/requirements-check.txt 中的 Python 依赖')
+  const result = spawnSync(env.HEP_PYTHON, ['-B', '-m', 'pytest', '-q', `${businessPythonSuite}::test_asset_contract_fixtures`], {
+    cwd: business, encoding: 'utf8', timeout: 45_000, env,
   })
   if (result.status === 0 && /^[1-9]\d* passed\b/m.test(result.stdout)) return []
   const detail = result.error?.message ?? (result.stderr?.trim() || result.stdout?.trim() || '没有发现业务资产合同样例')
