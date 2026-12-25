@@ -432,7 +432,11 @@ export function withPhysicalDirectory<T>(path: string, operation: (anchor: strin
   } finally { closeSync(fd) }
 }
 
-function mkdirChecked(base: string, parts: string[], layout: Layout) {
+function mkdirChecked(base: string, relativePath: string, layout: Layout) {
+  const parts = segments(relativePath)
+  requireRule(layout, parts)
+  const temp = parts.indexOf('.tmp')
+  if (temp !== -1) assertNoTempMount(base, join(base, ...parts.slice(0, temp + 1)), join(base, relativePath))
   let path = base
   for (let i = 0; i < parts.length; i++) {
     const prefix = parts.slice(0, i + 1)
@@ -462,17 +466,7 @@ export function ensureDirectories(root: string, relativePaths: string[], name = 
   const base = requireLayoutIdentity(root, name)
   assertReady(base, name)
   const layout = getLayout(name, base)
-  return relativePaths.map(relativePath => {
-    const parts = segments(relativePath)
-    requireRule(layout, parts)
-    const temp = parts.indexOf('.tmp')
-    if (temp !== -1) assertNoTempMount(base, join(base, ...parts.slice(0, temp + 1)), join(base, relativePath))
-    for (const prefix of parts.map((_, index) => parts.slice(0, index + 1))) {
-      requireRule(layout, prefix)
-      checkDirectory(join(base, ...prefix))
-    }
-    return mkdirChecked(base, parts, layout)
-  })
+  return relativePaths.map(relativePath => mkdirChecked(base, relativePath, layout))
 }
 
 /** 校验已有受管路径。可选目录不存在时返回 undefined。 */
@@ -758,10 +752,7 @@ function withInitializationLock<T>(directory: string, build: (anchor: string) =>
 }
 
 function stageWorkspace(base: string, layout: Layout, stagingPath: string, target: string, targetAnchor: string, build: (source: string) => void) {
-  const parts = segments(stagingPath)
-  const stagingDirectory = join(base, stagingPath)
-  assertNoTempMount(base, join(base, ...parts.slice(0, parts.indexOf('.tmp') + 1)), stagingDirectory)
-  const stagingParent = mkdirChecked(base, parts, layout)
+  const stagingParent = mkdirChecked(base, stagingPath, layout)
   if (!sameDirectoryMount(stagingParent, dirname(target))) {
     fail('staging_device_mismatch', target, '暂存目录和发布目录须处于同一文件系统')
   }
