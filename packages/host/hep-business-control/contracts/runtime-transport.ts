@@ -1,22 +1,15 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import type { IncomingMessage } from 'node:http'
+import type { ScheduleAdmission } from '@harness-engineering-platform/hep-persistence-postgres/native-schedule'
 import type { AccessRequest, AuthorizationRequest, BusinessContext, ExternalAccessDecision, IdentityEvidence, RiskFact, TrustResult,
   ControlSnapshot, InstanceBinding, ReplicaBatch, ReplicaObservation, ReplicaSynchronization, Subject } from './contract.ts'
+
+export type { ScheduleAdmission, ScheduleOccurrence } from '@harness-engineering-platform/hep-persistence-postgres/native-schedule'
 
 const CONTEXT_HEADER = 'x-harness-business-context'
 const SIGNATURE_HEADER = 'x-harness-business-signature'
 const SIGNATURE_TTL_MS = 2_000
-type ScheduleRevision = { taskId: string; revision: string; ruleDigest: string }
-export type ScheduleOccurrence = ScheduleRevision & { occurrenceAt: string; deliveredAt: string; nextAt: string | null }
-export type ScheduleAdmission =
-  | { kind: 'check' }
-  | (ScheduleRevision & { kind: 'register'; nextAt: string; mutationId?: string })
-  | (ScheduleRevision & { kind: 'lookup' } & ({ nextAt: string } | { current: true }))
-  | (ScheduleRevision & { kind: 'fence' | 'restore'; mutationId: string })
-  | (ScheduleRevision & { kind: 'occurrence'; messageId: string; occurrenceAt: string })
-  | (ScheduleOccurrence & { kind: 'admit'; messageId: string })
-  | { kind: 'admit-batch'; messageId: string; occurrences: ScheduleOccurrence[] }
 export type NativeMcpBinding = { groupId: string; serverName: string; credential: string; expiresAt: number }
 export type CompositionResultRequest = { groupId: string; runId: string } & (
   { kind: 'run' } | { kind: 'details'; nodeId: string; offset?: number; limit?: number } | { kind: 'artifact'; artifactId: string; offset?: number; limit?: number }

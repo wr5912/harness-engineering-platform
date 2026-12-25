@@ -105,6 +105,20 @@ export function assertScheduleOwner(control: BusinessControl, owner: BusinessCon
 export type ScheduleWriteReceipt<T> = { value: T; refused?: boolean; task?: NativeTask }
 const pendingEdits = new Set<string>()
 
+export function isSavedSchedule(task: NativeTask | undefined, sessionId: string, previous: NativeTask | undefined, prompt: unknown): task is NativeTask {
+  return !!task && !!scheduleVersion(task, sessionId) && (previous ? task.id === previous.id : task.status === 'active')
+    && ['active', 'paused', 'ended'].includes(task.status) && (typeof prompt !== 'string' || task.prompt === prompt.trim())
+}
+
+async function restoreSchedule(schedule: NativeSchedules, authority: ScheduleAuthority, sessionId: string,
+  previous: NativeTask, request: ScheduleAdmission, signal: AbortSignal) {
+  try {
+    const current = await schedule.view({ id: previous.id })
+    if (!('code' in current) && !current.executionActive && sameSchedule(current, previous, sessionId))
+      await authority(sessionId, request, signal)
+  } catch { /* Keep the fence if restoration cannot be confirmed. */ }
+}
+
 export async function writeNativeSchedule<T>(schedule: NativeSchedules, authority: ScheduleAuthority, sessionId: string,
   signal: AbortSignal, assertOwner: () => void, previous: NativeTask | undefined, mutationId: string,
   write: () => Promise<ScheduleWriteReceipt<T>>) {
@@ -122,13 +136,8 @@ export async function writeNativeSchedule<T>(schedule: NativeSchedules, authorit
     signal.throwIfAborted()
     assertOwner()
     const receipt = await write()
-    if (receipt.refused && previous?.status === 'active' && version && !signal.aborted) {
-      try {
-        const current = await schedule.view({ id: previous.id })
-        if (!('code' in current) && !current.executionActive && sameSchedule(current, previous, sessionId))
-          await checked(sessionId, { ...version, kind: 'restore', mutationId }, signal)
-      } catch { /* Keep the fence if restoration cannot be confirmed. */ }
-    }
+    if (receipt.refused && previous?.status === 'active' && version && !signal.aborted)
+      await restoreSchedule(schedule, checked, sessionId, previous, { ...version, kind: 'restore', mutationId }, signal)
     const task = receipt.task
     const unconfirmed = task?.status === 'active' ? await confirmSchedule(schedule, checked, sessionId, task,
       signal, assertOwner, previous ? mutationId : undefined) : undefined

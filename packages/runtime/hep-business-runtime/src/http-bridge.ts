@@ -11,7 +11,7 @@ import { businessFeedbackPath } from '@harness-engineering-platform/hep-business
 import type { BusinessFeedbackService } from '@harness-engineering-platform/hep-business-feedback'
 import type { BusinessRuntimeConfig } from '../contracts/boot.ts'
 import type { BusinessConnection } from './connection.ts'
-import { assertScheduleOwner, readScheduleStatus, scheduleEditRefusals, scheduleSaveUnknown, scheduleVersion,
+import { assertScheduleOwner, isSavedSchedule, readScheduleStatus, scheduleEditRefusals, scheduleSaveUnknown, scheduleVersion,
   unconfirmedSchedule, writeNativeSchedule, type NativeSchedules, type NativeTask, type ScheduleWriteReceipt } from './native-schedule.ts'
 import { assertBusinessWorkspaceRpc, businessWorkspaceFileActions } from './workspace-files.ts'
 import { addressedSession, assertChildAddress, businessInboxContent, checkedScheduleRequest, fixedWorkspaceRequest, nativeFixedWorkspace,
@@ -164,6 +164,35 @@ function withNativeJson(response: Response, wire: unknown) {
   return new Response(JSON.stringify(wire), { status: response.status, headers })
 }
 
+async function readScheduleWriteReceipt(dispatch: () => Promise<Response>, rpcId: unknown, sessionId: string,
+  previous: NativeTask | undefined, prompt: unknown, unknown: (taskId?: string) => Response): Promise<ScheduleWriteReceipt<Response>> {
+  let response, wire
+  try {
+    response = await dispatch()
+    wire = await response.clone().json()
+  } catch { return { value: unknown() } }
+  if (!wire || wire.rpcId !== rpcId) return { value: unknown() }
+  const result = wire.result
+  const task = result?.ok === true ? result.value as NativeTask & { code?: string; deleted?: boolean } : undefined
+  if ((result?.ok === false && result.error?.code === 'schedule/input-invalid') || (task?.code && scheduleEditRefusals.has(task.code)))
+    return { value: response, refused: true }
+  if (previous && task?.id === previous.id && task.deleted === true) return { value: response }
+  const taskId = task?.id
+  if (!isSavedSchedule(task, sessionId, previous, prompt)) return { value: unknown(taskId) }
+  return { value: response, task }
+}
+
+function prepareScheduleEdit(input: any, previous: NativeTask) {
+  if (!['update', 'delete'].includes(input.action)) throw new Error('未知日程操作')
+  const target = input.patch?.target
+  if (target !== undefined && (target?.kind !== 'session' || target.sessionId !== previous.target.sessionId))
+    throw new Error('请在新会话创建任务')
+  const revision = previous.updatedAt ?? null
+  if (input.expectedUpdatedAt !== undefined && input.expectedUpdatedAt !== revision) return false
+  input.expectedUpdatedAt = revision
+  return true
+}
+
 async function writeScheduleResponse(bridge: ApiBridge, base: BusinessContext, endpoint: string, envelope: any,
   signal: AbortSignal, dispatch: (body: Buffer, owner: BusinessContext) => Promise<Response>) {
   const service = bridge.schedule()
@@ -171,15 +200,8 @@ async function writeScheduleResponse(bridge: ApiBridge, base: BusinessContext, e
   const input = envelope?.payload?.args?.request, edit = endpoint === 'schedule/edit'
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('缺少日程操作参数')
   const previous = edit ? (await readOwnedSchedule(bridge, base, input.id, 'session:prompt')).task : undefined
-  if (previous) {
-    if (!['update', 'delete'].includes(input.action)) throw new Error('未知日程操作')
-    const moved = input.patch?.target
-    if (moved !== undefined && (moved?.kind !== 'session' || moved.sessionId !== previous.target.sessionId))
-      throw new Error('请在新会话创建任务')
-    if (input.expectedUpdatedAt !== undefined && input.expectedUpdatedAt !== (previous.updatedAt ?? null))
-      return Response.json({ rpcId: envelope.rpcId, result: { ok: true, value: { id: previous.id, code: 'schedule_conflict' } } })
-    input.expectedUpdatedAt = previous.updatedAt ?? null
-  }
+  if (previous && !prepareScheduleEdit(input, previous))
+    return Response.json({ rpcId: envelope.rpcId, result: { ok: true, value: { id: previous.id, code: 'schedule_conflict' } } })
   const target = previous?.target ?? input.target
   if (target?.kind !== 'session' || typeof target.sessionId !== 'string') throw new Error('自动化任务须选择本人已有会话')
   const sessionId = target.sessionId, owner = bridge.control.sessionContext(base, sessionId)
@@ -193,23 +215,8 @@ async function writeScheduleResponse(bridge: ApiBridge, base: BusinessContext, e
     bridge.scheduleAuthority(session, request, signal, requestId)
   const unknown = (taskId = previous?.id) => Response.json({ error: scheduleSaveUnknown, taskId, requestId }, { status: 502 })
   const { value, task, unconfirmed } = await writeNativeSchedule(service, authority, sessionId, signal, assertOwner,
-    previous, requestId, async (): Promise<ScheduleWriteReceipt<Response>> => {
-      let response, wire
-      try {
-        response = await dispatch(Buffer.from(JSON.stringify(envelope)), owner)
-        wire = await response.clone().json()
-      } catch { return { value: unknown() } }
-      const result = wire.result
-      if (wire.rpcId !== envelope.rpcId) return { value: unknown() }
-      const task = result?.ok === true ? result.value as NativeTask & { code?: string; deleted?: boolean } : undefined
-      if ((result?.ok === false && result.error?.code === 'schedule/input-invalid') || (task?.code && scheduleEditRefusals.has(task.code)))
-        return { value: response, refused: true }
-      if (previous && task?.id === previous.id && task.deleted === true) return { value: response }
-      if (!task || (previous ? task.id !== previous.id : task.status !== 'active')
-        || !['active', 'paused', 'ended'].includes(task.status) || !scheduleVersion(task, sessionId)
-        || (typeof prompt === 'string' && task.prompt !== prompt.trim())) return { value: unknown(task?.id) }
-      return { value: response, task }
-    })
+    previous, requestId, () => readScheduleWriteReceipt(() => dispatch(Buffer.from(JSON.stringify(envelope)), owner),
+      envelope.rpcId, sessionId, previous, prompt, unknown))
   if (!unconfirmed || !task) return value
   const wire = await value.clone().json()
   wire.result = { ok: false, error: { code: 'schedule/registration-unconfirmed', message: unconfirmedSchedule(task.id, unconfirmed.pausedConfirmed),
