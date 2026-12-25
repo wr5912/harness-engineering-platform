@@ -602,21 +602,56 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
     assert.equal(authority.restrictionVersion, 15)
     assert.equal(authority.sessions[0].sessionId, 'fixture-session')
     const prior = authority.restrictions[0]
-    assert.equal(await persistBusinessRestriction(data, appFile, { ...prior, active: false }, prior), 16)
+    const released = { ...prior, active: false }
+    const releasedVersion = await persistBusinessRestriction(data, appFile, released, prior)
+    assert.equal(releasedVersion, 16)
     await assert.rejects(persistBusinessRestriction(data, appFile, prior, prior), /限制已变化/)
     const session = authority.sessions[0]
-    await t.test('只用原生回执确认触发时间，拒绝跨归属调用和重放', async () => {
+    await t.test('原生投递仅接受当前权限、实例代次和可信回执', async () => {
       const taskId = 'schedule-e66e81f0-2708-4d33-8d12-e7a30c61e122'
       const ruleDigest = 'a'.repeat(64)
       const start = Date.now()
       const at = milliseconds => new Date(start + milliseconds).toISOString()
       const request = (occurrence, next, messageId) => ({ kind: 'admit', taskId, ruleDigest,
         occurrenceAt: at(occurrence), deliveredAt: at(occurrence + 10), revision: at(occurrence + 10), nextAt: at(next), messageId })
+      let restrictionVersion = releasedVersion
       const admission = (value, owner = session.subjectId, target = session.sessionId, binding = session) =>
-        useNativeScheduleAdmission(data, appFile, binding, target, owner, value)
-      assert.equal(await admission({ kind: 'register', taskId, revision: at(0), nextAt: at(100), ruleDigest }), true)
-      await wait(550)
-      assert.equal(await admission(request(100, 200, 'first')), true)
+        useNativeScheduleAdmission(data, appFile, binding, target, owner, restrictionVersion, value)
+      const register = { kind: 'register', taskId, revision: at(0), nextAt: at(100), ruleDigest }
+      assert.equal(await admission(register), true)
+      const first = request(100, 200, 'first')
+      let pending
+      const revoked = { ...prior, deniedActions: ['session:prompt'] }
+      const blockedOnRevocation = await app.transaction().execute(async transaction => {
+        const { rows: [{ pid }] } = await sql`update hep.business_control_epochs
+          set restriction_version = restriction_version + 1 where workspace_id = ${workspace}
+          returning pg_backend_pid() as pid`.execute(transaction)
+        await sql`update hep.restrictions set resolved_at = null, payload = ${JSON.stringify(revoked)}::jsonb
+          where workspace_id = ${workspace} and id = ${revoked.id}`.execute(transaction)
+        pending = admission(first)
+        const deadline = Date.now() + 3000
+        while (Date.now() < deadline) {
+          const { rows: [{ waiting }] } = await sql`select exists (
+            select 1 from pg_stat_activity where ${pid} = any(pg_blocking_pids(pid))) as waiting`.execute(admin)
+          if (waiting) return true
+          await wait(20)
+        }
+        return false
+      })
+      assert.equal(await pending, false)
+      assert.equal(blockedOnRevocation, true)
+      assert.equal(await admission({ kind: 'check' }), false)
+      assert.equal(await admission({ ...register, kind: 'lookup' }), false)
+      restrictionVersion = await persistBusinessRestriction(data, appFile, released, revoked)
+
+      const setGeneration = generation => sql`update hep.instances
+        set payload = jsonb_set(payload, '{business_control,runtime_generation}', to_jsonb(${generation}::text))
+        where workspace_id = ${workspace} and name = ${session.instanceId}`.execute(app)
+      await setGeneration('next-generation')
+      assert.equal(await admission(first), false)
+      await setGeneration(session.runtimeGeneration)
+      assert.equal(await admission(first, session.subjectId, session.sessionId, { ...session, sourceDigest: 'sha256:' + 'c'.repeat(64) }), false)
+      assert.equal(await admission(first), true)
       const resumed = request(400, 500, 'resumed')
       assert.equal(await admission(resumed, 'different-owner'), false)
       assert.equal(await admission(resumed, session.subjectId, 'different-session'), false)

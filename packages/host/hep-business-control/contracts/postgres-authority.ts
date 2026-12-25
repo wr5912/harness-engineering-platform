@@ -29,7 +29,7 @@ interface BusinessPermissionAuditStore {
 
 interface NativeScheduleAuthorityStore {
   useNativeScheduleAdmission(dataRoot: string, urlFile: string, binding: InstanceBinding, sessionId: string,
-    subjectId: string, request: ScheduleAdmission): Promise<boolean>
+    subjectId: string, restrictionVersion: number, request: ScheduleAdmission): Promise<boolean>
 }
 
 function businessAuthorityUrl(env: ReturnType<typeof loadEnvironment>) {

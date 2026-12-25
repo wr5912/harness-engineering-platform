@@ -12,7 +12,7 @@ export interface State {
 export const providerDecision = (source: AuthorizationReceipt['source'] | undefined) => source === 'third-party' || source === 'local-provider'
 export const noSignal = () => new AbortController().signal
 export const iso = () => new Date().toISOString()
-export const error = (code: string, status = 403, message?: string): never => {
+export const error = (code: string, status = 403, message?: string, options?: ErrorOptions): never => {
   const reasons: Record<string, string> = {
     risk_provider_unavailable: '第三方风险评估未配置或未返回有效结果，请核对提供方后重试',
     risk_fact_unavailable: '匹配的第三方评估缺失、未知或已过期，暂不执行需要有效评估的操作',
@@ -20,7 +20,7 @@ export const error = (code: string, status = 403, message?: string): never => {
     confirmation_invalid: '本次确认依据已变化、失效或过期，请重新核对目标与参数后确认，未派发本次请求',
     postgres_unavailable: '数据服务不可用，业务控制管理写入暂停',
   }
-  throw new BusinessControlError(code, message ?? reasons[code] ?? '当前请求未获业务许可', status)
+  throw new BusinessControlError(code, message ?? reasons[code] ?? '当前请求未获业务许可', status, options)
 }
 export const matches = (scope: ControlScope, context: BusinessContext, serverId?: string): boolean =>
   Object.entries(scope).every(([key, value]) => value === undefined

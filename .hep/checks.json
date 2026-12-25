@@ -134,6 +134,15 @@
       "packages/{host,provider,client,runtime}/*/tests/**/*.test.mjs",
       "packages/{host,provider,client,runtime}/*/tests/**/*.test.mts"
     ],
+    "test-business-access": [
+      "tests/platform/hep-business-control/business-control-core.test.mjs",
+      "tests/platform/hep-client/business-control-{access-state,management}.test.mjs",
+      "packages/host/hep-business-control/tests/authority-projection.test.mjs",
+      "packages/client/hep-platform-client/tests/gateway-overview-client.test.mjs",
+      "packages/tooling/hep-deploy/platform-support/plugin/test/{business-entry,business-gateway,business-registration,business-group-v2,business-mcp-overlay,platform-entry,instances}.test.mjs",
+      "packages/runtime/hep-business-runtime/adapter/test_business{,_composition}.mjs",
+      "packages/runtime/hep-business-runtime/tests/native-schedule.test.mjs"
+    ],
     "test-feedback": [
       "tests/platform/hep-feedback/*.test.mjs",
       "tests/platform/hep-evaluation/cases.test.mjs",

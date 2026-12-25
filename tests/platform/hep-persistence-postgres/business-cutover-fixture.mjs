@@ -24,7 +24,7 @@ export async function verifyBusinessControlCutover({ admin, adminFile, appFile, 
     const control = join(data, '.hep/state/business-control')
     const source = join(control, 'state.json')
     const session = { sessionId: 'cutover-fixture', workspaceId: workspace, instanceId: 'fixture-instance',
-      agentId: 'fixture-agent', runtimeGeneration: 'fixture-v1', subjectId: 'fixture-reader',
+      agentId: 'fixture-agent', runtimeGeneration: 'fixture-v1', sourceDigest: 'sha256:' + 'b'.repeat(64), subjectId: 'fixture-reader',
       subject: { id: 'fixture-reader' }, createdAt: '2026-11-24T00:00:00Z' }
     const restriction = { id: randomUUID(), scope: { workspaceId: workspace }, active: true,
       deniedActions: ['session:prompt'], reason: '固定迁移测试' }
@@ -37,7 +37,7 @@ export async function verifyBusinessControlCutover({ admin, adminFile, appFile, 
     writeFileSync(source, bytes)
     const insertInstance = (db, id, name) => sql`insert into hep.instances (id, workspace_id, name, agent_id, mode, status, payload)
       values (${id}, ${workspace}, ${name}, ${session.agentId}, 'managed', 'stopped',
-        '{"business_control":{"runtime_generation":"fixture-v1"}}'::jsonb)`.execute(db)
+        ${JSON.stringify({ business_control: { runtime_generation: session.runtimeGeneration, source_digest: session.sourceDigest } })}::jsonb)`.execute(db)
     await sql`insert into hep.workspaces (id, root, host) values (${workspace}, ${data}, ${hostname()})`.execute(admin)
     await insertInstance(admin, instance, session.instanceId)
     await sql`insert into hep.domain_imports (workspace_id, domain, source_digest, row_count)
@@ -158,14 +158,13 @@ export async function verifyBusinessControlCutover({ admin, adminFile, appFile, 
     const expected = { sha: checked.sha256, backup: adopted.backup_audit_id, binding: updated.instance_binding_digest }
     assert.deepEqual(await events(), [{ ...expected, outcome: 'adopted' }, { ...expected, outcome: 'activated' }])
 
-    const binding = { workspaceId: workspace, instanceId: instance, runtimeGeneration: session.runtimeGeneration }
     setEnvironment({ root, entries: ['HEP_DATABASE_URL_FILE=' + appFile] })
     installPostgresContracts(root, ['./native-schedule'])
     const restoreProgramRoot = overrideProgramRoot(root)
     const { store, url } = await nativeScheduleAuthorityStore().finally(restoreProgramRoot)
     assert.equal(url, appFile)
     const admission = (request, target = session.sessionId, subject = session.subjectId) =>
-      store.useNativeScheduleAdmission(data, url, binding, target, subject, request)
+      store.useNativeScheduleAdmission(data, url, session, target, subject, 4, request)
     const taskId = 'schedule-' + randomUUID()
     const revision = new Date().toISOString()
     const firstAt = new Date(Date.now() + 1000).toISOString()

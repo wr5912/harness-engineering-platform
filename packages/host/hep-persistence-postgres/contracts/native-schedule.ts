@@ -1,7 +1,7 @@
 import { useBusinessAuthority } from './business-authority-scope.ts'
 import { sql, type createStore } from './postgres-store.ts'
 
-type ScheduleBinding = { workspaceId: string; instanceId: string; runtimeGeneration: string }
+type ScheduleBinding = { workspaceId: string; agentId: string; instanceId: string; runtimeGeneration: string; sourceDigest: string }
 type ScheduleRevision = { taskId: string; revision: string; ruleDigest: string }
 export type ScheduleOccurrence = ScheduleRevision & { occurrenceAt: string; deliveredAt: string; nextAt: string | null }
 export type ScheduleAdmission =
@@ -153,41 +153,52 @@ async function admitOccurrence(transaction: Store, { workspaceId, instanceId, ru
   if (!admitted.rows.length) throw rejected
 }
 
-async function admitOccurrences(db: Store, owner: RegistrationOwner, request: OccurrenceAdmission) {
+async function admitOccurrences(transaction: Store, owner: RegistrationOwner, request: OccurrenceAdmission) {
   const { workspaceId, instanceId, runtimeGeneration } = owner
   const occurrences = request.kind === 'admit' ? [request] : [...request.occurrences]
   occurrences.sort((left, right) => left.taskId.localeCompare(right.taskId))
+  const message = await sql`insert into hep.native_schedule_messages
+    (workspace_id, instance_id, runtime_generation, message_id)
+    values (${workspaceId}, ${instanceId}, ${runtimeGeneration}, ${request.messageId})
+    on conflict do nothing returning 1`.execute(transaction)
+  if (!message.rows.length) return false
+  for (const occurrence of occurrences) {
+    await admitOccurrence(transaction, owner, request.messageId, occurrence)
+  }
+  return true
+}
+
+export async function useNativeScheduleAdmission(dataRoot: string, urlFile: string, binding: ScheduleBinding,
+  sessionId: string, subjectId: string, restrictionVersion: number, request: ScheduleAdmission): Promise<boolean> {
+  verifyAdmission(request)
+  if (!Number.isSafeInteger(restrictionVersion) || restrictionVersion < 0) return false
   try {
-    return await db.transaction().execute(async transaction => {
-      const message = await sql`insert into hep.native_schedule_messages
-        (workspace_id, instance_id, runtime_generation, message_id)
-        values (${workspaceId}, ${instanceId}, ${runtimeGeneration}, ${request.messageId})
-        on conflict do nothing returning 1`.execute(transaction)
-      if (!message.rows.length) return false
-      for (const occurrence of occurrences) {
-        await admitOccurrence(transaction, owner, request.messageId, occurrence)
+    return await useBusinessAuthority(dataRoot, urlFile, (db, workspace) => db.transaction().execute(async transaction => {
+      if (workspace.id !== binding.workspaceId) return false
+      // Restriction and generation updates lock the workspace epoch before the instance row.
+      const epoch = await sql`select 1 from hep.business_control_epochs
+        where workspace_id = ${workspace.id} and restriction_version = ${restrictionVersion} for share`.execute(transaction)
+      if (!epoch.rows.length) return false
+      const session = await sql`select 1 from hep.instances i join hep.business_sessions s on s.instance_id = i.id
+        where i.workspace_id = ${workspace.id} and i.name = ${binding.instanceId} and i.agent_id = ${binding.agentId}
+          and i.deleted_at is null and i.payload->'business_control'->>'runtime_generation' = ${binding.runtimeGeneration}
+          and i.payload->'business_control'->>'source_digest' = ${binding.sourceDigest}
+          and s.session_id = ${sessionId} and s.owner = ${subjectId}
+          and s.payload->>'runtimeGeneration' = ${binding.runtimeGeneration} and s.payload->>'sourceDigest' = ${binding.sourceDigest}
+        for share of i, s`.execute(transaction)
+      if (!session.rows.length) return false
+      if (request.kind === 'check') {
+        await sql`select rule_digest, registered_revision, registered_next_at, mutation_id, mutation_restorable
+          from hep.native_schedule_registrations limit 0`.execute(transaction)
+        await sql`select 1 from hep.native_schedule_messages limit 0`.execute(transaction)
+        return true
       }
-      return true
-    })
+      const owner = { ...binding, sessionId, subjectId }
+      return request.kind === 'admit' || request.kind === 'admit-batch'
+        ? admitOccurrences(transaction, owner, request) : accessRegistration(transaction, owner, request)
+    }))
   } catch (error) {
     if (error === rejected) return false
     throw error
   }
-}
-
-export function useNativeScheduleAdmission(dataRoot: string, urlFile: string, binding: ScheduleBinding,
-  sessionId: string, subjectId: string, request: ScheduleAdmission): Promise<boolean> {
-  verifyAdmission(request)
-  return useBusinessAuthority(dataRoot, urlFile, async (db, workspace) => {
-    if (workspace.id !== binding.workspaceId) return false
-    if (request.kind === 'check') {
-      await sql`select rule_digest, registered_revision, registered_next_at, mutation_id, mutation_restorable
-        from hep.native_schedule_registrations limit 0`.execute(db)
-      await sql`select 1 from hep.native_schedule_messages limit 0`.execute(db)
-      return true
-    }
-    const owner = { ...binding, sessionId, subjectId }
-    return request.kind === 'admit' || request.kind === 'admit-batch'
-      ? admitOccurrences(db, owner, request) : accessRegistration(db, owner, request)
-  })
 }

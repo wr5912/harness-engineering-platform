@@ -10,7 +10,7 @@ import type {
   BusinessGatewayInstance, InstanceBinding, OperationRule, Restriction, RiskFact,
 } from '@harness-engineering-platform/hep-business-control/contract'
 import { BUSINESS_REQUEST_ID_HEADER, businessRequestId, businessSessionAction, logBusinessProxyFailure,
-  logBusinessSessionFailure, logScheduleConfirmation, scheduleConfirmationCause } from '@harness-engineering-platform/hep-business-control/runtime-diagnostics'
+  logBusinessSessionFailure, logScheduleConfirmation, postgresAuthorityFailure, scheduleConfirmationCause } from '@harness-engineering-platform/hep-business-control/runtime-diagnostics'
 import { nativeScheduleAuthorityStore } from '@harness-engineering-platform/hep-business-control/postgres-authority'
 import { BusinessTransportError, businessAssertionHeaders, readBusinessAssertionValue, readBusinessSecret, requireBusinessToken,
   signBusinessAssertion, signBusinessControlAssertion, verifyBusinessControlAssertion,
@@ -59,16 +59,23 @@ async function readControlRequest(req: IncomingMessage): Promise<Record<string, 
   return value
 }
 async function admitNativeSchedule(assetRoot: string, control: BusinessControl, binding: RegisteredBusinessInstance['binding'],
-  context: RuntimeAssertion['context'], request: NonNullable<RuntimeAssertion['scheduleAdmission']>, signal: AbortSignal): Promise<boolean> {
+  context: RuntimeAssertion['context'], request: NonNullable<RuntimeAssertion['scheduleAdmission']>, signal: AbortSignal,
+  advanceStage: (stage: string) => void): Promise<boolean> {
   signal.throwIfAborted()
   const sessionId = context?.scope.sessionId
   const anonymous = control.isAnonymousInstance(binding)
   if (!context || !sessionId || context.subject.kind !== 'human' || control.isSharedContext(context) !== anonymous)
     throw new Error('原生自动化任务缺少可信的业务会话')
-  if (request.kind === 'check') await control.persistObservedSessions(binding)
+  const refresh = () => {
+    signal.throwIfAborted()
+    advanceStage('refresh-authority')
+    return control.refreshAuthority()
+  }
+  if (request.kind === 'check') advanceStage('ownership-save')
+  const restrictionVersion = await (request.kind === 'check' ? control.persistObservedSessions(binding, refresh) : refresh())
   signal.throwIfAborted()
-  await control.refreshAuthority()
-  signal.throwIfAborted()
+  if (restrictionVersion === undefined) return false
+  advanceStage('identity')
   const current = control.contextForSession(sessionId)
   if (!current || current.scope.runtimeGeneration !== binding.runtimeGeneration || current.scope.workspaceId !== binding.workspaceId
     || current.scope.instanceId !== binding.instanceId || current.scope.agentId !== binding.agentId || current.sourceDigest !== binding.sourceDigest
@@ -76,9 +83,10 @@ async function admitNativeSchedule(assetRoot: string, control: BusinessControl, 
     || current.subject.kind !== 'human' || control.isSharedContext(current) !== anonymous) throw new Error('原生日程会话归属已变更')
   await control.revalidateIdentity(current, signal)
   control.assert(current, 'session:prompt', [{ kind: 'session', id: sessionId }])
+  advanceStage('store-transaction')
   const { store, url } = await nativeScheduleAuthorityStore()
   signal.throwIfAborted()
-  return store.useNativeScheduleAdmission(assetRoot, url, binding, sessionId, current.subject.id, request)
+  return store.useNativeScheduleAdmission(assetRoot, url, binding, sessionId, current.subject.id, restrictionVersion, request)
 }
 function escapeHtml(value: unknown): string { return String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;') }
 type BusinessGatewayHome = { identity?: AuthenticatedIdentity; availableAgents: { agentId: string }[]; anonymousInstances?: BusinessGatewayInstance[]; instanceLink?: (item: BusinessGatewayInstance) => string; unavailableCount?: number; rules: AgentAccessRule[]; facts: RiskFact[]; restrictions: Restriction[]; authenticationMessage: string; managementUrl?: string; sessionEndpoint?: string; riskProvider: boolean; accessProvider: boolean; agentStatuses: { agentId: string; instanceId: string; pinnedSourceDigest?: string; status: AgentInstanceStatus }[]; operations: readonly OperationRule[] }
@@ -592,16 +600,30 @@ class GatewayRequests {
     const requestId = businessRequestId(req.headers[BUSINESS_REQUEST_ID_HEADER]) ?? randomUUID()
     const pending = new AbortController(), abort = () => pending.abort()
     const signal = AbortSignal.any([lifetime.signal, pending.signal]), started = performance.now()
+    const stages: Record<string, number> = {}
+    let stage = 'binding-check', stageStarted = started
+    const advanceStage = (next: string) => {
+      const now = performance.now()
+      stages[stage] = Math.round(now - stageStarted)
+      stage = next
+      stageStarted = now
+    }
+    const log = (cause?: string, status?: number) => {
+      stages[stage] = Math.round(performance.now() - stageStarted)
+      logScheduleConfirmation(requestId, 'gateway', request.kind, started, cause, status, { stage, stages })
+    }
     res.once('close', abort)
     if (res.destroyed) abort()
     try {
-      const scheduleAdmitted = await admitNativeSchedule(assetRoot, control, instance.binding, assertion.context, request, signal)
+      const scheduleAdmitted = await admitNativeSchedule(assetRoot, control, instance.binding, assertion.context, request, signal, advanceStage)
       signal.throwIfAborted()
+      if (scheduleAdmitted) advanceStage('reply')
       const reply = { ...this.assertionFor(instance), requestDigest: assertion.nonce, scheduleAdmitted }
       json(res, 200, unrestricted ? reply : signBusinessControlAssertion(readBusinessSecret(config.sharedSecretFile), reply, 'RESPONSE', path))
-      logScheduleConfirmation(requestId, 'gateway', request.kind, started, scheduleAdmitted ? undefined : 'authority_rejected', 200)
+      log(scheduleAdmitted ? undefined : 'authority_rejected', 200)
     } catch (error) {
-      logScheduleConfirmation(requestId, 'gateway', request.kind, started, signal.aborted ? 'cancelled' : scheduleConfirmationCause(error))
+      const postgresFailure = stage === 'ownership-save' || stage === 'store-transaction' ? postgresAuthorityFailure(error) : undefined
+      log(signal.aborted ? 'cancelled' : postgresFailure ?? scheduleConfirmationCause(error))
       if (!signal.aborted) throw error
     } finally { res.removeListener('close', abort) }
   }

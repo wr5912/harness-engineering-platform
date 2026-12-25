@@ -185,18 +185,12 @@ case "${1:-help}" in
   test-feedback)
     run_node_suite test-feedback --experimental-transform-types
     ;;
-  test-plugin)
+  test-plugin|test-business-access)
     test_plugin "$1"
     ;;
   resilience|test-resilience)
     shift
     run_node "$SUPPORT/test/resilience.mts" "$@"
-    ;;
-  test-business-access)
-    cd "$SUPPORT/plugin"
-    run_pnpm run build
-    run_node --test --test-concurrency=1 test/business-control-core.test.mjs test/business-control-management.test.mjs test/business-gateway.test.mjs test/business-entry.test.mjs test/business-registration.test.mjs test/business-group-v2.test.mjs test/business-mcp-overlay.test.mjs test/business-control-access-state.test.mjs test/gateway-overview-client.test.mjs test/platform-entry.test.mjs test/instances.test.mjs
-    run_node --test "$ADAPTER/test_business.mjs" "$ADAPTER/test_business_composition.mjs"
     ;;
   test-fast)
     run_node_suite test-unit --import "$ROOT/tests/support/report-advice-loader.mjs"

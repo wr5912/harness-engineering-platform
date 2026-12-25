@@ -14,6 +14,7 @@ import type {
 import { isPermissionAuditEvent, isUnrestrictedBusinessAccess, retiredLocalRiskFact, validAgentToolPolicies,
   controlProviderSelection, controlProviderSource, controlIdentityIssuer, type ProviderConfig } from '../contracts/contract.ts'
 import { BusinessControlError } from '@harness-engineering-platform/hep-business-control/runtime-error'
+import { postgresAuthorityFailure } from '../contracts/runtime-diagnostics.ts'
 import { runtimeHttpAdapters } from '../contracts/provider-factories.ts'
 import { businessAuthorityStore, postgresControlModes, programRoot, readBusinessAuthorityProjection,
   resolveBusinessSecretFile, workspaceLocalPath, writePlatformServiceRecord, type BusinessAuthoritySnapshot } from '../contracts/runtime-control-state.ts'
@@ -174,26 +175,28 @@ export class BusinessControl extends RuntimeControlReplica {
     this.authorityVersion = value.restrictionVersion
     if (changed) this.cancelRestricted()
   }
-  async refreshAuthority(loadSessions = true): Promise<void> {
+  async refreshAuthority(loadSessions = true): Promise<number | undefined> {
     if (!this.postgresAuthority) return
     try {
       const { store, url } = await businessAuthorityStore()
       const snapshot = await store.loadBusinessAuthority(this.assetRoot, url, true)
       this.applyAuthoritySnapshot(snapshot, loadSessions || !this.authorityReady)
-    } catch {
-      return error('postgres_unavailable', 503)
+      return snapshot.restrictionVersion
+    } catch (cause) {
+      return error('postgres_unavailable', 503, undefined, { cause: postgresAuthorityFailure(cause) })
     }
   }
-  async persistObservedSessions(binding: InstanceBinding): Promise<void> {
+  async persistObservedSessions(binding: InstanceBinding, refreshAuthority?: () => Promise<number | undefined>): Promise<number | undefined> {
     if (!this.postgresAuthority) return
     const sessions = Object.values(this.state.sessions).filter(row => row.instanceId === binding.instanceId
       && row.runtimeGeneration === binding.runtimeGeneration)
     const version = digest([binding.runtimeGeneration, sessions])
-    if (this.persistedSessions.get(binding.instanceId) === version) return
+    if (this.persistedSessions.get(binding.instanceId) === version) return refreshAuthority?.()
     const { store, url } = await businessAuthorityStore()
     await store.persistBusinessSessions(this.assetRoot, url, binding, sessions)
-    await this.refreshAuthority(false)
+    const restrictionVersion = await (refreshAuthority ? refreshAuthority() : this.refreshAuthority(false))
     this.persistedSessions.set(binding.instanceId, version)
+    return restrictionVersion
   }
   async commitRestriction(input: Omit<Restriction, 'id'> & { id?: string }, prior?: Restriction): Promise<void> {
     if (!this.postgresAuthority) { this.updateRestriction(input); return }

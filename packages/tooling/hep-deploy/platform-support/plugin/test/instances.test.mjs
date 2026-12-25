@@ -10,6 +10,7 @@ import { pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { Loader } from '@deepseek-ai/cordis-plugin-loader'
+import { registerAuthenticatedUser } from '@harness-engineering-platform/hep-context/authenticated-peer'
 import { createInstancesHandler, loadInstancesPlugin, parseJsonObjects } from '../../../../../host/hep-instances/tests/fixtures/entrypoints.mjs'
 import { openWorkspaceConfigLock, tryConfigLock } from '../../../../../host/hep-context/contracts/config-lock.ts'
 import { linkPlatformFixtureModules, overrideProgramRoot, temporaryDirectory } from '../../../../../../tests/support/testkit.mts'
@@ -648,7 +649,8 @@ test('Web 入口按需读取 CLI 当前链接，保留认证并拒绝非实例�
   assert.equal(new URL(local.value.url).searchParams.get('token'), 'transient-test-token')
   assert.equal(local.value.lan_access, false)
   writeFileSync(path, JSON.stringify({ ...manifest, lan_access: true, unsafe_no_auth: true }))
-  assert.deepEqual((await request()).value, { url: 'http://127.0.0.1:3181/', lan_access: true })
+  const entry = 'http://127.0.0.1:3181/'
+  assert.deepEqual((await request()).value, { url: entry, access_url: entry, lan_access: true })
   for (const url_override of ['http://example.org:3181/', 'javascript:alert(1)', 'http://127.0.0.1:3182/', 'http://user:password@127.0.0.1:3181/']) {
     writeFileSync(path, JSON.stringify({ ...manifest, url_override }))
     assert.equal((await request()).ok, false)
@@ -673,7 +675,7 @@ test('业务实例 Web 入口使用已登记网关地址并拒绝地址漂移', 
   const businessManifest = { ...manifest, agent_id: 'real-agent', web_base_path: '/agents/real-agent/instances/running-one/', business_control: { runtime_generation: 'current', source_digest: 'sha256:' + 'a'.repeat(64), origin: 'http://127.0.0.1:3181' }, url_override: entry }
   writeFileSync(manifestPath, JSON.stringify(businessManifest))
   const request = () => createInstancesHandler(fx.root)('url', { name: 'running-one' }, new AbortController().signal)
-  assert.deepEqual((await request()).value, { url: entry, lan_access: false })
+  assert.deepEqual((await request()).value, { url: entry, access_url: entry, lan_access: false })
   for (const url_override of [
     'http://127.0.0.1:3181/',
     'http://other.example:53105/agents/real-agent/instances/running-one/',
@@ -774,7 +776,8 @@ test('平台省略网关参数仍创建匿名开发网关实例，原子登记�
   assert.deepEqual(access.gateway.instances, [{ agentId: 'real-agent', instanceId: name, sourceId: source, sourceDigest: 'sha256:' + 'a'.repeat(64), accessMode: 'anonymous', identityMode: 'development' }])
   const entryResult = await handler('url', { name }, signal)
   assert.equal(entryResult.ok, true, JSON.stringify(entryResult))
-  assert.deepEqual(entryResult.value, { url: 'http://business.example:53105/agents/real-agent/instances/new-business/', lan_access: false })
+  const entry = 'http://business.example:53105/agents/real-agent/instances/new-business/'
+  assert.deepEqual(entryResult.value, { url: entry, access_url: entry, lan_access: false })
   const listed = await handler('list', {}, signal)
   assert.equal(listed.ok, true)
   assert.equal(listed.value.instances.find(row => row.name === name)?.access_url, entryResult.value.url)
@@ -821,7 +824,7 @@ test('平台省略网关参数仍创建匿名开发网关实例，原子登记�
   const callsBeforeConflict = readFileSync(join(fx.root, 'packages/runtime/hep-business-runtime/adapter/dsh-dev.calls'), 'utf8')
   const rejected = await handler('run', { ...restart, expected_source_id: source, expected_source_digest: refreshed.value.plan.business_control.source_digest }, signal)
   assert.equal(rejected.value.ok, false)
-  assert.match(rejected.value.error.message, /业务网关中同名实例的来源、访问方式或实例阶段不一致/)
+  assert.match(rejected.value.error.message, /业务网关中同名实例的来源、访问方式、协议或实例阶段不一致/)
   const mutatingCalls = value => value.trim().split('\n').map(line => JSON.parse(line))
     .filter(args => args[0] === 'stop' || args[0] === 'up' && !args.includes('--dry-run'))
   assert.deepEqual(mutatingCalls(readFileSync(join(fx.root, 'packages/runtime/hep-business-runtime/adapter/dsh-dev.calls'), 'utf8')),
@@ -1113,7 +1116,8 @@ test('原生 Loader 的实例来源按 H16 装卸保留普通来源并隔离工�
   const instanceEntry = await context.loader.create({ id: 'hep-instances', name: '@harness-engineering-platform/hep-instances' })
   await context.loader.await()
   assert.equal(context.loader.resolve(instanceEntry).fiber.state, 2)
-  const owner = { principal: { kind: 'owner' } }
+  const owner = { principal: { kind: 'owner' }, signal: new AbortController().signal }
+  registerAuthenticatedUser(owner, () => 'fixture-owner')
   const request = routes.get('instances')
   assert.equal(request, context.get('platformInstances').request)
   const list = (signal = AbortSignal.timeout(5000), peer = owner) => request('sources', {}, signal, peer)
@@ -1279,7 +1283,7 @@ if (args[0] === 'ps') {
     process.env.NODE_OPTIONS = '--import=' + hook
     const overview = await handler('overview', {}, new AbortController().signal)
     assert.equal(overview.ok, true, JSON.stringify(overview))
-    assert.deepEqual(overview.value.instances, [{ state: 'running' }, { state: 'absent' }])
+    assert.deepEqual(overview.value.instances, [{ state: 'running' }, { state: 'absent' }, { state: 'absent' }])
     const list = await handler('list', {}, new AbortController().signal)
     assert.equal(list.ok, true, JSON.stringify(list))
     assert.equal(list.value.instances[0].asset_status.status, 'unknown')
@@ -1291,7 +1295,8 @@ if (args[0] === 'ps') {
     const port = browser.address().port
     writeFileSync(manifestPath, JSON.stringify({ ...JSON.parse(readFileSync(manifestPath, 'utf8')), port, unsafe_no_auth: true }))
     const url = await handler('url', { name: 'running-one' }, new AbortController().signal)
-    assert.deepEqual(url.value, { url: `http://127.0.0.1:${port}/`, lan_access: false })
+    const entry = `http://127.0.0.1:${port}/`
+    assert.deepEqual(url.value, { url: entry, access_url: entry, lan_access: false })
     const logs = await handler('logs', { name: 'running-one', tail: 5 }, new AbortController().signal)
     assert.equal(logs.ok, true, JSON.stringify(logs))
     assert.match(logs.value.logs, /hello token=<redacted>/)
@@ -1406,7 +1411,10 @@ test('165 项删除委托 CLI 逐项核验，保留失败回执且不扫描全�
   const fx = fixture()
   t.after(fx.cleanup)
   const handler = createInstancesHandler(fx.root)
-  const items = Array.from({ length: 165 }, (_, index) => ({ operation: 'delete', name: `batch-${String(index).padStart(3, '0')}`, expected_instance_id: 'a'.repeat(32) }))
+  const instanceId = 'a'.repeat(32)
+  const manifestPath = join(fx.state, 'dsh-dev/running-one/instance.json')
+  writeFileSync(manifestPath, JSON.stringify({ ...JSON.parse(readFileSync(manifestPath, 'utf8')), instance_id: instanceId }))
+  const items = Array.from({ length: 165 }, (_, index) => ({ operation: 'delete', name: `batch-${String(index).padStart(3, '0')}`, expected_instance_id: instanceId }))
   const result = await handler('batch', { items }, new AbortController().signal)
   assert.equal(result.ok, true)
   assert.equal(result.value.partial_success, true)
@@ -1414,9 +1422,9 @@ test('165 项删除委托 CLI 逐项核验，保留失败回执且不扫描全�
   assert.equal(result.value.receipts.filter(item => item.ok).length, 164)
   assert.equal(result.value.receipts[83].ok, false)
   assert.equal(result.value.receipts[164].value.value.home_preserved, true)
-  const running = await handler('run', { operation: 'delete', name: 'running-one', expected_instance_id: 'a'.repeat(32) }, new AbortController().signal)
-  assert.equal(running.value.ok, true)
-  const rejected = await handler('run', { operation: 'delete', name: 'unknown-one', expected_instance_id: 'a'.repeat(32) }, new AbortController().signal)
+  const running = await handler('run', { operation: 'delete', name: 'running-one', expected_instance_id: instanceId }, new AbortController().signal)
+  assert.equal(running.value.ok, true, JSON.stringify(running))
+  const rejected = await handler('run', { operation: 'delete', name: 'unknown-one', expected_instance_id: instanceId }, new AbortController().signal)
   assert.equal(rejected.value.status, 'unknown')
   assert.match(rejected.value.error.message, /状态无法确认/)
   const calls = readFileSync(join(fx.root, 'packages/runtime/hep-business-runtime/adapter/dsh-dev.calls'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
@@ -1469,7 +1477,10 @@ test('H07 在原生 Cordis 中按实例读取当前模型服务并执行预览',
   } })
   await ctx.plugin(instances)
   const request = { operation: 'create', name: 'model-native', source: 'business:real-agent', model_selection: model }
-  const result = await ctx.get('platformInstances').request('preview', request, AbortSignal.timeout(10000), { principal: { kind: 'owner' } })
+  const signal = AbortSignal.timeout(10000)
+  const owner = { principal: { kind: 'owner' }, signal }
+  registerAuthenticatedUser(owner, () => 'fixture-owner')
+  const result = await ctx.get('platformInstances').request('preview', request, signal, owner)
   assert.equal(result.ok, true, JSON.stringify(result.error))
   assert.deepEqual(result.value.model_selection, model)
   assert.match(result.value.model_policy_hash, /^[0-9a-f]{64}$/)
@@ -1539,10 +1550,8 @@ test('已有实例继续使用登记的默认模型，显式选择只影响该�
   t.after(fx.cleanup)
   const oldModel = { provider: 'deepseek-official', model: 'deepseek-chat' }
   const globalModel = { provider: 'openai', model: 'gpt-5' }
-  const directory = join(fx.root, '.hep/state/instances/running-one')
-  const manifestPath = join(directory, 'instance.json')
-  const manifest = JSON.parse(readFileSync(join(fx.state, 'dsh-dev/running-one/instance.json'), 'utf8'))
-  mkdirSync(directory, { recursive: true })
+  const manifestPath = join(fx.state, 'dsh-dev/running-one/instance.json')
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
   writeFileSync(manifestPath, JSON.stringify({ ...manifest, model_policy: { default: oldModel } }))
   const selections = []
   const provider = async (_agentId, selected) => {
@@ -1553,14 +1562,14 @@ test('已有实例继续使用登记的默认模型，显式选择只影响该�
   const handler = createInstancesHandler(fx.root, provider)
   const signal = new AbortController().signal
   const start = await handler('preview', { operation: 'start', name: 'running-one' }, signal)
-  assert.equal(start.ok, true)
+  assert.equal(start.ok, true, JSON.stringify(start))
   assert.deepEqual(start.value.model_selection, oldModel)
   assert.deepEqual(selections[0], oldModel)
   const started = await handler('run', {
     operation: 'start', name: 'running-one', expected_source_id: 'business:real-agent',
     expected_model_policy_hash: start.value.model_policy_hash,
   }, signal)
-  assert.equal(started.value.ok, true)
+  assert.equal(started.value.ok, true, JSON.stringify(started))
   assert.deepEqual(selections[1], oldModel)
   const restart = await handler('preview', { operation: 'restart', name: 'running-one', model_selection: globalModel }, signal)
   assert.equal(restart.ok, true)
@@ -1641,10 +1650,15 @@ test('显式同智能体 current/fixed/current 选择重新解析来源，未选
     harness_runtime: { project_workspace: { path: 'old-workspace' } } }
   writeFileSync(manifestPath, JSON.stringify(manifest))
   writeFileSync(path, 'current dirty worktree')
+  const context = new Context()
+  t.after(() => context.fiber.dispose())
+  context.provide('platformContext', { describe: () => ({ dataRoot: fx.root, programRoot: fx.root }) })
+  context.provide('platformAssets', {})
+  await context.plugin(await import('@harness-engineering-platform/hep-compute-variants')).await()
   const seen = [], handler = createInstancesHandler(fx.root, async (_id, _selected, candidate) => {
     seen.push({ candidate, value: readFileSync(join(candidate, 'binding.txt'), 'utf8') })
     return { policy: { default: model }, environment: {} }
-  }), signal = new AbortController().signal
+  }, undefined, undefined, () => context.get('platformInstanceVariantSources')), signal = new AbortController().signal
   const list = await handler('sources', {}, signal)
   const sources = new Map(list.value.sources.map(item => [item.source_id, item.source_ref]))
   assert.equal(sources.has('business:real-agent'), true)

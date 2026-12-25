@@ -28,7 +28,28 @@ const upstreamConnectionErrors = new Set([
   'ECONNREFUSED', 'ECONNRESET', 'ECONNABORTED', 'EPIPE', 'EHOSTUNREACH', 'ENETUNREACH', 'ENOTFOUND', 'EAI_AGAIN',
 ])
 
+const postgresFailures = new Map([
+  ['55P03', 'postgres_lock_unavailable'],
+  ['57014', 'postgres_query_cancelled'],
+  ['40001', 'postgres_serialization_failure'],
+  ['40P01', 'postgres_deadlock'],
+  ['57P01', 'postgres_connection_failure'],
+])
+const postgresFailureCauses = new Set([...postgresFailures.values(), 'postgres_connection_failure', 'postgres_connection_timeout'])
+
+export function postgresAuthorityFailure(error: unknown): string | undefined {
+  for (let depth = 0; depth < 4 && error instanceof Error; depth++, error = error.cause) {
+    const code = (error as NodeJS.ErrnoException).code ?? ''
+    const failure = postgresFailures.get(code)
+    if (failure) return failure
+    if (upstreamConnectionErrors.has(code)) return 'postgres_connection_failure'
+    if (upstreamTimeouts.has(code)) return 'postgres_connection_timeout'
+  }
+}
+
 export function scheduleConfirmationCause(error: unknown): string {
+  if (error instanceof BusinessControlError && error.code === 'postgres_unavailable'
+    && typeof error.cause === 'string' && postgresFailureCauses.has(error.cause)) return error.cause
   if (error instanceof BusinessControlError && causes.has(error.code)) return error.code
   if (error instanceof BusinessTransportError) return error.stage === 'binding' ? 'binding_invalid' : 'invalid_receipt'
   if (error instanceof SyntaxError) return 'invalid_receipt'
@@ -39,10 +60,12 @@ export function scheduleConfirmationCause(error: unknown): string {
 }
 
 export function logScheduleConfirmation(requestId: string, phase: 'runtime' | 'gateway',
-  kind: ScheduleAdmission['kind'], started: number, cause?: string, status?: number) {
+  kind: ScheduleAdmission['kind'], started: number, cause?: string, status?: number,
+  timing?: { stage: string; stages: Readonly<Record<string, number>> }) {
   const log = cause ? console.warn : console.info
-  log('[business-schedule] request=%s phase=%s kind=%s stage=ownership-confirm cause=%s status=%s elapsed_ms=%d',
-    requestId, phase, kind, cause ?? '-', status ?? '-', Math.max(0, Math.round(performance.now() - started)))
+  log('[business-schedule] request=%s phase=%s kind=%s stage=%s cause=%s status=%s elapsed_ms=%d stages_ms=%j',
+    requestId, phase, kind, timing?.stage ?? 'ownership-confirm', cause ?? '-', status ?? '-',
+    Math.max(0, Math.round(performance.now() - started)), timing?.stages ?? {})
 }
 
 function logSessionFailure(trace: BusinessSessionTrace, stage: string, status: number, cause: string): void {

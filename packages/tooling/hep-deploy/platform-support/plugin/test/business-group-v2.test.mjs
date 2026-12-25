@@ -1,4 +1,5 @@
 import { publishedMcpServices } from './fixtures/published-mcp.mjs'
+import { registerAuthenticatedUser } from '@harness-engineering-platform/hep-context/authenticated-peer'
 import { bindPlatformEntry } from '../../../../../host/hep-context/contracts/platform-entry.ts'
 import assert from 'node:assert/strict'
 import { createHash, randomBytes } from 'node:crypto'
@@ -120,8 +121,10 @@ test('v2 分组保留实例与 Session 校验，匿名页面可读取资源', as
   }
   writeFileSync(join(root, 'config', 'business-access.json'), JSON.stringify(access))
   const routes = []
+  const owner = { principal: { kind: 'owner' }, signal: new AbortController().signal }
+  registerAuthenticatedUser(owner, () => 'fixture-owner')
   const context = { ...publishedMcpServices(root), webServer: { publicPath: path => `/hep${path}`, register: route => { routes.push({ ...route, path: `/hep${route.path}` }); return () => {} } },
-    connection: { requestRejection: () => undefined, admit: () => ({ peer: { principal: { kind: 'owner' } } }) }, effect: create => create(), on() {},
+    connection: { requestRejection: () => undefined, admit: () => ({ peer: owner }) }, effect: create => create(), on() {},
     provide(name, value) { this[name] = value } }
   const servers = [{ id: 'source', serverName: 'display-source', enabled: true, specUrl: `${sourceOrigin}/openapi.json`,
     tools: { mode: 'all', names: [] } }, { id: 'unreachable', enabled: true, url: 'http://127.0.0.1:1/mcp',
@@ -232,10 +235,12 @@ test('v2 分组保留实例与 Session 校验，匿名页面可读取资源', as
   const expectedNames = startupTools.tools.map(tool => tool.name)
   assert.deepEqual(expectedNames, ['echo'])
   assert.deepEqual(startupTools.tools[0]._meta['io.deepseek.dsh/mcp-group-tool'], {
-    serverId: 'source', kind: 'tool', sourceName: 'echo',
+    serverId: 'source', kind: 'tool', sourceName: 'echo', httpOperation: { method: 'GET', path: '/echo' },
   })
-  const discovery = await (await fetch(new URL('/hep/api/mcp-manager', url), { method: 'POST',
-    headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'test', serverId: 'source' }) })).json()
+  const discoveryResponse = await fetch(new URL('/hep/api/mcp-manager', url), { method: 'POST',
+    headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'test', serverId: 'source' }) })
+  const discovery = await discoveryResponse.json()
+  assert.equal(discoveryResponse.status, 200, JSON.stringify(discovery))
   assert.equal(discovery.resources.resources[0].groupToolName, 'echo')
   const resourceAlias = `source__resource_echo_${createHash('sha256').update('r\0' + sourceOrigin + '/echo').digest('hex').slice(0, 12)}`
   assert.equal((await throughRuntime.callTool({ name: resourceAlias, arguments: {},

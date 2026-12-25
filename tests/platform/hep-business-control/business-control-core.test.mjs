@@ -4,9 +4,8 @@ import { createHash, randomBytes } from 'node:crypto'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
-import { createConnection } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -15,6 +14,8 @@ import { platformPluginTypeSources } from '../../../packages/host/hep-context/co
 import { registerProgramPluginSources } from '../../support/program-plugin-sources.mjs'
 import { overrideProgramRoot } from '../../support/testkit.mts'
 import { signBusinessControlAssertion, verifyBusinessControlAssertion } from '@harness-engineering-platform/hep-business-control/runtime-transport'
+import { scheduleConfirmationCause } from '@harness-engineering-platform/hep-business-control/runtime-diagnostics'
+import { platformEnvPath } from '@harness-engineering-platform/hep-context/environment'
 import { instanceStateRoot } from '@harness-engineering-platform/hep-context/paths'
 import { builtinProviderIds } from '../../../packages/host/hep-business-control/contracts/contract.ts'
 import { httpControlProvider, localControlProvider } from '../../../packages/host/hep-business-control/contracts/provider-factories.ts'
@@ -363,8 +364,8 @@ async function checkSdkMessagePolicy({ t, ctx, service, config, assetRoot, regis
   await assert.rejects(authorize(output), { code: 'risk_restricted' })
   assert.ok(restriction)
   service.authority.updateRestriction({ ...restriction, active: false })
-  await t.test('已选发布工具按实际目标、参数与 Schema 授权，端点漂移和停用会拒绝', () =>
-    checkSdkToolPolicy({ ctx, service, staged, controlled, select, save, settings, calls, signal, modifyDecision: value => { modify = value } }))
+  await t.test('已选发布工具按实际目标、参数与 Schema 授权，端点漂移和停用会拒绝', child =>
+    checkSdkToolPolicy({ t: child, ctx, service, staged, controlled, select, save, settings, calls, signal, modifyDecision: value => { modify = value } }))
   await t.test('签发组合复用原始许可，真实叶动作逐项进入机器策略', child =>
     checkSdkCompositionLeaf({ t: child, ctx, service, staged, controlled, select, settings, calls, signal, modifyDecision: value => { modify = value } }))
 }
@@ -444,7 +445,7 @@ async function checkSdkCompositionLeafDenials({ authorize, leaf, proof, permit, 
   assert.equal(calls.length, before)
 }
 
-async function checkSdkToolPolicy({ ctx, service, staged, controlled, select, save, settings, calls, signal, modifyDecision }) {
+async function checkSdkToolPolicy({ t, ctx, service, staged, controlled, select, save, settings, calls, signal, modifyDecision }) {
   const operation = { serverId: 'inventory-provider', operationId: 'read_inventory', method: 'TOOLS/CALL', kind: 'read',
     target: 'http://127.0.0.1:18087/mcp/', schemaDigest: 'd'.repeat(64) }
   const request = { groupId: 'inventory', toolName: 'inventory_details', arguments: { assetId: 9106 }, sessionId: 'session-fresh' }
@@ -475,6 +476,7 @@ async function checkSdkToolPolicy({ ctx, service, staged, controlled, select, sa
       return toolResult
     },
   }) })
+  t.after(() => directory.dispose())
   await directory.await()
   modifyDecision(decision => decision)
   let identity = await select()
@@ -557,16 +559,18 @@ async function checkSdkResultPolicy({ service, request, authorization, identity,
 async function checkSdkPrivateAction({ ctx, service, controlled, request, signal, toolResult, modifyDecision }) {
   const channel = await import('../../../packages/host/hep-sdk/src/control-channel.ts')
   const { sdkToolAuthority } = await import('../../../packages/host/hep-sdk/src/control-tools.ts')
-  const { bootstrapSdkControl, acknowledgeSdkControl, sdkControlStatus, authorizeSdkText } =
+  const { bootstrapSdkControl, acknowledgeSdkControl, sdkControlStatus, authorizeSdkText, invokeSdkTool } =
     await import('../../../packages/runtime/hep-business-runtime/adapter/sdk-control-client.mts')
   const { name, sdk_operation_id: operationId } = controlled
   const read = ctx.platformInstanceDirectory.readSdkMachine
   const expected = await read(name, operationId)
   const directory = mkdtempSync(join(tmpdir(), 'hep-sdk-tool-test-'))
+  const temporaryDirectory = join(directory, '.tmp')
   const text = 'reviewed payload inventory'
   let opened
   try {
-    opened = await channel.openSdkControlChannel(directory, expected, { read, lifetime: signal,
+    mkdirSync(temporaryDirectory, { mode: 0o700 })
+    opened = await channel.openSdkControlChannel({ receiptDirectory: directory, temporaryDirectory }, expected, { read, lifetime: signal,
       issue: service.issueSdkMachineIdentity, verify: service.verifySdkMachineIdentity,
       authorizeMessage: service.authorizeSdkMessage, authorizeTool: sdkToolAuthority(() => ctx.get('platformMcpSdkRead'), () => service),
     }, text)
@@ -575,40 +579,26 @@ async function checkSdkPrivateAction({ ctx, service, controlled, request, signal
     const bindingDigest = 'sha256:' + '9'.repeat(64)
     await acknowledgeSdkControl(descriptor, scope, bindingDigest, signal)
     const { textSessionId: sessionId } = await sdkControlStatus(descriptor, signal)
-    const actionId = '72f9aaa5-23b3-4dec-b92f-ac6224115354'
-    const action = { ...request, sessionId, bindingDigest, actionId }
-    assert.equal((await sendSdkToolCheck(descriptor, action)).ok, false)
-    await authorizeSdkText(descriptor, { sessionId, bindingDigest }, { inputDigest: 'sha256:' + createHash('sha256').update(text).digest('hex') }, signal)
-    const authorization = await sendSdkToolCheck(descriptor, action)
-    assert.equal(authorization.ok, true)
-    assert.equal(authorization.sessionId, sessionId)
-    assert.deepEqual(await sendSdkToolCheck(descriptor, { type: 'dispatch-tool', sessionId, bindingDigest, actionId, permit: authorization.permit }),
-      { ok: true, sessionId, result: toolResult })
-    modifyDecision((decision, { operation }) => operation.operationId === 'read_inventory' && typeof operation.args === 'string'
-      ? { ...decision, decision: 'deny' } : decision)
+    const binding = { sessionId, bindingDigest }
+    const { groupId, toolName, arguments: args } = request
+    const action = { groupId, toolName, arguments: args, actionId: '72f9aaa5-23b3-4dec-b92f-ac6224115354' }
+    await assert.rejects(invokeSdkTool(descriptor, binding, action, signal), /控制通道不可用或回执无效/)
+    await authorizeSdkText(descriptor, binding, { inputDigest: 'sha256:' + createHash('sha256').update(text).digest('hex') }, signal)
+    assert.deepEqual(await invokeSdkTool(descriptor, binding, action, signal), toolResult)
+    let resultDenied = false
+    modifyDecision((decision, { operation }) => {
+      if (operation.operationId !== 'read_inventory' || typeof operation.args !== 'string') return decision
+      resultDenied = true
+      return { ...decision, decision: 'deny' }
+    })
     const nextAction = { ...action, actionId: '54b0eee8-af5e-4737-b4a6-01b24ddaa0a9' }
-    const deniedResult = await sendSdkToolCheck(descriptor, nextAction)
-    assert.equal(deniedResult.ok, true)
-    assert.deepEqual(await sendSdkToolCheck(descriptor, { type: 'dispatch-tool', sessionId, bindingDigest,
-      actionId: nextAction.actionId, permit: deniedResult.permit }), { ok: false, error: 'sdk_control_denied' })
+    await assert.rejects(invokeSdkTool(descriptor, binding, nextAction, signal), /控制通道不可用或回执无效/)
+    assert.equal(resultDenied, true)
   } finally {
     modifyDecision(decision => decision)
-    opened?.close()
+    await opened?.dispose()
     rmSync(directory, { recursive: true, force: true })
   }
-}
-
-function sendSdkToolCheck(descriptor, action) {
-  const { capabilityFile, socketPath, operationId } = descriptor
-  return new Promise((resolve, reject) => {
-    const socket = createConnection({ path: socketPath, signal: AbortSignal.timeout(5000) })
-    const body = { type: 'authorize-tool', version: 1, token: readFileSync(capabilityFile, 'utf8'), operationId, ...action }
-    let response = ''
-    socket.once('connect', () => socket.write(JSON.stringify(body) + '\n'))
-    socket.once('error', reject)
-    socket.on('data', chunk => { response += chunk })
-    socket.once('end', () => { try { resolve(JSON.parse(response)) } catch (error) { reject(error) } })
-  })
 }
 
 const deadline = () => new Date(Date.now() + 60000).toISOString()
@@ -809,15 +799,26 @@ test('PostgreSQL 业务权威按当前程序根动态装载，显式状态根独
   const temp = mkdtempSync(join(tmpdir(), 'business-authority-program-'))
   t.after(() => rmSync(temp, { recursive: true, force: true }))
   const root = join(temp, 'program'), assetRoot = join(temp, 'assets'), urlFile = join(root, 'database-url.fixture')
-  mkdirSync(join(root, 'config'), { recursive: true })
-  mkdirSync(join(root, 'packages/tooling/hep-deploy/platform-support/store'), { recursive: true })
+  const envFile = platformEnvPath(root)
+  const storeRoot = join(root, 'packages/host/hep-persistence-postgres')
+  const entry = join(storeRoot, 'contracts/business-authority-store.ts')
+  mkdirSync(dirname(envFile), { recursive: true })
+  mkdirSync(dirname(entry), { recursive: true })
+  writeFileSync(join(storeRoot, 'package.json'), JSON.stringify({ exports: { './business-authority-store': './contracts/business-authority-store.ts' } }))
   writeFileSync(urlFile, 'fixture-only\n', { mode: 0o600 })
-  writeFileSync(join(root, '.hep/state/config/hep-platform.env'), [
+  writeFileSync(envFile, [
     'HEP_INSTANCE_PG_ENABLED=true', 'HEP_BUSINESS_CONTROL_PG_ENABLED=true', `HEP_DATABASE_URL_FILE=${urlFile}`, '',
   ].join('\n'))
-  writeFileSync(join(root, 'packages/tooling/hep-deploy/platform-support/store/business-control.mts'), `export async function loadBusinessAuthority(asset, url, update) {
-    if (asset !== ${JSON.stringify(assetRoot)} || url !== ${JSON.stringify(urlFile)} || update !== true) throw new Error('unexpected source')
-    return { restrictionVersion: 3, sessions: [], restrictions: [] }
+  writeFileSync(entry, `export const calls = []
+  let failure
+  export const setFailure = value => { failure = value }
+  export async function persistBusinessSessions() { calls.push('save') }
+  export async function persistBusinessRestriction() { throw new Error('unexpected write') }
+  export async function withBusinessAuthoritySnapshot(asset, url, read) {
+    if (asset !== ${JSON.stringify(assetRoot)} || url !== ${JSON.stringify(urlFile)}) throw new Error('unexpected source')
+    calls.push('refresh')
+    if (failure) throw failure
+    return read({ restrictionVersion: 3, sessions: [], restrictions: [] })
   }`)
   const restore = overrideProgramRoot(root)
   try {
@@ -827,6 +828,20 @@ test('PostgreSQL 业务权威按当前程序根动态装载，显式状态根独
     const isolated = new BusinessControl(assetRoot, join(temp, 'isolated'))
     await isolated.refreshAuthority()
     assert.equal(isolated.status().restrictionVersion, 0)
+    const store = await import(pathToFileURL(entry).href)
+    store.calls.length = 0
+    const binding = { instanceId: 'fixture-runtime', runtimeGeneration: 'fixture-generation' }
+    const refresh = () => control.refreshAuthority()
+    assert.equal(await control.persistObservedSessions(binding, refresh), 3)
+    assert.equal(await control.persistObservedSessions(binding, refresh), 3)
+    await control.persistObservedSessions(binding)
+    assert.deepEqual(store.calls, ['save', 'refresh', 'refresh'])
+    const postgres = Object.assign(new Error('internal database details'), { code: '55P03' })
+    store.setFailure(new Error('snapshot', { cause: new Error('transaction', { cause: postgres }) }))
+    await assert.rejects(control.refreshAuthority(), error => error instanceof second.BusinessControlError
+      && error.code === 'postgres_unavailable' && error.httpStatus === 503
+      && error.cause === 'postgres_lock_unavailable' && scheduleConfirmationCause(error) === 'postgres_lock_unavailable')
+    store.setFailure(undefined)
     const restoreAuthority = overrideProgramRoot(join(temp, 'unavailable'))
     try {
       await assert.rejects(control.refreshAuthority(), error => error instanceof second.BusinessControlError
