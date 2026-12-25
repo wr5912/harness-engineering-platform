@@ -65,6 +65,7 @@
       },
       "owned": {
         ".git": "Git",
+        ".github": "共享工作流与制品发布配置",
         "tools": "工作区工具",
         "tests": "工作区测试",
         ".hep/hooks": "Git 检查钩子",
