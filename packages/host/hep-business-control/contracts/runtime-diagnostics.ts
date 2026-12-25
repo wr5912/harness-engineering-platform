@@ -1,5 +1,5 @@
 import { BusinessControlError } from './runtime-error.ts'
-import { BusinessTransportError } from './runtime-transport.ts'
+import { BusinessTransportError, type ScheduleAdmission } from './runtime-transport.ts'
 
 export const BUSINESS_REQUEST_ID_HEADER = 'x-harness-business-request-id'
 
@@ -39,7 +39,7 @@ export function scheduleConfirmationCause(error: unknown): string {
 }
 
 export function logScheduleConfirmation(requestId: string, phase: 'runtime' | 'gateway',
-  kind: 'check' | 'register' | 'admit' | 'admit-batch', started: number, cause?: string, status?: number) {
+  kind: ScheduleAdmission['kind'], started: number, cause?: string, status?: number) {
   const log = cause ? console.warn : console.info
   log('[business-schedule] request=%s phase=%s kind=%s stage=ownership-confirm cause=%s status=%s elapsed_ms=%d',
     requestId, phase, kind, cause ?? '-', status ?? '-', Math.max(0, Math.round(performance.now() - started)))

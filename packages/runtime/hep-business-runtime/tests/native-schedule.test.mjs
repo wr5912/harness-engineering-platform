@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict'
-import { createServer } from 'node:http'
-import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
-import { admitScheduledMessage, registerCreatedSchedule, registrationFor } from '../src/native-schedule.ts'
+import { admitScheduledMessage, confirmSchedule, scheduleVersion, writeNativeSchedule } from '../src/native-schedule.ts'
 import { intervalScheduleTool } from '../src/interval-schedule.ts'
 
 test('固定间隔只在当前主会话按原生相对时间创建一次', async () => {
   const created = []
-  const result = { id: 'fixture-schedule', kind: 'every', title: '定时核对', scheduledAt: '2026-12-14T12:03:00Z', everySeconds: 180, status: 'active' }
+  const result = { id: 'fixture-schedule', kind: 'every', title: '定时核对', prompt: '核对已保存的台账条目',
+    updatedAt: '2026-12-14T12:00:00Z', scheduledAt: '2026-12-14T12:03:00Z', everySeconds: 180,
+    status: 'active', target: { kind: 'session', sessionId: 'session-owned' } }
   const tool = intervalScheduleTool({ async create(request, actor, signal) { created.push({ request, actor, signal }); return result } })
   const session = { id: 'session-owned', header: { origin: 'user', delegationDepth: 0 } }
   const signal = AbortSignal.timeout(1000)
@@ -20,19 +20,56 @@ test('固定间隔只在当前主会话按原生相对时间创建一次', async
     target: { kind: 'session', sessionId: session.id } }, actor: session.id, signal }])
 })
 
-test('a task created by the native tool is registered only for its own session and stored prompt', async () => {
+test('原生已保存后只回查一次，且只暂停尚未执行的同一版本', async () => {
   const id = 'schedule-e66e81f0-2708-4d33-8d12-e7a30c61e122'
   const target = { kind: 'session', sessionId: 'session-owned' }
-  const task = { id, status: 'active', prompt: 'Read one pending item', target,
+  const task = { id, kind: 'every', everySeconds: 60, title: '核对台账', status: 'active', prompt: 'Read one pending item', target,
+    updatedAt: new Date().toISOString(), scheduledAt: new Date(Date.now() + 60000).toISOString() }
+  const version = scheduleVersion(task, target.sessionId)
+  assert.equal(scheduleVersion(task, 'session-other'), undefined)
+  assert.notEqual(scheduleVersion({ ...task, everySeconds: 120 }, target.sessionId).ruleDigest, version.ruleDigest)
+  const cases = [
+    { present: true, current: task, expected: undefined },
+    { current: task, expected: { registration: 'missing', pausedConfirmed: true } },
+    { unreadable: true, current: task, expected: { registration: 'unknown', pausedConfirmed: true } },
+    { current: { ...task, executionActive: true }, expected: { registration: 'missing', pausedConfirmed: false } },
+    { current: { ...task, everySeconds: 120 }, expected: { registration: 'missing', pausedConfirmed: false } },
+  ]
+  for (const { present, unreadable, current, expected } of cases) {
+    const calls = []
+    const pause = []
+    const schedule = {
+      async view({ id: requested }) { assert.equal(requested, id); return current },
+      async edit(request, actor) { pause.push([request, actor]); return { ...current, status: 'paused' } },
+    }
+    const authority = async (session, request) => {
+      assert.equal(session, target.sessionId)
+      calls.push(request)
+      if (request.kind === 'register' || unreadable) throw Error('receipt lost')
+      return Boolean(present)
+    }
+    assert.deepEqual(await confirmSchedule(schedule, authority, target.sessionId, task, AbortSignal.timeout(1000), () => {}), expected)
+    assert.deepEqual(calls, [{ ...version, kind: 'register', nextAt: task.scheduledAt },
+      { ...version, kind: 'lookup', nextAt: task.scheduledAt }])
+    assert.deepEqual(pause, expected?.pausedConfirmed
+      ? [[{ id, action: 'update', patch: { active: false }, expectedUpdatedAt: task.updatedAt }, target.sessionId]] : [])
+  }
+})
+
+test('原生编辑前阻断旧规则，仅在原生明确拒绝且版本未变时恢复', async () => {
+  const sessionId = 'session-owned'
+  const task = { id: 'schedule-e66e81f0-2708-4d33-8d12-e7a30c61e122', kind: 'every', everySeconds: 60,
+    title: '核对台账', status: 'active', prompt: 'Check', target: { kind: 'session', sessionId },
     updatedAt: '2026-12-03T01:00:00.000Z', scheduledAt: '2026-12-03T01:01:00.000Z' }
-  const schedule = { view: ({ id: requested }) => (assert.equal(requested, id), task) }
-  const registrations = []
-  const authority = (session, request) => { registrations.push([session, request]); return true }
-  const register = (session, prompt) => registerCreatedSchedule(schedule, authority, session, id, prompt, AbortSignal.timeout(1000))
-  assert.equal(await register('session-other', task.prompt), false)
-  assert.equal(await register(target.sessionId, 'Altered prompt'), false)
-  assert.equal(await register(target.sessionId, ` ${task.prompt} `), true)
-  assert.deepEqual(registrations, [[target.sessionId, registrationFor(task, target.sessionId)]])
+  const calls = []
+  const authority = async (_session, request) => { calls.push(request.kind); return true }
+  const schedule = { async view() { return task } }
+  const write = action => writeNativeSchedule(schedule, authority, sessionId, AbortSignal.timeout(1000), () => {}, task, 'edit-1', action)
+  await write(async () => { calls.push('native edit'); return { value: 'conflict', refused: true } })
+  assert.deepEqual(calls, ['fence', 'native edit', 'restore'])
+  calls.length = 0
+  await assert.rejects(write(async () => { throw Error('receipt lost') }), /receipt lost/)
+  assert.deepEqual(calls, ['fence'])
 })
 
 test('native schedule admission uses the stored prompt and exact session delivery receipt', async () => {
@@ -40,7 +77,7 @@ test('native schedule admission uses the stored prompt and exact session deliver
   const sessionId = 'session-owned', messageId = 'message-inbox'
   const scheduledAt = '2026-12-03T01:00:00.000Z', nextAt = '2026-12-03T01:01:00.000Z'
   const prompt = 'Read one pending item'
-  const task = { id, status: 'active', prompt, target: { kind: 'session', sessionId },
+  const task = { id, kind: 'every', title: '核对台账', everySeconds: 60, status: 'active', prompt, target: { kind: 'session', sessionId },
     updatedAt: scheduledAt, scheduledAt: nextAt,
     lastDelivery: { messageId, targetSessionId: sessionId, scheduledAt, deliveredAt: scheduledAt } }
   const schedule = { view: ({ id: requested }) => (assert.equal(requested, id), task) }
@@ -64,13 +101,17 @@ test('native schedule admission uses the stored prompt and exact session deliver
   task.id = id
   assert.equal(requests.length, 0)
   assert.equal(await invoke(batch([item])), prompt)
-  assert.equal(requests[0].promptDigest, registrationFor(task, sessionId).promptDigest)
-  assert.deepEqual(requests[0], { kind: 'admit', taskId: id, revision: scheduledAt,
-    nextAt, occurrenceAt: scheduledAt, deliveredAt: scheduledAt, messageId, promptDigest: requests[0].promptDigest })
+  assert.deepEqual(requests[0], { ...scheduleVersion(task, sessionId), kind: 'admit',
+    nextAt, occurrenceAt: scheduledAt, deliveredAt: scheduledAt, messageId })
   assert.equal(await invoke(batch([item])), undefined)
   const single = `[SCHEDULE REMINDER]\n${frame}\nschedule_id_json: "${id}"\noccurrence_at: ${scheduledAt}\nreminder_prompt_json: "${prompt}"`
   assert.equal(await invoke(single), undefined)
-  assert.equal(requests.length, 3)
+  assert.equal(requests.length, 2)
+  Object.assign(task, { kind: 'at', status: 'ended', scheduledAt })
+  requests.length = 0
+  assert.equal(await invoke(single), prompt)
+  assert.equal(requests[0].nextAt, null)
+  assert.equal(await invoke(single), undefined)
 })
 
 test('批量日程等待全部原生投递回执，然后按同一消息一次提交', async () => {
@@ -87,7 +128,8 @@ test('批量日程等待全部原生投递回执，然后按同一消息一次�
   const schedule = { async view({ id }) {
     const item = reminders.find(reminder => reminder.schedule_id === id)
     const pending = id === ids[1] && ++secondViews === 1
-    return { id, status: 'ended', prompt: item.reminder_prompt, target, updatedAt: scheduledAt, scheduledAt,
+    return { id, kind: 'rrule', title: '核对台账', rrule: 'FREQ=DAILY;COUNT=1', status: 'ended',
+      prompt: item.reminder_prompt, target, updatedAt: scheduledAt, scheduledAt,
       lastDelivery: pending ? undefined : { messageId, targetSessionId: id === ids[1] ? targetSessionId : sessionId,
         scheduledAt, deliveredAt: scheduledAt } }
   } }

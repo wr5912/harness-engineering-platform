@@ -7,13 +7,15 @@ import type { AccessRequest, AuthorizationRequest, BusinessContext, ExternalAcce
 const CONTEXT_HEADER = 'x-harness-business-context'
 const SIGNATURE_HEADER = 'x-harness-business-signature'
 const SIGNATURE_TTL_MS = 2_000
-export type ScheduleOccurrence = {
-  taskId: string; revision: string; occurrenceAt: string; deliveredAt: string; nextAt: string | null; promptDigest: string
-}
+type ScheduleRevision = { taskId: string; revision: string; ruleDigest: string }
+export type ScheduleOccurrence = ScheduleRevision & { occurrenceAt: string; deliveredAt: string; nextAt: string | null }
 export type ScheduleAdmission =
   | { kind: 'check' }
-  | { kind: 'register'; taskId: string; revision: string; nextAt: string; promptDigest: string }
-  | ({ kind: 'admit'; messageId: string } & ScheduleOccurrence)
+  | (ScheduleRevision & { kind: 'register'; nextAt: string; mutationId?: string })
+  | (ScheduleRevision & { kind: 'lookup' } & ({ nextAt: string } | { current: true }))
+  | (ScheduleRevision & { kind: 'fence' | 'restore'; mutationId: string })
+  | (ScheduleRevision & { kind: 'occurrence'; messageId: string; occurrenceAt: string })
+  | (ScheduleOccurrence & { kind: 'admit'; messageId: string })
   | { kind: 'admit-batch'; messageId: string; occurrences: ScheduleOccurrence[] }
 export type NativeMcpBinding = { groupId: string; serverName: string; credential: string; expiresAt: number }
 export type CompositionResultRequest = { groupId: string; runId: string } & (

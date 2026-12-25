@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Readable } from 'node:stream'
 import type { Context } from '@deepseek-ai/cordis'
@@ -10,7 +11,8 @@ import { businessFeedbackPath } from '@harness-engineering-platform/hep-business
 import type { BusinessFeedbackService } from '@harness-engineering-platform/hep-business-feedback'
 import type { BusinessRuntimeConfig } from '../contracts/boot.ts'
 import type { BusinessConnection } from './connection.ts'
-import { registrationFor, type NativeSchedules } from './native-schedule.ts'
+import { assertScheduleOwner, readScheduleStatus, scheduleEditRefusals, scheduleSaveUnknown, scheduleVersion,
+  unconfirmedSchedule, writeNativeSchedule, type NativeSchedules, type NativeTask, type ScheduleWriteReceipt } from './native-schedule.ts'
 import { assertBusinessWorkspaceRpc, businessWorkspaceFileActions } from './workspace-files.ts'
 import { addressedSession, assertChildAddress, businessInboxContent, checkedScheduleRequest, fixedWorkspaceRequest, nativeFixedWorkspace,
   scheduleWrites, workspaceFileSession, type BusinessAgent } from './session-policy.ts'
@@ -43,6 +45,7 @@ interface ApiBridgeOptions {
 type Admission = Extract<ReturnType<BusinessConnection['admit']>, { context: BusinessContext }>
 type NativeFetch = ReturnType<BusinessConnection['createSharedFetchHandler']>
 type SessionTrace = Parameters<typeof logBusinessSessionFailure>[0]
+const scheduleReads = new Set(['schedule/list', 'schedule/catalog', 'schedule/view', 'schedule/history'])
 
 type ApiBridge = ApiBridgeOptions & { ctx: Context; config: BusinessRuntimeConfig; workspacePath: string; fetchHandler: NativeFetch }
 type AdmittedRequest = { admission: Admission; signal: AbortSignal; trace: SessionTrace; stage: string }
@@ -84,30 +87,15 @@ async function handleSpecialRoute(ctx: Context, config: BusinessRuntimeConfig, b
   return true
 }
 
-async function scheduleEditTarget(schedule: ApiBridgeOptions['schedule'], request: any) {
-  if (typeof request.id !== 'string' || !['update', 'delete'].includes(request.action)) throw new Error('未知日程操作')
-  const task = await schedule()?.view({ id: request.id })
-  if (!task || 'code' in task) throw new Error('未找到该日程')
-  const moved = request.patch?.target
-  if (moved !== undefined && (moved?.kind !== 'session' || moved.sessionId !== task.target.sessionId)) throw new Error('请在新会话创建任务')
-  if (request.expectedUpdatedAt !== undefined && request.expectedUpdatedAt !== (task.updatedAt ?? null))
-    throw new Error('日程版本已经变化，请查询当前状态')
-  request.expectedUpdatedAt = task.updatedAt ?? null
-  return task.target
-}
-
-async function authorizeScheduleWrite(endpoint: string, request: any, bridge: ApiBridgeOptions, base: BusinessContext, signal: AbortSignal) {
-  if (!request || typeof request !== 'object' || Array.isArray(request)) throw new Error('缺少日程操作参数')
-  const target = endpoint === 'schedule/edit' ? await scheduleEditTarget(bridge.schedule, request) : request.target
-  if (target?.kind !== 'session' || typeof target.sessionId !== 'string') throw new Error('自动化任务须选择本人已有会话')
-  const owner = bridge.control.sessionContext(base, target.sessionId)
-  bridge.control.assert(owner, 'session:prompt', [{ kind: 'session', id: target.sessionId }])
-  const prompt = endpoint === 'schedule/create' ? request.prompt : request.patch?.prompt
-  if (typeof prompt === 'string') await bridge.control.inspect(owner, 'input', prompt, signal, 'session:prompt')
-  if (request.action === 'delete' || request.patch?.active === false) return undefined
-  await bridge.connection.refresh()
-  if (!await bridge.scheduleAuthority(target.sessionId, { kind: 'check' }, signal)) throw new Error('未能核对自动化任务的会话归属')
-  return target.sessionId as string
+async function readOwnedSchedule(bridge: ApiBridge, base: BusinessContext, id: unknown, action: string) {
+  if (typeof id !== 'string') throw new Error('缺少自动化任务标识')
+  const task = await bridge.schedule()?.view({ id })
+  if (!task || 'code' in task || task.id !== id || task.target.kind !== 'session' || !task.target.sessionId)
+    throw new Error('未找到该日程')
+  const sessionId = task.target.sessionId
+  const owner = bridge.control.sessionContext(base, sessionId)
+  assertScheduleOwner(bridge.control, owner, sessionId, action)
+  return { task, owner, sessionId }
 }
 
 function requestSession(url: URL, endpoint: string, upload: boolean, args: unknown, control: BusinessControl,
@@ -170,12 +158,99 @@ async function fetchNativeApi(fetchHandler: NativeFetch, connection: BusinessCon
   } finally { await uploadPeer?.dispose() }
 }
 
-async function registerScheduleResponse(response: Response, sessionId: string, scheduleAuthority: ApiBridgeOptions['scheduleAuthority'], signal: AbortSignal) {
-  const { result } = await response.clone().json()
-  if (!result?.ok || result.value?.status !== 'active') return
-  const registration = registrationFor(result.value, sessionId)
-  if (registration && await scheduleAuthority(sessionId, registration, signal).catch(() => false)) return
-  return Response.json({ error: '原生任务已保存，执行归属未登记。请在自动化任务中核对状态', taskId: result.value.id }, { status: 502 })
+function withNativeJson(response: Response, wire: unknown) {
+  const headers = new Headers(response.headers)
+  headers.delete('content-length')
+  return new Response(JSON.stringify(wire), { status: response.status, headers })
+}
+
+async function writeScheduleResponse(bridge: ApiBridge, base: BusinessContext, endpoint: string, envelope: any,
+  signal: AbortSignal, dispatch: (body: Buffer, owner: BusinessContext) => Promise<Response>) {
+  const service = bridge.schedule()
+  if (!service) throw new Error('原生调度服务不可用')
+  const input = envelope?.payload?.args?.request, edit = endpoint === 'schedule/edit'
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('缺少日程操作参数')
+  const previous = edit ? (await readOwnedSchedule(bridge, base, input.id, 'session:prompt')).task : undefined
+  if (previous) {
+    if (!['update', 'delete'].includes(input.action)) throw new Error('未知日程操作')
+    const moved = input.patch?.target
+    if (moved !== undefined && (moved?.kind !== 'session' || moved.sessionId !== previous.target.sessionId))
+      throw new Error('请在新会话创建任务')
+    if (input.expectedUpdatedAt !== undefined && input.expectedUpdatedAt !== (previous.updatedAt ?? null))
+      return Response.json({ rpcId: envelope.rpcId, result: { ok: true, value: { id: previous.id, code: 'schedule_conflict' } } })
+    input.expectedUpdatedAt = previous.updatedAt ?? null
+  }
+  const target = previous?.target ?? input.target
+  if (target?.kind !== 'session' || typeof target.sessionId !== 'string') throw new Error('自动化任务须选择本人已有会话')
+  const sessionId = target.sessionId, owner = bridge.control.sessionContext(base, sessionId)
+  const assertOwner = () => assertScheduleOwner(bridge.control, owner, sessionId)
+  assertOwner()
+  const prompt = edit ? input.patch?.prompt : input.prompt
+  if (typeof prompt === 'string') await bridge.control.inspect(owner, 'input', prompt, signal, 'session:prompt')
+  await bridge.connection.refresh()
+  const requestId = randomUUID()
+  const authority: ApiBridgeOptions['scheduleAuthority'] = (session, request, signal) =>
+    bridge.scheduleAuthority(session, request, signal, requestId)
+  const unknown = (taskId = previous?.id) => Response.json({ error: scheduleSaveUnknown, taskId, requestId }, { status: 502 })
+  const { value, task, unconfirmed } = await writeNativeSchedule(service, authority, sessionId, signal, assertOwner,
+    previous, requestId, async (): Promise<ScheduleWriteReceipt<Response>> => {
+      let response, wire
+      try {
+        response = await dispatch(Buffer.from(JSON.stringify(envelope)), owner)
+        wire = await response.clone().json()
+      } catch { return { value: unknown() } }
+      const result = wire.result
+      if (wire.rpcId !== envelope.rpcId) return { value: unknown() }
+      const task = result?.ok === true ? result.value as NativeTask & { code?: string; deleted?: boolean } : undefined
+      if ((result?.ok === false && result.error?.code === 'schedule/input-invalid') || (task?.code && scheduleEditRefusals.has(task.code)))
+        return { value: response, refused: true }
+      if (previous && task?.id === previous.id && task.deleted === true) return { value: response }
+      if (!task || (previous ? task.id !== previous.id : task.status !== 'active')
+        || !['active', 'paused', 'ended'].includes(task.status) || !scheduleVersion(task, sessionId)
+        || (typeof prompt === 'string' && task.prompt !== prompt.trim())) return { value: unknown(task?.id) }
+      return { value: response, task }
+    })
+  if (!unconfirmed || !task) return value
+  const wire = await value.clone().json()
+  wire.result = { ok: false, error: { code: 'schedule/registration-unconfirmed', message: unconfirmedSchedule(task.id, unconfirmed.pausedConfirmed),
+    details: { taskId: task.id, requestId, revision: task.updatedAt, scheduledAt: task.scheduledAt, ...unconfirmed } } }
+  return withNativeJson(value, wire)
+}
+
+async function ownedScheduleList(response: Response, bridge: ApiBridge, base: BusinessContext, endpoint: string, args: any) {
+  if (!response.ok) return response
+  const wire = await response.clone().json()
+  if (!wire.result?.ok) return response
+  const owned = new Set(bridge.control.listSessions(base))
+  const visible = (task: NativeTask) => task.target?.kind === 'session' && !!task.target.sessionId && owned.has(task.target.sessionId)
+  if (endpoint === 'schedule/catalog') {
+    wire.result.value = wire.result.value.filter(visible)
+  } else {
+    const service = bridge.schedule()
+    if (!service) throw new Error('原生调度服务不可用')
+    const page = wire.result.value, active = args?.request?.active
+    const tasks = (await service.catalog()).filter(task => visible(task) && (active === undefined || (task.status === 'active') === active))
+    const items = tasks.slice(page.offset, page.offset + page.limit)
+    wire.result.value = { ...page, items, shown: items.length, total: tasks.length }
+  }
+  return withNativeJson(response, wire)
+}
+
+async function scheduleReadResponse(response: Response, bridge: ApiBridge, endpoint: string, previous: NativeTask, sessionId: string,
+  before: unknown, signal: AbortSignal) {
+  if (!response.ok) return response
+  const wire = await response.clone().json()
+  if (!wire.result?.ok) return response
+  const value = wire.result.value
+  if (endpoint === 'schedule/view') {
+    if (value?.id !== previous.id || !scheduleVersion(value, sessionId)) throw new Error('原生日程回执归属不一致')
+    value.businessStatus = await readScheduleStatus(value, sessionId, bridge.scheduleAuthority, signal)
+  } else if (Array.isArray(value?.records)) {
+    value.records = value.records.filter((entry: { targetSessionId: string }) => entry.targetSessionId === sessionId)
+    if (!value.records.some((entry: { messageId: string }) => entry.messageId === value.nextBefore)) delete value.nextBefore
+    if (!before) value.businessStatus = await readScheduleStatus(previous, sessionId, bridge.scheduleAuthority, signal)
+  }
+  return withNativeJson(response, wire)
 }
 
 async function ownedWorkspaceResponse(response: Response, control: BusinessControl, base: BusinessContext) {
@@ -206,9 +281,6 @@ async function prepareNativeRpc(bridge: ApiBridge, req: IncomingMessage, url: UR
   let body = !streaming && ['POST', 'PUT', 'PATCH'].includes(req.method || '') ? await readBody(req) : undefined
   const envelope = body ? JSON.parse(body.toString()) : undefined
   const args = envelope?.payload?.args
-  const checkedSchedule = scheduleWrites.has(endpoint) ? endpoint : undefined
-  const scheduleSession = checkedSchedule ? await authorizeScheduleWrite(endpoint, args?.request, bridge, base, signal) : undefined
-  if (endpoint === 'schedule/edit') body = Buffer.from(JSON.stringify(envelope))
 
   request.stage = 'runtime-session-context'
   const session = requestSession(url, endpoint, upload, args, control, base, config.binding)
@@ -216,20 +288,26 @@ async function prepareNativeRpc(bridge: ApiBridge, req: IncomingMessage, url: UR
   await inspectSessionInputs(ctx, bridge, context, endpoint, workspacePath, session, upload, args, signal)
   body = fixedCreateBody(ctx, config, control, context, endpoint, envelope) ?? body
   await inspectInbox(ctx, bridge, context, endpoint, session, envelope?.payload?.args, signal)
-  return { endpoint, streaming, upload, body, context, checkedSchedule, scheduleSession, args }
+  return { endpoint, streaming, upload, body, context, envelope, args }
 }
 
 async function forwardNativeRpc(bridge: ApiBridge, req: IncomingMessage, res: ServerResponse, url: URL, request: AdmittedRequest) {
-  const { ctx, connection, control, fetchHandler, scheduleAuthority } = bridge
+  const { ctx, connection, control, fetchHandler } = bridge
   const { admission, signal, trace } = request
-  const { endpoint, streaming, upload, body, context, checkedSchedule, scheduleSession, args } = await prepareNativeRpc(bridge, req, url, request)
+  const { endpoint, streaming, upload, body, context, envelope, args } = await prepareNativeRpc(bridge, req, url, request)
   request.stage = 'runtime-native-handler'
-  let response = await fetchNativeApi(fetchHandler, connection, req, url, body, admission, context, signal, streaming, upload, checkedSchedule)
+  const dispatch = (body: Buffer | undefined, owner: BusinessContext, checked?: string) =>
+    fetchNativeApi(fetchHandler, connection, req, url, body, admission, owner, signal, streaming, upload, checked)
+  const scheduleRead = endpoint === 'schedule/view' || endpoint === 'schedule/history'
+    ? await readOwnedSchedule(bridge, admission.context, args?.request?.id, 'session:read') : undefined
+  let response = scheduleWrites.has(endpoint)
+    ? await writeScheduleResponse(bridge, admission.context, endpoint, envelope, signal, (body, owner) => dispatch(body, owner, endpoint))
+    : await dispatch(body, scheduleRead?.owner ?? context, scheduleReads.has(endpoint) ? endpoint : undefined)
   if (response.status >= 400) logBusinessSessionFailure(trace, request.stage, response.status)
-  if (scheduleSession && (endpoint === 'schedule/create' || args.request.action === 'update')) {
-    const failure = await registerScheduleResponse(response, scheduleSession, scheduleAuthority, signal)
-    if (failure) { await sendFetch(res, failure); return }
-  }
+  if (scheduleRead)
+    response = await scheduleReadResponse(response, bridge, endpoint, scheduleRead.task, scheduleRead.sessionId, args?.request?.before, signal)
+  if (endpoint === 'schedule/catalog' || endpoint === 'schedule/list')
+    response = await ownedScheduleList(response, bridge, admission.context, endpoint, args)
   if (endpoint === 'workspace/create') response = await ownedWorkspaceResponse(response, control, admission.context)
   if (endpoint === 'session/create' || endpoint === 'session/fork') {
     request.stage = 'runtime-session-binding'

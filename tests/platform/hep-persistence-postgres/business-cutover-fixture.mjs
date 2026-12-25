@@ -171,14 +171,14 @@ export async function verifyBusinessControlCutover({ admin, adminFile, appFile, 
     const firstAt = new Date(Date.now() + 1000).toISOString()
     const nextAt = new Date(Date.now() + 2500).toISOString()
     assert.equal(await admission({ kind: 'check' }), true)
-    const promptDigest = 'a'.repeat(64)
-    const registration = { kind: 'register', taskId, revision, nextAt: firstAt, promptDigest }
+    const ruleDigest = 'a'.repeat(64)
+    const registration = { kind: 'register', taskId, revision, nextAt: firstAt, ruleDigest }
     assert.equal(await admission(registration), true)
     assert.equal(await admission(registration), false)
     await wait(Math.max(0, Date.parse(firstAt) - Date.now() + 10))
     const laterRevision = new Date(Date.parse(firstAt) + 1).toISOString()
-    const first = { kind: 'admit', taskId, occurrenceAt: firstAt, deliveredAt: firstAt, revision: laterRevision, nextAt, messageId: 'first-message', promptDigest }
-    assert.equal(await admission({ ...first, promptDigest: 'b'.repeat(64) }), false)
+    const first = { kind: 'admit', taskId, occurrenceAt: firstAt, deliveredAt: firstAt, revision: laterRevision, nextAt, messageId: 'first-message', ruleDigest }
+    assert.equal(await admission({ ...first, ruleDigest: 'b'.repeat(64) }), false)
     assert.equal(await admission(first, 'other-session'), false)
     assert.equal(await admission(first, session.sessionId, 'other-subject'), false)
     assert.equal(await admission({ ...first, revision }), false)
@@ -192,11 +192,11 @@ export async function verifyBusinessControlCutover({ admin, adminFile, appFile, 
 
     const tasks = ['schedule-' + randomUUID(), 'schedule-' + randomUUID()]
     for (const id of tasks) assert.equal(await admission({ ...registration, taskId: id }), true)
-    const occurrences = tasks.map(id => ({ taskId: id, occurrenceAt: firstAt, deliveredAt: firstAt, revision: laterRevision, nextAt, promptDigest }))
+    const occurrences = tasks.map(id => ({ taskId: id, occurrenceAt: firstAt, deliveredAt: firstAt, revision: laterRevision, nextAt, ruleDigest }))
     const batch = { kind: 'admit-batch', messageId: 'cutover-batch', occurrences }
     const recorded = async () => (await sql`select task_id from hep.native_schedule_occurrences
       where workspace_id = ${workspace} and message_id = ${batch.messageId} order by task_id`.execute(admin)).rows.map(row => row.task_id)
-    assert.equal(await admission({ ...batch, occurrences: [occurrences[0], { ...occurrences[1], promptDigest: 'b'.repeat(64) }] }), false)
+    assert.equal(await admission({ ...batch, occurrences: [occurrences[0], { ...occurrences[1], ruleDigest: 'b'.repeat(64) }] }), false)
     assert.deepEqual(await recorded(), [])
     assert.equal(await admission(batch), true)
     assert.deepEqual(await recorded(), tasks.sort())

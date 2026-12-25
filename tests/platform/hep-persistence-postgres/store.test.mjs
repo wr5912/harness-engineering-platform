@@ -607,33 +607,42 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
     const session = authority.sessions[0]
     await t.test('只用原生回执确认触发时间，拒绝跨归属调用和重放', async () => {
       const taskId = 'schedule-e66e81f0-2708-4d33-8d12-e7a30c61e122'
-      const promptDigest = 'a'.repeat(64)
+      const ruleDigest = 'a'.repeat(64)
       const start = Date.now()
       const at = milliseconds => new Date(start + milliseconds).toISOString()
-      const request = (occurrence, next, messageId) => ({ kind: 'admit', taskId, promptDigest,
+      const request = (occurrence, next, messageId) => ({ kind: 'admit', taskId, ruleDigest,
         occurrenceAt: at(occurrence), deliveredAt: at(occurrence + 10), revision: at(occurrence + 10), nextAt: at(next), messageId })
       const admission = (value, owner = session.subjectId, target = session.sessionId, binding = session) =>
         useNativeScheduleAdmission(data, appFile, binding, target, owner, value)
-      assert.equal(await admission({ kind: 'register', taskId, revision: at(0), nextAt: at(100), promptDigest }), true)
+      assert.equal(await admission({ kind: 'register', taskId, revision: at(0), nextAt: at(100), ruleDigest }), true)
       await wait(550)
       assert.equal(await admission(request(100, 200, 'first')), true)
       const resumed = request(400, 500, 'resumed')
       assert.equal(await admission(resumed, 'different-owner'), false)
       assert.equal(await admission(resumed, session.subjectId, 'different-session'), false)
       assert.equal(await admission(resumed, session.subjectId, session.sessionId, { ...session, runtimeGeneration: 'different-generation' }), false)
-      assert.equal(await admission({ ...resumed, promptDigest: 'b'.repeat(64) }), false)
+      assert.equal(await admission({ ...resumed, ruleDigest: 'b'.repeat(64) }), false)
       assert.deepEqual((await Promise.all([admission(resumed), admission(resumed)])).sort(), [false, true])
       assert.equal(await admission(request(300, 400, 'missed')), false)
-      assert.equal(await admission(request(450, 600, 'native-before-observed-next')), true)
+      assert.equal(await admission(request(450, 600, 'native-before-observed-next')), false)
+      const registered = { taskId, ruleDigest, revision: at(0), nextAt: at(100) }
+      assert.equal(await admission({ ...registered, kind: 'lookup' }), true)
+      assert.equal(await admission({ ...registered, kind: 'lookup', nextAt: at(500) }), false)
+      const mutation = { ...registered, mutationId: 'e66e81f0-2708-4d33-8d12-e7a30c61e125' }
+      assert.equal(await admission({ ...mutation, kind: 'fence', revision: resumed.revision }), true)
+      assert.equal(await admission({ ...registered, kind: 'lookup' }), false)
+      assert.equal(await admission({ ...mutation, kind: 'restore', revision: resumed.revision }), true)
+      await wait(15)
+      assert.equal(await admission(request(500, 600, 'next')), true)
       assert.equal(await admission(resumed), false)
 
       const secondTask = 'schedule-e66e81f0-2708-4d33-8d12-e7a30c61e123'
       const thirdTask = 'schedule-e66e81f0-2708-4d33-8d12-e7a30c61e124'
       for (const batchTask of [secondTask, thirdTask]) {
-        assert.equal(await admission({ kind: 'register', taskId: batchTask, revision: at(0), nextAt: at(100), promptDigest }), true)
+        assert.equal(await admission({ kind: 'register', taskId: batchTask, revision: at(0), nextAt: at(100), ruleDigest }), true)
       }
-      const occurrence = (taskId, digest = promptDigest) => ({
-        taskId, promptDigest: digest, occurrenceAt: at(100), deliveredAt: at(110), revision: at(110), nextAt: at(300),
+      const occurrence = (taskId, digest = ruleDigest) => ({
+        taskId, ruleDigest: digest, occurrenceAt: at(100), deliveredAt: at(110), revision: at(110), nextAt: at(300),
       })
       const batch = { kind: 'admit-batch', messageId: 'batch', occurrences: [occurrence(secondTask), occurrence(thirdTask)] }
       assert.equal(await admission({ ...batch, occurrences: [occurrence(secondTask), occurrence(thirdTask, 'b'.repeat(64))] }), false)
@@ -641,12 +650,11 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
       const observed = await sql`select task_id from hep.native_schedule_occurrences where message_id = 'batch' order by task_id`.execute(app)
       assert.deepEqual(observed.rows.map(row => row.task_id), [secondTask, thirdTask])
       assert.equal(await admission({ ...request(230, 300, 'batch'), taskId: secondTask }), false)
-      const legacyInsert = task => sql`insert into hep.native_schedule_occurrences
+      const withoutMessage = sql`insert into hep.native_schedule_occurrences
         (workspace_id, instance_id, runtime_generation, task_id, message_id, scheduled_at)
-        values (${session.workspaceId}, ${session.instanceId}, ${session.runtimeGeneration}, ${task}, 'legacy-message', ${at(300)}::timestamptz)
+        values (${session.workspaceId}, ${session.instanceId}, ${session.runtimeGeneration}, ${secondTask}, 'unreserved-message', ${at(300)}::timestamptz)
         on conflict do nothing returning task_id`.execute(app)
-      assert.deepEqual((await legacyInsert(secondTask)).rows, [{ task_id: secondTask }])
-      assert.deepEqual((await legacyInsert(thirdTask)).rows, [])
+      await assert.rejects(withoutMessage, { code: '23503' })
     })
     await persistBusinessSessions(data, appFile, session, [{ ...session, sessionId: 'recorded-session' }])
     const activeBusiness = await loadBusinessAuthority(data, appFile)

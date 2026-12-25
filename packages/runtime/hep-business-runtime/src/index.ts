@@ -8,7 +8,6 @@ import type { ToolExecution } from '@deepseek-ai/dsh-tools'
 import type { ApprovalRequest, ApprovalOutcome } from '@deepseek-ai/dsh-user-approval'
 import { configureBusinessControlStateRoot, currentBusinessContext, withBusinessContext, type BusinessControl } from '@harness-engineering-platform/hep-business-control/runtime-control'
 import type { BusinessContext, BusinessOperation } from '@harness-engineering-platform/hep-business-control/contract'
-import type { ScheduleAdmission } from '@harness-engineering-platform/hep-business-control/runtime-transport'
 import { platformGroupUrl, platformSourceUrl } from '@harness-engineering-platform/hep-mcp/platform-links'
 import { bindPlatformEntryProjection } from '@harness-engineering-platform/hep-context/platform-entry'
 import type { BusinessControlClient } from '@harness-engineering-platform/hep-business-control-client/core'
@@ -164,8 +163,8 @@ export async function apply(ctx: Context, config: BusinessRuntimeConfig): Promis
       if (typeof service?.create === 'function') scope.tools.register(intervalScheduleTool(service))
     })
   }
-  const scheduleAuthority = (sessionId: string, request: ScheduleAdmission, signal: AbortSignal) =>
-    connection.scheduleAdmission(sessionId, request, signal)
+  const scheduleAuthority: BusinessConnection['scheduleAdmission'] = (sessionId, request, signal, requestId) =>
+    connection.scheduleAdmission(sessionId, request, signal, requestId)
   const apiRoutes = provideBusinessRuntime(ctx, config, control, connection, managedTools, resourceServers, schedule, scheduleAuthority)
   registerBusinessRemotePolicy(ctx, control, config.binding, config.workspacePath, config.feedbackMode === true && control.isDevelopmentInstance(config.binding))
   registerBusinessInboxChecks(ctx, control, config.binding, nativeMcp?.refresh)

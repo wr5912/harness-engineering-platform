@@ -10,7 +10,7 @@ const generalReads = ['session/list', 'session/search', 'models/catalog', 'sessi
   'settings/describe', 'credentials/describe', 'permissionPresets/catalog', 'llm/listProviders',
   'dynamicCordisRunner/inventory', 'dynamicCordisRunner/syncInspectManifest', 'commands/list', 'skills/list', 'voiceMode/follow',
   'pluginInventory/list', 'pluginManager/listBundles', 'pluginManager/listPlugins']
-const scheduleActions = ['schedule/list', 'schedule/catalog', 'schedule/history', 'schedule/create', 'schedule/edit', 'event:schedule/changed']
+const scheduleActions = ['schedule/list', 'schedule/catalog', 'schedule/view', 'schedule/history', 'schedule/create', 'schedule/edit', 'event:schedule/changed']
 export const scheduleWrites = new Set(['schedule/create', 'schedule/edit'])
 export const checkedScheduleRequest = new AsyncLocalStorage<string>()
 const sessionActions = ['session/page', 'session/follow', 'session/projections', 'session/attachment', 'session/prompt', 'session/cancel', 'session/updateQueue', 'session/rename', 'session/fork', 'session/selectModel']
@@ -61,7 +61,7 @@ export function registerBusinessRemotePolicy(ctx: Context, control: BusinessCont
         resource: id === undefined ? { kind } : { kind, id }, role: { name: '业务归属', resource: kind, actions },
         condition(request: { action: string; args?: unknown }) {
           try {
-            if (scheduleWrites.has(request.action) &&
+            if (scheduleActions.includes(request.action) && !request.action.startsWith('event:') &&
               request.args !== undefined && checkedScheduleRequest.getStore() !== request.action) throw new Error('日程写入未核验')
             if (request.action === 'workspace/create' && !fixedWorkspaceRequest(request.args, workspacePath)) throw new Error('业务工作区使用服务端固定路径')
             const workspaceFile = businessWorkspaceFileActions.includes(request.action)

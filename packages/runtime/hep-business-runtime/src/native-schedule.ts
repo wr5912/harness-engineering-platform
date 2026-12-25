@@ -2,32 +2,155 @@ import { createHash } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { ScheduleAdmission, ScheduleOccurrence } from '@harness-engineering-platform/hep-business-control/runtime-transport'
 
+import type { BusinessContext } from '@harness-engineering-platform/hep-business-control/contract'
+import type { BusinessControl } from '@harness-engineering-platform/hep-business-control/runtime-control'
+
 type CurrentMessage = { id: string; source?: { kind: string }; content?: readonly { type: string; text?: string }[] }
-type NativeTask = {
-  id: string; prompt: string; status: string; updatedAt?: string; scheduledAt: string;
+export type NativeTask = {
+  id: string; kind: string; title: string; prompt: string; status: string; updatedAt?: string; scheduledAt: string;
+  afterSeconds?: number; everySeconds?: number; time?: string; timeZone?: string; weekdays?: number[]; expression?: string; rrule?: string;
+  executionActive?: boolean;
   target: { kind: string; sessionId?: string };
-  lastDelivery?: { messageId: string; targetSessionId: string; scheduledAt: string; deliveredAt: string };
+  lastDelivery?: { messageId?: string; targetSessionId: string; scheduledAt: string; deliveredAt: string };
 }
-export type NativeSchedules = { view(request: { id: string }): Promise<NativeTask | { code: string }> }
-type Authority = (sessionId: string, request: ScheduleAdmission, signal: AbortSignal) => Promise<boolean>
+export type NativeSchedules = {
+  catalog(): Promise<NativeTask[]>;
+  view(request: { id: string }): Promise<NativeTask | { code: string }>;
+  edit(request: { id: string; expectedUpdatedAt: string; action: 'update'; patch: { active: false } },
+    actor: string, signal: AbortSignal): Promise<NativeTask | { code: string }>;
+}
+export type ScheduleAuthority = (sessionId: string, request: ScheduleAdmission, signal: AbortSignal) => Promise<boolean>
+
 const scheduleId = /^schedule-[0-9a-f-]{36}$/
+export function scheduleVersion(task: NativeTask, sessionId: string) {
+  if (typeof task.prompt !== 'string' || typeof task.title !== 'string' || task.target?.kind !== 'session' || task.target.sessionId !== sessionId || !task.updatedAt || !scheduleId.test(task.id)) return
+  const clock = clockRule(task)
+  if (!clock) return
+  const ruleDigest = createHash('sha256').update(JSON.stringify([sessionId, task.kind, task.title, task.prompt, clock])).digest('hex')
+  return { taskId: task.id, revision: task.updatedAt, ruleDigest }
+}
+
+function clockRule(task: NativeTask) {
+  switch (task.kind) {
+    case 'at': return [task.scheduledAt]
+    case 'after': return [task.scheduledAt, task.afterSeconds]
+    case 'every': return [task.everySeconds]
+    case 'rrule': return [task.rrule]
+    case 'daily': return [task.timeZone, task.time]
+    case 'weekly': return [task.timeZone, task.time, task.weekdays]
+    case 'cron': return [task.timeZone, task.expression]
+  }
+}
+
+export function unconfirmedSchedule(taskId: string, pausedConfirmed = false) {
+  return `原生任务 ${taskId} 已保存，执行登记未确认。${pausedConfirmed ? '该版本已暂停。' : ''}请在自动化任务中核对原任务。`
+}
+
+export async function confirmSchedule(schedule: NativeSchedules, authority: ScheduleAuthority, sessionId: string,
+  saved: NativeTask, signal: AbortSignal, assertOwner: () => void, mutationId?: string) {
+  const unknown = { registration: 'unknown', pausedConfirmed: false } as const
+  const version = scheduleVersion(saved, sessionId)
+  if (!version || saved.status !== 'active' || signal.aborted) return unknown
+  const register = { ...version, kind: 'register' as const, nextAt: saved.scheduledAt, ...(mutationId && { mutationId }) }
+  if (await authority(sessionId, register, signal).catch(() => false)) return
+  if (signal.aborted) return unknown
+  let registration: 'missing' | 'unknown' = 'unknown'
+  try {
+    if (await authority(sessionId, { ...version, kind: 'lookup', nextAt: saved.scheduledAt }, signal)) return
+    registration = 'missing'
+  } catch { /* A failed read cannot prove that the registration is absent. */ }
+  let pausedConfirmed = false
+  try {
+    signal.throwIfAborted()
+    const current = await schedule.view({ id: saved.id })
+    if (!('code' in current) && sameSchedule(current, saved, sessionId) && current.status === 'active' && !current.executionActive) {
+      const untilDue = Date.parse(current.scheduledAt) - Date.now()
+      if (!(untilDue > 0)) return { registration, pausedConfirmed }
+      signal.throwIfAborted()
+      assertOwner()
+      // Native checks cancellation again after waiting for its store, before writing the pause.
+      const beforeDelivery = AbortSignal.any([signal, AbortSignal.timeout(Math.min(untilDue, 2147483647))])
+      const paused = await schedule.edit({ id: saved.id, action: 'update', patch: { active: false },
+        expectedUpdatedAt: version.revision }, sessionId, beforeDelivery)
+      pausedConfirmed = !('code' in paused) && paused.id === saved.id && paused.status === 'paused'
+    }
+  } catch { /* The native pause may have committed before its receipt was lost. */ }
+  return { registration, pausedConfirmed }
+}
+
+export const scheduleEditRefusals = new Set(['schedule_conflict', 'schedule_not_found'])
+export const scheduleSaveUnknown = '写入结果待核实。请在自动化任务中查询原任务。'
+
+function sameSchedule(current: NativeTask, previous: NativeTask, sessionId: string) {
+  const version = scheduleVersion(current, sessionId)
+  return !!version && current.id === previous.id && current.updatedAt === previous.updatedAt && current.scheduledAt === previous.scheduledAt
+    && current.status === previous.status && version.ruleDigest === scheduleVersion(previous, sessionId)?.ruleDigest
+    && (previous.lastDelivery?.messageId === undefined || current.lastDelivery?.messageId === previous.lastDelivery.messageId)
+    && current.lastDelivery?.scheduledAt === previous.lastDelivery?.scheduledAt
+    && current.lastDelivery?.deliveredAt === previous.lastDelivery?.deliveredAt
+    && current.lastDelivery?.targetSessionId === previous.lastDelivery?.targetSessionId
+}
+
+export function assertScheduleOwner(control: BusinessControl, owner: BusinessContext, sessionId: string, action = 'session:prompt') {
+  const current = control.contextForSession(sessionId)
+  if (!current || current.subject.id !== owner.subject.id || current.subject.identitySource !== owner.subject.identitySource
+    || current.scope.workspaceId !== owner.scope.workspaceId || current.scope.instanceId !== owner.scope.instanceId
+    || current.scope.runtimeGeneration !== owner.scope.runtimeGeneration || current.sourceDigest !== owner.sourceDigest
+    || control.parentSessionId(owner, sessionId)) throw new Error('自动化任务会话归属已变化')
+  const resources = [{ kind: 'session' as const, id: sessionId }]
+  control.assert(owner, action, resources)
+  control.assert(current, action, resources)
+}
+
+export type ScheduleWriteReceipt<T> = { value: T; refused?: boolean; task?: NativeTask }
+const pendingEdits = new Set<string>()
+
+export async function writeNativeSchedule<T>(schedule: NativeSchedules, authority: ScheduleAuthority, sessionId: string,
+  signal: AbortSignal, assertOwner: () => void, previous: NativeTask | undefined, mutationId: string,
+  write: () => Promise<ScheduleWriteReceipt<T>>) {
+  if (previous && pendingEdits.has(previous.id)) throw new Error('原任务已有修改进行中，请查询当前版本')
+  if (previous) pendingEdits.add(previous.id)
+  try {
+    const version = previous && scheduleVersion(previous, sessionId)
+    if (previous && !version) throw new Error('原任务缺少可校验的版本')
+    const checked: ScheduleAuthority = async (session, request, signal) => {
+      assertOwner()
+      return authority(session, request, signal)
+    }
+    if (!await checked(sessionId, version ? { ...version, kind: 'fence', mutationId } : { kind: 'check' }, signal))
+      throw new Error('未能核对任务归属及版本，请查询当前状态')
+    signal.throwIfAborted()
+    assertOwner()
+    const receipt = await write()
+    if (receipt.refused && previous?.status === 'active' && version && !signal.aborted) {
+      try {
+        const current = await schedule.view({ id: previous.id })
+        if (!('code' in current) && !current.executionActive && sameSchedule(current, previous, sessionId))
+          await checked(sessionId, { ...version, kind: 'restore', mutationId }, signal)
+      } catch { /* Keep the fence if restoration cannot be confirmed. */ }
+    }
+    const task = receipt.task
+    const unconfirmed = task?.status === 'active' ? await confirmSchedule(schedule, checked, sessionId, task,
+      signal, assertOwner, previous ? mutationId : undefined) : undefined
+    return { ...receipt, unconfirmed }
+  } finally {
+    if (previous) pendingEdits.delete(previous.id)
+  }
+}
+
+export async function readScheduleStatus(task: NativeTask, sessionId: string, authority: ScheduleAuthority, signal: AbortSignal) {
+  const version = scheduleVersion(task, sessionId)
+  const delivery = task.lastDelivery?.targetSessionId === sessionId ? task.lastDelivery : undefined
+  const [registered, admitted] = !version ? [] : await Promise.all([
+    authority(sessionId, { ...version, kind: 'lookup', current: true }, signal).catch(() => undefined),
+    delivery?.messageId ? authority(sessionId, { ...version, kind: 'occurrence', messageId: delivery.messageId,
+      occurrenceAt: delivery.scheduledAt }, signal).catch(() => undefined) : undefined,
+  ])
+  return { nativeStatus: task.status, registration: registered === undefined ? 'unknown' : registered ? 'matched' : 'missing',
+    ...(delivery && { lastDelivery: { ...delivery, authorization: admitted === undefined ? 'unknown' : admitted ? 'admitted' : 'not_recorded' } }) }
+}
+
 const scheduleFraming = 'This is a scheduled message from the user'
-const promptDigest = (prompt: string) => createHash('sha256').update(prompt).digest('hex')
-
-export function registrationFor(task: NativeTask, sessionId: string): ScheduleAdmission | undefined {
-  if (task.status !== 'active' || task.target.kind !== 'session' || task.target.sessionId !== sessionId
-    || !task.updatedAt || !scheduleId.test(task.id)) return
-  return { kind: 'register', taskId: task.id, revision: task.updatedAt, nextAt: task.scheduledAt, promptDigest: promptDigest(task.prompt) }
-}
-
-export async function registerCreatedSchedule(schedule: NativeSchedules | undefined, authority: Authority, sessionId: string,
-  id: string, prompt: string, signal: AbortSignal): Promise<boolean> {
-  if (!schedule || !scheduleId.test(id)) return false
-  const task = await schedule.view({ id })
-  if ('code' in task || task.id !== id || task.prompt !== prompt.trim()) return false
-  const registration = registrationFor(task, sessionId)
-  return !!registration && authority(sessionId, registration, signal)
-}
 
 type Reminder = { schedule_id: string; occurrence_at: string; reminder_prompt: string }
 
@@ -58,26 +181,31 @@ function readReminders(message: CurrentMessage): Reminder[] | undefined {
   } catch { return }
 }
 
-async function readDelivery(schedule: NativeSchedules, reminder: Reminder, sessionId: string, messageId: string):
+async function readDelivery(schedule: Pick<NativeSchedules, 'view'>, reminder: Reminder, sessionId: string, messageId: string, recurring: boolean):
   Promise<ScheduleOccurrence | 'pending' | 'invalid'> {
   const task = await schedule.view({ id: reminder.schedule_id })
-  if ('code' in task || task.id !== reminder.schedule_id || task.prompt !== reminder.reminder_prompt
-    || task.target.kind !== 'session' || task.target.sessionId !== sessionId || !task.updatedAt) return 'invalid'
+  if ('code' in task || task.id !== reminder.schedule_id || task.prompt !== reminder.reminder_prompt || task.status === 'paused')
+    return 'invalid'
+  const version = scheduleVersion(task, sessionId)
+  if (!version || recurring !== (task.kind !== 'at' && task.kind !== 'after')) return 'invalid'
   const delivery = task.lastDelivery
   if (delivery?.messageId !== messageId) return 'pending'
-  if (delivery.targetSessionId !== sessionId || delivery.scheduledAt !== reminder.occurrence_at) return 'invalid'
-  return { taskId: task.id, revision: task.updatedAt, nextAt: task.status === 'active' ? task.scheduledAt : null,
-    occurrenceAt: delivery.scheduledAt, deliveredAt: delivery.deliveredAt, promptDigest: promptDigest(task.prompt) }
+  if (delivery.targetSessionId !== sessionId || delivery.scheduledAt !== reminder.occurrence_at
+    || (!recurring && (task.status !== 'ended' || task.scheduledAt !== delivery.scheduledAt))) return 'invalid'
+  return { ...version, nextAt: task.status === 'active' ? task.scheduledAt : null,
+    occurrenceAt: delivery.scheduledAt, deliveredAt: delivery.deliveredAt }
 }
 
-export async function admitScheduledMessage(schedule: NativeSchedules | undefined, authority: Authority, sessionId: string,
+export async function admitScheduledMessage(schedule: Pick<NativeSchedules, 'view'> | undefined, authority: ScheduleAuthority, sessionId: string,
   message: CurrentMessage, signal: AbortSignal): Promise<string | undefined> {
   const reminders = readReminders(message)
   if (!schedule || !reminders) return
+  const recurring = message.content?.[0].text?.startsWith('[SCHEDULE REMINDER BATCH]\n') === true
   try {
+    // Native starts the Agent before the inbox receipt is committed.
     for (let attempt = 0; attempt < 10; attempt++) {
       signal.throwIfAborted()
-      const deliveries = await Promise.all(reminders.map(reminder => readDelivery(schedule, reminder, sessionId, message.id)))
+      const deliveries = await Promise.all(reminders.map(reminder => readDelivery(schedule, reminder, sessionId, message.id, recurring)))
       if (deliveries.includes('invalid')) return
       if (!deliveries.every(delivery => typeof delivery !== 'string')) {
         await delay(50, undefined, { signal })
@@ -87,6 +215,7 @@ export async function admitScheduledMessage(schedule: NativeSchedules | undefine
         ? { kind: 'admit', messageId: message.id, ...deliveries[0] }
         : { kind: 'admit-batch', messageId: message.id, occurrences: deliveries }
       if (!await authority(sessionId, request, signal)) return
+      signal.throwIfAborted()
       if (reminders.length === 1) return reminders[0].reminder_prompt
       const verified = reminders.map(({ schedule_id, occurrence_at, reminder_prompt }) => ({ schedule_id, occurrence_at, reminder_prompt }))
       return '[SCHEDULE REMINDER BATCH]\n' + scheduleFraming + '\nreminders_json: ' + JSON.stringify(verified)

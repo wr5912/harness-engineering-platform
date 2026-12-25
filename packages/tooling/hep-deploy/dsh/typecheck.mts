@@ -18,8 +18,9 @@ export function pluginTypePaths(programRoot: string, dataRoot?: string): Record<
   const platformSources = platformPluginTypeSources(programRoot)
   businessPackageSources(programRoot, platformSources)
   return {
-    '@deepseek-ai/dsh-api-settings-controller/types': [join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules/@deepseek-ai/dsh-api-settings-controller/lib/types/types.d.ts')],
-    '@deepseek-ai/dsh-session/types': [join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules/@deepseek-ai/dsh-session/lib/types/types.d.ts')],
+    ...Object.fromEntries(['dsh-api-settings-controller', 'dsh-session', 'dsh-session-projection'].map(name => [
+      '@deepseek-ai/' + name + '/types', [join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules/@deepseek-ai', name, 'lib/types/types.d.ts')],
+    ])),
     ...Object.fromEntries(['cordis', 'dsh-session', 'dsh-tools', 'dsh-client-connection', 'dsh-user-approval', 'dsh-typert-protocol', 'schemastery'].map(name => [
       '@deepseek-ai/' + name, [join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules/@deepseek-ai', name, 'lib/types/index.d.ts')],
     ])),
@@ -53,7 +54,7 @@ if (import.meta.main) {
       extends: base,
       compilerOptions: {
         paths: pluginTypePaths(programRoot, defaultAssetRoot()),
-        ...(plugin ? { typeRoots: [join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules/@types')] } : {}),
+        typeRoots: [join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules/@types')],
       },
     }), { mode: 0o600 })
     const result = spawnSync(process.execPath, [compiler, '-p', path, ...options], {

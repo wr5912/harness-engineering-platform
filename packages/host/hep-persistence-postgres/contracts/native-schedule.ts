@@ -2,12 +2,14 @@ import { useBusinessAuthority } from './business-authority-scope.ts'
 import { sql } from './postgres-store.ts'
 
 type ScheduleBinding = { workspaceId: string; instanceId: string; runtimeGeneration: string }
-type ScheduleRevision = { taskId: string; revision: string; promptDigest: string }
+type ScheduleRevision = { taskId: string; revision: string; ruleDigest: string }
 type ScheduleOccurrence = ScheduleRevision & { occurrenceAt: string; deliveredAt: string; nextAt: string | null }
-
 type ScheduleAdmission =
   | { kind: 'check' }
-  | (ScheduleRevision & { kind: 'register'; nextAt: string })
+  | (ScheduleRevision & { kind: 'register'; nextAt: string; mutationId?: string })
+  | (ScheduleRevision & { kind: 'lookup' } & ({ nextAt: string } | { current: true }))
+  | (ScheduleRevision & { kind: 'fence' | 'restore'; mutationId: string })
+  | (ScheduleRevision & { kind: 'occurrence'; messageId: string; occurrenceAt: string })
   | (ScheduleOccurrence & { kind: 'admit'; messageId: string })
   | { kind: 'admit-batch'; messageId: string; occurrences: ScheduleOccurrence[] }
 
@@ -18,43 +20,109 @@ function instant(value: unknown): value is string {
     && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value
 }
 
-function verifyOccurrence(request: ScheduleOccurrence) {
+function verifyVersion(request: ScheduleRevision) {
   if (!request || !/^schedule-[a-f0-9-]{36}$/.test(request.taskId) || !instant(request.revision)
-    || !/^[a-f0-9]{64}$/.test(request.promptDigest) || !instant(request.occurrenceAt) || !instant(request.deliveredAt)
-    || (request.nextAt !== null && !instant(request.nextAt))) throw new Error('无效的原生日程发生项')
+    || !/^[a-f0-9]{64}$/.test(request.ruleDigest)) throw new Error('无效的原生日程登记')
+}
+
+function verifyMessage(messageId: unknown) {
+  if (typeof messageId !== 'string' || !messageId || messageId.length > 128) throw new Error('无效的原生日程消息')
+}
+
+function verifyOccurrence(request: ScheduleOccurrence) {
+  verifyVersion(request)
+  if (!instant(request.occurrenceAt) || !instant(request.deliveredAt) || request.deliveredAt < request.occurrenceAt
+    || (request.nextAt !== null && (!instant(request.nextAt) || request.nextAt <= request.occurrenceAt)))
+    throw new Error('无效的原生日程发生项')
 }
 
 export function useNativeScheduleAdmission(dataRoot: string, urlFile: string, binding: ScheduleBinding,
   sessionId: string, subjectId: string, request: ScheduleAdmission): Promise<boolean> {
-  if (!request || !['check', 'register', 'admit', 'admit-batch'].includes(request.kind)) throw new Error('无效的原生日程登记')
-  if (request.kind === 'register' && (!/^schedule-[a-f0-9-]{36}$/.test(request.taskId) || !instant(request.revision)
-    || !instant(request.nextAt) || !/^[a-f0-9]{64}$/.test(request.promptDigest))) throw new Error('无效的原生日程登记')
-
+  if (!request || !['check', 'register', 'lookup', 'fence', 'restore', 'occurrence', 'admit', 'admit-batch'].includes(request.kind))
+    throw new Error('无效的原生日程登记')
+  if (request.kind !== 'check' && request.kind !== 'admit-batch') verifyVersion(request)
+  if ((request.kind === 'register' || request.kind === 'lookup' && !('current' in request)) && !instant(request.nextAt))
+    throw new Error('无效的原生日程时间')
+  if (request.kind === 'lookup' && 'current' in request && request.current !== true) throw new Error('无效的原生日程回查')
+  if ((request.kind === 'fence' || request.kind === 'restore' || request.kind === 'register' && request.mutationId !== undefined)
+    && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(request.mutationId ?? ''))
+    throw new Error('无效的原生日程修改标识')
+  if (request.kind === 'occurrence') {
+    verifyMessage(request.messageId)
+    if (!instant(request.occurrenceAt)) throw new Error('无效的原生日程发生项')
+  }
   if (request.kind === 'admit' || request.kind === 'admit-batch') {
     const occurrences = request.kind === 'admit' ? [request] : request.occurrences
-    if (!Array.isArray(occurrences) || !occurrences.length || typeof request.messageId !== 'string'
-      || !request.messageId || request.messageId.length > 128) throw new Error('无效的原生日程发生项')
+    verifyMessage(request.messageId)
+    if (!Array.isArray(occurrences) || !occurrences.length) throw new Error('无效的原生日程发生项')
     occurrences.forEach(verifyOccurrence)
     if (new Set(occurrences.map(item => item.taskId)).size !== occurrences.length) throw new Error('原生日程批次包含重复任务')
   }
   return useBusinessAuthority(dataRoot, urlFile, async (db, workspace) => {
     if (workspace.id !== binding.workspaceId) return false
     if (request.kind === 'check') {
-      await sql`select 1 from hep.native_schedule_registrations limit 0`.execute(db)
+      await sql`select rule_digest, registered_revision, registered_next_at, mutation_id, mutation_restorable
+        from hep.native_schedule_registrations limit 0`.execute(db)
       await sql`select 1 from hep.native_schedule_messages limit 0`.execute(db)
       return true
     }
     const { instanceId, runtimeGeneration } = binding
-    if (request.kind === 'register') {
-      const inserted = await sql`insert into hep.native_schedule_registrations
-        (workspace_id, instance_id, runtime_generation, task_id, session_id, subject_id, task_revision, next_at, prompt_digest)
+    const match = sql`workspace_id = ${workspace.id} and instance_id = ${instanceId} and runtime_generation = ${runtimeGeneration}
+      and task_id = ${request.kind === 'admit-batch' ? null : request.taskId}`
+    const owner = sql`session_id = ${sessionId} and subject_id = ${subjectId}`
+    const revision = sql`${request.kind === 'admit-batch' ? null : request.revision}::timestamptz`
+    if (request.kind === 'lookup') {
+      const { rows: [status] } = await sql<{ registered: boolean }>`select exists (
+        select 1 from hep.native_schedule_registrations where ${match} and ${owner}
+          and mutation_id is null and rule_digest = ${request.ruleDigest}
+          and ${'current' in request ? sql`registered_revision <= ${revision} and task_revision <= ${revision}`
+            : sql`registered_revision = ${revision} and registered_next_at = ${request.nextAt}::timestamptz`}) as registered`.execute(db)
+      return status!.registered
+    }
+    if (request.kind === 'occurrence') {
+      const { rows: [status] } = await sql<{ admitted: boolean }>`select exists (
+        select 1 from hep.native_schedule_occurrences
+        where ${match} and message_id = ${request.messageId} and scheduled_at = ${request.occurrenceAt}::timestamptz
+          and exists (select 1 from hep.native_schedule_registrations where ${match} and ${owner})) as admitted`.execute(db)
+      return status!.admitted
+    }
+    if (request.kind === 'fence') {
+      const fenced = await sql`insert into hep.native_schedule_registrations as registration
+        (workspace_id, instance_id, runtime_generation, task_id, session_id, subject_id, task_revision, mutation_id)
         values (${workspace.id}, ${instanceId}, ${runtimeGeneration}, ${request.taskId}, ${sessionId}, ${subjectId},
-          ${request.revision}::timestamptz, ${request.nextAt}::timestamptz, ${request.promptDigest})
+          ${revision}, ${request.mutationId}::uuid)
         on conflict (workspace_id, instance_id, runtime_generation, task_id) do update
-          set task_revision = excluded.task_revision, next_at = excluded.next_at, prompt_digest = excluded.prompt_digest
-          where (native_schedule_registrations.session_id, native_schedule_registrations.subject_id) = (excluded.session_id, excluded.subject_id)
-            and native_schedule_registrations.task_revision < excluded.task_revision
+          set mutation_id = excluded.mutation_id, task_revision = excluded.task_revision,
+            mutation_restorable = registration.mutation_id is null
+              and registration.rule_digest is not distinct from ${request.ruleDigest}
+          where (registration.session_id, registration.subject_id) = (excluded.session_id, excluded.subject_id)
+            and registration.task_revision <= excluded.task_revision
         returning 1`.execute(db)
+      return fenced.rows.length === 1
+    }
+    if (request.kind === 'restore') {
+      const restored = await sql`update hep.native_schedule_registrations set mutation_id = null, mutation_restorable = false
+        where ${match} and ${owner} and mutation_id = ${request.mutationId}::uuid and mutation_restorable
+          and rule_digest = ${request.ruleDigest} and registered_revision <= ${revision} and task_revision <= ${revision}
+        returning 1`.execute(db)
+      return restored.rows.length === 1
+    }
+    if (request.kind === 'register') {
+      if (request.mutationId) {
+        const updated = await sql`update hep.native_schedule_registrations
+          set task_revision = ${revision}, registered_revision = ${revision},
+            registered_next_at = ${request.nextAt}::timestamptz, next_at = ${request.nextAt}::timestamptz,
+            rule_digest = ${request.ruleDigest}, mutation_id = null, mutation_restorable = false
+          where ${match} and ${owner} and mutation_id = ${request.mutationId}::uuid and task_revision < ${revision}
+          returning 1`.execute(db)
+        return updated.rows.length === 1
+      }
+      const inserted = await sql`insert into hep.native_schedule_registrations
+        (workspace_id, instance_id, runtime_generation, task_id, session_id, subject_id,
+          task_revision, registered_revision, registered_next_at, next_at, rule_digest)
+        values (${workspace.id}, ${instanceId}, ${runtimeGeneration}, ${request.taskId}, ${sessionId}, ${subjectId},
+          ${revision}, ${revision}, ${request.nextAt}::timestamptz, ${request.nextAt}::timestamptz, ${request.ruleDigest})
+        on conflict do nothing returning 1`.execute(db)
       return inserted.rows.length === 1
     }
     const occurrences = request.kind === 'admit' ? [request] : [...request.occurrences]
@@ -62,8 +130,8 @@ export function useNativeScheduleAdmission(dataRoot: string, urlFile: string, bi
     try {
       return await db.transaction().execute(async transaction => {
         const message = await sql`insert into hep.native_schedule_messages
-          (workspace_id, instance_id, runtime_generation, message_id, admission_transaction)
-          values (${workspace.id}, ${instanceId}, ${runtimeGeneration}, ${request.messageId}, pg_current_xact_id())
+          (workspace_id, instance_id, runtime_generation, message_id)
+          values (${workspace.id}, ${instanceId}, ${runtimeGeneration}, ${request.messageId})
           on conflict do nothing returning 1`.execute(transaction)
         if (!message.rows.length) return false
         for (const occurrence of occurrences) {
@@ -71,8 +139,8 @@ export function useNativeScheduleAdmission(dataRoot: string, urlFile: string, bi
         select workspace_id, instance_id, runtime_generation, task_id from hep.native_schedule_registrations
         where workspace_id = ${workspace.id} and instance_id = ${instanceId} and runtime_generation = ${runtimeGeneration}
           and task_id = ${occurrence.taskId} and session_id = ${sessionId} and subject_id = ${subjectId}
-          and prompt_digest = ${occurrence.promptDigest}
-          and task_revision < ${occurrence.revision}::timestamptz
+          and mutation_id is null and rule_digest = ${occurrence.ruleDigest}
+          and task_revision < ${occurrence.revision}::timestamptz and next_at <= ${occurrence.occurrenceAt}::timestamptz
         for update
       ), admitted as (
         insert into hep.native_schedule_occurrences

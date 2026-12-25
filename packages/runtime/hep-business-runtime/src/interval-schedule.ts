@@ -1,12 +1,13 @@
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type { SessionId } from '@deepseek-ai/dsh-session'
+import type { NativeTask } from './native-schedule.ts'
 
 export const intervalScheduleToolName = 'schedule_create_interval'
 
 interface IntervalScheduleService {
   create(request: { title: string; prompt: string; timing: { kind: 'every'; every_seconds: number };
     target: { kind: 'session'; sessionId: SessionId } }, actor: SessionId, signal: AbortSignal):
-    Promise<{ id: string; kind: string; title: string; scheduledAt: string; everySeconds?: number; status: string }>
+    Promise<NativeTask>
 }
 
 /** 不接收墙钟或时区；原生调度在接受请求时用宿主时钟计算第一次投递。 */
@@ -20,9 +21,10 @@ export function intervalScheduleTool(service: IntervalScheduleService): ToolDefi
       interval_minutes: { type: 'integer', description: '正整数分钟数，最多 525600；每 3 分钟传 3。不接收时区、时间戳或重复规则。' },
     } },
     output: {
-      schema: { type: 'object', additionalProperties: false, required: ['id', 'kind', 'title', 'scheduledAt', 'everySeconds', 'status'], properties: {
+      schema: { type: 'object', additionalProperties: false, required: ['id', 'kind', 'title', 'scheduledAt', 'everySeconds', 'status', 'prompt', 'updatedAt', 'target'], properties: {
         id: { type: 'string' }, kind: { type: 'string', const: 'every' }, title: { type: 'string' }, scheduledAt: { type: 'string' },
-        everySeconds: { type: 'integer' }, status: { type: 'string' },
+        everySeconds: { type: 'integer' }, status: { type: 'string' }, prompt: { type: 'string' }, updatedAt: { type: 'string' },
+        target: { type: 'object', properties: { kind: { type: 'string' }, sessionId: { type: 'string' } } },
       } },
       render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
     },
@@ -41,7 +43,7 @@ export function intervalScheduleTool(service: IntervalScheduleService): ToolDefi
       const task = await service.create({ title: args.title, prompt: args.prompt, timing: { kind: 'every', every_seconds: minutes * 60 },
         target: { kind: 'session', sessionId } }, sessionId, exec.signal)
       return { id: task.id, kind: task.kind, title: task.title, scheduledAt: task.scheduledAt,
-        everySeconds: task.everySeconds, status: task.status }
+        everySeconds: task.everySeconds, status: task.status, prompt: task.prompt, updatedAt: task.updatedAt, target: task.target }
     },
   }
 }

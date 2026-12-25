@@ -319,43 +319,42 @@ export class BusinessConnection extends NativeConnection.HostConnectionService {
       || batch.index === batch.count - 1 && !synchronization.complete) throw new Error('控制同步回执无效')
     return { ...updated, synchronization }
   }
-  async scheduleAdmission(sessionId: string, scheduleAdmission: ScheduleAdmission, signal: AbortSignal): Promise<boolean> {
+  async scheduleAdmission(sessionId: string, scheduleAdmission: ScheduleAdmission, signal: AbortSignal, requestId: string = randomUUID()): Promise<boolean> {
     const { binding, coordinatorOrigin, sharedSecretFile } = this.businessConfig
     const { kind } = scheduleAdmission
-    const requestId = randomUUID(), started = performance.now()
+    const started = performance.now()
     const lifetime = AbortSignal.any([signal, this.businessLifetime.signal])
     const log = (cause?: string, status?: number) => logScheduleConfirmation(requestId, 'runtime', kind, started, cause, status)
     const context = this.control.contextForSession(sessionId)
     if (!context || !matchesInstance(context, binding) || context.subject.kind !== 'human'
       || this.control.isAnonymousInstance(binding) !== this.control.isSharedContext(context)) {
       log('context_invalid')
-      return false
+      throw new Error('原生日程缺少当前会话归属')
     }
     const unrestricted = this.control.isUnrestrictedInstance(binding)
     const url = new URL(`/control/${binding.instanceId}`, coordinatorOrigin)
     const secret = unrestricted ? undefined : readBusinessSecret(sharedSecretFile), nonce = randomBytes(24).toString('base64url')
     const assertion = { binding, context, scheduleAdmission, nonce, issuedAt: Date.now() }
-    const limited = AbortSignal.any([lifetime, AbortSignal.timeout(kind === 'admit' || kind === 'admit-batch' ? 8000 : 2500)])
+    const limited = AbortSignal.any([lifetime, AbortSignal.timeout(8000)])
     try {
       const response = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', [BUSINESS_REQUEST_ID_HEADER]: requestId,
         ...(unrestricted ? { authorization: `Bearer ${readMcpSharedToken(this.businessConfig.assetRoot)}` } : {}) },
         body: JSON.stringify(secret ? signBusinessControlAssertion(secret, assertion, 'POST', url.pathname) : assertion), signal: limited })
       if (!response.ok) {
         await response.body?.cancel()
-        log('http_rejected', response.status)
-        return false
+        throw Object.assign(new Error('原生日程登记服务返回异常'), { status: response.status })
       }
       const value = await response.json() as Record<string, unknown>
       limited.throwIfAborted()
       const reply = secret ? verifyBusinessControlAssertion(secret, value, 'RESPONSE', url.pathname, binding, this.nonces) : readBusinessAssertionValue(value, binding)
       if (reply.requestDigest !== nonce || typeof reply.scheduleAdmitted !== 'boolean') {
-        log('invalid_receipt', response.status)
-        return false
+        throw new SyntaxError('原生日程登记回执无效')
       }
       log(reply.scheduleAdmitted ? undefined : 'authority_rejected', response.status)
       return reply.scheduleAdmitted
     } catch (error) {
-      log(lifetime.aborted ? 'cancelled' : scheduleConfirmationCause(error))
+      const status = (error as { status?: number } | undefined)?.status
+      log(lifetime.aborted ? 'cancelled' : status ? 'http_rejected' : scheduleConfirmationCause(error), status)
       throw error
     }
   }

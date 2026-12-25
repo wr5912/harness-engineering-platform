@@ -1,20 +1,24 @@
+import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type { PreToolDecision, ToolExecution } from '@deepseek-ai/dsh-tools'
 import type { BusinessContext } from '@harness-engineering-platform/hep-business-control/contract'
 import { withBusinessContext, type BusinessControl } from '@harness-engineering-platform/hep-business-control/runtime-control'
 import { isReservedCompositionToolName } from '@harness-engineering-platform/hep-mcp/connections'
+import { runtimeModule } from '@harness-engineering-platform/hep-context/dsh-runtime'
 import { digest as controlDigest } from '@harness-engineering-platform/hep-business-control-client/contracts'
 import { installDispatchControl } from '@harness-engineering-platform/hep-business-control-client/dsh-adapter'
 import type { BusinessControlClient } from '@harness-engineering-platform/hep-business-control-client/core'
 import type { BusinessRuntimeConfig, expectedControlBinding } from '../contracts/boot.ts'
 import { assertBusinessWorkspaceTool, businessWorkspacePathError } from './workspace-files.ts'
 import { intervalScheduleToolName } from './interval-schedule.ts'
-import { registerCreatedSchedule, type NativeSchedules } from './native-schedule.ts'
+import { assertScheduleOwner, readScheduleStatus, scheduleEditRefusals, scheduleSaveUnknown, scheduleVersion, unconfirmedSchedule,
+  writeNativeSchedule, type NativeSchedules, type NativeTask, type ScheduleWriteReceipt } from './native-schedule.ts'
 import type { BusinessConnection } from './connection.ts'
 
 const mcpResourceTools = new Set(['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource'])
 export type BusinessToolRef = Pick<ToolExecution, 'agent' | 'name' | 'definition'>
 const scheduleTools = new Set(['schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit', 'schedule_update', 'schedule_delete'])
+const scheduleInputErrors = new Set(['invalid_selector', 'invalid_prompt', 'invalid_rule', 'invalid_time_zone', 'not_future', 'frequency_too_high', 'subagent_session'])
 
 export function businessToolDeniedReason(exec: { agent?: { session: { id: string } }; name: string; arguments?: unknown },
   sessionContext: (id: string) => BusinessContext | undefined, managedTools: ReadonlySet<string>,
@@ -94,41 +98,97 @@ export function registerWorkspaceAndScheduleTools(ctx: Context, control: Busines
     } catch {
       return exec.signal.aborted ? { kind: 'cancel' } : { kind: 'deny', reason: businessWorkspacePathError }
     }
-    if (exec.name === 'schedule_edit' || exec.name === 'schedule_view') {
-      const args = exec.arguments as { id?: string; action?: string; active?: boolean; expectedUpdatedAt?: string | null } | undefined
+    if (exec.name === 'schedule_view') {
+      const args = exec.arguments as { id?: string } | undefined
       if (!args?.id || !exec.agent) return { kind: 'deny', reason: '缺少自动化任务标识' }
       const task = await schedule()?.view({ id: args.id })
       if (!task || 'code' in task || task.target.kind !== 'session' || task.target.sessionId !== exec.agent.session.id)
         return { kind: 'deny', reason: '请在自动化任务页面管理该任务' }
-      if (exec.name === 'schedule_edit' && args.action !== 'delete' && !(args.action === 'update' && args.active === false
-        && Object.keys(args).every(key => ['id', 'action', 'active', 'expectedUpdatedAt'].includes(key))))
-        return { kind: 'deny', reason: '请在自动化任务页面修改任务或恢复执行' }
     }
     return next()
   }, { prepend: true })
+  ctx.on('tools/post-execute', async (exec, result, next) => {
+    const decision = await next()
+    const value = result.value
+    if (exec.name !== 'schedule_view' || result.isError || decision.kind !== 'accept' || decision.value !== undefined
+      || !value || typeof value !== 'object' || Array.isArray(value) || typeof value.id !== 'string') return decision
+    const sessionId = exec.agent?.session.id
+    const owner = sessionId && control.contextForSession(sessionId)
+    const task = await schedule()?.view({ id: value.id })
+    if (!sessionId || !owner || !task || 'code' in task || task.updatedAt !== value.updatedAt || !scheduleVersion(task, sessionId)) return decision
+    assertScheduleOwner(control, owner, sessionId, 'session:read')
+    const status = await readScheduleStatus(task, sessionId, scheduleAuthority, exec.signal)
+    return { ...decision, content: [...decision.content ?? result.content, { type: 'text', text: JSON.stringify({ taskId: task.id, ...status }) }] }
+  })
   ctx.on('tools/execute', async (exec, next) => {
     const interval = exec.name === intervalScheduleToolName
-    if (!interval && exec.name !== 'schedule_create') return next()
+    const edit = exec.name === 'schedule_edit', list = exec.name === 'schedule_list'
+    if (!interval && !edit && !list && exec.name !== 'schedule_create') return next()
     const sessionId = exec.agent?.session.id
-    const args = exec.arguments as { target?: string; prompt?: string } | undefined
+    const args = exec.arguments as { id?: string; expectedUpdatedAt?: string; target?: string; prompt?: string;
+      active?: boolean; limit?: number; offset?: number } | undefined
     const context = sessionId && control.contextForSession(sessionId)
-    const failed = (message: string) => ({ isError: true as const, error: { message }, content: [{ type: 'text' as const, text: message }] })
-    if (!sessionId || !context || (!interval && args?.target !== 'this_session') || typeof args?.prompt !== 'string')
-      return failed('自动化任务须选择本人当前会话')
-    try {
-      control.assert(context, 'session:prompt', [{ kind: 'session', id: sessionId }])
-      await control.inspect(context, 'input', args.prompt, exec.signal, 'session:prompt')
-      await connection.refresh()
-      if (!await scheduleAuthority(sessionId, { kind: 'check' }, exec.signal)) return failed('未能核对自动化任务的会话归属')
-    } catch {
-      return failed('未能核对自动化任务的会话归属')
+    const service = schedule()
+    const failed = (code: string, message: string, details?: object) => ({ isError: true as const, error: { code, message },
+      content: [{ type: 'text' as const, text: JSON.stringify({ code, message, ...details }) }] })
+    if (!sessionId || !context || !service) return failed('schedule_not_written', '自动化任务须选择本人当前会话')
+    if (list) {
+      assertScheduleOwner(control, context, sessionId, 'session:read')
+      const { DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT, formatScheduleLocalTime } = await runtimeModule<{
+        DEFAULT_LIST_LIMIT: number; MAX_LIST_LIMIT: number; formatScheduleLocalTime(task: NativeTask, at: string): string
+      }>('@deepseek-ai/dsh-schedule')
+      const limit = args?.limit ?? DEFAULT_LIST_LIMIT, offset = args?.offset ?? 0
+      if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_LIST_LIMIT || !Number.isSafeInteger(offset) || offset < 0)
+        return failed('invalid_rule', '分页参数无效')
+      const tasks = (await service.catalog()).filter(task => task.target.kind === 'session' && task.target.sessionId === sessionId
+        && (args?.active === undefined || (task.status === 'active') === args.active))
+      const items = tasks.slice(offset, offset + limit).map(task => ({
+        id: task.id, kind: task.kind, title: task.title, prompt: task.prompt, status: task.status, target: task.target,
+        scheduledAt: task.scheduledAt, scheduledAtLocal: formatScheduleLocalTime(task, task.scheduledAt),
+        ...(task.updatedAt && { updatedAt: task.updatedAt }),
+        ...(task.rrule && { rrule: task.rrule }), ...(task.everySeconds && { everySeconds: task.everySeconds }),
+      }))
+      return { isError: false, value: { items, shown: items.length, total: tasks.length, limit, offset }, content: [] }
     }
-    const result = await next()
-    const task = result.value
-    if (result.isError || !task || typeof task !== 'object' || Array.isArray(task) || typeof task.id !== 'string') return result
-    if (!await registerCreatedSchedule(schedule(), scheduleAuthority, sessionId, task.id, args.prompt, exec.signal).catch(() => false))
-      return failed('原生任务已保存，执行归属未登记。请在自动化任务中核对状态')
-    return result
+    let previous: NativeTask | undefined
+    if (edit) {
+      const task = args?.id && await service.view({ id: args.id })
+      if (!task || 'code' in task || !scheduleVersion(task, sessionId) || args?.expectedUpdatedAt !== task.updatedAt
+        || (args.target !== undefined && args.target !== 'this_session'))
+        return failed('schedule_conflict', '请先查询原任务，并使用当前版本修改')
+      previous = task
+    } else if (typeof args?.prompt !== 'string' || (!interval && args.target !== 'this_session')) {
+      return failed('schedule_not_written', '自动化任务须选择本人当前会话')
+    }
+    const requestId = randomUUID()
+    const unknown = (taskId = previous?.id) => failed('schedule_save_unknown', scheduleSaveUnknown, { taskId, requestId })
+    const assertOwner = () => assertScheduleOwner(control, context, sessionId)
+    try {
+      assertOwner()
+      if (typeof args?.prompt === 'string') await control.inspect(context, 'input', args.prompt, exec.signal, 'session:prompt')
+      await connection.refresh()
+      const { value, task, unconfirmed } = await writeNativeSchedule(service,
+        (session, request, signal) => scheduleAuthority(session, request, signal, requestId), sessionId, exec.signal, assertOwner,
+        previous, requestId, async (): Promise<ScheduleWriteReceipt<Awaited<ReturnType<typeof next>>>> => {
+          let result
+          try { result = await next() } catch { return { value: unknown() } }
+          const value = result.value
+          if (result.isError || !value || typeof value !== 'object' || Array.isArray(value)) return { value: unknown() }
+          if (typeof value.code === 'string' && (scheduleEditRefusals.has(value.code) || scheduleInputErrors.has(value.code)))
+            return { value: result, refused: true }
+          if (previous && value.id === previous.id && value.deleted === true) return { value: result }
+          const task = value as unknown as NativeTask
+          if (!scheduleVersion(task, sessionId) || (previous ? task.id !== previous.id : task.status !== 'active')
+            || !['active', 'paused', 'ended'].includes(task.status) || (typeof args?.prompt === 'string' && task.prompt !== args.prompt.trim()))
+            return { value: unknown(task.id) }
+          return { value: result, task }
+        })
+      if (!unconfirmed || !task) return value
+      return failed('schedule_registration_unconfirmed', unconfirmedSchedule(task.id, unconfirmed.pausedConfirmed),
+        { taskId: task.id, requestId, revision: task.updatedAt, scheduledAt: task.scheduledAt, ...unconfirmed })
+    } catch {
+      return failed('schedule_not_written', '未能核对任务归属及版本，请查询当前状态', { taskId: previous?.id, requestId })
+    }
   })
 }
 
