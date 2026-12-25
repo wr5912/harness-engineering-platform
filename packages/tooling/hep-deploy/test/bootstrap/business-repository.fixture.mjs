@@ -82,6 +82,6 @@ function createBusinessPluginFixture(directory, sources, url, { scope = '@hep-bu
 
 export function validRelease(source) {
   json(join(source, 'release-manifest.yaml'), {
-    kind: 'BusinessAgentReleaseManifest', schema_version: 1, source_contract: 'business:<agent-id>@<commit>', active_agent_ids: [],
+    kind: 'BusinessAgentReleaseManifest', schema_version: 2, source_contract: 'business:<agent-id>@<commit>',
   })
 }

@@ -9,9 +9,9 @@ import { parseArgs } from 'node:util'
 
 import manifest from '../resources/directory-layout.json' with { type: 'json' }
 import pluginCatalog from '../resources/plugin-catalog.json' with { type: 'json' }
-import { readMountEntries, sameDirectoryMount, type MountEntry } from './paths.ts'
+import { readMountEntries, retiredAgentRegistryPath, sameDirectoryMount, type MountEntry } from './paths.ts'
 import { businessPluginRepositoryPath, declaredBusinessPluginSource } from './business-plugin-source.ts'
-import { readInstallationIdentity, type InstalledWorkspaceIdentity } from './installed-workspace-identity.ts'
+import { installedHistoricalAgentRegistry, readInstallationIdentity, type InstalledWorkspaceIdentity } from './installed-workspace-identity.ts'
 import { DirectoryLayoutError, failLayout as fail, type LayoutIssue } from './directory-layout-error.ts'
 
 export { DirectoryLayoutError, type LayoutIssue } from './directory-layout-error.ts'
@@ -494,6 +494,12 @@ function inspectDirectoryEntry(base: string, path: string, relativePath: string,
   fail('directory_changed', relativePath, '目录在检查时发生变化')
 }
 
+function isHistoricalRegistryDirectory(root: string, parent: string, name: string, child: string) {
+  if (name !== 'workspace' || child !== dirname(retiredAgentRegistryPath)) return false
+  const roots = workspaceDirectoryLayout(root).repositories
+  return parent === join(root, roots.data) && installedHistoricalAgentRegistry(join(root, roots.program), parent)
+}
+
 export function inspectLayout(root: string, name = 'workspace') {
   const issues: LayoutIssue[] = []
   const delegated: { path: string; owner: string; ownerId: string; status: 'not_checked' }[] = []
@@ -530,6 +536,7 @@ export function inspectLayout(root: string, name = 'workspace') {
       if (entry.name === '.git' && entry.isFile() && directoryRule?.owner === 'Git') continue
       collect(() => {
         const path = join(parent, entry.name)
+        if (!directoryRule && entry.isDirectory() && isHistoricalRegistryDirectory(base, parent, name, entry.name)) return
         if (fileRule && (entry.isFile() || !directoryRule)) return checkFile(path, fileRule.kind)
         if (!entry.isDirectory()) fail('invalid_directory_entry', relativePath, '登记目录须为实体目录，受管文件须在指定位置')
         if (!directoryRule) fail('undeclared_directory', relativePath, '目录未在合同登记')

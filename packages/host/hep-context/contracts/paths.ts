@@ -80,6 +80,8 @@ export function defaultAssetRoot(environment = process.env): string {
   return resolve(value.assetRoot)
 }
 
+export const retiredAgentRegistryPath = 'registry/agents'
+
 export function workspaceLocalRelativePath(...parts: string[]): string {
   return join('.hep', 'state', ...parts)
 }

@@ -8,7 +8,7 @@ import { restoreRepository } from '../repository.mts'
 import { copyManagerState, packWorkspace, workspaceTargets } from '../workspace.mts'
 import { managerHome } from '../../../host/hep-context/contracts/manager-home.ts'
 
-test('完整安装快照保留登记的业务标签和 HOME，排除未声明历史', () => {
+test('完整安装快照保留当前业务资产和 HOME，排除旧标签', () => {
   const root = mkdtempSync(join(tmpdir(), 'hep five repos '))
   const write = (path, content) => { mkdirSync(join(path, '..'), { recursive: true }); writeFileSync(path, content) }
   const git = (path, ...args) => run('git', ['-C', path, ...args]).trim()
@@ -49,7 +49,7 @@ test('完整安装快照保留登记的业务标签和 HOME，排除未声明历
     write(join(manager, '.manager-workspace'), 'working marker')
     write(join(root, developmentSkill), 'working skill')
     const staging = join(root, 'staging'), data = join(root, 'manager-workspace/harness-engineering-platform-data')
-    repository(data, { 'registry/agents/example.yaml': 'source_ref: business:example@example-v1\n' })
+    repository(data, { 'README.md': 'data root' })
     const previous = process.env.HARNESS_MANAGER_DSH_HOME
     process.env.HARNESS_MANAGER_DSH_HOME = home
     let workspace
@@ -103,7 +103,7 @@ test('完整安装快照保留登记的业务标签和 HOME，排除未声明历
     assert.equal(readFileSync(join(targetHome, 'plugins/subscriptions/proxy.json'), 'utf8'), 'fixture-proxy')
     const target = join(staging, 'manager-workspace/business-agents'), info = workspace.repositories[2]
     restoreRepository(target, join(staging, 'install/repositories/business.bundle'), info.commit, info.origin)
-    assert.equal(git(target, 'tag', '--list'), 'example-v1')
+    assert.equal(git(target, 'tag', '--list'), '')
     assert.equal(git(target, 'status', '--porcelain'), '')
     assert.equal(git(target, 'remote', 'get-url', 'origin'), info.origin)
     const env = { ...process.env, HARNESS_ASSET_ROOT: data, HARNESS_MANAGER_DSH_HOME: home }

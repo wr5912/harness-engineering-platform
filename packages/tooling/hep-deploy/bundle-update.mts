@@ -25,6 +25,9 @@ import { installationProgressStdio, installationStdio, withInstallationChildLeas
 import { sha256File } from './manifest.mts'
 import { describeBundleTransaction, readBundleTransaction, sameDirectory, saveBundleTransaction, stampDirectory, type BundleUpdateTransaction } from './bundle-update-transaction.mts'
 import { assertPluginReleaseHistory } from './plugin-release-media.mts'
+import { bundleBusinessSourceImpact } from './business-source-impact.mts'
+import { confirmRetiredBusinessSources, describeRetirement, finishSourceRetirement, pendingSourceRetirement,
+  planRetiredBusinessSources, purgeRetiredBusinessSources } from './retired-business-sources.mts'
 
 type UpdateOptions = InstallOptions & { fromPrefix?: string; fromDataRoot?: string; canonical?: boolean; resume?: boolean; noRollback?: boolean }
 type Replacement = Awaited<ReturnType<typeof prepareInstallationReplacement>>
@@ -160,8 +163,16 @@ async function inspectBundleUpdate(options: UpdateOptions, { manifest, report }:
   if (!existsSync(workspaceLocalPath(source.prefix, 'installation.json'))) report.warnings.push('目标未保留安装来源清单；按当前目标目录继续更新')
   inspectMcpUpgradeSources(source.dataRoot)
   const activity = await inspectUpdateActivity(options, source)
+  const retirementScope = { source, targetRoot: locations.target.roots[0]!.path,
+    packageSha256: sha256File(join(options.bundleRoot, bundlePaths.manifest)) }
+  const pending = pendingSourceRetirement(retirementScope)
+  const impact = pending ? undefined : await bundleBusinessSourceImpact(source, options.bundleRoot, manifest)
+  const retirement = pending?.plan ?? await planRetiredBusinessSources(retirementScope, impact?.retired ?? [])
+  report.sourceRetirement = describeRetirement(retirement)
+  if (impact?.blocked.length) report.sourceRetirementBlocked = impact.blocked
   const suffix = `.backup-${new Date().toISOString().replace(/[:.]/g, '-')}-${randomUUID().slice(0, 8)}`
-  return { ...locations, ...activity, report: { ...report, backups: backupPaths(source, suffix) }, manifest, managerWorkspace, previousManagerWorkspace, tasks, suffix, preserveFrom }
+  return { ...locations, ...activity, report: { ...report, backups: backupPaths(source, suffix) }, manifest,
+    managerWorkspace, previousManagerWorkspace, tasks, suffix, preserveFrom, retirement, retirementScope, pending }
 }
 
 type BundleUpdatePlan = Awaited<ReturnType<typeof inspectBundleUpdate>>
@@ -262,7 +273,7 @@ async function performBundleSwitch(options: UpdateOptions, plan: BundleUpdatePla
   backups: ReturnType<typeof installationRootBackups>, transaction?: BundleUpdateTransaction) {
   const { report, source, target, targets, previousRoot, relocating, state, previousManagerWorkspace, tasks } = plan
   const { replacement } = progress
-  if (state) {
+  if (state && !progress.stopped) {
     progress.modifying = progress.stopped = true
     lifecycleCommand(source, ['stop'])
   }
@@ -308,7 +319,7 @@ function beginBundleTransaction(options: UpdateOptions, plan: BundleUpdatePlan, 
     targetLayoutVersion: plan.manifest.workspace?.directoryLayoutVersion ?? contract.schemaVersion,
     packageSha256: sha256File(join(options.bundleRoot, bundlePaths.manifest)),
     previousDestination: sourceRoot === targetRoot ? undefined : stampDirectory(targetRoot),
-    originalSessions: before?.sessions ?? [], taskSha256: tasks?.sha256, restoreWithoutHealthEndpoints,
+    originalSessions: before?.sessions ?? plan.pending?.service?.sessions ?? [], taskSha256: tasks?.sha256, restoreWithoutHealthEndpoints,
     replacement: replacement.snapshot, progress: replacement.progress,
   }
   saveBundleTransaction(transaction)
@@ -319,9 +330,18 @@ function finishBundleTransaction(transaction: BundleUpdateTransaction, phase: 'r
   const result = { ...report, transaction: { ...describeBundleTransaction(transaction), stage: phase } }
   transaction.result = result
   advance(transaction, phase)
-  try { rmSync(installationOperationPath(transaction.target.roots[0].path)) }
-  catch (error) { result.warnings.push(`事务终态已保存，可使用 --update --resume 清理记录：${errorText(error)}`) }
+  cleanBundleTransaction(transaction, result)
   return result
+}
+
+function cleanBundleTransaction(transaction: BundleUpdateTransaction, result: InstallReport) {
+  const { source, target, packageSha256 } = transaction
+  const targetRoot = target.roots[0].path
+  try {
+    finishSourceRetirement({ source, targetRoot, packageSha256 })
+    rmSync(installationOperationPath(targetRoot))
+  }
+  catch (error) { result.warnings.push(`事务终态已保存，可使用 --update --resume 清理记录：${errorText(error)}`) }
 }
 
 async function restoreInstallationRoot(transaction: BundleUpdateTransaction, replacement: Replacement) {
@@ -393,6 +413,8 @@ async function applyBundleUpdate(options: UpdateOptions, plan: BundleUpdatePlan)
   let transaction: BundleUpdateTransaction | undefined
   verifyInstallationManagerMount(options, plan.manifest)
   progress.replacement = await prepareBundleSwitch(options, plan, () => { if (transaction) saveBundleTransaction(transaction) })
+  if (plan.retirement) await retireBeforeSwitch(options, plan, progress, restoreWithoutHealthEndpoints,
+    () => { if (transaction) saveBundleTransaction(transaction) })
   installationDiskBudget(plan.target.roots, options, plan.manifest, { action: '全量更新', preserveFrom: plan.preserveFrom })
   if (progress.replacement) transaction = beginBundleTransaction(options, plan, progress.replacement, restoreWithoutHealthEndpoints)
   const recover = () => transaction ? recoverBundleTransaction(transaction, report)
@@ -403,6 +425,41 @@ async function applyBundleUpdate(options: UpdateOptions, plan: BundleUpdatePlan)
       warnings: [...new Set([...report.warnings, ...installed.warnings])] }
     return transaction ? finishBundleTransaction(transaction, 'committed', completed) : completed
   } catch (error) { return failBundleUpdate(error, report, progress, recover, transaction, options.noRollback) }
+}
+
+async function retireBeforeSwitch(options: UpdateOptions, plan: BundleUpdatePlan, progress: SwitchProgress,
+  restoreWithoutHealthEndpoints: boolean, checkpoint: () => void) {
+  const { source, target, state, before, retirement, retirementScope, pending } = plan
+  if (!retirement) return
+  const candidate = inspectBundle(options, true)
+  if (sha256File(join(options.bundleRoot, bundlePaths.manifest)) !== retirementScope.packageSha256) {
+    throw Error('确认后升级介质已变化')
+  }
+  if (!pending) {
+    const impact = await bundleBusinessSourceImpact(source, options.bundleRoot, candidate.manifest)
+    if (impact.blocked.length || JSON.stringify(impact.retired) !== JSON.stringify(retirement.targets)) {
+      throw Error('确认后受影响实例已变化，请重新预览')
+    }
+  }
+  const service = pending?.service ?? (state && { state, sessions: before?.sessions ?? [] })
+  plan.report.sourceRetirement = await purgeRetiredBusinessSources(retirementScope, retirement, {
+    resume: options.resume, service,
+    quiesce() {
+      if (managedState(source.dataRoot, source.prefix)) lifecycleCommand(source, ['stop'])
+      if (managedState(source.dataRoot, source.prefix)) throw Error('原平台仍在运行，未清除业务数据')
+    },
+  })
+  if (service) {
+    progress.stopped = true
+    plan.state = service.state
+  }
+  try {
+    progress.replacement = await prepareInstallationReplacement(source, target, checkpoint)
+    if (service) progress.replacement.snapshot.host.platform = service.state
+  } catch (error) {
+    if (service) await restoreStoppedService(source, service.state, service.sessions, restoreWithoutHealthEndpoints)
+    throw error
+  }
 }
 
 async function resumeBundleUpdate(options: UpdateOptions, report: InstallReport, root: string) {
@@ -418,7 +475,7 @@ async function resumeBundleUpdate(options: UpdateOptions, report: InstallReport,
     const current = readBundleTransaction(root)
     if (current.id !== transaction.id) throw new Error('待恢复的全量更新事务已变化')
     if (current.result && ['committed', 'rolled-back'].includes(current.phase)) {
-      rmSync(installationOperationPath(root))
+      cleanBundleTransaction(current, current.result)
       return current.result
     }
     return recoverBundleTransaction(current, report)
@@ -431,10 +488,18 @@ export async function updateBundle(options: UpdateOptions): Promise<InstallRepor
   const { prefix, dataRoot } = inspection.report
   const targets = workspaceTargets(inspection.manifest, prefix, dataRoot)
   const root = targets?.root ?? prefix
-  if (options.resume) return resumeBundleUpdate(options, inspection.report, root)
-  if (existsSync(installationOperationPath(root))) throw new Error(`存在未完成安装事务：${installationOperationPath(root)}；使用 --update --resume 查询或恢复`)
+  if (existsSync(installationOperationPath(root))) {
+    if (options.resume) return resumeBundleUpdate(options, inspection.report, root)
+    throw new Error(`存在未完成安装事务：${installationOperationPath(root)}；使用 --update --resume 查询或恢复`)
+  }
   const plan = await inspectBundleUpdate(options, inspection)
-  if (!options.dryRun) return withBundleUpdateGuards(plan.source, plan.target, false, () => applyBundleUpdate(options, plan))
-  if (plan.targets) await prepareInstallationReplacement(plan.source, plan.target)
-  return plan.report
+  if (options.resume && !plan.pending) throw Error('没有匹配的全量更新或永久清除事务')
+  if (options.dryRun) {
+    if (plan.targets) await prepareInstallationReplacement(plan.source, plan.target)
+    return plan.report
+  }
+  if (plan.report.sourceRetirementBlocked?.length) throw Error(plan.report.sourceRetirementBlocked.join('\n'))
+  if (plan.pending && !options.resume) throw Error('使用原介质和 --update --resume 继续已确认的永久清除')
+  if (plan.retirement && !plan.pending) await confirmRetiredBusinessSources(plan.retirement, options.confirmPurge)
+  return withBundleUpdateGuards(plan.source, plan.target, Boolean(options.resume), () => applyBundleUpdate(options, plan))
 }

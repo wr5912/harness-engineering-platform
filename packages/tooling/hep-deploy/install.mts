@@ -57,6 +57,7 @@ export interface InstallOptions {
   privateZipMedia?: string
   preserveFrom?: { prefix: string; dataRoot: string; managerHome?: string }
   previousPaths?: { prefix: string; dataRoot: string; home: string; workspace: string }
+  confirmPurge?: string
 }
 
 export interface InstallReport {
@@ -83,6 +84,8 @@ export interface InstallReport {
   transaction?: { id: string; stage: string; sourceLayoutVersion: number; targetLayoutVersion: number }
   repositories?: Array<{ path: string; declared?: string; actual: string }>
   pluginRelease?: string
+  sourceRetirement?: ReturnType<typeof import('./retired-business-sources.mts').describeRetirement>
+  sourceRetirementBlocked?: string[]
   storage?: ReturnType<typeof installationDiskBudget>
 }
 

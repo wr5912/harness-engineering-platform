@@ -1,63 +1,66 @@
-import { existsSync } from 'node:fs'
-import { join } from 'node:path'
-import { load } from 'js-yaml'
-import { businessGitPathspec, businessIdentity, BUSINESS_VARIANT_ID, type BusinessIdentity } from '../../host/hep-assets/contracts/business-identity.ts'
-import { businessAncestorRef, businessAssetHistoryRef, isBusinessAncestor, readBusinessAssetHistory } from '../../host/hep-assets/contracts/business-git-history.ts'
+import { businessGitPathspec, businessIdentityPath, BUSINESS_VARIANT_ID, type BusinessIdentity } from '../../host/hep-assets/contracts/business-identity.ts'
+import { readCommittedBusinessManifest } from '../../host/hep-assets/contracts/business-asset-contract.ts'
+import { businessAncestorRef, isBusinessAncestor, readBusinessAssetHistory, type BusinessAssetHistory } from '../../host/hep-assets/contracts/business-git-history.ts'
+import { readCommittedBusinessVariant } from '../../host/hep-compute-variants/contracts/declarations.ts'
 import { run } from './fsutil.mts'
-import { type SnapshotReference } from './repository.mts'
+import type { SnapshotReference } from './repository.mts'
 
 const git = (root: string, ...args: string[]) => run('git', ['--no-replace-objects', '-C', root, ...args]).trim()
-const versionCommit = /^[a-f0-9]{40}$/u
-
-function fixedBusinessVersions(data: string, revision: string) {
-  if (!existsSync(join(data, '.git'))) return []
-  const files = git(data, 'ls-tree', '-r', '-z', '--name-only', revision, '--', 'registry/agents').split('\0').filter(Boolean)
-  return files.filter(file => /\.(?:yaml|yml)$/u.test(file)).flatMap(file => {
-    const record = load(git(data, 'show', revision + ':' + file)) as { source_ref?: unknown }
-    const source = record?.source_ref
-    if (typeof source !== 'string' || !source.startsWith('business:')) return []
-    const identity = businessIdentity(source)
-    return identity.tag ? [identity] : []
-  })
-}
 
 function assetIdentities(repository: string, commit: string): BusinessIdentity[] {
   const files = git(repository, 'ls-tree', '-r', '-z', '--name-only', commit, '--', 'agents').split('\0')
-  return files.flatMap(file => {
-    const match = /^agents\/([a-z0-9-]+)\/(?:variants\/([^/]+)\/)?harness\.yaml$/u.exec(file)
-    if (!match || match[2] && !BUSINESS_VARIANT_ID.test(match[2])) return []
-    return [{ id: match[1]!, variantId: match[2] }]
-  })
-}
-
-function resolveVersion(repository: string, { id, variantId, tag }: BusinessIdentity) {
-  const revision = versionCommit.test(tag!) ? tag! : 'refs/tags/' + tag
-  const commit = git(repository, 'rev-parse', '--verify', revision + '^{commit}')
-  git(repository, 'cat-file', '-e', `${commit}:agents/${id}/${variantId ? 'variants/' + variantId + '/' : ''}harness.yaml`)
-  return { revision, commit }
-}
-
-export function verifyBundledBusinessVersions(data: string, business: string) {
-  for (const identity of fixedBusinessVersions(data, 'HEAD')) resolveVersion(business, identity)
-}
-
-export function businessSnapshotReferences(repository: string, commit: string, data: string, dataRevision = 'HEAD') {
-  const refs = new Map<string, string>(), versions = new Set([commit])
-  for (const identity of fixedBusinessVersions(data, dataRevision)) {
-    const version = resolveVersion(repository, identity)
-    versions.add(version.commit)
-    if (version.revision.startsWith('refs/tags/')) refs.set(version.revision, git(repository, 'rev-parse', version.revision))
-    else if (version.commit !== commit) refs.set(`refs/hep/versions/${version.commit}`, version.commit)
+  const identities = new Map<string, BusinessIdentity>()
+  for (const file of files) {
+    const match = /^agents\/([a-z0-9-]+)\/(?:variants\/([^/]+)\/)?(harness\.yaml|variant\.json)$/u.exec(file)
+    if (!match) continue
+    const [_, id, variantId, name] = match
+    if (variantId ? !BUSINESS_VARIANT_ID.test(variantId) : name !== 'harness.yaml') continue
+    const identity = { id: id!, variantId }
+    identities.set(businessIdentityPath(identity), identity)
   }
+  return [...identities.values()]
+}
+
+function requireVersion(repository: string, commit: string, identity: BusinessIdentity) {
+  const path = `${businessIdentityPath(identity)}/harness.yaml`
+  if (git(repository, 'cat-file', '-t', `${commit}:${path}`) !== 'blob') {
+    throw Error(`固定业务提交缺少 Harness：${commit}:${path}`)
+  }
+}
+
+function retainVariant(repository: string, commit: string, id: string, variantId: string, refs: Map<string, string>) {
+  const variant = readCommittedBusinessVariant(repository, id, variantId, commit)
+  if (!variant) return
+  requireVersion(repository, variant.source_commit, { id, variantId })
+  requireVersion(repository, variant.parent_commit, { id })
+  for (const fixed of [variant.source_commit, variant.parent_commit]) {
+    if (fixed !== commit) refs.set(`refs/hep/versions/${fixed}`, fixed)
+  }
+  const relations = [[variant.parent_commit, variant.source_commit], [variant.source_commit, commit]] as const
+  for (const [before, after] of relations) {
+    if (before === after) continue
+    if (!isBusinessAncestor(repository, before, after)) {
+      throw Error(`当前交付缺少变体的有效父版本关系：${variant.source_id}`)
+    }
+    refs.set(businessAncestorRef(after, before), before)
+  }
+  if (variant.parent_commit !== commit) refs.set(businessAncestorRef(commit, variant.parent_commit), variant.parent_commit)
+}
+
+export function businessSnapshotSelection(repository: string, commit: string) {
+  const refs = new Map<string, string>()
+  const active = new Set((readCommittedBusinessManifest(repository, commit)?.agents ?? [])
+    .filter(entry => entry.status === 'active').map(entry => entry.agent_id))
+  const entries: BusinessAssetHistory['entries'] = []
   for (const identity of assetIdentities(repository, commit)) {
+    const { id, variantId } = identity
+    requireVersion(repository, commit, identity)
     const latest = git(repository, 'log', '-1', '--format=%H', commit, '--', ...businessGitPathspec(identity))
     const original = readBusinessAssetHistory(repository, identity, latest)
-    if (original && original !== commit) refs.set(businessAssetHistoryRef(commit, identity), original)
+    if (original && original !== commit) entries.push({ ...identity, commit: original })
+    if (variantId && active.has(id)) retainVariant(repository, commit, id, variantId, refs)
   }
-  for (const descendant of versions) for (const ancestor of versions) {
-    if (ancestor !== descendant && isBusinessAncestor(repository, ancestor, descendant)) {
-      refs.set(businessAncestorRef(descendant, ancestor), ancestor)
-    }
-  }
-  return [...refs.entries()].sort(([left], [right]) => left.localeCompare(right)).map(([ref, object]): SnapshotReference => ({ ref, object }))
+  const selected = [...refs].sort(([left], [right]) => left.localeCompare(right))
+    .map(([ref, object]): SnapshotReference => ({ ref, object }))
+  return { refs: selected, assetHistory: { schemaVersion: 1, entries } satisfies BusinessAssetHistory }
 }

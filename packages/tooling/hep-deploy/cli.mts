@@ -77,7 +77,7 @@ function validateOptions(command: string, options: Options): void {
     'release-prepare': ['program-root', 'data-root', 'environment', 'kind', 'agent-id', 'expected-image-id', 'expected-archive-sha256'],
     'docker-resources-prepare': ['arch', 'out', 'source-directory', 'buildx-out', 'buildx-source-directory', 'base-image-out', 'base-image-source-directory'],
     'lfx-prepare': ['program-root', 'arch', 'python'],
-    install: ['bundle-root', 'prefix', 'data-root', 'from-prefix', 'from-data-root', 'host', 'port', 'gateway-port', 'public-url', 'overwrite', 'backup-dir', 'keep-backups', 'confirm-delete'],
+    install: ['bundle-root', 'prefix', 'data-root', 'from-prefix', 'from-data-root', 'host', 'port', 'gateway-port', 'public-url', 'overwrite', 'backup-dir', 'keep-backups', 'confirm-delete', 'confirm-purge'],
     backup: ['prefix', 'data-root', 'backup-dir', 'keep-backups'],
     restore: ['from'],
     uninstall: ['prefix', 'data-root', 'backup-dir', 'keep-backups', 'confirm-delete'],
@@ -745,6 +745,7 @@ async function installCommand(options: Options, _command: string) {
   }
   const overwrite = text(options, 'overwrite')
   if (overwrite !== undefined && overwrite !== 'ask' && overwrite !== 'backup' && overwrite !== 'purge') throw new Error('--overwrite 必须为 ask、backup 或 purge')
+  if (options['confirm-purge'] !== undefined && !flag(options, 'update')) throw Error('--confirm-purge 适用于全量升级')
   const json = flag(options, 'json')
   const report = await withInstallationReportOutput(json, () => installDeployment({
     bundleRoot: resolve(bundleRoot),
@@ -761,6 +762,7 @@ async function installCommand(options: Options, _command: string) {
     update: flag(options, 'update'), overwrite, yes: flag(options, 'yes'),
     backupDir: text(options, 'backup-dir'), keepBackups: backupCount(options), confirmDelete: text(options, 'confirm-delete'),
     noRollback: flag(options, 'no-rollback'), resume: flag(options, 'resume'),
+    confirmPurge: text(options, 'confirm-purge'),
   }))
   printInstallResult(report, json)
   return 0

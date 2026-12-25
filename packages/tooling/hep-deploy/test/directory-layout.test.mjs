@@ -220,6 +220,30 @@ test('复用未变化的安装清单，替换、原址改写和链接需要重�
   }
 })
 
+test('已退役的 Agent 登记目录只允许可核对的历史安装提交', t => {
+  const root = workspace(t), data = join(root, contract.repositories.data)
+  const relativeDir = 'registry/agents', directory = join(data, relativeDir)
+  mkdirSync(directory, { recursive: true })
+  writeFileSync(join(directory, 'fixture.yaml'), 'id: fixture\n')
+  const rejected = () => inspectLayout(root).issues.some(issue => issue.path === `${contract.repositories.data}/registry`)
+  assert.equal(rejected(), true)
+  const git = (...args) => execFileSync('git', ['-C', data, '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid',
+    '-c', 'commit.gpgSign=false', '-c', 'core.hooksPath=/dev/null', ...args], { encoding: 'utf8' }).trim()
+  git('add', relativeDir)
+  git('commit', '-qm', '历史数据夹具')
+  assert.equal(rejected(), true)
+  const installation = join(root, contract.repositories.program, '.hep/state/installation.json')
+  mkdirSync(dirname(installation), { recursive: true })
+  const commit = git('rev-parse', 'HEAD'), origin = 'https://example.invalid/repo.git'
+  const repositories = [['control', '.'], ['manager-home', contract.repositories.managerHome], ['business', contract.repositories.business]]
+  writeFileSync(installation, JSON.stringify({ schemaVersion: 1, package: { commit }, data: { commit },
+    source: { programOrigin: origin, dataOrigin: origin }, workspace: { directoryLayoutVersion: contract.schemaVersion,
+      repositories: repositories.map(([name, path]) => ({ name, path, commit, origin })) } }))
+  assert.equal(rejected(), false)
+  writeFileSync(join(directory, 'returned.yaml'), 'source: unexpected\n')
+  assert.equal(rejected(), true)
+})
+
 test('分离布局从当前仓库角色分配命令暂存、缓存与 GC 租约', t => {
   const root = workspace(t)
   const data = contract.splitWorkspace.data

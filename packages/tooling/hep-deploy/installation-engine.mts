@@ -538,6 +538,8 @@ export function printInstallResult(report: DeploymentInstallReport, byJson: bool
   if (report.backups) console.log(`原安装备份：${JSON.stringify(report.backups)}`)
   if ('backup' in report && report.backup) console.log(`安装备份：${report.backup}`)
   if ('plan' in report && report.plan) console.log(JSON.stringify(report.plan, null, 2))
+  if (report.sourceRetirement) console.log(JSON.stringify(report.sourceRetirement, null, 2))
+  if (report.sourceRetirementBlocked?.length) console.warn(report.sourceRetirementBlocked.join('\n'))
   if (Object.keys(report.runtime).length) console.log(`运行时：${JSON.stringify(report.runtime)}`)
   console.log(`自启动：${report.autostart}`)
   printInstalledImage(report)

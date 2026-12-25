@@ -5,6 +5,7 @@ import { basename, delimiter, dirname, join, posix, relative, resolve } from 'no
 import { sameDirectoryMount, userHome, workspaceLocalPath, workspaceLocalRelativePath } from '../../host/hep-context/contracts/paths.ts'
 import { preparedBuildNpm } from './build/build-npm.mts'
 import { businessSource, runtimeSource } from '@harness-engineering-platform/hep-assets/source'
+import { isBusinessAncestor } from '../../host/hep-assets/contracts/business-git-history.ts'
 import { businessVariantDeclarations } from '../../host/hep-compute-variants/contracts/declarations.ts'
 import { dataPath } from '../../host/hep-assets/contracts/asset-files.ts'
 import { assertAssetPath } from '../../host/hep-assets/contracts/candidate-files.ts'
@@ -369,7 +370,7 @@ export function workspaceCandidates(business: string) {
 
 function assertBundledSource(repository: string, head: string, commit: string): void {
   const ancestors = run('git', ['-C', repository, 'for-each-ref', '--contains', commit, '--format=%(refname)', 'refs/tags']).trim()
-  if (!ancestors && run('git', ['-C', repository, 'merge-base', head, commit]).trim() !== commit) {
+  if (!ancestors && !isBusinessAncestor(repository, commit, head)) {
     throw new Error(`变体的固定 Git 提交不可随当前业务仓发布：${commit}`)
   }
 }

@@ -4,9 +4,9 @@ import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import test from 'node:test'
 import { run } from '../fsutil.mts'
-import { inspectFrozenBundleRevision, restoreRepository, snapshotRepository } from '../repository.mts'
-import { businessSnapshotReferences } from '../business-snapshot.mts'
-import { isBusinessAncestor, readBusinessAssetHistory } from '../../../host/hep-assets/contracts/business-git-history.ts'
+import { inspectFrozenBundleRevision, restoreRepository, snapshotRepository, writeRepositorySnapshot } from '../repository.mts'
+import { businessSnapshotSelection } from '../business-snapshot.mts'
+import { businessAssetHistoryRef, isBusinessAncestor, readBusinessAssetHistory } from '../../../host/hep-assets/contracts/business-git-history.ts'
 
 test('仓库快照保留原 HEAD 和 origin，排除旧对象及工作树改动', () => {
   const root = mkdtempSync(join(tmpdir(), 'hep-repository-'))
@@ -46,46 +46,57 @@ test('仓库快照保留原 HEAD 和 origin，排除旧对象及工作树改动'
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
 
-test('精简介质保留登记的业务标签、资产提交和版本关系，排除无关历史', t => {
+test('业务浅快照保留必要变体、资产修改提交和父版关系', t => {
   const root = mkdtempSync(join(tmpdir(), 'hep-business-snapshot-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const source = join(root, 'business'), data = join(root, 'data'), checkout = join(root, 'checkout')
+  const source = join(root, 'business'), checkout = join(root, 'checkout')
   const git = (repository, ...args) => run('git', ['-C', repository, ...args]).trim()
-  for (const repository of [source, data]) {
-    mkdirSync(repository)
-    git(repository, 'init', '-b', 'main')
-    git(repository, 'config', 'user.name', 'test fixture')
-    git(repository, 'config', 'user.email', 'fixture@example.invalid')
-    git(repository, 'remote', 'add', 'origin', 'https://example.invalid/' + relative(root, repository))
-  }
-  const save = (repository, path, body) => {
-    const file = join(repository, path)
+  mkdirSync(source)
+  git(source, 'init', '-b', 'main')
+  git(source, 'config', 'user.name', 'test fixture')
+  git(source, 'config', 'user.email', 'fixture@example.invalid')
+  git(source, 'remote', 'add', 'origin', 'https://example.invalid/business')
+  const save = (path, body) => {
+    const file = join(source, path)
     mkdirSync(join(file, '..'), { recursive: true })
     writeFileSync(file, body)
-    git(repository, 'add', '-A')
-    git(repository, 'commit', '-qm', '登记 ' + path)
-    return git(repository, 'rev-parse', 'HEAD')
+    git(source, 'add', '-A')
+    git(source, 'commit', '-qm', '登记 ' + path)
+    return git(source, 'rev-parse', 'HEAD')
   }
-  const old = save(source, 'retired.md', '仅历史')
+  const old = save('retired.md', '仅历史')
+  const assetCommit = save('agents/unmodified/harness.yaml', 'unchanged asset')
   rmSync(join(source, 'retired.md'))
-  const business = save(source, 'agents/demo/harness.yaml', 'specification')
-  git(source, 'tag', '-a', 'keep-selected', '-m', '已登记业务版本')
-  const head = save(source, 'README.md', '使用入口')
-  git(source, 'tag', 'unrelated')
-  save(data, 'registry/agents/demo.yaml', 'source_ref: business:demo@keep-selected\n')
-  const refs = businessSnapshotReferences(source, head, data)
+  const parent = save('agents/demo/harness.yaml', 'specification')
+  git(source, 'tag', 'old-release', assetCommit)
+  const directory = 'agents/demo/variants/VAR-r1-1/'
+  const variant = save(directory + 'harness.yaml', 'variant specification')
+  save(directory + 'variant.json', JSON.stringify({ schema_version: 1, id: 'VAR-r1-1', agent_id: 'demo',
+    variant_name: '验收变体', compute_tier: 'low', source_commit: variant, parent_commit: parent }))
+  const head = save('manifest.yaml', 'agents: [{ agent_id: demo, path: agents/demo, status: active }]')
+  const selection = businessSnapshotSelection(source, head)
   const bundle = join(root, 'business.bundle')
-  const original = snapshotRepository(source, checkout, bundle, { refs })
-  rmSync(source, { recursive: true })
+  const original = snapshotRepository(source, checkout, bundle, selection)
+  const legacy = join(root, 'legacy.bundle')
+  writeRepositorySnapshot(source, legacy, head, null, [{ ref: businessAssetHistoryRef(head, { id: 'unmodified' }), object: assetCommit }])
   const installed = join(root, 'installed')
   mkdirSync(installed)
   restoreRepository(installed, bundle, original.commit, original.origin, true, original.branch)
   assert.equal(git(installed, 'rev-parse', 'HEAD'), head)
-  assert.equal(git(installed, 'tag', '--list'), 'keep-selected')
-  assert.equal(git(installed, 'rev-parse', 'keep-selected^{commit}'), business)
-  assert.equal(readBusinessAssetHistory(installed, { id: 'demo' }, head), business)
-  assert.ok(isBusinessAncestor(installed, 'keep-selected', 'HEAD'))
+  assert.equal(git(installed, 'tag', '--list'), '')
+  assert.equal(readBusinessAssetHistory(installed, { id: 'unmodified' }, head), assetCommit)
+  assert.equal(git(installed, 'cat-file', '-t', variant + ':' + directory + 'harness.yaml'), 'blob')
+  assert.ok(isBusinessAncestor(installed, parent, variant))
+  assert.ok(isBusinessAncestor(installed, parent, head))
+  assert.throws(() => git(installed, 'cat-file', '-e', assetCommit))
   assert.throws(() => git(installed, 'cat-file', '-e', old))
+  assert.equal(existsSync(join(installed, 'retired.md')), false)
+
+  const historical = join(root, 'historical')
+  mkdirSync(historical)
+  restoreRepository(historical, legacy, head, original.origin, true, null)
+  assert.equal(readBusinessAssetHistory(historical, { id: 'unmodified' }, head), assetCommit)
+  assert.equal(readFileSync(join(source, '.git', 'refs/tags/old-release'), 'utf8').trim(), assetCommit)
 })
 
 test('当前工作树快照包含增改删、链接和可执行权限，排除忽略文件并保留 Git 基线', () => {

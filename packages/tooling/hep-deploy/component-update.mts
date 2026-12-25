@@ -1,7 +1,7 @@
 import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import { workspaceLocalPath, workspaceScratchDirectory } from '../../host/hep-context/contracts/paths.ts'
+import { retiredAgentRegistryPath, workspaceLocalPath, workspaceScratchDirectory } from '../../host/hep-context/contracts/paths.ts'
 import { splitWorkspaceForData } from '../../host/hep-context/contracts/directory-layout.ts'
 import { businessArtifactObject, inspectBusinessArtifact } from './agent/artifact-groups.mts'
 import { bundlePaths } from './bundle-layout.mts'
@@ -13,10 +13,13 @@ import { archiveOutputScratch, assertArchiveDestination, copyTree, publishArchiv
 import { acquireInstallationGuard, installationLockRoot } from './installation-lock.mts'
 import { collectEntries, readManifest, sha256File, sha256Text, verifyEntries, type Manifest } from './manifest.mts'
 import { readRepositorySnapshot, repositoryOrigin, repositorySnapshotPolicy, restoreRepository, snapshotMetadataSuffix,
-  writeRepositorySnapshot, type SnapshotReference } from './repository.mts'
-import { businessSnapshotReferences, verifyBundledBusinessVersions } from './business-snapshot.mts'
+  writeRepositorySnapshot } from './repository.mts'
+import { businessSnapshotSelection } from './business-snapshot.mts'
+import { installBusinessAssetHistory } from '../../host/hep-assets/contracts/business-git-history.ts'
 import { inspectWorkspaceBusinessArtifacts, packWorkspaceBusinessArtifacts, restoreWorkspaceBusinessArtifacts } from './workspace-artifacts.mts'
 import { workspaceInstallDataPath } from './workspace.mts'
+import { componentBusinessSourceImpact } from './business-source-impact.mts'
+import { installedLocation } from './installation-files.mts'
 
 export type Component = 'business-agents' | 'harness-engineering-platform-data'
 const businessComponent = 'business-agents'
@@ -145,11 +148,14 @@ function manifestFor(bundle: Bundle): Manifest {
 
 function materializeComponentPair(component: Component, source: string, peerSource: string, commit: string, peerCommit: string,
   files: { bundle: string; peerBundle: string; candidate: string; peerRoot: string }) {
-  const refs = component === businessComponent ? businessSnapshotReferences(source, commit, peerSource) : undefined
-  const peerRefs = component === dataComponent ? businessSnapshotReferences(peerSource, peerCommit, source, commit) : undefined
-  writeRepositorySnapshot(source, files.bundle, commit, null, refs)
+  const selected = component === businessComponent ? businessSnapshotSelection(source, commit) : undefined
+  const peer = component === dataComponent ? businessSnapshotSelection(peerSource, peerCommit) : undefined
+  writeRepositorySnapshot(source, files.bundle, commit, null, selected?.refs, selected?.assetHistory)
   restore(files.candidate, files.bundle, commit, repositoryOrigin(source))
-  writeRepositorySnapshot(peerSource, files.peerBundle, peerCommit, null, peerRefs)
+  if (component === dataComponent && lstatSync(join(files.candidate, retiredAgentRegistryPath), { throwIfNoEntry: false })) {
+    throw Error('当前数据仓更新包不得携带退役的业务来源登记')
+  }
+  writeRepositorySnapshot(peerSource, files.peerBundle, peerCommit, null, peer?.refs, peer?.assetHistory)
   restore(files.peerRoot, files.peerBundle, peerCommit, repositoryOrigin(peerSource))
 }
 
@@ -383,6 +389,7 @@ function fetchComponent(repository: string, media: Media, checkout: string) {
   if (git(repository, 'rev-parse', '--verify', `${media.bundle.commit}^{commit}`).trim() !== media.bundle.commit) {
     throw new Error('目标 Git 没有收到指定组件提交')
   }
+  if (snapshot?.assetHistory) installBusinessAssetHistory(repository, snapshot.commit, snapshot.assetHistory)
 }
 
 function installedExtensions(media: Media) {
@@ -475,18 +482,16 @@ function checkInlineArtifacts(media: Media, data: string, business: string, chan
 function verifyPeer(component: Component, candidate: string, data: string, business: string) {
   if (component === businessComponent) {
     verifyBusinessCatalog(data, candidate)
-    verifyBundledBusinessVersions(data, candidate)
     verifyBusinessImports(data, candidate)
   } else {
     immediatelyAvailableData(candidate, relative(data, business))
-    verifyBundledBusinessVersions(candidate, business)
     verifyBusinessImports(candidate, business)
   }
 }
 
-function checkoutPrior(root: string, commit: string, staging: string, origin: string, refs?: SnapshotReference[]) {
+function checkoutPrior(root: string, commit: string, staging: string, origin: string, selection?: ReturnType<typeof businessSnapshotSelection>) {
   const bundle = join(staging, 'prior.bundle')
-  writeRepositorySnapshot(root, bundle, commit, null, refs)
+  writeRepositorySnapshot(root, bundle, commit, null, selection?.refs, selection?.assetHistory)
   const tree = join(staging, 'prior')
   restore(tree, bundle, commit, origin)
   return tree
@@ -529,19 +534,19 @@ export async function updateComponent(options: UpdateOptions) {
         if (dryRun) throw new Error('组件更新有待恢复的事务，请在同一安装上重试正式命令')
         recoverTransaction(prefix, data, business, installed)
       }
-      return applyComponent({
+      return await applyComponent({
         component, prefix, data, business, repository, installed, temporary, rollback, dryRun, archive: options.bundle,
       })
     } finally { rmSync(temporary, { recursive: true, force: true }) }
   } finally { release() }
 }
 
-function prepareComponentCheckout(input: { component: Component; repository: string; data: string; temporary: string },
+function prepareComponentCheckout(input: { component: Component; repository: string; temporary: string },
   commit: string, origin: string, media?: Media) {
-  const { component, repository, data, temporary } = input
+  const { component, repository, temporary } = input
   if (!media) {
-    const refs = component === businessComponent ? businessSnapshotReferences(repository, commit, data) : undefined
-    return checkoutPrior(repository, commit, temporary, origin, refs)
+    const selection = component === businessComponent ? businessSnapshotSelection(repository, commit) : undefined
+    return checkoutPrior(repository, commit, temporary, origin, selection)
   }
   const checkout = join(temporary, 'checkout')
   restore(checkout, join(media.root, repositoryBundle), commit, origin)
@@ -580,7 +585,7 @@ function readApplicationMedia(input: {
   return media
 }
 
-function applyComponent(input: { component: Component; prefix: string; data: string; business: string; repository: string;
+async function applyComponent(input: { component: Component; prefix: string; data: string; business: string; repository: string;
   installed: Manifest; temporary: string; rollback?: boolean; dryRun?: boolean; archive?: string }) {
   const { component, prefix, data, business, repository, installed, temporary, rollback, dryRun } = input
   const state = readAppliedComponents(prefix)
@@ -610,7 +615,7 @@ function applyComponent(input: { component: Component; prefix: string; data: str
   const compare = comparisonRepository(repository, checkout, temporary)
   const changed = prepareSwitch(repository, compare, component, from, to)
   if (media) checkInlineArtifacts(media, data, business, changed)
-  verifyPeer(component, checkout, data, business)
+  await verifyComponentApplication(component, checkout, prefix, data, business)
   if (dryRun) return { status: 'planned', ...result, changed }
 
   const next = { ...recorded, previous: original.generation }
@@ -625,6 +630,13 @@ function applyComponent(input: { component: Component; prefix: string; data: str
   const transaction: Journal = { schema_version: 1, component, ref, from, to, changed, next }
   commitComponentApplication(input, transaction, media)
   return { status: rollback ? 'rolled-back' : 'applied', ...result, changed }
+}
+
+async function verifyComponentApplication(component: Component, checkout: string, prefix: string, data: string, business: string) {
+  verifyPeer(component, checkout, data, business)
+  if (component !== businessComponent) return
+  const impact = await componentBusinessSourceImpact(installedLocation(prefix, data), business, checkout)
+  if (impact.blocked.length || impact.retired.length) throw Error(impact.blocked.join('\n') || '单仓更新后的业务来源无法安全确认')
 }
 
 function commitComponentApplication(input: { prefix: string; data: string; business: string; repository: string },

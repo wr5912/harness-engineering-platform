@@ -10,6 +10,7 @@
   "C-SSOT-05": {
     "experiment-path": 0,
     "mcp-credential-path": 0,
+    "agent-registry": 0,
     "mcp-v1-store": 0
   },
   "C-REV-01": {

@@ -9,7 +9,7 @@ import metadata from '../package.json' with { type: 'json' }
 import { AssetOperationError } from './asset-error.ts'
 import { dataPath, sha256 } from './asset-files.ts'
 
-export const assetContractPath = 'contract/asset-contract.v1.schema.json'
+export const assetContractPath = metadata.hepAssetContractPath
 export const nativeHarnessContractPath = 'contract/asset-contract.v2.schema.json'
 export const currentHarnessContractPath = metadata.hepHarnessAssetContractPath
 const contractPaths = { 1: assetContractPath, 2: nativeHarnessContractPath, 3: currentHarnessContractPath } as const
@@ -115,6 +115,14 @@ export function readBusinessManifest(repository: string, contract: Contract | nu
   const file = dataPath(repository, 'manifest.yaml')
   const manifest = existsSync(file) ? load(readFileSync(file, 'utf8')) as BusinessManifest | undefined : undefined
   validateBusinessAsset(contract ?? undefined, 'manifest', manifest, 'manifest.yaml')
+  return manifest
+}
+
+export function readCommittedBusinessManifest(repository: string, revision: string): BusinessManifest | undefined {
+  if (!/^[a-f0-9]{40}$/.test(revision)) throw Error('业务目录需指定完整 Git 提交')
+  const bytes = contractBytes(repository, 'manifest.yaml', revision)
+  const manifest = bytes && load(bytes.toString('utf8')) as BusinessManifest | undefined
+  validateBusinessAsset(readBusinessAssetContract(repository, revision), 'manifest', manifest, 'manifest.yaml')
   return manifest
 }
 

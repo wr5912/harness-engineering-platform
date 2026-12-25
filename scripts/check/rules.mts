@@ -23,6 +23,7 @@ import { configRules, managedEnvName } from './config-rules.mts'
 import { composeRules } from './compose-rules.mts'
 import { sqlMigrationsCheck } from './sql-migrations.mts'
 import { legacyMechanismsCheck } from './legacy-mechanisms.mts'
+import { retiredAgentRegistryPath } from '../../packages/host/hep-context/contracts/paths.ts'
 import { languageBoundary } from './language-boundary.mts'
 import { lfxPythonCheck } from './lfx-python.mts'
 import { standardRuntimeCheck } from './standard-runtime.mts'
@@ -337,6 +338,9 @@ function duplicatedRepositoryPins(context: Context): Finding[] {
   return context.files.flatMap(path => {
     const content = context.read(path)?.toString('utf8')
     if (content === undefined) return []
+    if (path === retiredAgentRegistryPath || path.startsWith(retiredAgentRegistryPath + '/')) {
+      return [{ path, message: '智能体目录来自业务仓，交付版本由工作区锁定，移除旧来源登记' }]
+    }
     if (path === legacy) return [{ path, message: '使用控制仓的 .hep/workspace.lock.yaml，移除旧锁' }]
     if (!declarations.has(path)) return []
     const { repositories = {} } = JSON.parse(content)
@@ -353,7 +357,7 @@ export const rules: Check[] = [
     .filter(path => context.size(path) > 1_000_000)
     .map(path => ({ path, message: '将超过 1 MB 的文件移入制品或证据存储，保留必要引用' })) },
   { id: 'C-SSOT-06', scope: 'files', points: ['H', 'L'], mode: 'block', run: outputs },
-  { id: 'C-SSOT-01', scope: 'files', points: ['L'], mode: 'block', run: duplicatedRepositoryPins },
+  { id: 'C-SSOT-01', scope: 'files', points: ['H', 'L'], mode: 'block', run: duplicatedRepositoryPins },
   pathsCheck,
   legacyMechanismsCheck,
   { id: 'C-CON-05', scope: 'files', points: ['H'], mode: 'block', run: businessHookPaths },

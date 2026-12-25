@@ -63,8 +63,8 @@ function fixture(t, { split = false, delivery, dataBranch, businessBranch } = {}
   const contract = join(businessAgentsRoot(defaultAssetRoot()), assetContractPath)
   put(join(business, assetContractPath), readFileSync(contract))
   json(join(business, 'manifest.yaml'), { schema_version: 1, agents: [] })
-  json(join(business, 'release-manifest.yaml'), { schema_version: 1, kind: 'BusinessAgentReleaseManifest',
-    source_contract: 'business:<agent-id>@<commit>', active_agent_ids: [] })
+  json(join(business, 'release-manifest.yaml'), { schema_version: 2, kind: 'BusinessAgentReleaseManifest',
+    source_contract: 'business:<agent-id>@<commit>', })
   put(join(business, 'README.md'), 'old')
   const businessCommit = commit(business, 'current business')
   const businessRef = businessBranch === null ? businessCommit : businessBranch ?? 'main'

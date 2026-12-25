@@ -13,7 +13,7 @@
 
 ## 程序与数据工作区
 
-本仓维护平台程序、Runtime 适配器、MCP 框架、研究工具和平台测试。宿主在独立数据仓维护来源登记、组合编排及部署定义。平台与业务的独立发布插件分别由 dsh-platform-plugins、dsh-business-plugins 维护。business-agents 的 `agents/<id>/` 单处维护业务需求、设计、`evaluation.md` 和原生 Harness。管理身份、Skill、Preset 和 Profile 由 platform-manager-dsh-home 维护。开发工具阅读业务角色文件时保留研发身份。见[归属与迁移顺序](docs/adr/0001-data-ownership.md)。
+本仓维护平台程序、Runtime 适配器、MCP 框架、研究工具和平台测试。宿主在独立数据仓维护组合编排及部署定义。平台与业务的独立发布插件分别由 dsh-platform-plugins、dsh-business-plugins 维护。business-agents 的 `agents/<id>/` 单处维护业务需求、设计、`evaluation.md` 和原生 Harness。管理身份、Skill、Preset 和 Profile 由 platform-manager-dsh-home 维护。开发工具阅读业务角色文件时保留研发身份。见[归属与迁移顺序](docs/adr/0001-data-ownership.md)。
 
 ## 开发对象与修改边界
 
@@ -49,7 +49,7 @@
 
 ## 开始工作前
 
-【判断】确认用户要讨论、审查还是实施，核对真实对象、工作树和直接消费者。审查代码、方案、文档和 Harness 前读取[七仓审查原则](https://github.com/wr5912/hep-lab/blob/feat/PLATFORM-quasi-production-20261122/REVIEW.md)，查直接相关的[纠错记录](docs/AI纠错记录/)和[规范适用范围](docs/standards/SOURCES.md#适用范围)。
+【判断】确认用户要讨论、审查还是实施，核对真实对象、工作树和直接消费者。架构变更遵循[七仓退役治理](https://github.com/wr5912/hep-lab/blob/feat/PLATFORM-quasi-production-20261122/REVIEW.md#架构演进与退役治理)，查直接相关的[纠错记录](docs/AI纠错记录/)和[规范适用范围](docs/standards/SOURCES.md#适用范围)。
 
 ## 界面交付质量
 

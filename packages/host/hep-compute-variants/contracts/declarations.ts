@@ -62,7 +62,7 @@ export function variantDeclarationReader(ErrorType: typeof AssetOperationError) 
     throw new ErrorType('invalid_source', '无法核对业务仓的固定 Git 来源')
   }
 
-  function parseDeclaration(repository: string, agent: string, id: string, raw: string | Buffer) {
+  function parseDeclaration(repository: string, agent: string, id: string, raw: string | Buffer, revision?: string) {
     const path = recordPath(repository, agent, id)
     if (Buffer.byteLength(raw) > 16 * 1024) throw new ErrorType('invalid_asset', '变体声明须为不超过 16 KiB 的 JSON 文件')
     const text = typeof raw === 'string' ? raw : new TextDecoder('utf-8', { fatal: true }).decode(raw)
@@ -72,7 +72,7 @@ export function variantDeclarationReader(ErrorType: typeof AssetOperationError) 
       || typeof value.parent_commit !== 'string' || !commit.test(value.parent_commit) || value.source_commit === value.parent_commit) {
       throw new ErrorType('invalid_asset', '变体源声明格式或身份无效')
     }
-    validateBusinessAsset(readBusinessAssetContract(repository), 'variantRegistration', value, path)
+    validateBusinessAsset(readBusinessAssetContract(repository, revision), 'variantRegistration', value, path)
     onlyFields(value, declarationFields)
     if (name(value.variant_name) !== value.variant_name) throw new ErrorType('invalid_asset', '变体名称未规范化')
     tier(value.compute_tier)
@@ -94,13 +94,14 @@ export function variantDeclarationReader(ErrorType: typeof AssetOperationError) 
     } finally { closeSync(descriptor) }
   }
 
-  function readCommittedDeclaration(repository: string, agent: string, id: string) {
+  function readCommittedDeclaration(repository: string, agent: string, id: string, revision?: string) {
     if (!BUSINESS_AGENT_ID.test(agent) || !BUSINESS_VARIANT_ID.test(id)) invalid('变体登记身份无效')
-    const entry = variantGit(repository, ['ls-tree', 'HEAD', '--', recordRelative(agent, id)])!
+    if (revision !== undefined && !commit.test(revision)) invalid('变体登记需指定完整 Git 提交')
+    const entry = variantGit(repository, ['ls-tree', revision ?? 'HEAD', '--', recordRelative(agent, id)])!
     if (!entry.trim()) return
     const object = /^100(?:644|755) blob ([0-9a-f]{40})\t/u.exec(entry)?.[1]
     if (!object) throw new ErrorType('invalid_asset', '已提交变体声明须为普通 JSON 文件')
-    return parseDeclaration(repository, agent, id, variantGit(repository, ['cat-file', 'blob', object])!)
+    return parseDeclaration(repository, agent, id, variantGit(repository, ['cat-file', 'blob', object])!, revision)
   }
 
   return { invalid, onlyFields, name, tier, variantGit, readDeclaration, readCommittedDeclaration }

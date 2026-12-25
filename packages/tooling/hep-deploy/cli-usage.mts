@@ -158,6 +158,7 @@ export const usage = `用法：
     --overwrite ask|backup|purge 已有安装的处理方式，默认交互询问
     --yes                        非交互确认指定的覆盖方式
     --confirm-delete DELETE      存在未推送提交时确认直接清除
+    --confirm-purge <摘要>        按全量更新预览确认永久清除旧版本的独占数据
     --backup-dir <目录>          备份保存在安装外的目录，默认用户目录下的 hep-lab-backups
     --keep-backups <数量>        每个工作区保留的备份数，默认 2
     --resume                     从未完成的覆盖安装事务继续

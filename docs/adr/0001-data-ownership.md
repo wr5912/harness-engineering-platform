@@ -4,14 +4,17 @@
 
 | 数据 | 所有者 | 保存方式 |
 | --- | --- | --- |
-| Harness、业务设计、需求、验收和版本化依赖声明 | business-agents | Git 文件 |
+| 智能体目录、Harness、业务设计、需求、评测标准和版本化依赖声明 | business-agents | Git 文件 |
+| 七仓交付提交 | hep-lab | 工作区来源锁 |
 | 独立发布的插件源码 | dsh-platform-plugins、dsh-business-plugins 分域维护 | Git 文件，消费方锁定版本与摘要 |
-| Agent 来源登记、MCP 分组、组合定义及当前制品、站点与部署定义 | 数据仓 | Git 文件 |
+| MCP 分组、组合定义及当前制品、站点与部署定义 | 数据仓 | Git 文件 |
 | 实例、端口、业务控制、Run、评测、MCP 服务登记与凭据、探针和审计 | [存储服务](../../packages/host/hep-persistence-postgres/README.md) | PostgreSQL |
 | Session、HOME、附件及原生设置 | DSH | 原生文件或卷 |
 | 轨迹、截图、规范快照和报告 | 生成制品的领域服务 | 文件系统，数据库存摘要、大小与保留类 |
 | 网关路由与目录投影 | 生成该投影的模块 | 可重建的只读 `cache` |
 | 平台启动参数、实例覆盖与模型密钥 | 部署者和相应配置所有者 | env 文件和 secrets 文件 |
+
+持久数据由属主在领域合同记录用途、写入入口、失效条件和保留期限。随版本冻结的期望状态、实际装载及历史证据分别回读。现场迁移和永久清理按[七仓退役治理](https://github.com/wr5912/hep-lab/blob/feat/PLATFORM-quasi-production-20261122/REVIEW.md#架构演进与退役治理)核对依赖、共享对象、权限、确认和恢复点。
 
 ## 任务文件与研发文件
 

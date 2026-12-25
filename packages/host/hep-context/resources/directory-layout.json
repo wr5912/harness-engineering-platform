@@ -176,7 +176,6 @@
         ".hep/state/mcp/migration-originals": "MCP 迁移原始资料",
         ".hep/state/mcp-migrations/<UUID>": "MCP 迁移回执与回滚资料",
         "config": "部署及工作区配置",
-        "registry/agents": "业务来源登记",
         "evolution/decisions": "评测决定",
         "evolution/evidence": "评测证据",
         "evolution/runs": "评测运行资料",

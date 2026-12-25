@@ -1,5 +1,8 @@
 import { lstatSync, readFileSync, realpathSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { dirname, join } from 'node:path'
 import layout from '../resources/directory-layout.json' with { type: 'json' }
+import { retiredAgentRegistryPath, workspaceLocalPath } from './paths.ts'
 
 export type InstalledWorkspaceIdentity = { directoryLayoutVersion?: number; validSources: boolean }
 type InstallationManifest = {
@@ -40,4 +43,25 @@ export function readInstallationIdentity(path: string): InstalledWorkspaceIdenti
   if (!cached && identities.size >= 16) identities.delete(identities.keys().next().value!)
   identities.set(path, { revision, identity })
   return identity
+}
+
+/** 历史安装或单仓回退的原文件可保留，当前来源选择从不读取它。 */
+export function installedHistoricalAgentRegistry(program: string, data: string): boolean {
+  const legacy = join(data, retiredAgentRegistryPath)
+  if (!lstatSync(legacy, { throwIfNoEntry: false })?.isDirectory() || realpathSync(legacy) !== legacy) return false
+  const installationPath = workspaceLocalPath(program, 'installation.json')
+  if (!lstatSync(installationPath, { throwIfNoEntry: false })?.isFile()) return false
+  if (!readInstallationIdentity(installationPath).validSources) return false
+  const installed = JSON.parse(readFileSync(installationPath, 'utf8'))
+  const components = workspaceLocalPath(program, 'applied-components.json')
+  const applied = lstatSync(components, { throwIfNoEntry: false })?.isFile() && JSON.parse(readFileSync(components, 'utf8'))
+  const expected = applied?.components?.['harness-engineering-platform-data']?.commit ?? installed.data?.commit
+  if (!commit.test(expected ?? '')) return false
+  const git = (...args: string[]) => spawnSync('git', ['--no-replace-objects', '-C', data, ...args], { encoding: 'utf8', timeout: 8000 })
+  const head = git('rev-parse', 'HEAD'), paths = git('ls-tree', '-r', 'HEAD', '--', dirname(retiredAgentRegistryPath))
+  if (head.status !== 0 || head.stdout.trim() !== expected || paths.status !== 0 || !paths.stdout.trim()) return false
+  if (!paths.stdout.trim().split('\n').every(line => /^100(?:644|755) blob /.test(line)
+    && line.split('\t')[1]?.startsWith(retiredAgentRegistryPath + '/'))) return false
+  const status = git('status', '--porcelain', '--untracked-files=all', '--ignored=matching', '--', dirname(retiredAgentRegistryPath))
+  return status.status === 0 && status.stdout.trim() === ''
 }

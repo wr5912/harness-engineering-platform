@@ -4,7 +4,7 @@ import { readPlatformAccountFile } from '../../../host/hep-context/contracts/pla
 import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto'
 import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
-import { tmpdir } from 'node:os'
+import { hostname, tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
 import { createServer as createHttpServer } from 'node:http'
@@ -43,6 +43,11 @@ import { defaultAssetRoot, workspaceLocalPath } from '../../../host/hep-context/
 import { assistantWorkspaceScope, businessAgentsRoot, workspaceIdentity } from '../../../host/hep-context/contracts/workspace.ts'
 import { processBirth } from '../../../host/hep-context/contracts/platform-entry.ts'
 import { pluginArchiveName } from '../../../host/hep-context/contracts/plugin-release-media.ts'
+import { setEnvironment } from '../../../host/hep-context/contracts/environment.ts'
+import { createStore, readDatabaseUrl, sql } from '../../../host/hep-persistence-postgres/contracts/postgres-store.ts'
+import { installRegistryPackages } from '../../../../tests/support/postgres-program-contracts.mjs'
+import { corePostgresPaths, initializeCorePostgres, purgeCorePostgres } from '../postgres-core.mts'
+import { scopedManagedProject } from '../../../runtime/hep-business-runtime/adapter/managed-instance-target.mts'
 
 const root = mkdtempSync(join(tmpdir(), 'hep-install-test-'))
 mkdirSync(join(root, 'platform-manager-dsh-home'))
@@ -799,7 +804,7 @@ test('首次安装补齐空外接登记的结构', async t => {
   }
 })
 
-function snapshotFiveRepos(path, origin) {
+function snapshotFiveRepos(path, origin, businessHarness = 'new-business-harness') {
   const scratch = mkdtempSync(join(root, 'installer-snapshot-'))
   const homeIgnore = 'sessions/\n.credentials.yaml\nnode_modules/\n/plugins/subscriptions/\n'
   const gitPath = run('which', ['git']).trim()
@@ -825,7 +830,7 @@ function snapshotFiveRepos(path, origin) {
       '.gitignore': 'harness-engineering-platform/\nmanager-workspace/*\n!manager-workspace/.manager-workspace\nplatform-manager-dsh-home/\n',
     }],
     ['manager-home', 'platform-manager-dsh-home', { 'AGENTS.md': 'new-harness', '.gitignore': homeIgnore }],
-    ['business', 'manager-workspace/business-agents', { 'agents/example/harness.yaml': 'new-business-harness' }],
+    ['business', 'manager-workspace/business-agents', { 'agents/example/harness.yaml': businessHarness }],
   ]) {
     const source = join(scratch, 'five-repo-source-' + name), target = join(path, relative)
     repository(source, files)
@@ -844,7 +849,7 @@ function fixtureAssistantScope() {
     } }
 }
 
-function replacementMedia(name, { failAttach = false, account } = {}) {
+function replacementMedia(name, { failAttach = false, account, businessHarness } = {}) {
   const media = bundle(name), adapter = join(media, bundlePaths.program, 'packages/runtime/hep-business-runtime/adapter')
   if (account) writeCanonicalInstallCli(media, account)
   write(join(adapter, 'managed-instance-compose.mts'), `
@@ -864,7 +869,7 @@ if (args[0] === 'up' && ${failAttach}) process.exit(27)
 `)
   write(join(media, bundlePaths.data, 'config/assistant-workspace.json'), JSON.stringify(fixtureAssistantScope()))
   const origin = 'https://example.invalid/replacement-fixture.git'
-  const { program, data, repositories } = snapshotFiveRepos(media, origin)
+  const { program, data, repositories } = snapshotFiveRepos(media, origin, businessHarness)
   manifest(media)
   const file = join(media, bundlePaths.manifest), attached = readManifest(file)
   Object.assign(attached.package, { commit: program.commit, actual_commit: program.commit, branch: program.branch })
@@ -876,6 +881,54 @@ if (args[0] === 'up' && ${failAttach}) process.exit(27)
 }
 
 const replacementImage = process.env.HARNESS_TEST_DSH_IMAGE
+
+test('完整升级须确认固定来源清除，备份前完成清除且安装失败不还原旧数据', { timeout: 120_000 }, async t => {
+  const image = 'postgres:17-alpine'
+  if (spawnSync('docker', ['image', 'inspect', image], { stdio: 'ignore' }).status !== 0) return t.skip('缺少隔离用 PostgreSQL 镜像')
+  const original = replacementMedia('retirement-original', { businessHarness: 'original-harness' })
+  const medium = replacementMedia('retirement-candidate', { businessHarness: 'current-harness' })
+  const site = join(root, 'retirement-installation')
+  const prefix = join(site, bundlePaths.program), dataRoot = join(site, basename(bundlePaths.data))
+  const config = { ...options(original, prefix), dataRoot, skipImage: true }
+  await installDeployment(config)
+  installRegistryPackages(prefix)
+  const projection = new URL('../postgres-projections.mts', import.meta.url).href
+  write(join(prefix, deployToolDirectory, 'platform-support/store/restore-authorities.mts'), `export * from ${JSON.stringify(projection)}\n`)
+  const workspace = workspaceIdentity(dataRoot).id, local = corePostgresPaths(dataRoot)
+  let db
+  t.after(async () => { await db?.destroy(); purgeCorePostgres(local, image) })
+  setEnvironment({ root: prefix, entries: ['HEP_DATABASE_URL_FILE=' + local.appUrlFile, 'HEP_INSTANCE_PG_ENABLED=true'] })
+  await initializeCorePostgres(prefix, dataRoot, image)
+  db = createStore(readDatabaseUrl(local.adminUrlFile))
+  const commit = readManifest(join(original, bundlePaths.manifest)).workspace.repositories.find(row => row.name === 'business').commit
+  const name = 'zz-test-retired-upgrade', instanceId = 'e'.repeat(32), source = 'business:example@' + commit
+  const directory = workspaceLocalPath(dataRoot, 'instances', name), home = join(directory, 'dsh-home')
+  const payload = { name, agent_id: 'example', instance_id: instanceId, source_id: source, source_ref: 'git:' + commit,
+    profile: 'web', workspace_id: workspace, asset_root: dataRoot, home_directory: home, project: scopedManagedProject(name, workspace) }
+  await sql`insert into hep.workspaces (id, root, host) values (${workspace}, ${dataRoot}, ${hostname()})`.execute(db)
+  await sql`insert into hep.domain_imports (workspace_id, domain, source_digest, row_count, activated_at)
+    values (${workspace}, 'instances', ${'2'.repeat(64)}, 1, now())`.execute(db)
+  await sql`insert into hep.instances (id, workspace_id, name, agent_id, mode, status, payload)
+    values (${instanceId}, ${workspace}, ${name}, 'example', 'managed', 'stopped', ${JSON.stringify(payload)}::jsonb)`.execute(db)
+  write(join(home, 'original-session.json'), 'retired')
+  const update = { ...config, bundleRoot: medium }
+  const plan = await updateBundle({ ...update, dryRun: true })
+  assert.equal(plan.sourceRetirement.instances[0].source, source)
+  await assert.rejects(updateBundle({ ...update, confirmPurge: 'cancelled' }), /与本次预览一致/)
+  assert.equal(existsSync(directory), true)
+  process.env.HEP_TEST_PREPARE_FAILURE = '3'
+  try {
+    await assert.rejects(updateBundle({ ...update, confirmPurge: plan.sourceRetirement.digest }), /更新失败，已恢复原安装.*prepare 失败/)
+  } finally { delete process.env.HEP_TEST_PREPARE_FAILURE }
+  assert.equal(existsSync(directory), false)
+  assert.equal(existsSync(site + '.retired-source-cleanup.json'), false)
+  assert.equal(readFileSync(join(site, bundlePaths.business, 'agents/example/harness.yaml'), 'utf8'), 'original-harness')
+  await db.destroy()
+  db = createStore(readDatabaseUrl(local.adminUrlFile))
+  assert.deepEqual((await sql`select id from hep.instances where workspace_id = ${workspace}`.execute(db)).rows, [])
+  assert.equal((await sql`select count(*)::int as total from hep.audit_events
+    where object_id = ${plan.sourceRetirement.digest} and action = 'purge_retired_source'`.execute(db)).rows[0].total, 1)
+})
 
 test('管理工作区无法私有挂载时，直接安装和全量更新在修改现场前失败', async () => {
   const media = replacementMedia('manager-mount-unavailable')
@@ -1719,7 +1772,7 @@ async function checkPlatformActivation(t, roots, archive, key, signingKey, git) 
   }
 }
 
-test('完整平台 ZIP 保留登记的业务版本和固定制品，准备失败时恢复原目录', async t => {
+test('完整平台 ZIP 交付选定业务来源与固定制品，准备失败时恢复原目录', async t => {
   const fixture = fiveRepoArtifactSource()
   const { program, business, data, assetsDir, arch, git, repository } = fixture
   const candidate = 'agents/fixture', assets = 'dsh-home/profiles/web/harness-bundle/plugins/voice/assets'
@@ -1763,9 +1816,7 @@ test('完整平台 ZIP 保留登记的业务版本和固定制品，准备失败
     [candidate + '/' + legacyChecksums]: checksumData(older), ...oldPaths,
   })
   git(business, 'tag', 'inline-v1')
-  write(join(data, 'registry/agents/fixture.yaml'), 'source_ref: business:fixture@inline-v1\n')
-  git(data, 'add', 'registry/agents/fixture.yaml')
-  git(data, 'commit', '-m', '登记要随介质交付的业务版本')
+  const legacyCommit = git(business, 'rev-parse', 'HEAD')
   const publish = name => {
     const out = join(root, name), media = out + '-unpacked'
     const result = pack({ programRoot: program, dataRoot: data, assetsDir, arch, out, includeImage: false, includeData: true })
@@ -1855,7 +1906,10 @@ mkdirSync('lib', { recursive: true }); writeFileSync('lib/client.js', 'export de
   git(program, 'add', programSource); git(program, 'commit', '-m', '发布程序夹具')
   git(sourceHome, 'add', seed, 'AGENTS.md'); git(sourceHome, 'commit', '-m', '发布预置方法夹具')
   symlinkSync(updateFixtureLinkTarget, join(assetsDir, 'program', updateFixtureLink))
+  const sourceCache = `.hep/state/artifacts/business-sources/${legacyCommit}`
+  write(join(data, sourceCache, candidate, 'harness.yaml'), '现场历史副本')
   const current = publish('locked-media')
+  assert.equal(existsSync(join(current.media, bundlePaths.data, sourceCache)), false)
   const targetHome = join(dirname(onSite.prefix), bundlePaths.managerHome)
   const targetProgram = join(onSite.prefix, programSource), targetSeed = join(targetHome, seed)
   const oldSeed = readFileSync(targetSeed), oldProgram = readFileSync(targetProgram)
@@ -1986,7 +2040,7 @@ mkdirSync('lib', { recursive: true }); writeFileSync('lib/client.js', 'export de
   for (const target of [fresh, onSite]) {
     const installedBusiness = join(target.dataRoot, '../business-agents')
     assert.equal(git(installedBusiness, 'rev-parse', 'HEAD'), lockedCommit)
-    assert.equal(git(installedBusiness, 'tag', '--list'), 'inline-v1')
+    assert.equal(git(installedBusiness, 'tag', '--list'), '')
     assert.equal(git(installedBusiness, 'status', '--porcelain'), '')
     assert.equal(readFileSync(join(installedBusiness, generated), 'utf8'), generatedBody)
     const sourceRef = `git:${lockedCommit}`

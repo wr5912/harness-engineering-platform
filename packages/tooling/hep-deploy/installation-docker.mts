@@ -25,7 +25,7 @@ interface Container {
   binds?: { Type: string; Source: string; Destination: string; Name?: string }[] | null
   ports?: Record<string, { HostIp: string; HostPort: string }[] | null> | null
 }
-interface Volume { name: string; driver: string; labels?: Labels | null; options?: Record<string, string> | null; archive?: ArchiveFile }
+interface Volume { name: string; driver: string; created?: string; labels?: Labels | null; options?: Record<string, string> | null; archive?: ArchiveFile }
 interface Network { id: string; name: string; driver: string; labels?: Labels | null; endpoints?: Record<string, unknown> | null }
 interface Registration { name: string; profile: string; path: string }
 export interface DockerState {
@@ -111,7 +111,7 @@ export async function discoverDocker(location: InstallationLocation): Promise<Do
   const belongs = (labels: Labels | null | undefined) => labels?.[component] !== 'postgres'
     && (labels?.[owner] ? labels[owner] === location.workspaceId : legacyProjects.has(labels?.[projectLabel] ?? ''))
   const volumes = inspect<Volume>('volume', scopedIds('volume', location.workspaceId, [...legacyProjects]),
-    '{"name":{{json .Name}},"driver":{{json .Driver}},"labels":{{json .Labels}},"options":{{json .Options}}}').filter(resource => belongs(resource.labels))
+    '{"name":{{json .Name}},"driver":{{json .Driver}},"created":{{json .CreatedAt}},"labels":{{json .Labels}},"options":{{json .Options}}}').filter(resource => belongs(resource.labels))
   const networks = inspect<Network>('network', scopedIds('network', location.workspaceId, [...legacyProjects]),
     '{"id":{{json .Id}},"name":{{json .Name}},"driver":{{json .Driver}},"labels":{{json .Labels}},"endpoints":{{json .Containers}}}').filter(resource => belongs(resource.labels))
   assertExclusiveDockerResources(owned, volumes, networks)
@@ -122,6 +122,25 @@ export async function discoverDocker(location: InstallationLocation): Promise<Do
 
 export function stopDocker(state: DockerState) {
   for (const { id } of state.containers.filter(item => item.running)) docker(['stop', id])
+}
+
+export function instanceDockerResources(state: DockerState, workspace: string, projects: ReadonlyMap<string, string>): DockerState {
+  const owned = (labels?: Labels | null) => {
+    const project = labels?.[projectLabel]
+    if (!project || !projects.has(project)) return false
+    if (labels?.[owner] !== workspace || labels?.[instanceLabel] !== projects.get(project)) {
+      throw Error(`实例 ${projects.get(project)} 的 Docker 资源缺少独占归属`)
+    }
+    return true
+  }
+  const containers = state.containers.filter(item => owned(item.labels))
+  const networks = state.networks.filter(item => owned(item.labels))
+  const volumes = state.volumes.filter(item => owned(item.labels))
+  assertExclusiveDockerResources(containers, volumes, networks)
+  if (volumes.some(volume => volume.driver !== 'local' || volume.options && Object.keys(volume.options).length)) {
+    throw Error('待清除实例包含外部或非本地 Docker 卷')
+  }
+  return { containers, networks, volumes, instances: state.instances.filter(row => [...projects.values()].includes(row.name)) }
 }
 
 export function restartDocker(state: DockerState) {
@@ -148,6 +167,15 @@ export function backupVolumes(state: DockerState, directory: string) {
   }
 }
 
+function purgeOriginalVolume(volume: Volume) {
+  const [labels] = inspect<Labels>('volume', [volume.name], '{{json .Labels}}')
+  if (labels?.[owner] !== volume.labels?.[owner] || labels?.[projectLabel] !== volume.labels?.[projectLabel]) throw new Error(`卷 ${volume.name} 的所有者已经变化`)
+  if (volume.created && inspect<string>('volume', [volume.name], '{{json .CreatedAt}}')[0] !== volume.created) {
+    throw Error(`卷 ${volume.name} 在执行前已被替换`)
+  }
+  docker(['volume', 'rm', volume.name])
+}
+
 export function purgeDocker(state: DockerState) {
   for (const container of state.containers) {
     const present = lines(docker(['ps', '-aq', '--no-trunc', '--filter', `id=${container.id}`])).includes(container.id)
@@ -156,13 +184,8 @@ export function purgeDocker(state: DockerState) {
   for (const network of state.networks) {
     if (lines(docker(['network', 'ls', '-q', '--no-trunc', '--filter', `id=${network.id}`])).includes(network.id)) docker(['network', 'rm', network.id])
   }
-  for (const volume of state.volumes) {
-    if (lines(docker(['volume', 'ls', '-q'])).includes(volume.name)) {
-      const [labels] = inspect<Labels>('volume', [volume.name], '{{json .Labels}}')
-      if (labels?.[owner] !== volume.labels?.[owner] || labels?.[projectLabel] !== volume.labels?.[projectLabel]) throw new Error(`卷 ${volume.name} 的所有者已经变化`)
-      docker(['volume', 'rm', volume.name])
-    }
-  }
+  const volumes = new Set(state.volumes.length ? lines(docker(['volume', 'ls', '-q'])) : [])
+  for (const volume of state.volumes) if (volumes.has(volume.name)) purgeOriginalVolume(volume)
 }
 
 /** 清除后用 Docker 标签核对，不要求已停止或清除的登记数据库在线。 */

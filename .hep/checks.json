@@ -51,6 +51,7 @@
       "scripts/check/standard-runtime.test.mts",
       "scripts/check/distribute.test.mts",
       "scripts/check/language-boundary.test.mts",
+      "scripts/check/legacy-mechanisms.test.mts",
       "scripts/check/lfx-python.test.mts",
       "scripts/check/storage-boundary.test.mts",
       "packages/tooling/hep-deploy/platform-support/test/storage-boundary.test.mts",

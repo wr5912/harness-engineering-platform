@@ -4,6 +4,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { networkInterfaces } from 'node:os'
 import { StringDecoder } from 'node:string_decoder'
 import { pathToFileURL } from 'node:url'
+import { installBusinessAssetHistory, validateBusinessAssetHistory, type BusinessAssetHistory } from '../../host/hep-assets/contracts/business-git-history.ts'
 import { run, safeRelative } from './fsutil.mts'
 
 const fullCommit = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u
@@ -17,6 +18,7 @@ type SnapshotMetadata = {
   branch: string | null
   refs: SnapshotReference[]
   shallow: string[]
+  assetHistory?: BusinessAssetHistory
 }
 
 const git = (source: string, ...args: string[]) =>
@@ -44,7 +46,7 @@ function shallowEntries(root: string): string[] {
 
 /** 在独立浅仓中保留所选原始对象，生成可断网恢复的 Git bundle。 */
 export function writeRepositorySnapshot(source: string, file: string, commit: string, branch: string | null,
-  refs: SnapshotReference[] = []) {
+  refs: SnapshotReference[] = [], assetHistory?: BusinessAssetHistory) {
   const origin = pathToFileURL(resolve(source)).href
   const bundle = resolve(file)
   if (!fullCommit.test(commit)) throw Error('Git 快照须指定完整提交')
@@ -66,7 +68,8 @@ export function writeRepositorySnapshot(source: string, file: string, commit: st
       git(scratch, 'update-ref', '-d', main)
     } else git(scratch, 'symbolic-ref', 'HEAD', main)
     for (const { ref, object } of refs) if (git(scratch, 'rev-parse', ref) !== object) throw Error(`打包期间 Git 引用变化：${ref}`)
-    const metadata: SnapshotMetadata = { policy: repositorySnapshotPolicy, commit, branch, refs, shallow: shallowEntries(scratch) }
+    const metadata: SnapshotMetadata = { policy: repositorySnapshotPolicy, commit, branch, refs, shallow: shallowEntries(scratch),
+      ...(assetHistory && { assetHistory: validateBusinessAssetHistory(assetHistory) }) }
     checkSnapshotObjects(scratch, metadata)
     git(scratch, 'bundle', 'create', bundle, ...referenceNames(metadata))
     if (metadata.shallow.length) writeFileSync(bundle + '.shallow', metadata.shallow.join('\n') + '\n', { flag: 'wx' })
@@ -95,6 +98,7 @@ type SnapshotOptions = {
   runtimeFile?: (path: string) => boolean
   includeWorkingFile?: (path: string) => boolean
   refs?: SnapshotReference[]
+  assetHistory?: BusinessAssetHistory
 }
 
 function copyWorkingFile(source: string, target: string, relative: string, runtimeFile: SnapshotOptions['runtimeFile']) {
@@ -137,7 +141,7 @@ export function snapshotRepository(source: string, target: string, bundle: strin
   try {
     mkdirSync(target, { recursive: true })
     mkdirSync(join(bundle, '..'), { recursive: true })
-    writeRepositorySnapshot(source, bundle, commit, branch, options.refs)
+    writeRepositorySnapshot(source, bundle, commit, branch, options.refs, options.assetHistory)
     restoreRepository(target, bundle, commit, origin, !workingTree, branch)
     if (workingTree) copyWorkingTree(source, target, options)
     if (run('git', ['-C', source, 'rev-parse', 'HEAD']).trim() !== commit || currentBranch(source) !== branch) {
@@ -178,6 +182,7 @@ export function readRepositorySnapshot(bundle: string, commit: string, branch: s
     || !Array.isArray(metadata.shallow) || !metadata.shallow.every(value => fullCommit.test(value))) {
     throw Error(`Git 介质的精简快照清单无效：${basename(bundle)}`)
   }
+  if (metadata.assetHistory !== undefined) validateBusinessAssetHistory(metadata.assetHistory)
   const declared = referenceNames(metadata)
   if (new Set(declared).size !== declared.length || new Set(metadata.shallow).size !== metadata.shallow.length) throw Error('Git 快照重复声明引用或边界')
   const shallow = bundle + '.shallow'
@@ -254,4 +259,5 @@ export function restoreRepository(target: string, bundle: string, commit: string
   git(['reset', checkout ? '--hard' : '--mixed', commit])
   git(['remote', 'add', 'origin', origin])
   if (metadata) checkSnapshotObjects(target, metadata)
+  if (metadata?.assetHistory) installBusinessAssetHistory(target, metadata.commit, metadata.assetHistory)
 }

@@ -1,7 +1,7 @@
-import { userHome, workspaceLocalPath } from '../../host/hep-context/contracts/paths.ts'
+import { retiredAgentRegistryPath, userHome, workspaceLocalPath } from '../../host/hep-context/contracts/paths.ts'
 import { requireLayout, requirePlatformLayout } from '../../host/hep-context/contracts/directory-layout.ts'
 import { assertPackagedNativePnpm } from './build/build-env.mts'
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
@@ -211,10 +211,16 @@ function checkPackagedManagementHost(staging: string, home: string, versioned: b
 function copyData(dataRoot: string, staging: string, assets: string, workingTree = false, externalHome = false): ReturnType<typeof snapshotRepository> {
   const target = join(staging, bundlePaths.data)
   const repository = snapshotRepository(dataRoot, target, join(staging, bundlePaths.repositories, 'data.bundle'), { workingTree })
+  if (lstatSync(join(target, retiredAgentRegistryPath), { throwIfNoEntry: false })
+    || run('git', ['-C', target, 'ls-tree', 'HEAD', '--', retiredAgentRegistryPath]).trim()) {
+    throw Error('当前平台包不得携带退役的业务来源登记')
+  }
   removeTree(join(target, '.git'))
   // 新安装通过随包镜像初始化自己的 PostgreSQL，不继承源主机的连接、凭据或项目身份。
   copyDataState(dataRoot, target, ['.hep/state/postgres', '.hep/state/asset-dependencies', '.hep/state/artifacts/agent-deployments', frozenCompositionSourceDirectory,
-    managedProjectionDirectory, installedBusinessBuildDirectory,
+    '.hep/state/backups', '.hep/state/evaluation-jobs', '.hep/state/evaluation-staging', '.hep/state/artifacts/evaluation',
+    '.hep/state/instance-operations',
+    dirname(managedProjectionDirectory), installedBusinessBuildDirectory,
     ...(externalHome ? [businessArtifactStoreDirectory] : []),
     ...deploymentInstanceStatePaths], true)
   assertPackagedMcpGroups(join(target, 'mcp/manager.json'))
