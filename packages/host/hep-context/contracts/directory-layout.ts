@@ -455,19 +455,24 @@ function mkdirChecked(base: string, parts: string[], layout: Layout) {
 
 /** 普通创建入口只在已核验的归属边界内创建登记目录。 */
 export function ensureDirectory(root: string, relativePath: string, name = 'workspace') {
+  return ensureDirectories(root, [relativePath], name)[0]
+}
+
+export function ensureDirectories(root: string, relativePaths: string[], name = 'workspace') {
   const base = requireLayoutIdentity(root, name)
   assertReady(base, name)
-  const parts = segments(relativePath)
   const layout = getLayout(name, base)
-  requireRule(layout, parts)
-  const temp = parts.indexOf('.tmp')
-  if (temp !== -1) assertNoTempMount(base, join(base, ...parts.slice(0, temp + 1)), join(base, relativePath))
-  const paths = parts.map((_, index) => parts.slice(0, index + 1))
-  for (const prefix of paths) {
-    requireRule(layout, prefix)
-    checkDirectory(join(base, ...prefix))
-  }
-  return mkdirChecked(base, parts, layout)
+  return relativePaths.map(relativePath => {
+    const parts = segments(relativePath)
+    requireRule(layout, parts)
+    const temp = parts.indexOf('.tmp')
+    if (temp !== -1) assertNoTempMount(base, join(base, ...parts.slice(0, temp + 1)), join(base, relativePath))
+    for (const prefix of parts.map((_, index) => parts.slice(0, index + 1))) {
+      requireRule(layout, prefix)
+      checkDirectory(join(base, ...prefix))
+    }
+    return mkdirChecked(base, parts, layout)
+  })
 }
 
 /** 校验已有受管路径。可选目录不存在时返回 undefined。 */

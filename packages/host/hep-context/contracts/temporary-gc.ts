@@ -4,7 +4,7 @@ import { chownSync, closeSync, constants, fstatSync, fsyncSync, lstatSync, openS
   readlinkSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import { allocateTemporaryDirectory, assertTemporaryFile, contract, ensureDirectory, gcCandidateParents,
+import { allocateTemporaryDirectory, contract, ensureDirectories, gcCandidateParents,
   gcDirectory, managerControlGitMasked, requireLayout, requireLayoutIdentity, temporaryGcRulesFor, withPhysicalDirectory,
   workspaceDirectoryLayout } from './directory-layout.ts'
 import { sameDirectoryMount } from './paths.ts'
@@ -20,7 +20,7 @@ type RegistryRecord = {
   version: 1; path: string; identity: DirectoryIdentity; state: State; references: string[]; changedAt: number
   lease?: CommandLease; contents?: 'platform-package'
 }
-type GcContext = { root: string; layout: string; fd: number; anchor: string }
+type GcContext = { root: string; layout: string; fd: number; anchor: string; directory: string; staging: string; stage: string }
 type Journal = Plan & {
   version: 1; mode: 'automatic' | 'apply'; layout: string; at: string; recovered: string[]
   status: 'running' | 'interrupted' | 'failed' | 'completed'
@@ -245,13 +245,14 @@ function readJson<T>(path: string): T | undefined {
 }
 
 function writeAtomic(context: GcContext, name: string, value: unknown) {
-  const gc = gcLayout(context.root, context.layout)
-  const stagedRelative = gc.stagingDirectories[context.layout] + '/' + randomUUID() + '.json'
-  const staged = assertTemporaryFile(context.root, stagedRelative, context.layout)
+  const staged = join(context.staging, randomUUID() + '.json')
   const fd = openSync(staged, 'wx', 0o600)
   try {
     writeFileSync(fd, JSON.stringify(value, null, 2) + '\n')
     fsyncSync(fd)
+    if (realpathSync(context.staging) !== context.stage || realpathSync(context.anchor) !== context.directory) {
+      throw new Error('GC 状态或暂存目录已变化')
+    }
     renameSync(staged, join(context.anchor, name))
     fsyncSync(context.fd)
   } finally {
@@ -267,28 +268,31 @@ function gcLayout(root: string, layout: string) {
 /** Linux flock 绑定打开的目录。子进程退出后由父进程持有，父进程退出即释放。 */
 function withState<T, U>(root: string, layout: string, busy: () => U, action: (context: GcContext) => T, wait = false): T | U {
   const gc = gcLayout(root, layout)
-  const directory = ensureDirectory(root, gc.receiptDirectories[layout], layout)
+  const [directory, stage] = ensureDirectories(root, [gc.receiptDirectories[layout], gc.stagingDirectories[layout]], layout)
   const initial = privateDirectory(directory)
   const fd = openSync(directory, directoryFlags)
+  const anchor = fdPath(fd)
   try {
     const lock = spawnSync('flock', [...(wait ? ['-w', '5'] : ['-n']), '-E', '75', '3'],
       { stdio: ['ignore', 'ignore', 'pipe', fd], timeout: wait ? 6000 : 5000 })
     if (lock.status === 75) return busy()
     if (lock.error || lock.status !== 0) throw new Error('无法获取 GC 互斥锁', { cause: lock.error })
-    if (!sameDirectory(initial, fstatSync(fd)) || realpathSync(fdPath(fd)) !== directory) {
+    if (!sameDirectory(initial, fstatSync(fd)) || realpathSync(anchor) !== directory) {
       throw new Error('GC 状态目录已变化')
     }
-    const stage = ensureDirectory(root, gc.stagingDirectories[layout], layout)
-    privateDirectory(stage)
-    if (!sameDirectoryMount(stage, fdPath(fd))) throw new Error('GC 暂存与回执目录须位于同一文件系统')
-    for (const name of readdirSync(stage)) {
-      const file = join(stage, name)
-      const entry = stat(file)
-      if (!stageName.test(name) || !entry?.isFile() || entry.uid !== process.getuid?.()
-        || entry.nlink !== 1 || (entry.mode & 0o077) !== 0) throw new Error('未知 GC 暂存文件：' + file)
-      unlinkSync(file)
-    }
-    return action({ root, layout, fd, anchor: fdPath(fd) })
+    const initialStage = privateDirectory(stage)
+    return withPhysicalDirectory(stage, staging => {
+      if (!sameDirectory(initialStage, statSync(staging))) throw new Error('GC 暂存目录已变化')
+      if (!sameDirectoryMount(staging, anchor)) throw new Error('GC 暂存与回执目录须位于同一文件系统')
+      for (const name of readdirSync(staging)) {
+        const file = join(staging, name)
+        const entry = stat(file)
+        if (!stageName.test(name) || !entry?.isFile() || entry.uid !== process.getuid?.()
+          || entry.nlink !== 1 || (entry.mode & 0o077) !== 0) throw new Error('未知 GC 暂存文件：' + join(stage, name))
+        unlinkSync(file)
+      }
+      return action({ root, layout, fd, anchor, directory, staging, stage })
+    })
   } finally {
     closeSync(fd)
   }

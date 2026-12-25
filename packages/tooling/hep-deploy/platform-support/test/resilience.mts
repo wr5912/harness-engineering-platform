@@ -17,7 +17,8 @@ const cases = {
   'module-start': { command: () => testCommand(modules, '可选条目') },
   'async-reject': { command: () => testCommand(modules, '异步事件') },
   'mcp-upstream': { command: () => testCommand('tests/platform/hep-mcp/mcp-contracts.test.mjs', 'C-EXT-0[34]|合同探测区分'), requiresBuild: true },
-  'optional-plugin': { command: () => testCommand('packages/tooling/hep-deploy/platform-support/test/resilience-plugins.test.mts'), timeout: 780_000, requiresBuild: true },
+  // 多次真实容器切换和回退完成后，还需回收两个实例和独立数据库。
+  'optional-plugin': { command: () => testCommand('packages/tooling/hep-deploy/platform-support/test/resilience-plugins.test.mts'), timeout: 1_200_000, requiresBuild: true },
   'model-429': { command: () => testCommand('packages/tooling/hep-deploy/platform-support/plugin/test/resilience-native.test.mjs'),
     timeout: nativeRetryScenarioTimeoutMs + 20_000, env: { HEP_RESILIENCE_NATIVE: '1' }, requiresBuild: true },
   'supervisor-restart': { command: () => testCommand('packages/tooling/hep-deploy/platform-support/test/resilience-supervisor.test.mts'), timeout: 370_000, requiresBuild: true },
@@ -84,7 +85,7 @@ const results = scenarios.map(id => {
       const durations = id === 'supervisor-restart' ? /^# 平台进程恢复 (\d+) ms，HTTP 恢复 (\d+) ms/m.exec(ran.stdout) : null
       return { id, status: 'passed', passed, ...(durations ? { recoveryMs: Number(durations[1]), healthRecoveryMs: Number(durations[2]) } : {}) }
     }
-    const detail = ran.error?.name ?? (ran.stderr || ran.stdout || '没有执行断言').trim().slice(-2000)
+    const detail = (ran.error?.message ?? (ran.stderr || ran.stdout || '没有执行断言')).trim().slice(-2000)
     return { id, status: 'failed', passed, detail }
   } finally { if (fixture) rmSync(fixture, { force: true, recursive: true }) }
 })
@@ -96,5 +97,5 @@ const report = {
 }
 if (options.report) writeFileSync(resolve(options.report), JSON.stringify(report, null, 2) + '\n', { mode: 0o600 })
 if (options.json) console.log(JSON.stringify(report, null, 2))
-else for (const item of results) console.log([item.id, item.status, 'passed' in item ? item.passed : item.detail].join('  '))
+else for (const item of results) console.log([item.id, item.status, 'detail' in item ? item.detail : item.passed].join('  '))
 process.exitCode = results.every(item => item.status === 'passed') ? 0 : 1

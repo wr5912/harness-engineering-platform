@@ -134,8 +134,8 @@ test('systemd 在五秒内恢复平台，已运行 DSH 实例保持原进程', a
 
   assert.equal(checked(scopedContainers(), '核对测试容器标签'), '')
   containerRequested = true
-  const container = checked(docker('run', '--pull', 'never', '--detach', '--network', 'none', '--label', `io.hep.workspace=${id}`,
-    image.id, 'web', '--host', '127.0.0.1', '--port', String(instancePort), '--no-open'), '启动隔离 DSH 实例')
+  const container = checked(command('docker', ['run', '--pull', 'never', '--detach', '--network', 'none', '--label', `io.hep.workspace=${id}`,
+    image.id, 'web', '--host', '127.0.0.1', '--port', String(instancePort), '--no-open'], 90_000), '启动隔离 DSH 实例')
   const instanceState = () => JSON.parse(checked(docker('container', 'inspect', '--format', '{{json .State}}', container), '核对实例进程'))
   const instanceReady = () => docker('exec', container, 'node', '-e',
     `fetch('http://127.0.0.1:${instancePort}/',{signal:AbortSignal.timeout(700)})

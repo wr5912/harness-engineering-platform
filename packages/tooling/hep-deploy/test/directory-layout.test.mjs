@@ -356,11 +356,16 @@ test('原子写入和制品复制只在数据仓登记暂存，目标目录仅�
   assert([...commands].every(name => name.startsWith('operation-command-')))
 })
 
-test('平台服务回执发布后，定期 GC 按登记回收空暂存', t => {
+test('平台服务回执拒绝暂存链接，定期 GC 按登记回收空暂存', t => {
   const root = workspace(t), data = join(root, contract.repositories.data)
   const file = join(data, '.hep/state/platform-service/last-exit.json')
   const receipt = { pid: 123, signal: 'SIGKILL' }
   writePlatformServiceRecord(data, file, receipt)
+  const staged = join(root, contract.gc.stagingDirectories.workspace, '11111111-2222-4333-8444-555555555555.json')
+  symlinkSync(file, staged)
+  assert.throws(() => writePlatformServiceRecord(data, file, { pid: 456 }), /未知 GC 暂存文件/)
+  assert.equal(lstatSync(staged).isSymbolicLink(), true)
+  unlinkSync(staged)
   const work = join(data, '.tmp/work')
   const [name, ...other] = readdirSync(work)
   assert.match(name, /^operation-command-/)
