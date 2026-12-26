@@ -5,7 +5,7 @@
   "apt-snapshot.sources": "sha256:7bde8bae616f31b3abcf46ea33ede833218c42a71388642b04329a0fd3b4fd81",
   "apt-snapshot.sha256": "sha256:639c1a2821b5da9eb08fe709bc95920da1351d9e25c71f2951145742808a1a97",
   "standalone-deps/package.json": "sha256:87af13a55617259d64cdf799f3bfc566862673b08af15336ccb08fae547f78a3",
-  "standalone-deps/package-lock.json": "sha256:675930a9f3ff7c1e9b45b62c3f19009fd4d4733b70e95be9fa8ba162b5b310f6",
+  "standalone-deps/package-lock.json": "sha256:2d90e0e4718c55dc22f4cf059d325524e8e8686350ad25b2c3379fbdab1504f6",
   "standalone-deps/requirements.txt": "sha256:a00f933e87f072bf26e880dce84cde64e6644fa273def55f54f47d3846212212",
   "build-image.sh": "sha256:a5a88e2b76f1674362ef8275c5ae35c1aa3faec53c97d7415c9643261a756cea",
   "image-identity.mts": "sha256:cc34a75f50d7f8c3bec102414ba057ee15580653e14b2206b52f9736a6f59a57"

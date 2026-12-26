@@ -8,6 +8,7 @@ import type { Check, Context, Finding } from './types.mts'
 const adapter = 'packages/runtime/hep-business-runtime/adapter/'
 const dockerfile = adapter + 'Dockerfile'
 const buildScript = adapter + 'build-image.sh'
+const npmLockPath = adapter + 'standalone-deps/package-lock.json'
 const deployConfig = 'config/deployment.yaml'
 const dependencyContracts = [adapter + 'standard-dependencies.mts', 'packages/tooling/hep-deploy/agent/dependencies.mts']
 
@@ -39,9 +40,16 @@ function verifyInputs(inputs: Record<string, string>, read: Context['read']): Fi
     actual[name] = 'sha256:' + createHash('sha256').update(script).digest('hex')
   }
   const paths = new Set([...Object.keys(expected), ...Object.keys(actual)])
-  return [...paths].filter(name => expected[name] !== actual[name]).map(name => ({
+  const findings = [...paths].filter(name => expected[name] !== actual[name]).map(name => ({
     path: adapter + name, message: `标准 Runtime 安装或下载输入与 ${lockFile} 不符，须复核来源与内容摘要`,
   }))
+  const npmLock = JSON.parse(read(npmLockPath)!.toString('utf8')) as { packages: Record<string, { resolved?: string }> }
+  for (const [path, pkg] of Object.entries(npmLock.packages)) {
+    if (path && !pkg.resolved?.startsWith('https://registry.npmjs.org/')) {
+      findings.push({ path: npmLockPath, message: `标准 Runtime 的 npm 锁须使用官方源地址，才能由部署配置选择实际下载源（${path}）` })
+    }
+  }
+  return findings
 }
 
 function lockedInstall(instructions: string) {

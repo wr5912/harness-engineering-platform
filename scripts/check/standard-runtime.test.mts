@@ -20,6 +20,12 @@ test('共享镜像配方的阶段、安装命令和输入均已登记', async ()
   assert.deepEqual(await check(), [])
 })
 
+test('npm 锁内的镜像站地址会绕过配置的下载源', async () => {
+  const findings = await check('standalone-deps/package-lock.json', text =>
+    text.replace('https://registry.npmjs.org/', 'https://registry.npmmirror.com/'))
+  assert.ok(findings.some(item => item.message.includes('npm 锁须使用官方源地址')))
+})
+
 for (const [name, file, change] of [
   ['追加 npm', 'Dockerfile', (s: string) => s + '\nRUN npm install example\n'],
   ['同行 pip', 'Dockerfile', (s: string) => s.replace('&& corepack enable', '&& corepack enable && pip install example')],
