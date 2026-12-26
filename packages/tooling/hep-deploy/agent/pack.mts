@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, s
 import { dirname, join, resolve } from 'node:path'
 import { parseEnv } from 'node:util'
 import { sha256File } from '../manifest.mts'
-import { assertStandardRuntimeImage } from '../standard-runtime.mts'
+import { assertStandardRuntimeImage, runtimePreparation } from '../standard-runtime.mts'
 import { archiveOutputScratch, publishArchive, zipArguments, writeZipInstaller } from '../fsutil.mts'
 import { readSelectedZipFiles } from '../zip.mts'
 import { inspectKnowledge, collectKnowledge } from '../knowledge/index.mts'
@@ -198,9 +198,10 @@ async function verifyPackagedImage(archive: string, image: AgentPackageManifest[
 export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHooks = {}) {
   const resourcesDir = resolve(input.resourcesDir ?? defaultAgentResourcesDir(input))
   const normalized = { ...input, resourcesDir }
+  const { runtimePreparation: preparation = runtimePreparation() } = hooks
   hooks.signal?.throwIfAborted()
   hooks.onProgress?.({ stage: 'preview', message: '正在核对版本和运行资源' })
-  const runtime = selectAgentRuntime(normalized)
+  const runtime = selectAgentRuntime(normalized, preparation)
   const snapshot = inspectAgentSnapshot(normalized)
   const hostResources = workspaceLocalPath(input.programRoot, 'docker-resources', input.arch)
   verifyDockerResourceFiles(hostResources, input.arch)
@@ -230,7 +231,7 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
     const archiveSha256 = runtime.archiveSha256 ?? sha256File(imagePath)
     const audit = assertStandardRuntimeImage(input.programRoot, input.assetRoot, input.arch, { archive: imagePath, id: image.id,
       reuseDefault: !input.currentRuntime, publishedRuntime: pluginMedia && pluginRuntimePins(pluginMedia.packages),
-    }, input.experimentId)
+    }, input.experimentId, preparation)
     writeFileSync(join(staging, 'runtime-dependencies.validation.json'), JSON.stringify(audit, null, 2) + '\n')
     const { knowledge, knowledgeLocal, runtimeEnvironment } = await stageAgentAssets(input, snapshot, staging, hooks)
     hooks.onProgress?.({ stage: 'runtime', message: '正在装配独立 DSH 运行入口' })
@@ -254,7 +255,7 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
     await verifyPackagedImage(partial, manifest.image, imageStat.size, hooks.signal)
     const sha256 = sha256File(partial)
     hooks.signal?.throwIfAborted()
-    assertAgentRuntimeStillSelected(input, actualImage.id, archiveSha256)
+    assertAgentRuntimeStillSelected(input, actualImage.id, archiveSha256, preparation)
     assertAgentSnapshotSource(snapshot)
     const checksumPath = join(output.path, 'agent.zip.sha256')
     writeFileSync(checksumPath, `${sha256}  ${name}.zip\n`, { mode: 0o600 })
