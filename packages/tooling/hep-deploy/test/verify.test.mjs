@@ -140,6 +140,13 @@ console.log(JSON.stringify({ tag: 'standard:expected', fingerprint: 'sha256:expe
   assert.match(mismatch.detail, /standard:expected.*sha256:expected.*standard:actual.*sha256:actual/)
   manifest.image = { tag: 'standard:expected', fingerprint: 'sha256:expected' }
   assert.equal((await check()).status, 'ok')
+  const id = `sha256:${'a'.repeat(64)}`
+  manifest.image = { id, tag: id, arch: 'arm64', fingerprint: 'sha256:expected' }
+  const untagged = await check()
+  assert.equal(untagged.status, 'ok')
+  assert.ok(untagged.detail.includes(id))
+  manifest.image.arch = 'amd64'
+  assert.match((await check()).detail, /归档架构 amd64 与源码目标 arm64 不一致/)
 })
 
 test('安装来源按五仓原路径核对程序字节，旧别名或缺失清单不会被空遍历误判通过', async t => {

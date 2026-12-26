@@ -56,10 +56,11 @@ export function expectedImage(programRoot: string, arch: Arch, env: NodeJS.Proce
   return JSON.parse(run(node, args, { env }))
 }
 
-export function imageSourceWarnings(programRoot: string, arch: Arch, image: { tag?: string; fingerprint?: string }, env: NodeJS.ProcessEnv = process.env): string[] {
+export function imageSourceWarnings(programRoot: string, arch: Arch, image: { tag?: string; fingerprint?: string; arch?: Arch }, env: NodeJS.ProcessEnv = process.env): string[] {
   try {
     const expected = expectedImage(programRoot, arch, env)
-    return image.tag === expected.tag && image.fingerprint === expected.fingerprint ? []
+    if (image.arch && image.arch !== arch) return [`标准 Runtime 归档架构 ${image.arch} 与源码目标 ${arch} 不一致`]
+    return image.fingerprint === expected.fingerprint ? []
       : [`标准 Runtime 与当前源码构建输入不同：源码标签 ${expected.tag}、指纹 ${expected.fingerprint}；实际镜像标签 ${image.tag || '缺失'}、指纹 ${image.fingerprint || '缺失'}`]
   } catch (error) { return [`当前镜像来源不可读取：${error instanceof Error ? error.message : String(error)}`] }
 }

@@ -69,7 +69,8 @@ function verifyImageSource(prefix: string, manifest: Manifest, checks: Deploymen
   if (!manifest.image) return
   try {
     const warnings = imageSourceWarnings(prefix, manifest.package.arch, manifest.image)
-    checks.push({ id: 'standard-runtime-source', status: warnings.length ? 'mismatch' : 'ok', detail: warnings.length ? warnings.join('；') : `${manifest.image.tag}，安装后的构建输入与镜像记录一致` })
+    const identity = manifest.image.id ?? manifest.image.tag ?? '标准 Runtime'
+    checks.push({ id: 'standard-runtime-source', status: warnings.length ? 'mismatch' : 'ok', detail: warnings.length ? warnings.join('；') : `${identity}，安装后的构建输入与镜像记录一致` })
   } catch (error) {
     checks.push({ id: 'standard-runtime-source', status: 'mismatch', detail: error instanceof Error ? error.message : String(error) })
   }
