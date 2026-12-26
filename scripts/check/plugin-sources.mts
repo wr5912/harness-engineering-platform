@@ -45,10 +45,10 @@ function git(root: string, ...args: string[]) {
     stdio: ['ignore', 'pipe', 'ignore'] }).trim()
 }
 
-function checkedGitSource(base: string, domain: Domain, source: Source) {
+function checkedGitSource(base: string, domain: Domain, source: Source, checkout?: string) {
   if (source?.path !== repositoryPaths[domain] || !sha.test(source.commit) || !/^@[a-z0-9-]+$/u.test(source.scope)
     || typeof source.origin !== 'string' || !source.origin) throw new Error(`插件仓锁缺少规范路径、来源、提交或包命名空间：${domain}`)
-  const root = join(base, source.path)
+  const root = checkout ?? join(base, source.path)
   if (!lstatSync(root, { throwIfNoEntry: false })?.isDirectory() || realpathSync(root) !== root
     || git(root, 'rev-parse', '--show-toplevel') !== root) throw new Error(`插件仓须为独立的实体 Git 工作树：${source.path}`)
   if (!sameRepositorySource(git(root, 'remote', 'get-url', 'origin'), source.origin)) throw new Error(`插件仓来源与锁不符：${source.path}`)
@@ -126,8 +126,8 @@ function checkedPackage(root: string, file: string, files: string[], domain: Dom
     files: files.filter(path => path.startsWith(directory + '/')) }
 }
 
-export function readPluginSourcePackages(base: string, domain: Domain, source: Source) {
-  const { root, identity, files } = checkedGitSource(base, domain, source)
+export function readPluginSourcePackages(base: string, domain: Domain, source: Source, checkout?: string) {
+  const { root, identity, files } = checkedGitSource(base, domain, source, checkout)
   const workspace = parse(strictFile(root, 'pnpm-workspace.yaml'))
   const lock = parse(strictFile(root, 'pnpm-lock.yaml'))
   if (!Array.isArray(workspace?.packages) || workspace.packages.length !== 1
@@ -363,13 +363,14 @@ function verifySharedRuntimePackages(packages: Map<string, Package>, program: st
   return shared
 }
 
-export function verifyPluginSources(root: string, lock: PluginSourcesLock) {
+export function verifyPluginSources(root: string, lock: PluginSourcesLock, checkouts?: Partial<Record<Domain, string>>) {
   if (!lock?.platform || !lock.business || lock.platform.scope === lock.business.scope
     || typeof lock.platform.origin !== 'string' || typeof lock.business.origin !== 'string'
     || !Array.isArray(lock.publicPlatformPackages) || sameRepositorySource(lock.platform.origin, lock.business.origin)) {
     throw new Error('须锁定两个独立插件仓的来源、包命名空间和公共包范围')
   }
-  const platform = readPluginSourcePackages(root, 'platform', lock.platform), business = readPluginSourcePackages(root, 'business', lock.business)
+  const platform = readPluginSourcePackages(root, 'platform', lock.platform, checkouts?.platform)
+  const business = readPluginSourcePackages(root, 'business', lock.business, checkouts?.business)
   if (platform.identity === business.identity) throw new Error('平台和业务插件须有独立 Git 事实源')
   const packages = new Map<string, Package>()
   for (const pkg of [...platform.packages, ...business.packages]) {

@@ -10,6 +10,7 @@ task_arch=""
 task_base_image_archive=""
 task_evidence_file=""
 task_build_network=""
+task_build_options=()
 task_node="$HEP_NODE"
 task_npm_registry="$HEP_NPM_REGISTRY"
 task_pip_index_url="$HEP_PIP_INDEX_URL"
@@ -17,7 +18,7 @@ task_pip_index_url="$HEP_PIP_INDEX_URL"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --help)
-      printf 'Usage: %s [--source business:agent-id] [--arch amd64|arm64] [--base-image-archive FILE] [--evidence-output FILE] [--build-network host]\n' "$0"
+      printf 'Usage: %s [--source business:agent-id] [--arch amd64|arm64] [--base-image-archive FILE] [--evidence-output FILE] [--build-network host] [--no-cache]\n' "$0"
       printf 'Build the locked official DSH source and Debian dependency snapshot.\n'
       printf 'Loopback HTTP proxies automatically use the host build network; --build-network host selects it explicitly.\n'
       exit 0
@@ -55,6 +56,10 @@ while [[ $# -gt 0 ]]; do
       fi
       task_build_network="host"
       shift 2
+      ;;
+    --no-cache)
+      task_build_options+=(--no-cache)
+      shift
       ;;
     *)
       printf 'Unknown option: %s\n' "$1" >&2
@@ -230,6 +235,7 @@ fi
 printf 'hep: 正在构建 %s 标准 Runtime 镜像\n' "$task_platform" >&2
 docker buildx build \
   --progress plain \
+  "${task_build_options[@]}" \
   --platform "$task_platform" \
   --network "$task_build_network" \
   --build-context "dsh_source=$task_source_dir" \

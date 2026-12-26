@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import { resolve } from 'node:path'
+import { parse } from 'yaml'
 import { inspectDshInternals } from '../../packages/tooling/hep-deploy/dsh/boundary.mts'
 import { businessAgentsRoot } from '../../packages/host/hep-context/contracts/workspace.ts'
 import { checkRole } from './repository-checks.mts'
@@ -9,13 +10,26 @@ const sourceLocation = /^(?:packages\/tooling\/hep-deploy\/platform-support\/plu
 const pluginPackageLocation = /^packages\/[^/]+\/[^/]+\//u
 const sourceFile = /\.(?:[cm]?[tj]s|tsx|jsx|css)$/
 const generated = /(?:^|\/)(?:node_modules|lib|dist|test|tests|fixtures|evidence)(?:\/|$)|\.test\.[cm]?[tj]sx?$|(?:^|\/)test_[^/]+\.[cm]?[tj]sx?$/
+function retiredPluginWorkflow(context: Context): Finding[] {
+  const path = '.github/workflows/plugins.yml'
+  if (!context.files.includes(path)) return []
+  const workflow = parse(context.read(path)?.toString('utf8') ?? '')
+  const jobs = Object.values(workflow?.jobs ?? {}) as Array<{ uses?: string; environment?: string }>
+  if (workflow?.on?.workflow_dispatch || workflow?.on?.push?.tags || workflow?.on?.push?.['tags-ignore']
+    || jobs.some(job => job.uses?.includes('/plugin-release.yml@') || job.environment === 'plugin-release')) {
+    return [{ path, message: '插件签发使用 Git 签名标签；仓库工作流只保留源码合入检查' }]
+  }
+  return []
+}
+
 function sourceBoundary(context: Context): Finding[] {
   const role = checkRole(context.root)
   const pluginRepository = role === 'platformPlugins' || role === 'businessPlugins'
   const eligible = context.files.filter(path => (sourceLocation.test(path) || pluginRepository && pluginPackageLocation.test(path))
     && sourceFile.test(path) && !generated.test(path)
     && context.size(path) <= 1_000_000)
-  return eligible.flatMap(path => inspectDshInternals(path, context.read(path)?.toString('utf8') ?? ''))
+  return [...(pluginRepository ? retiredPluginWorkflow(context) : []),
+    ...eligible.flatMap(path => inspectDshInternals(path, context.read(path)?.toString('utf8') ?? ''))]
 }
 
 export const externalChecks: Check[] = [

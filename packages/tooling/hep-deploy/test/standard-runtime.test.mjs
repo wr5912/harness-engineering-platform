@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { cpSync, existsSync, mkdirSync, readFileSync, symlinkSync, unlinkSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { assertStandardRuntimeDependencies, checkRuntimePeerDependencies } from '../agent/dependencies.mts'
@@ -373,29 +373,36 @@ test('正式镜像和默认镜像的依赖审计均拒绝历史用途标签', t 
   assert.throws(() => assertStandardRuntimeImage(f.program, f.data, 'amd64', { tag, reuseDefault: true }), /历史用途标签 managed/)
 })
 
-test('平台与独立包归档须绑定同一个标准镜像，指纹相同也不能换 Image ID', async t => {
+test('平台和独立包从同一冻结归档出包，同指纹的其他本机镜像不能替代原件', async t => {
   const f = fixture(t)
-  const archive = join(f.resources, 'images/dsh-runtime.tar')
-  const copy = join(f.program, '.hep/state/agent/images/dsh-runtime.tar')
+  const bundle = join(f.root, 'frozen-runtime')
+  const archive = join(bundle, 'dsh-runtime.tar')
+  const separate = join(f.program, '.hep/state/agent/images/dsh-runtime.tar')
   write(join(f.data, 'config/deployment.yaml'), JSON.stringify({ schemaVersion: 1, environments: { lab: { arch: 'amd64',
-    platform: { assetsDir: 'program:.hep/state/assets', imageArchive: 'data:../resources/images/dsh-runtime.tar' },
+    platform: { assetsDir: 'program:.hep/state/assets', imageArchive: 'program:.hep/state/agent/images/dsh-runtime.tar' },
     agent: { resourcesDir: 'program:.hep/state/agent', mode: 'offline' },
   } } }))
-  const prepared = await prepareRuntimeImage(f.program, 'amd64', archive, undefined, {}, f.data)
-  write(copy, readFileSync(archive))
-  const plan = releasePlan(f.program, f.data, 'lab', { strictImage: true, strictAgentImage: true })
+  const source = join(f.resources, 'images/dsh-runtime.tar')
+  const prepared = await prepareRuntimeImage(f.program, 'amd64', source, undefined, {}, f.data)
+  write(archive, readFileSync(source))
+  const fingerprint = prepared.labels['org.harness-engineering-platform.dsh.image-build-fingerprint']
+  write(join(bundle, 'build.json'), JSON.stringify({ local_image_id: prepared.id, build_status: 'pass', diagnostic_status: 'pass',
+    platform: 'linux/amd64', image_build_fingerprint: fingerprint, image_label_fingerprint: fingerprint, apt_signed_snapshot_verified: true }))
+  const plan = releasePlan(f.program, f.data, 'lab', { runtimeBundle: bundle })
   assert.equal(plan.image.id, prepared.id)
-  assert.deepEqual(plan.agentImage, plan.image)
+  assert.equal(plan.platform.imageArchive, archive)
+  assert.equal(plan.agent.imageArchive, archive)
+  assert.ok(!Object.hasOwn(plan, 'agentImage'))
   const directory = join(f.root, 'second-image')
   const bytes = JSON.stringify({ architecture: 'amd64', os: 'linux', rootfs: { type: 'layers', diff_ids: [] }, config: { Labels: prepared.labels }, created: '2000-01-01' })
   const id = createHash('sha256').update(bytes).digest('hex') + '.json'
   write(join(directory, id), bytes)
   write(join(directory, 'manifest.json'), JSON.stringify([{ Config: id, RepoTags: ['dsh:second'], Layers: [] }]))
-  command('tar', ['-C', directory, '-cf', copy, 'manifest.json', id])
-  const preview = releasePlan(f.program, f.data, 'lab')
-  assert.equal(preview.agentImage.id, undefined)
-  assert.ok(preview.warnings.some(warning => warning.includes('独立交付归档：镜像 ID 不符')))
-  assert.throws(() => releasePlan(f.program, f.data, 'lab', { strictImage: true, strictAgentImage: true }), /镜像 ID 不符/)
+  mkdirSync(dirname(separate), { recursive: true })
+  command('tar', ['-C', directory, '-cf', separate, 'manifest.json', id])
+  assert.deepEqual(releasePlan(f.program, f.data, 'lab', { runtimeBundle: bundle, lockedImage: plan.image }).image, plan.image)
+  write(archive, readFileSync(separate))
+  assert.throws(() => releasePlan(f.program, f.data, 'lab', { runtimeBundle: bundle, lockedImage: plan.image }), /归档 SHA-256/)
 })
 
 test('正式计划接受换名的同一镜像，拒绝来源指纹漂移和损坏的指定归档', t => {

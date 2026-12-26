@@ -7,6 +7,7 @@ import { expectedImage, findAvailableImage, inspectImageArchive, verifySharedRun
 import { sha256File, type Arch } from './manifest.mts'
 import { defaultAgentResourcesDir, registeredAgentRuntime } from './agent/prepare.mts'
 import { selectedRuntimeImage } from './runtime-image.mts'
+import { verifyRuntimeBundle, type RuntimeBundleIdentity } from './runtime-bundle.mts'
 import { validatePlatformEntryUrl } from '../../host/hep-context/contracts/platform-entry.ts'
 import { deploymentEnvironment, sharedRuntimeDeploymentErrors } from './deployment-environment.mts'
 
@@ -68,8 +69,8 @@ function agentSettings(dataRoot: string, config: { resourcesDir: string; mode?: 
   return { resourcesDir, mode, platformUrl }
 }
 
-function sharedReleaseImages(programRoot: string, dataRoot: string, environment: string, arch: Arch, platformArchive: string,
-  resourcesDir: string, strictImage: boolean, strictAgentImage: boolean, warnings: string[]) {
+function developmentRuntime(programRoot: string, dataRoot: string, environment: string, arch: Arch, platformArchive: string,
+  strictImage: boolean, warnings: string[]) {
   const expected = expectedImage(programRoot, arch)
   const archived = readArchive(platformArchive, arch, expected.tag, strictImage, warnings)
   const local = () => {
@@ -84,19 +85,11 @@ function sharedReleaseImages(programRoot: string, dataRoot: string, environment:
   else if (shared) warnings.push(...verifySharedRuntimeImage(shared, { arch, fingerprint: expected.fingerprint }))
   else warnings.push('共享标准 Runtime 尚未准备：' + expected.tag)
 
-  const agentArchive = join(resourcesDir, 'images/dsh-runtime.tar')
-  const agentCopy = readArchive(agentArchive, arch, expected.tag, strictAgentImage, warnings)
-  if (strictAgentImage) assertCandidateImage(arch, expected, agentCopy, shared?.id)
-  const copyProblems = agentCopy ? verifySharedRuntimeImage(agentCopy, { arch, id: shared?.id, fingerprint: expected.fingerprint }) : []
-  warnings.push(...copyProblems.map(message => '独立交付归档：' + message))
-  return { image, agentArchive, agentImage: planImage(arch, expected, copyProblems.length || !shared ? undefined : (agentCopy ?? shared)) }
-
+  return image
 }
 
 /** 部署控制面只保存引用；沿用原生模型、接入和 HOME 配置，不复制连接值。 */
-export function releasePlan(programRoot: string, dataRoot: string, environment: string,
-  { strictImage = false, strictAgentImage = false, registeredAgent = false }:
-    { strictImage?: boolean; strictAgentImage?: boolean; registeredAgent?: boolean } = {}) {
+function deploymentConfig(programRoot: string, dataRoot: string, environment: string) {
   const yaml = createRequire(join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'))('js-yaml')
   const configPath = join(dataRoot, 'config/deployment.yaml')
   const config = yaml.load(readFileSync(configPath, 'utf8'))
@@ -104,9 +97,21 @@ export function releasePlan(programRoot: string, dataRoot: string, environment: 
   if (errors.length) throw new Error(errors.join('；'))
   const selected = config?.environments?.[environment]
   if (!selected) throw Error(`部署环境不存在：${environment}`)
+  if (!['amd64', 'arm64'].includes(selected.arch)) throw Error('部署架构须为 amd64 或 arm64')
+  return { config, configPath, selected, arch: selected.arch as Arch }
+}
+
+export function releaseArchitecture(programRoot: string, dataRoot: string, environment: string): Arch {
+  return deploymentConfig(programRoot, dataRoot, environment).arch
+}
+
+export function releasePlan(programRoot: string, dataRoot: string, environment: string,
+  { strictImage = false, registeredAgent = false, runtimeBundle, lockedImage }:
+    { strictImage?: boolean; registeredAgent?: boolean; runtimeBundle?: string;
+      lockedImage?: RuntimeBundleIdentity } = {}) {
+  const { config, configPath, selected, arch } = deploymentConfig(programRoot, dataRoot, environment)
   const warnings: string[] = []
   if (config?.schemaVersion !== 1) warnings.push(`部署配置版本为 ${config?.schemaVersion ?? '未声明'}；继续读取环境 ${environment}`)
-  if (!['amd64', 'arm64'].includes(selected.arch)) throw Error('部署架构须为 amd64 或 arm64')
   const roots: Record<string, string> = { program: programRoot, data: dataRoot, home: join(programRoot, '../platform-manager-dsh-home') }
   const locate = (ref: string): string => {
     const match = /^(program|data|home):(.+)$/.exec(ref ?? '')
@@ -130,13 +135,17 @@ export function releasePlan(programRoot: string, dataRoot: string, environment: 
     const image = { id: registered.id, tag: registered.tag, arch: registered.arch, fingerprint: registered.fingerprint, archiveSha256: original.sha256 }
     return { environment, arch: image.arch, platform,
       agent: { mode, resourcesDir: defaultAgentResourcesDir({ programRoot, arch: image.arch }), platformUrl, imageArchive: original.path },
-      warnings, image, agentImage: image, runtime, config: deployment }
+      warnings, image, runtime, config: deployment }
   }
-  const arch = selected.arch as Arch
-  const { image, agentImage, agentArchive } = sharedReleaseImages(programRoot, dataRoot, environment, arch, platform.imageArchive,
-    resourcesDir, strictImage || strictAgentImage, strictAgentImage, warnings)
-  const agent = { mode, resourcesDir, imageArchive: agentArchive, ...(platformUrl === undefined ? {} : { platformUrl }) }
-  return { environment, arch, platform, agent, warnings, image, agentImage, runtime, config: deployment }
+  if (runtimeBundle) {
+    const { archive, image } = verifyRuntimeBundle(programRoot, arch, runtimeBundle, lockedImage)
+    return { environment, arch, warnings, image, runtime, config: deployment,
+      platform: { ...platform, imageArchive: archive }, agent: { resourcesDir, mode, platformUrl, imageArchive: archive } }
+  }
+  if (lockedImage) throw Error('缺少锁定的 Runtime 原件；请运行 hep-lab runtime import')
+  const image = developmentRuntime(programRoot, dataRoot, environment, arch, platform.imageArchive, strictImage, warnings)
+  const agent = { mode, resourcesDir, imageArchive: platform.imageArchive, ...(platformUrl === undefined ? {} : { platformUrl }) }
+  return { environment, arch, platform, agent, warnings, image, runtime, config: deployment }
 
 }
 

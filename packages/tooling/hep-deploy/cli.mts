@@ -71,10 +71,10 @@ function validateOptions(command: string, options: Options): void {
     'agent-pack': ['program-root', 'data-root', 'agent-id', 'source', 'arch', 'mode', 'resources-dir', 'image-archive', 'out', 'seed-file', 'target-platform-url', 'expected-candidate-sha256', 'expected-image-id', 'expected-archive-sha256', 'evidence-dir', 'plugin-publication-snapshot'],
     'agent-prepare': ['program-root', 'data-root', 'agent-id', 'source', 'arch', 'mode', 'resources-dir', 'image-archive'],
     'agent-artifacts': ['data-root', 'source', 'mode'],
-    pack: ['out', 'program-root', 'data-root', 'assets-dir', 'artifacts-dir', 'knowledge-dir', 'image-archive', 'image-tag', 'image-id', 'image-fingerprint', 'arch', 'plugin-publication-snapshot'],
+    pack: ['out', 'program-root', 'data-root', 'assets-dir', 'artifacts-dir', 'knowledge-dir', 'image-archive', 'image-tag', 'image-id', 'image-fingerprint', 'expected-archive-sha256', 'arch', 'plugin-publication-snapshot'],
     'lfx-artifact-export': ['data-root', 'composition', 'artifacts-dir'],
-    'release-plan': ['program-root', 'data-root', 'environment', 'kind'],
-    'release-prepare': ['program-root', 'data-root', 'environment', 'kind', 'agent-id', 'expected-image-id', 'expected-archive-sha256'],
+    'release-plan': ['program-root', 'data-root', 'environment', 'kind', 'runtime-bundle'],
+    'release-prepare': ['program-root', 'data-root', 'environment', 'kind', 'agent-id', 'expected-image-id', 'expected-archive-sha256', 'runtime-bundle'],
     'docker-resources-prepare': ['arch', 'out', 'source-directory', 'buildx-out', 'buildx-source-directory', 'base-image-out', 'base-image-source-directory'],
     'lfx-prepare': ['program-root', 'arch', 'python'],
     install: ['bundle-root', 'prefix', 'data-root', 'from-prefix', 'from-data-root', 'host', 'port', 'gateway-port', 'public-url', 'overwrite', 'backup-dir', 'keep-backups', 'confirm-delete', 'confirm-purge'],
@@ -581,15 +581,17 @@ async function prepareReleaseResources(programRoot: string, dataRoot: string, ki
         expectedArchiveSha256: text(options, 'expected-archive-sha256') ?? ('archiveSha256' in plan.image ? plan.image.archiveSha256 : undefined),
       }, { ...hooks, offline: hooks.offline || plan.agent.mode === 'offline' })
     } else {
-      const shared = await prepareRuntimeImage(programRoot, plan.arch, plan.platform.imageArchive, undefined, hooks, dataRoot)
+      const archiveSha256 = text(options, 'expected-archive-sha256')
+      const shared = await prepareRuntimeImage(programRoot, plan.arch, plan.platform.imageArchive, undefined, hooks, dataRoot,
+        text(options, 'expected-image-id'), archiveSha256)
       if (kind === 'all') {
         const { resourcesDir, mode, platformUrl } = plan.agent
         await prepareAgentResources({ programRoot, assetRoot: dataRoot, arch: plan.arch, agentId: agentId!,
           experimentId: 'business:' + agentId, resourcesDir, mode, platformUrl,
-          currentRuntime: true, imageArchive: plan.platform.imageArchive, expectedImageId: shared.id }, hooks)
+          currentRuntime: true, imageArchive: plan.platform.imageArchive, expectedImageId: shared.id, expectedArchiveSha256: archiveSha256 }, hooks)
       }
       await prepareBrowserTools(programRoot, plan.arch, hooks)
-      await preparePlatformResources({ programRoot, dataRoot, ...plan.platform, arch: plan.arch, imageId: shared.id }, hooks)
+      await preparePlatformResources({ programRoot, dataRoot, ...plan.platform, arch: plan.arch, imageId: shared.id, archiveSha256 }, hooks)
     }
     if (kind !== 'platform') {
       const { prepareDockerResources } = await import('./docker-resources.mts')
@@ -597,6 +599,15 @@ async function prepareReleaseResources(programRoot: string, dataRoot: string, ki
       await prepareDockerResources(plan.arch, hostResources, { ...hooks, offline: hooks.offline || plan.agent.mode === 'offline' })
     }
   } finally { process.off('SIGINT', cancel); process.off('SIGTERM', cancel) }
+}
+
+function assertFrozenPrepare(options: Options, kind: string, plan: CliReleasePlan) {
+  if (!text(options, 'runtime-bundle')) return
+  const archiveSha256 = 'archiveSha256' in plan.image ? plan.image.archiveSha256 : undefined
+  if (kind === 'agent' || !archiveSha256 || archiveSha256 !== text(options, 'expected-archive-sha256')
+    || plan.image.id !== text(options, 'expected-image-id')) {
+    throw Error('资源准备须使用已锁定的 Runtime Image ID 和归档摘要')
+  }
 }
 
 async function releaseCommand(options: Options, command: string) {
@@ -608,8 +619,10 @@ async function releaseCommand(options: Options, command: string) {
   if (!['platform', 'agent', 'all'].includes(kind!)) throw new Error('--kind 只能是 platform、agent 或 all')
   if (command === 'release-prepare' && kind !== 'platform' && !agentId) throw new Error('独立包需要 --agent-id')
   const { assertAgentResourceLayout, assertPlatformResourceLayout, releasePlan } = await import('./release-config.mts')
+  const runtimeBundle = text(options, 'runtime-bundle')
+  const planOptions = { registeredAgent: kind === 'agent' && !runtimeBundle, runtimeBundle }
   if (command === 'release-plan') {
-    console.log(JSON.stringify(releasePlan(programRoot, dataRoot, environment, { registeredAgent: kind === 'agent' }), null, 2))
+    console.log(JSON.stringify(releasePlan(programRoot, dataRoot, environment, planOptions), null, 2))
     return 0
   }
   const { businessAgentsRoot } = await import('../../host/hep-context/contracts/workspace.ts')
@@ -617,7 +630,8 @@ async function releaseCommand(options: Options, command: string) {
   const business = businessAgentsRoot(dataRoot)
   const workspace = isHepLabRoot(dirname(programRoot))
   if (readBusinessAssetContract(business) || workspace) verifyBusinessAssetCatalog(business)
-  const plan = releasePlan(programRoot, dataRoot, environment, { registeredAgent: kind === 'agent' })
+  const plan = releasePlan(programRoot, dataRoot, environment, planOptions)
+  assertFrozenPrepare(options, kind!, plan)
   if (kind === 'all') assertAgentResourceLayout(plan)
   if (kind !== 'agent') assertPlatformResourceLayout(plan)
   if (kind !== 'agent' && workspace) {
@@ -630,7 +644,7 @@ async function releaseCommand(options: Options, command: string) {
     await prepareBuildEnvironment(command, programRoot)
   }
   await prepareReleaseResources(programRoot, dataRoot, kind!, plan, options, agentId)
-  console.log(JSON.stringify(releasePlan(programRoot, dataRoot, environment, { registeredAgent: kind === 'agent' }), null, 2))
+  console.log(JSON.stringify(releasePlan(programRoot, dataRoot, environment, planOptions), null, 2))
   return 0
 }
 
@@ -664,6 +678,7 @@ async function packPlatformCommand(options: Options, command: string) {
     imageTag: text(options, 'image-tag'),
     imageId: text(options, 'image-id'),
     imageFingerprint: text(options, 'image-fingerprint'),
+    imageArchiveSha256: text(options, 'expected-archive-sha256'),
     includeImage,
     includeData: !flag(options, 'no-data'),
     allowDirty: flag(options, 'allow-dirty'),

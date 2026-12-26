@@ -53,6 +53,7 @@ export interface PackOptions {
   imageTag?: string
   imageId?: string
   imageFingerprint?: string
+  imageArchiveSha256?: string
   includeImage: boolean
   includeData: boolean
   allowDirty: boolean
@@ -241,14 +242,30 @@ function copyData(dataRoot: string, staging: string, assets: string, workingTree
   return repository
 }
 
+function packagingRuntimeArchive(options: PackOptions) {
+  const path = options.imageArchive ? resolve(options.imageArchive) : undefined
+  if (path && !existsSync(path)) throw Error(`镜像归档不存在：${path}`)
+  const archive = path && realpathSync(path)
+  if (archive && !statSync(archive).isFile()) throw Error(`镜像归档必须是普通文件：${archive}`)
+  if (options.imageArchiveSha256 && (!options.imageId || !archive || sha256File(archive) !== options.imageArchiveSha256)) {
+    throw Error('平台包须使用锁定的标准 Runtime 归档')
+  }
+  return archive
+}
+
+function copyRuntimeArchive(archive: string, target: string, id: string, arch: PackOptions['arch'], expected?: string) {
+  const original = sha256File(archive)
+  copyAsset(archive, target)
+  const copied = inspectImageArchive(target, '', arch)
+  if (copied.id !== id || sha256File(target) !== original || (expected && original !== expected)) {
+    throw Error('镜像归档复制期间身份或内容发生变化')
+  }
+}
+
 function copyImage(options: PackOptions, staging: string, packagedSources?: PackagedDependencySources,
   publishedRuntime?: Record<string, string>): Manifest['image'] {
   if (!options.includeImage) return undefined
-  const archivePath = options.imageArchive ? resolve(options.imageArchive) : undefined
-  if (archivePath && !existsSync(archivePath)) throw new Error(`镜像归档不存在：${archivePath}`)
-  // 镜像归档是单文件交付物，包内按调用者提供的文件名写入实际内容。
-  const archive = archivePath ? realpathSync(archivePath) : undefined
-  if (archive && !statSync(archive).isFile()) throw new Error(`镜像归档必须是普通文件：${archivePath}`)
+  const archive = packagingRuntimeArchive(options)
   const stagedProgram = join(staging, bundlePaths.program)
   const audit = assertStandardRuntimeImage(stagedProgram, options.dataRoot, options.arch, {
     archive, id: options.imageId, tag: options.imageTag, packagedSources, publishedRuntime,
@@ -260,16 +277,8 @@ function copyImage(options: PackOptions, staging: string, packagedSources?: Pack
   const info = archive ? inspectImageArchive(archive, options.imageTag ?? reference, options.arch) : inspectImage(reference)
   const problems = verifyImageInfo(info, { id: options.imageId, arch: options.arch, fingerprint: options.imageFingerprint })
   if (problems.length) throw new Error(problems.join('；'))
-  const archiveName = archivePath ? basename(archivePath) : `${reference.replace(/[^A-Za-z0-9_.-]+/g, '_')}.tar`
-  if (archive) {
-    const originalDigest = sha256File(archive)
-    const copiedArchive = join(target, archiveName)
-    copyAsset(archive, copiedArchive)
-    const copied = inspectImageArchive(copiedArchive, '', options.arch)
-    if (copied.id !== info.id || sha256File(copiedArchive) !== originalDigest) {
-      throw Error('镜像归档复制期间身份或内容发生变化')
-    }
-  }
+  const archiveName = archive ? basename(archive) : `${reference.replace(/[^A-Za-z0-9_.-]+/g, '_')}.tar`
+  if (archive) copyRuntimeArchive(archive, join(target, archiveName), info.id, options.arch, options.imageArchiveSha256)
   else saveImage(info.id, join(target, archiveName))
   return {
     tag: info.repoTags?.find(name => name === options.imageTag) ?? info.repoTags?.[0] ?? info.id,

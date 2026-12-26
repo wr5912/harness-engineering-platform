@@ -78,10 +78,13 @@ export async function prepareLocalRuntimeImage({ programRoot, dataRoot, arch, so
 }
 
 export async function prepareRuntimeImage(programRoot: string, arch: Arch, archive: string, source?: string, hooks: AgentPackageHooks = {},
-  dataRoot = process.env.HARNESS_PROGRAM_ROOT && resolve(process.env.HARNESS_PROGRAM_ROOT) === resolve(programRoot) ? process.env.HARNESS_ASSET_ROOT : undefined, imageId?: string) {
+  dataRoot = process.env.HARNESS_PROGRAM_ROOT && resolve(process.env.HARNESS_PROGRAM_ROOT) === resolve(programRoot) ? process.env.HARNESS_ASSET_ROOT : undefined, imageId?: string, archiveSha256?: string) {
   if (!dataRoot) throw new Error('准备标准 Runtime 必须提供数据根，以核对所选业务智能体依赖')
   const agentSource = source?.startsWith('business:') ? source : undefined
   const expected = expectedImage(programRoot, arch)
+  if (archiveSha256 && (!imageId || !existsSync(archive) || sha256File(archive) !== archiveSha256)) {
+    throw Error('锁定 Runtime 原件缺失或归档摘要不一致')
+  }
   if (existsSync(archive)) {
     try {
       const archived = inspectImageArchive(archive, expected.tag, arch)
@@ -93,6 +96,7 @@ export async function prepareRuntimeImage(programRoot: string, arch: Arch, archi
       for (const problem of problems) preparationWarning(problem, hooks)
     } catch (error) { throw new Error('现有标准镜像未通过严格校验，请重新准备：' + (error as Error).message) }
   }
+  if (archiveSha256) throw Error('锁定 Runtime 原件未通过镜像身份校验')
   const image = imageId ? inspectImage(imageId) : await prepareLocalRuntimeImage({ programRoot, dataRoot, arch, source }, hooks)
   assertStandardRuntimeImage(programRoot, dataRoot, arch, { id: imageId ?? image.id }, agentSource)
   hooks.onProgress?.({ stage: 'resources', message: '正在归档标准 Runtime 镜像' })
@@ -185,9 +189,9 @@ export function collectPython(python: string, target: string): { version: string
 }
 
 /** 标准镜像的业务依赖也是宿主编译的类型来源，不能用 DSH 自身依赖替代。 */
-export async function prepareStandardNodeResources(input: { programRoot: string; arch: Arch; imageArchive?: string; target?: string; dataRoot?: string; imageId?: string }, hooks: AgentPackageHooks = {}) {
+export async function prepareStandardNodeResources(input: { programRoot: string; arch: Arch; imageArchive?: string; target?: string; dataRoot?: string; imageId?: string; archiveSha256?: string }, hooks: AgentPackageHooks = {}) {
   const archive = input.imageArchive ?? workspaceLocalPath(input.programRoot, 'runtime-images', input.arch, 'dsh-runtime.tar')
-  let image = await prepareRuntimeImage(input.programRoot, input.arch, archive, undefined, hooks, input.dataRoot, input.imageId)
+  let image = await prepareRuntimeImage(input.programRoot, input.arch, archive, undefined, hooks, input.dataRoot, input.imageId, input.archiveSha256)
   const target = input.target ?? dirname(standardNodeModulesRoot(input.programRoot, input.arch))
   const marker = JSON.stringify({ imageId: image.id, arch: image.arch, fingerprint: image.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'] })
   if (existsSync(join(target, 'image.json')) && readFileSync(join(target, 'image.json'), 'utf8') === marker && existsSync(join(target, 'node_modules'))) return { root: target, nodeModules: join(target, 'node_modules') }
@@ -391,7 +395,40 @@ export function replacePlatformResources(programRoot: string, assetsDir: string,
 }
 
 /** 准备完整平台依赖，不改变源码工作树或运行中的管理 HOME。 */
-export async function preparePlatformResources(input: { programRoot: string; dataRoot: string; arch: Arch; assetsDir: string; imageArchive: string; python?: string; imageId?: string }, hooks: AgentPackageHooks = {}) {
+type PlatformResources = { programRoot: string; dataRoot: string; arch: Arch; assetsDir: string; imageArchive: string;
+  python?: string; imageId?: string; archiveSha256?: string }
+
+function verifyPlatformDependencyAssets(programRoot: string, home: string, assets: string) {
+  assertOfflineProgramDependencies(programRoot, join(assets, 'program'))
+  assertOfflineManagerProfileDependencies(home, assets)
+  offlineManagerSkillModules(home, assets)
+}
+
+function reusePlatformResources(programRoot: string, home: string, assets: string, receipt: () => string, hooks: AgentPackageHooks) {
+  const ready = join(assets, 'prepared.json')
+  if (!existsSync(ready) || readFileSync(ready, 'utf8') !== receipt()) return false
+  try {
+    verifyPlatformDependencyAssets(programRoot, home, assets)
+    return true
+  } catch (error) {
+    preparationWarning(`已准备的程序依赖缺损，正在刷新：${(error as Error).message}`, hooks)
+    return false
+  }
+}
+
+function verifyPreparedPlatformResources(input: PlatformResources, home: string) {
+  const { assetsDir, programRoot, dataRoot, imageArchive, arch, imageId } = input
+  const required = ['node', 'pnpm', 'python', 'dsh', 'standard-node/node_modules',
+    'program/packages/tooling/hep-deploy/platform-support/plugin/node_modules', 'program/apps/web/dsh-adapter/node_modules']
+  if (!required.every(path => existsSync(join(assetsDir, path)))) {
+    throw Error('完整平台依赖须在目标架构的打包机准备；跨架构请导入已准备的 assetsDir')
+  }
+  assertPackagedNativePnpm(programRoot, join(assetsDir, 'pnpm'))
+  verifyPlatformDependencyAssets(programRoot, home, assetsDir)
+  assertStandardRuntimeImage(programRoot, dataRoot, arch, { archive: imageArchive, id: imageId })
+}
+
+export async function preparePlatformResources(input: PlatformResources, hooks: AgentPackageHooks = {}) {
   const { programRoot, dataRoot, assetsDir, imageArchive } = input
   const home = managerHomeSource(dataRoot), profile = join(home, managerProfileProject)
   const skill = managerSkillDependencySource(home)
@@ -399,22 +436,12 @@ export async function preparePlatformResources(input: { programRoot: string; dat
   const nativePnpm = input.arch === hostArch ? await prepareNativePnpm(programRoot) : undefined
   await preparePlatformBusinessBuilds(dataRoot, hooks)
   await prepareDockerResources(input.arch, workspaceLocalPath(programRoot, 'docker-resources', input.arch), hooks)
-  if (!nativePnpm) {
-    if (['node', 'pnpm', 'python', 'dsh', 'standard-node/node_modules', 'program/packages/tooling/hep-deploy/platform-support/plugin/node_modules', 'program/apps/web/dsh-adapter/node_modules'].every(path => existsSync(join(assetsDir, path)))) {
-      assertPackagedNativePnpm(programRoot, join(assetsDir, 'pnpm'))
-      assertOfflineProgramDependencies(programRoot, join(assetsDir, 'program'))
-      assertOfflineManagerProfileDependencies(home, assetsDir)
-      offlineManagerSkillModules(home, assetsDir)
-      assertStandardRuntimeImage(programRoot, dataRoot, input.arch, { archive: imageArchive, id: input.imageId })
-      return
-    }
-    throw new Error('完整平台依赖须在目标架构的打包机准备；跨架构请导入已准备的 assetsDir')
-  }
+  if (!nativePnpm) return verifyPreparedPlatformResources(input, home)
   const buildPnpm = process.env.HEP_PNPM || nativePnpm
   const python = await selectRuntimePython(programRoot, input.arch, input.python, hooks)
-  let image = await prepareRuntimeImage(programRoot, input.arch, imageArchive, undefined, hooks, dataRoot, input.imageId)
+  let image = await prepareRuntimeImage(programRoot, input.arch, imageArchive, undefined, hooks, dataRoot, input.imageId, input.archiveSha256)
   const standardNode = await prepareStandardNodeResources({ programRoot, arch: input.arch, imageArchive, target: join(assetsDir, 'standard-node'), dataRoot,
-    imageId: input.imageId }, hooks)
+    imageId: input.imageId, archiveSha256: input.archiveSha256 }, hooks)
   const lfx = lfxRuntimeDirectory(programRoot)
   const requirements = join(lfx, 'requirements.txt')
   const dependencyRoots = [...programDependencyProjects.map(directory => join(programRoot, directory)), profile, ...(skill ? [skill] : [])]
@@ -423,17 +450,7 @@ export async function preparePlatformResources(input: { programRoot: string; dat
   const pnpmDigest = (executable: string) => sha256File(join(pnpmPackageRoot(executable), 'package.json'))
   const digest = () => JSON.stringify({ format: 4, arch: input.arch, image: image.id, python, node: process.version,
     pnpm: pnpmDigest(nativePnpm), buildPnpm: pnpmDigest(buildPnpm), contracts: contracts.map(file => sha256File(file)) })
-  const ready = join(assetsDir, 'prepared.json')
-  if (existsSync(ready) && readFileSync(ready, 'utf8') === digest()) {
-    try {
-      assertOfflineProgramDependencies(programRoot, join(assetsDir, 'program'))
-      assertOfflineManagerProfileDependencies(home, assetsDir)
-      offlineManagerSkillModules(home, assetsDir)
-      return
-    } catch (error) {
-      preparationWarning(`已准备的程序依赖缺损，正在刷新：${(error as Error).message}`, hooks)
-    }
-  }
+  if (reusePlatformResources(programRoot, home, assetsDir, digest, hooks)) return
   mkdirSync(dirname(assetsDir), { recursive: true })
   const staging = allocateDshWork(programRoot, 'program', 'platform-resources', { destination: dirname(assetsDir) })
   try {
@@ -475,9 +492,7 @@ export async function preparePlatformResources(input: { programRoot: string; dat
     for (const name of [managementHostBundle.package, legacyManagementHostBundle.package, '@ai-agent-harness/harness-platform']) {
       rmSync(join(staging, managerProfileAssets, 'node_modules', name), { force: true })
     }
-    assertOfflineProgramDependencies(programRoot, join(staging, 'program'))
-    assertOfflineManagerProfileDependencies(home, staging)
-    offlineManagerSkillModules(home, staging)
+    verifyPlatformDependencyAssets(programRoot, home, staging)
     writeFileSync(join(staging, 'prepared.json'), digest())
     replacePlatformResources(programRoot, assetsDir, staging)
   } finally { rmSync(staging, { recursive: true, force: true }) }
