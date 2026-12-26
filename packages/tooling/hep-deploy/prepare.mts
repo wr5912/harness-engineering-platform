@@ -78,10 +78,8 @@ export async function prepareLocalRuntimeImage({ programRoot, dataRoot, arch, so
   return image
 }
 
-export async function prepareRuntimeImage(programRoot: string, arch: Arch, archive: string, source?: string, hooks: AgentPackageHooks = {},
-  dataRoot = process.env.HARNESS_PROGRAM_ROOT && resolve(process.env.HARNESS_PROGRAM_ROOT) === resolve(programRoot) ? process.env.HARNESS_ASSET_ROOT : undefined, imageId?: string, archiveSha256?: string) {
-  if (!dataRoot) throw new Error('准备标准 Runtime 必须提供数据根，以核对所选业务智能体依赖')
-  const agentSource = source?.startsWith('business:') ? source : undefined
+function preparedRuntimeArchive(programRoot: string, dataRoot: string, arch: Arch, archive: string, agentSource: string | undefined,
+  hooks: AgentPackageHooks, imageId?: string, archiveSha256?: string) {
   const expected = expectedImage(programRoot, arch)
   if (archiveSha256 && (!imageId || !existsSync(archive) || sha256File(archive) !== archiveSha256)) {
     throw Error('锁定 Runtime 原件缺失或归档摘要不一致')
@@ -99,6 +97,14 @@ export async function prepareRuntimeImage(programRoot: string, arch: Arch, archi
     } catch (error) { throw new Error('现有标准镜像未通过严格校验，请重新准备：' + (error as Error).message) }
   }
   if (archiveSha256) throw Error('锁定 Runtime 原件未通过镜像身份校验')
+}
+
+export async function prepareRuntimeImage(programRoot: string, arch: Arch, archive: string, source?: string, hooks: AgentPackageHooks = {},
+  dataRoot = process.env.HARNESS_PROGRAM_ROOT && resolve(process.env.HARNESS_PROGRAM_ROOT) === resolve(programRoot) ? process.env.HARNESS_ASSET_ROOT : undefined, imageId?: string, archiveSha256?: string) {
+  if (!dataRoot) throw new Error('准备标准 Runtime 必须提供数据根，以核对所选业务智能体依赖')
+  const agentSource = source?.startsWith('business:') ? source : undefined
+  const archived = preparedRuntimeArchive(programRoot, dataRoot, arch, archive, agentSource, hooks, imageId, archiveSha256)
+  if (archived) return archived
   const image = imageId ? inspectImage(imageId) : await prepareLocalRuntimeImage({ programRoot, dataRoot, arch, source }, hooks)
   assertStandardRuntimeImage(programRoot, dataRoot, arch, { id: imageId ?? image.id }, agentSource, hooks.runtimePreparation)
   hooks.onProgress?.({ stage: 'resources', message: '正在归档标准 Runtime 镜像' })
@@ -440,6 +446,16 @@ function worktreeDependencyStore(programRoot: string) {
   } catch { /* 普通检出和已安装目录使用自己登记的依赖缓存。 */ }
 }
 
+async function installManagerSkillDependencies(source: string, staging: string, pnpm: string,
+  environment: NodeJS.ProcessEnv, hooks: AgentPackageHooks) {
+  const target = join(staging, managerSkillAssets)
+  for (const name of programDependencyContracts) copyTree(join(source, name), join(target, name))
+  const store = (await agentCommand(pnpm, ['store', 'path'], { cwd: target, signal: hooks.signal, env: environment })).trim()
+  if (!isAbsolute(store) || /[\r\n]/.test(store)) throw new Error('管理助手 Skill 的 pnpm 缓存目录无效')
+  await agentCommand(pnpm, ['install', '--frozen-lockfile', '--prod', '--ignore-scripts', '--store-dir', store],
+    { signal: hooks.signal, cwd: target, capture: false, env: environment })
+}
+
 async function installPlatformResourcePackages(
   { programRoot, profile, skill, staging, buildPnpm, nativePnpm }: {
     programRoot: string; profile: string; skill?: string; staging: string; buildPnpm: string; nativePnpm: string
@@ -461,14 +477,7 @@ async function installPlatformResourcePackages(
     for (const name of projectDependencyFiles(source)) if (existsSync(join(source, name))) copyTree(join(source, name), join(target, name))
     await agentCommand(pnpm, ['install', ...installOptions], { signal: hooks.signal, cwd: target, capture: false, env: environment })
   }
-  if (skill) {
-    const target = join(staging, managerSkillAssets)
-    for (const name of programDependencyContracts) copyTree(join(skill, name), join(target, name))
-    const skillStore = (await agentCommand(buildPnpm, ['store', 'path'], { cwd: target, signal: hooks.signal, env: dependencyEnvironment })).trim()
-    if (!isAbsolute(skillStore) || /[\r\n]/.test(skillStore)) throw new Error('管理助手 Skill 的 pnpm 缓存目录无效')
-    await agentCommand(buildPnpm, ['install', '--frozen-lockfile', '--prod', '--ignore-scripts', '--store-dir', skillStore],
-      { signal: hooks.signal, cwd: target, capture: false, env: profileEnvironment })
-  }
+  if (skill) await installManagerSkillDependencies(skill, staging, buildPnpm, profileEnvironment, hooks)
   for (const name of [managementHostBundle.package, legacyManagementHostBundle.package, '@ai-agent-harness/harness-platform']) {
     rmSync(join(staging, managerProfileAssets, 'node_modules', name), { force: true })
   }

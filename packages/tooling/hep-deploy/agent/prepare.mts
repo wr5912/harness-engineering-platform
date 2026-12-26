@@ -84,6 +84,7 @@ export function selectAgentRuntime(input: AgentPackageInput, preparation?: Agent
 } {
   const { reference, tag, id, expected, requireCurrent } = agentRuntimeTarget(input)
   const inspect = preparation?.inspect ?? inspectImageArchive
+  const archiveTag = id ? '' : tag
   const validate = (image: ImageInfo) => {
     const problems = verifySharedRuntimeImage(image, { id, arch: input.arch, fingerprint: requireCurrent ? expected?.fingerprint : undefined })
     if (problems.length) throw new Error(problems.join('；'))
@@ -94,12 +95,12 @@ export function selectAgentRuntime(input: AgentPackageInput, preparation?: Agent
     const { original } = registeredAgentRuntime(input.assetRoot, input.arch, input.imageArchive)
     if (input.expectedArchiveSha256 && input.expectedArchiveSha256 !== original.sha256) throw Error('平台默认标准 Runtime 原始归档已更换')
     return { archive: original.path, archiveSha256: original.sha256,
-      ...validate(inspect(original.path, id ? '' : tag, input.arch)) }
+      ...validate(inspect(original.path, archiveTag, input.arch)) }
   }
   const fromArchive = (archive: string) => {
     const archiveSha256 = sha256File(archive)
     if (input.expectedArchiveSha256 && input.expectedArchiveSha256 !== archiveSha256) throw Error('本批标准 Runtime 归档摘要已变更')
-    return { archive, archiveSha256, ...validate(inspect(archive, id ? '' : tag, input.arch)) }
+    return { archive, archiveSha256, ...validate(inspect(archive, archiveTag, input.arch)) }
   }
   if (input.imageArchive) return fromArchive(resolve(input.imageArchive))
 
@@ -117,8 +118,7 @@ export function selectAgentRuntime(input: AgentPackageInput, preparation?: Agent
   }
   try { return validate(inspectImage(reference)) }
   catch (error) { issues.push(`本地镜像：${(error as Error).message}`) }
-  const target = requireCurrent ? '当前标准 Runtime 镜像' : '平台默认标准 Runtime 镜像'
-  throw new Error(`${target} ${id ?? reference}（linux/${input.arch}）不可用于导出。${issues.join('；')}。请恢复镜像或通过 --image-archive 提供相同来源的归档。`)
+  throw new Error(`当前标准 Runtime 镜像 ${id ?? reference}（linux/${input.arch}）不可用于导出。${issues.join('；')}。请恢复镜像或通过 --image-archive 提供相同来源的归档。`)
 }
 
 export async function saveAgentRuntimeImage(imageId: string, archive: string, hooks: AgentPackageHooks) {

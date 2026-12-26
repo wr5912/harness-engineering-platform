@@ -51,6 +51,22 @@ function lockedText(candidate: string, path: string, directory: string, metadata
   return bytes.toString('utf8')
 }
 
+function readArtifactGroup(candidate: string, plugins: string, group: { checksums: string; directory?: unknown; files: unknown },
+  locks: Map<string, BusinessArtifact>, read?: ArtifactReader) {
+  const checksums = lockedText(candidate, group?.checksums, plugins, locks, read)
+  if (checksums === undefined || !Array.isArray(group.files) || !group.files.length) throw new Error('业务制品组缺少校验清单或文件')
+  const directory = group.directory === undefined ? posix.dirname(group.checksums) : group.directory
+  if (typeof directory !== 'string') throw new Error('业务制品组目录必须是插件目录内的相对路径')
+  const records = checksums.trimEnd().split(/\r?\n/).map(line => /^([a-f0-9]{64}) [ *]([^\r\n]+)$/.exec(line))
+  return group.files.map((file: unknown): LockedBusinessArtifact => {
+    if (typeof file !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(file)) throw new Error('业务制品组只允许填写文件名')
+    const relative = `${directory}/${file}`
+    const matches = records.filter(record => record?.[2] === file)
+    if (matches.length !== 1) throw new Error(`业务制品需要唯一的内容摘要：${relative}`)
+    return { path: relative, sha256: matches[0]![1]!, inline: managedPath(candidate, relative, plugins) }
+  })
+}
+
 export function readBusinessArtifactLocks(candidate: string, metadata?: Map<string, BusinessArtifact>, read?: ArtifactReader): LockedBusinessArtifact[] {
   const locks = metadata ?? new Map<string, BusinessArtifact>()
   const plugins = businessPluginDirectory(candidate)
@@ -59,20 +75,9 @@ export function readBusinessArtifactLocks(candidate: string, metadata?: Map<stri
   const manifest = JSON.parse(content)
   if (manifest?.schemaVersion !== 1 || !Array.isArray(manifest.groups) || !manifest.groups.length) throw new Error('业务制品组声明无效')
   const artifacts = new Map<string, LockedBusinessArtifact>()
-  for (const group of manifest.groups) {
-    const checksums = lockedText(candidate, group?.checksums, plugins, locks, read)
-    if (checksums === undefined || !Array.isArray(group.files) || !group.files.length) throw new Error('业务制品组缺少校验清单或文件')
-    const directory = group.directory === undefined ? posix.dirname(group.checksums) : group.directory
-    if (typeof directory !== 'string') throw new Error('业务制品组目录必须是插件目录内的相对路径')
-    const records = checksums.trimEnd().split(/\r?\n/).map(line => /^([a-f0-9]{64}) [ *]([^\r\n]+)$/.exec(line))
-    for (const file of group.files) {
-      if (typeof file !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(file)) throw new Error('业务制品组只允许填写文件名')
-      const matches = records.filter(record => record?.[2] === file)
-      const relative = `${directory}/${file}`
-      if (matches.length !== 1 || artifacts.has(relative)) throw new Error(`业务制品需要唯一的内容摘要：${relative}`)
-      const sha256 = matches[0]![1]!
-      artifacts.set(relative, { path: relative, sha256, inline: managedPath(candidate, relative, plugins) })
-    }
+  for (const artifact of manifest.groups.flatMap((group: Parameters<typeof readArtifactGroup>[2]) => readArtifactGroup(candidate, plugins, group, locks, read))) {
+    if (artifacts.has(artifact.path)) throw new Error(`业务制品需要唯一的内容摘要：${artifact.path}`)
+    artifacts.set(artifact.path, artifact)
   }
   for (const path of locks.keys()) if (artifacts.has(path)) throw new Error(`制品组校验清单不能同时声明为制品：${path}`)
   return [...artifacts.values()]
