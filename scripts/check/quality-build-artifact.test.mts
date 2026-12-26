@@ -26,15 +26,15 @@ test('生成制品只在能用本次检查的 TypeScript 输入重现时免于�
   const compiled = await compileManagedAsset({ program, candidate, entry, output, standardDependencyIssues: (_pkg, name) => [name] })
   const writeReceipt = (bytes: Uint8Array) => writeFileSync(join(candidate, 'harness.yaml'), JSON.stringify({ asset_builds: {
     [source]: { schema_version: 1, source_inputs_version: 1, entry_path: source, output_path: target,
-      source_sha256: digest(input), build_digest: digest(input), esm_sha256: digest(bytes) },
+      source_sha256: digest(input), build_digest: digest(input), esm_sha256: digest(bytes), source_files: compiled.sources },
   } }))
   const actual = Buffer.from(compiled.artifact)
   const read = (path: string) => readFileSync(join(root, path))
-  const context: Pick<Context, 'root' | 'read'> = { root, read }
+  const context: Pick<Context, 'root' | 'read' | 'allFiles'> = { root, read, allFiles: [join(prefix, source)] }
   const verify = (bytes: Buffer, check = context) => verifiedManagedBuildArtifact(check, join(prefix, target), join(prefix, source), bytes)
   writeReceipt(actual)
   assert.equal(await verify(actual), true)
-  assert.equal(await verify(actual, { root, read: path => path.endsWith('.ts') ? Buffer.from('export const name = "other"\n') : read(path) }), false)
+  assert.equal(await verify(actual, { ...context, read: path => path.endsWith('.ts') ? Buffer.from('export const name = "other"\n') : read(path) }), false)
   const changed = Buffer.concat([actual, Buffer.from('\n// 更改后的输出\n')])
   writeReceipt(changed)
   assert.equal(await verify(changed), false)

@@ -1,7 +1,7 @@
-import { lstatSync, readdirSync, realpathSync, statfsSync } from 'node:fs'
+import { lstatSync, readdirSync } from 'node:fs'
 import { once } from 'node:events'
 import { createServer } from 'node:net'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import { managerTasksRelativePath } from '../../host/hep-context/contracts/manager-task-files.ts'
 import { ownsPort } from './platform-lifecycle.mts'
 import { bundlePaths } from './bundle-layout.mts'
@@ -14,6 +14,7 @@ import { managerStateSources } from './workspace.mts'
 import type { DockerState } from './installation-docker.mts'
 import type { HostState } from './installation-host.mts'
 import type { InstallOptions } from './install.mts'
+import { filesystemCapacity, volumeBudgets } from './storage-capacity.mts'
 
 const below = (path: string, directory: string) => path === directory || path.startsWith(directory + '/')
 type InstallRoots = InstallationLocation['roots']
@@ -114,17 +115,6 @@ function estimateInstallationWrites(targets: Map<Root, StorageTarget>, options: 
   }
 }
 
-function filesystemForTarget(path: string) {
-  for (let existing = path; ; existing = dirname(existing)) {
-    const info = lstatSync(existing, { throwIfNoEntry: false })
-    if (!info) continue
-    if (!info.isDirectory() || realpathSync(existing) !== existing) throw new Error(`安装目标须位于实体目录：${existing}`)
-    const fs = statfsSync(existing)
-    const allocationUnit = fs.frsize || fs.bsize
-    return { device: info.dev, allocationUnit, availableBytes: fs.bavail * allocationUnit }
-  }
-}
-
 function reclaimableBytes(path: string, device: number): number {
   const entry = lstatSync(path, { throwIfNoEntry: false })
   if (!entry || entry.dev !== device) return 0
@@ -136,18 +126,16 @@ function reclaimableBytes(path: string, device: number): number {
 /** 按目标文件系统估算新安装和现场状态副本的写入量。覆盖安装可计入待清除文件。 */
 export function installationDiskBudget(roots: InstallRoots, options: InstallStorageOptions, manifest: Manifest,
   { reclaimExisting = false, action = '安装', preserveFrom }: { reclaimExisting?: boolean; action?: string; preserveFrom?: PreservedState } = {}) {
-  const devices = new Map<number, Volume>()
   const targets = new Map<Root, StorageTarget>()
   for (const root of roots) {
-    const { device, allocationUnit, availableBytes } = filesystemForTarget(root.path)
-    const volume = devices.get(device) ?? { paths: [], requiredBytes: 0, availableBytes }
-    volume.paths.push(root.path)
-    volume.availableBytes = Math.min(volume.availableBytes, availableBytes)
-    devices.set(device, volume)
+    const { allocationUnit, availableBytes } = filesystemCapacity(root.path)
+    const volume = { paths: [root.path], requiredBytes: 0, availableBytes }
     targets.set(root.id, { allocationUnit, volume })
   }
   estimateInstallationWrites(targets, options, manifest, preserveFrom)
-  return [...devices].map(([device, volume]) => {
+  const demands = roots.map(root => ({ path: root.path, bytes: targets.get(root.id)!.volume.requiredBytes, entries: 0 }))
+  return volumeBudgets(demands).map(({ device, paths, requiredBytes, availableBytes }) => {
+    const volume = { paths, requiredBytes, availableBytes }
     const reclaimedBytes = reclaimExisting && volume.requiredBytes > volume.availableBytes
       ? volume.paths.reduce((sum, path) => sum + reclaimableBytes(path, device), 0) : 0
     if (volume.requiredBytes > volume.availableBytes + reclaimedBytes) {

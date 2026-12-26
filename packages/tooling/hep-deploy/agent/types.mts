@@ -35,6 +35,7 @@ export interface AgentPackageInput {
 export interface AgentProgress { stage: string; message: string; current?: number; total?: number }
 export interface AgentPackageHooks {
   signal?: AbortSignal
+  runtimePreparation?: ReturnType<typeof import('../standard-runtime.mts').runtimePreparation>
   /** 离线模式禁止构建、拉取、下载和隐式联网准备。 */
   offline?: boolean
   onProgress?: (progress: AgentProgress) => void

@@ -41,24 +41,26 @@ export function inspectBusinessArtifact(path: string, artifact: LockedBusinessAr
   return true
 }
 
-function lockedText(candidate: string, path: string, directory: string, metadata?: Map<string, BusinessArtifact>) {
+type ArtifactReader = (relative: string) => Buffer | undefined
+
+function lockedText(candidate: string, path: string, directory: string, metadata: Map<string, BusinessArtifact>, read?: ArtifactReader) {
   const sourcePath = managedPath(candidate, path, directory)
-  if (!regularFile(sourcePath)) return
-  const bytes = readFileSync(sourcePath)
-  metadata?.set(path, { sourcePath, sha256: createHash('sha256').update(bytes).digest('hex') })
+  const bytes = read ? read(path) : regularFile(sourcePath) ? readFileSync(sourcePath) : undefined
+  if (!bytes) return
+  metadata.set(path, { sourcePath, sha256: createHash('sha256').update(bytes).digest('hex') })
   return bytes.toString('utf8')
 }
 
-export function readBusinessArtifactLocks(candidate: string, metadata?: Map<string, BusinessArtifact>): LockedBusinessArtifact[] {
+export function readBusinessArtifactLocks(candidate: string, metadata?: Map<string, BusinessArtifact>, read?: ArtifactReader): LockedBusinessArtifact[] {
   const locks = metadata ?? new Map<string, BusinessArtifact>()
   const plugins = businessPluginDirectory(candidate)
-  const content = lockedText(candidate, plugins + '/artifacts.json', plugins, locks)
+  const content = lockedText(candidate, plugins + '/artifacts.json', plugins, locks, read)
   if (content === undefined) return []
   const manifest = JSON.parse(content)
   if (manifest?.schemaVersion !== 1 || !Array.isArray(manifest.groups) || !manifest.groups.length) throw new Error('业务制品组声明无效')
   const artifacts = new Map<string, LockedBusinessArtifact>()
   for (const group of manifest.groups) {
-    const checksums = lockedText(candidate, group?.checksums, plugins, locks)
+    const checksums = lockedText(candidate, group?.checksums, plugins, locks, read)
     if (checksums === undefined || !Array.isArray(group.files) || !group.files.length) throw new Error('业务制品组缺少校验清单或文件')
     const directory = group.directory === undefined ? posix.dirname(group.checksums) : group.directory
     if (typeof directory !== 'string') throw new Error('业务制品组目录必须是插件目录内的相对路径')

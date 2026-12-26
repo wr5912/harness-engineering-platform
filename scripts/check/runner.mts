@@ -23,7 +23,7 @@ type Counts = Record<string, number>
 type Baseline = Record<string, Counts>
 type RepositoryCheckOptions = {
   point?: Point, changed?: boolean, strict?: boolean, initialize?: boolean, id?: string, messagePath?: string
-  recordSource?: boolean, inventory?: boolean
+  recordSource?: boolean, inventory?: boolean, noCache?: boolean
   onProgress?: (message: string) => void
 }
 const checkerVersion = () => JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version as string
@@ -267,9 +267,10 @@ async function inspectCheck(check: Check, context: Context, policy: CheckPolicy,
 
 async function runCheck(check: Check, context: Context, policy: CheckPolicy, ratchets: RatchetState) {
   const started = Date.now()
+  const phases: Parameters<NonNullable<Context['qualityPhase']>>[0][] = []
   try {
-    const result = await inspectCheck(check, context, policy, ratchets)
-    return { id: check.id, mode: check.mode, ...result, durationMs: Date.now() - started }
+    const result = await inspectCheck(check, { ...context, noCache: policy.options.noCache, qualityPhase: phase => phases.push(phase) }, policy, ratchets)
+    return { id: check.id, mode: check.mode, ...result, durationMs: Date.now() - started, ...(phases.length && { phases }) }
   } catch (error) {
     const missing = (error as NodeJS.ErrnoException)?.code === 'ERR_MODULE_NOT_FOUND'
     const findings: Finding[] = [{ path: '.hep/checks.json', message: missing
@@ -371,6 +372,7 @@ const args = parseArgs({ options: {
   root: { type: 'string', multiple: true },
   json: { type: 'boolean' },
   inventory: { type: 'boolean' },
+  'no-cache': { type: 'boolean' },
   changed: { type: 'boolean' },
   strict: { type: 'boolean' },
   'init-ratchet': { type: 'boolean' },
@@ -384,7 +386,7 @@ const args = parseArgs({ options: {
 if (args.version) {
   process.stdout.write(`hep-check ${checkerVersion()}\n`)
 } else if (args.help) {
-  process.stdout.write('用法：hep check [--changed] [--strict] [--inventory] [--json] [--id ID]\n'
+  process.stdout.write('用法：hep check [--changed] [--strict] [--inventory] [--no-cache] [--json] [--id ID]\n'
     + '仓库入口可指定 --root PATH。hooks 或阶段入口使用 --point H|L|B|I|D|R。\n'
     + '--inventory 在 L 检查中统计全部命中和豁免，不写入基线。加 --json 查看完整位置。\n'
     + '首次建立度量基线使用 --init-ratchet。之后全量检查自动下调计数。\n')
@@ -402,7 +404,7 @@ if (args.version) {
       onProgress?.(`检查仓库 [${index + 1}/${roots.length}] ${resolve(root)}`)
       reports.push(await checkRepository(resolve(root), { point: args.point as Point | undefined, changed: args.changed,
         strict: args.strict, initialize: args['init-ratchet'], id: args.id, messagePath: args['commit-msg'], onProgress, recordSource,
-        inventory: args.inventory }))
+        inventory: args.inventory, noCache: args['no-cache'] }))
     } catch (error) {
       reports.push({ root, ok: false, error: (error as Error).message })
     }

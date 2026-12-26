@@ -1,10 +1,10 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { lstatSync, readFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { workspaceDirectoryLayout } from '../../packages/host/hep-context/contracts/directory-layout.ts'
 import { isHepLabRoot } from '../../packages/host/hep-context/contracts/paths.ts'
-import { readBusinessArtifactLocks, type BusinessArtifact } from '../../packages/tooling/hep-deploy/agent/artifact-groups.mts'
+import { businessArtifactObject, readBusinessArtifactLocks, type LockedBusinessArtifact } from '../../packages/tooling/hep-deploy/agent/artifact-groups.mts'
 import { readPluginSourcePackages } from './plugin-sources.mts'
 import { isQualitySource } from './quality-tools.mts'
 import type { Context } from './types.mts'
@@ -46,16 +46,41 @@ function matchingSource({ repository, files }: OwnedSources, path: string, expec
   if (matches.length === 1) return matches[0]
 }
 
-function verifiedDeclarations(context: Snapshot, agent: string, declaration: string) {
-  const metadata = new Map<string, BusinessArtifact>(), candidate = join(context.root, agent)
-  const artifacts = readBusinessArtifactLocks(candidate, metadata)
-  if (!metadata.has(declaration)) return []
-  for (const [path, expected] of metadata) {
-    const file = join(agent, path)
-    const bytes = context.allFiles.includes(file) ? context.read(file) : undefined
-    if (!bytes || digest(bytes) !== expected.sha256) return []
+function snapshotArtifacts(context: Snapshot, agent: string) {
+  const paths = new Set(context.allFiles)
+  return readBusinessArtifactLocks(join(context.root, agent), undefined, path => {
+    const source = join(agent, path)
+    return paths.has(source) ? context.read(source) : undefined
+  })
+}
+
+function lockedArtifactBytes(context: Snapshot, artifact: LockedBusinessArtifact) {
+  const workspace = dirname(dirname(context.root))
+  if (!isHepLabRoot(workspace)) return
+  const { repositories } = workspaceDirectoryLayout(workspace)
+  if (context.root !== join(workspace, repositories.business)) return
+  const file = businessArtifactObject(join(workspace, repositories.data), artifact)
+  const stat = lstatSync(file, { throwIfNoEntry: false })
+  if (!stat?.isFile() || stat.size > 1_000_000) return
+  const bytes = readFileSync(file)
+  if (digest(bytes) === artifact.sha256) return bytes
+}
+
+/** 校验输入按检查快照、锁定原件和插件仓精确摘要解析。 */
+export function managedBuildInputs(context: Snapshot, agent: string) {
+  const artifacts = new Map(snapshotArtifacts(context, agent).map(item => [item.path, item]))
+  const paths = new Set(context.allFiles)
+  return (path: string) => {
+    const checked = join(agent, path)
+    if (paths.has(checked)) return context.read(checked)
+    const artifact = artifacts.get(path)
+    if (!artifact) return
+    const original = lockedArtifactBytes(context, artifact)
+    if (original) return original
+    if (!cachedSources.has(context)) cachedSources.set(context, discoverSources(context))
+    const sources = cachedSources.get(context)
+    if (sources) return matchingSource(sources, path, artifact.sha256)
   }
-  return artifacts
 }
 
 /** 物化到业务仓的共享制品必须对应所属插件仓锁定提交中的受检源码。 */
@@ -64,7 +89,7 @@ export function verifiedBrowserArtifacts(context: Snapshot, agent: string, direc
   const plugins = directory.match(/^.*\/harness-bundle\/plugins(?=\/|$)/u)?.[0]
   if (!plugins || !context.allFiles.includes(join(plugins, 'artifacts.json'))) return verified
   try {
-    const artifacts = verifiedDeclarations(context, agent, plugins.slice(agent.length + 1) + '/artifacts.json')
+    const artifacts = snapshotArtifacts(context, agent)
       .filter(artifact => dirname(join(agent, artifact.path)) === directory)
     if (!artifacts.length) return verified
     if (!cachedSources.has(context)) cachedSources.set(context, discoverSources(context))

@@ -34,7 +34,7 @@ function verifyInputs(inputs: Record<string, string>, read: Context['read']): Fi
   const lockFile = 'scripts/check/standard-runtime-inputs.json'
   const expected = JSON.parse(read(lockFile)?.toString('utf8') ?? '{}')
   const actual = { ...inputs }
-  for (const name of ['build-image.sh', 'image-identity.mts']) {
+  for (const name of ['build-image.sh', 'image-identity.mts', 'build-download-preflight.sh', 'build-download-preflight.mts']) {
     const script = read(adapter + name)
     if (!script) throw Error('缺少标准 Runtime 构建脚本：' + name)
     actual[name] = 'sha256:' + createHash('sha256').update(script).digest('hex')

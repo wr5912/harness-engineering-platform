@@ -108,7 +108,15 @@ export function extraQuality(context: Context, sources: string[]): Finding[] {
       if (count > 800) lengths.push({ path, line: 1, metric: 'python-file-lines', detail: String(count), message: '拆分超过 800 行的 Python 文件' })
     }
     if (!original.size) return []
-    return [...lengths, ...duplicates(snapshot, join(scratch.path, 'report'), original),
-      ...pythonQuality(snapshot, python, original), ...unusedJavaScript(context)]
+    return [...lengths,
+      ...measureQuality(context, 'jscpd', () => duplicates(snapshot, join(scratch.path, 'report'), original)),
+      ...measureQuality(context, 'ruff-vulture', () => pythonQuality(snapshot, python, original)),
+      ...measureQuality(context, 'knip', () => unusedJavaScript(context))]
   } finally { scratch.close() }
+}
+
+function measureQuality(context: Context, name: string, run: () => Finding[]) {
+  const started = performance.now()
+  try { return run() }
+  finally { context.qualityPhase?.({ name, durationMs: Math.round(performance.now() - started) }) }
 }

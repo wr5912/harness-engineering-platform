@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs'
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from 'node:fs'
 import type { ImageInfo } from './image.mts'
 import type { Arch } from './manifest.mts'
 
@@ -179,4 +179,24 @@ export function inspectImageArchive(archive: string, tag = '', arch?: Arch): Ima
     if (expected && expected !== id) console.warn('image warning: 归档来源记录与锁定摘要不同，使用实际身份 ' + id)
     return { id, arch: architecture, os, labels, repoTags }
   } finally { closeSync(fd) }
+}
+
+/** 同一准备阶段内复用完整核验。重新写入、替换和复制都会要求重新解析。 */
+export function imageArchiveInspection() {
+  const results = new Map<string, { stamp: string; info: ImageInfo }>()
+  const stamp = (archive: string) => {
+    const stat = lstatSync(archive, { bigint: true })
+    check(stat.isFile(), '输入须为普通文件')
+    return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':')
+  }
+  return (archive: string, tag = '', arch?: Arch) => {
+    const before = stamp(archive)
+    const key = JSON.stringify([archive, tag, arch])
+    const cached = results.get(key)
+    if (cached?.stamp === before) return structuredClone(cached.info)
+    const info = inspectImageArchive(archive, tag, arch)
+    check(stamp(archive) === before, '校验期间原件发生变化')
+    results.set(key, { stamp: before, info: structuredClone(info) })
+    return info
+  }
 }

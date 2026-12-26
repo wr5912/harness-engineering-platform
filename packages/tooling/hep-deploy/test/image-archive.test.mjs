@@ -2,11 +2,12 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { gzipSync, zstdCompressSync } from 'node:zlib'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { inspectImageArchive, loadImageArchive } from '../image.mts'
+import { imageArchiveInspection } from '../image-archive.mts'
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex')
 function fixture(t, format, change) {
@@ -54,3 +55,14 @@ for (const change of ['missing', 'replace', 'size', 'digest', 'diff', 'config', 
     assert.throws(() => loadImageArchive(archive, { id, arch: 'amd64' }), /镜像归档/)
   })
 }
+
+test('同一阶段复用镜像层核验，缓存对象修改和同路径归档替换仍须验证', t => {
+  const original = fixture(t, 'gzip')
+  const damaged = fixture(t, 'gzip', 'replace')
+  const inspect = imageArchiveInspection()
+  const result = inspect(original.archive, '', 'amd64')
+  result.id = damaged.id
+  assert.equal(inspect(original.archive, '', 'amd64').id, original.id)
+  copyFileSync(damaged.archive, original.archive)
+  assert.throws(() => inspect(original.archive, '', 'amd64'), /镜像归档/)
+})

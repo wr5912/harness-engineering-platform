@@ -106,9 +106,9 @@ export function releaseArchitecture(programRoot: string, dataRoot: string, envir
 }
 
 export function releasePlan(programRoot: string, dataRoot: string, environment: string,
-  { strictImage = false, registeredAgent = false, runtimeBundle, lockedImage }:
+  { strictImage = false, registeredAgent = false, runtimeBundle, lockedImage, inspectArchive }:
     { strictImage?: boolean; registeredAgent?: boolean; runtimeBundle?: string;
-      lockedImage?: RuntimeBundleIdentity } = {}) {
+      lockedImage?: RuntimeBundleIdentity; inspectArchive?: typeof inspectImageArchive } = {}) {
   const { config, configPath, selected, arch } = deploymentConfig(programRoot, dataRoot, environment)
   const warnings: string[] = []
   if (config?.schemaVersion !== 1) warnings.push(`部署配置版本为 ${config?.schemaVersion ?? '未声明'}；继续读取环境 ${environment}`)
@@ -138,7 +138,7 @@ export function releasePlan(programRoot: string, dataRoot: string, environment: 
       warnings, image, runtime, config: deployment }
   }
   if (runtimeBundle) {
-    const { archive, image } = verifyRuntimeBundle(programRoot, arch, runtimeBundle, lockedImage)
+    const { archive, image } = verifyRuntimeBundle(programRoot, arch, runtimeBundle, lockedImage, inspectArchive)
     return { environment, arch, warnings, image, runtime, config: deployment,
       platform: { ...platform, imageArchive: archive }, agent: { resourcesDir, mode, platformUrl, imageArchive: archive } }
   }

@@ -1,5 +1,6 @@
 import { assertStandardRuntimeDependencies, platformMcpServerPackages, type PackagedDependencySources } from './agent/dependencies.mts'
 import { expectedImage, inspectImage, inspectImageArchive, loadImageArchive, verifySharedRuntimeImage } from './image.mts'
+import { imageArchiveInspection } from './image-archive.mts'
 import { run } from './fsutil.mts'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
@@ -75,13 +76,18 @@ function localProbeImage(info: ReturnType<typeof inspectImage>, arch: Arch, arch
   return loaded
 }
 
-/** 每次调用都执行；包括已有归档、缓存镜像和直接 pack 入口，不存在跳过选项。 */
+export function runtimePreparation() {
+  return { inspect: imageArchiveInspection(), probes: new Map<string, string>() }
+}
+
+/** 独立入口重新核验原件。准备阶段内可复用经过实际运行的同输入探测。 */
 export function assertStandardRuntimeImage(programRoot: string, assetRoot: string | undefined, arch: Arch,
   image: { id?: string; tag?: string; archive?: string; reuseDefault?: boolean; publishedRuntime?: Record<string, string>;
-    packagedSources?: PackagedDependencySources }, source?: string) {
+    packagedSources?: PackagedDependencySources }, source?: string, preparation?: ReturnType<typeof runtimePreparation>) {
   if (!assetRoot) throw new Error('打包标准 Runtime 必须提供数据根以定位业务仓')
   const reference = image.tag || (image.id || image.archive ? '' : expectedImage(programRoot, arch).tag)
-  const candidate = image.archive ? inspectImageArchive(image.archive, reference, arch) : inspectImage(image.id || reference)
+  const readArchive = preparation?.inspect ?? inspectImageArchive
+  const candidate = image.archive ? readArchive(image.archive, reference, arch) : inspectImage(image.id || reference)
   const contract = assertStandardRuntimeDependencies(programRoot, assetRoot, { source, arch, reuseDefault: image.reuseDefault,
     packagedSources: image.packagedSources })
   if (image.publishedRuntime) requirePublishedRuntimePins(contract, image.publishedRuntime)
@@ -89,20 +95,30 @@ export function assertStandardRuntimeImage(programRoot: string, assetRoot: strin
   const problems = verifySharedRuntimeImage(candidate, { arch, fingerprint, id: image.id })
   if (problems.length) throw new Error(`标准 Runtime 校验失败：${problems.join('；')}`)
   const info = localProbeImage(candidate, arch, image.archive, fingerprint)
-  console.error(`标准 Runtime 依赖校验：${contract.agents.length} 个业务 Harness；镜像 ${info.id}；禁用网络`)
-  // 工作目录保证 ESM 从标准 Runtime 解析依赖，标准输入支持本地和远程 Docker。
-  const output = run('docker', ['run', '--pull', 'never', '--rm', '--interactive', '--network', 'none', '--read-only',
-    '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
-    '--tmpfs', '/tmp:rw,nosuid,nodev,size=64m', '--env', 'npm_config_cache=/tmp/npm', '--env', 'PYTHONDONTWRITEBYTECODE=1', '--platform', `linux/${arch}`,
-    '--workdir', '/opt/dsh-standalone', '--entrypoint', 'node', info.id, '--input-type=module', '-'],
-    { input: runtimeDependencyProbe(contract, readDshSourceLock(programRoot).cli_version), timeout: image.reuseDefault ? 120_000 : 0 })
+  const dsh = readDshSourceLock(programRoot).cli_version
+  const key = JSON.stringify([info.id, arch, dsh, contract.reuseDefault, contract.node, contract.imports, pythonRequirements(contract)])
+  const cached = preparation?.probes.get(key)
+  if (cached !== undefined) console.error(`复用本阶段标准 Runtime 断网探测：${info.id}`)
+  const output = cached ?? probeImage(info.id, arch, contract, dsh)
   const { pythonObservations, ...receipt } = readRuntimeDependencyProbeReceipt(output)
   if (receipt.status !== 'passed') throw new Error('镜像未返回依赖校验成功回执')
   const pythonProbe = verifyPythonDependencyObservations(pythonRequirements(contract), pythonObservations)
   if (image.reuseDefault) assertInstalledRanges(programRoot, contract.node as Record<string, string[]>, receipt.node)
-  console.error(`标准 Runtime 全部业务依赖校验通过（${contract.agents.length} 个 Harness）`)
-  return { image: info.id, fingerprint: info.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'], ...receipt, pythonProbe,
-    scope: contract.scope, agentReports: contract.agentReports, ...(image.publishedRuntime && { publishedRuntime: image.publishedRuntime }) }
+  preparation?.probes.set(key, output)
+  if (cached === undefined) console.error(`标准 Runtime 全部业务依赖校验通过（${contract.agents.length} 个 Harness）`)
+  return { image: info.id, fingerprint: info.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'], ...receipt,
+    agents: contract.agents, python: contract.python, pythonProbe, scope: contract.scope, agentReports: contract.agentReports,
+    ...(image.publishedRuntime && { publishedRuntime: image.publishedRuntime }) }
+}
+
+function probeImage(id: string, arch: Arch, contract: RuntimeDependencyContract, dsh?: string) {
+  console.error(`标准 Runtime 依赖校验：${contract.agents.length} 个业务 Harness；镜像 ${id}；禁用网络`)
+  // 工作目录保证 ESM 从标准 Runtime 解析依赖，标准输入支持本地和远程 Docker。
+  return run('docker', ['run', '--pull', 'never', '--rm', '--interactive', '--network', 'none', '--read-only',
+    '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
+    '--tmpfs', '/tmp:rw,nosuid,nodev,size=64m', '--env', 'npm_config_cache=/tmp/npm', '--env', 'PYTHONDONTWRITEBYTECODE=1', '--platform', `linux/${arch}`,
+    '--workdir', '/opt/dsh-standalone', '--entrypoint', 'node', id, '--input-type=module', '-'],
+    { input: runtimeDependencyProbe(contract, dsh), timeout: contract.reuseDefault ? 120_000 : 0 })
 }
 
 function assertInstalledRanges(programRoot: string, declared: Record<string, string[]>, installed?: Record<string, string>) {

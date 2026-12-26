@@ -447,6 +447,7 @@
         "cache/dependencies/pnpm": "命令依赖缓存",
         "cache/dependencies/uv": "命令依赖缓存",
         "cache/dependencies/pip": "命令依赖缓存",
+        "cache/quality-lint": "可重建的逐文件质量分析缓存",
         "cache/image-dependencies": "可重建的镜像依赖缓存"
       },
       "strictFiles": [

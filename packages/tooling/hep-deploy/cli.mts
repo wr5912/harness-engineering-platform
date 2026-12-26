@@ -567,12 +567,13 @@ async function agentPackageCommand(options: Options, command: string) {
 
 type CliReleasePlan = ReturnType<typeof import('./release-config.mts').releasePlan>
 async function prepareReleaseResources(programRoot: string, dataRoot: string, kind: string,
-  plan: CliReleasePlan, options: Options, agentId?: string) {
+  plan: CliReleasePlan, options: Options, preparation: ReturnType<typeof import('./standard-runtime.mts').runtimePreparation>, agentId?: string) {
   const { prepareRuntimeImage, preparePlatformResources, prepareBrowserTools } = await import('./prepare.mts')
   const controller = new AbortController(), cancel = () => controller.abort(new Error('资源准备已取消'))
   process.once('SIGINT', cancel); process.once('SIGTERM', cancel)
   try {
-    const hooks = { signal: controller.signal, offline: process.env.HEP_OFFLINE === '1', onProgress: (value: any) => console.error(value.message) }
+    const hooks = { signal: controller.signal, offline: process.env.HEP_OFFLINE === '1', runtimePreparation: preparation,
+      onProgress: (value: any) => console.error(value.message) }
     const { prepareAgentResources, prepareRegisteredAgentRelease } = await import('./agent/prepare.mts')
     if (kind === 'agent') {
       await prepareRegisteredAgentRelease({ programRoot, assetRoot: dataRoot, arch: plan.arch, agentId: agentId!,
@@ -586,7 +587,8 @@ async function prepareReleaseResources(programRoot: string, dataRoot: string, ki
         text(options, 'expected-image-id'), archiveSha256)
       if (kind === 'all') {
         const { resourcesDir, mode, platformUrl } = plan.agent
-        await prepareAgentResources({ programRoot, assetRoot: dataRoot, arch: plan.arch, agentId: agentId!,
+        const prepareAgent = text(options, 'runtime-bundle') ? prepareRegisteredAgentRelease : prepareAgentResources
+        await prepareAgent({ programRoot, assetRoot: dataRoot, arch: plan.arch, agentId: agentId!,
           experimentId: 'business:' + agentId, resourcesDir, mode, platformUrl,
           currentRuntime: true, imageArchive: plan.platform.imageArchive, expectedImageId: shared.id, expectedArchiveSha256: archiveSha256 }, hooks)
       }
@@ -630,7 +632,9 @@ async function releaseCommand(options: Options, command: string) {
   const business = businessAgentsRoot(dataRoot)
   const workspace = isHepLabRoot(dirname(programRoot))
   if (readBusinessAssetContract(business) || workspace) verifyBusinessAssetCatalog(business)
-  const plan = releasePlan(programRoot, dataRoot, environment, planOptions)
+  const { runtimePreparation } = await import('./standard-runtime.mts')
+  const preparation = runtimePreparation()
+  const plan = releasePlan(programRoot, dataRoot, environment, { ...planOptions, inspectArchive: preparation.inspect })
   assertFrozenPrepare(options, kind!, plan)
   if (kind === 'all') assertAgentResourceLayout(plan)
   if (kind !== 'agent') assertPlatformResourceLayout(plan)
@@ -643,7 +647,7 @@ async function releaseCommand(options: Options, command: string) {
   if (kind !== 'agent' || plan.agent.mode !== 'offline' && process.env.HEP_OFFLINE !== '1') {
     await prepareBuildEnvironment(command, programRoot)
   }
-  await prepareReleaseResources(programRoot, dataRoot, kind!, plan, options, agentId)
+  await prepareReleaseResources(programRoot, dataRoot, kind!, plan, options, preparation, agentId)
   console.log(JSON.stringify(releasePlan(programRoot, dataRoot, environment, planOptions), null, 2))
   return 0
 }

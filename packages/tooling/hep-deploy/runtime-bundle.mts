@@ -3,7 +3,7 @@ import { constants, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSyn
 import { dirname, join, resolve } from 'node:path'
 import { expectedImage, inspectImageArchive, verifySharedRuntimeImage } from './image.mts'
 import { sha256File, type Arch } from './manifest.mts'
-import { assertStandardRuntimeImage } from './standard-runtime.mts'
+import { assertStandardRuntimeImage, runtimePreparation } from './standard-runtime.mts'
 
 export const runtimeArchiveName = 'dsh-runtime.tar'
 export const runtimeBuildEvidenceName = 'build.json'
@@ -26,7 +26,7 @@ function regular(path: string) {
   }
 }
 
-export function verifyRuntimeBundle(program: string, arch: Arch, directory: string, locked?: RuntimeBundleIdentity) {
+export function verifyRuntimeBundle(program: string, arch: Arch, directory: string, locked?: RuntimeBundleIdentity, inspect = inspectImageArchive) {
   const root = resolve(directory), archive = join(root, runtimeArchiveName), report = join(root, runtimeBuildEvidenceName)
   regular(archive)
   regular(report)
@@ -41,15 +41,16 @@ export function verifyRuntimeBundle(program: string, arch: Arch, directory: stri
     && build.image_label_fingerprint === fingerprint && build.apt_signed_snapshot_verified === true,
   'Runtime 构建回执与当前锁定架构、依赖指纹或构建诊断不符')
   if (locked) assert.deepEqual(image, locked, 'Runtime 原件与锁定的 Image ID、归档 SHA-256 或构建证据不符')
-  const actual = inspectImageArchive(archive, '', arch)
+  const actual = inspect(archive, '', arch)
   const errors = verifySharedRuntimeImage(actual, image)
   assert.equal(errors.length, 0, errors.join('；'))
   return { archive, image }
 }
 
 export function probeRuntimeBundle(program: string, data: string, arch: Arch, directory: string, locked?: RuntimeBundleIdentity) {
-  const validated = verifyRuntimeBundle(program, arch, directory, locked)
-  const probe = assertStandardRuntimeImage(program, data, arch, { archive: validated.archive, id: validated.image.id })
+  const preparation = runtimePreparation()
+  const validated = verifyRuntimeBundle(program, arch, directory, locked, preparation.inspect)
+  const probe = assertStandardRuntimeImage(program, data, arch, { archive: validated.archive, id: validated.image.id }, undefined, preparation)
   return { ...validated, probe }
 }
 

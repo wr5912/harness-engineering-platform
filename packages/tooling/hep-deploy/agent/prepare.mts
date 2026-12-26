@@ -56,9 +56,9 @@ export function platformAgentArch(dataRoot: string, requested?: Arch): Arch {
   return platformDefault(dataRoot, requested).arch
 }
 
-export function assertAgentRuntimeStillSelected(input: AgentPackageInput, imageId: string, archiveSha256: string) {
+export function assertAgentRuntimeStillSelected(input: AgentPackageInput, imageId: string, archiveSha256: string, preparation?: AgentPackageHooks['runtimePreparation']) {
   if (input.currentRuntime) {
-    if (selectAgentRuntime(input).image.id !== imageId) throw new Error('独立交付 Runtime 镜像已更换，请重新检查安装包。')
+    if (selectAgentRuntime(input, preparation).image.id !== imageId) throw new Error('独立交付 Runtime 镜像已更换，请重新检查安装包。')
     return
   }
   const selected = platformDefault(input.assetRoot, input.arch)
@@ -79,8 +79,11 @@ function agentRuntimeTarget(input: AgentPackageInput) {
   return { reference: selected.id, tag: selected.tag, id: selected.id, expected, requireCurrent: false }
 }
 
-export function selectAgentRuntime(input: AgentPackageInput): { archive?: string; archiveSha256?: string; image: ImageInfo; tag: string; warnings: string[] } {
+export function selectAgentRuntime(input: AgentPackageInput, preparation?: AgentPackageHooks['runtimePreparation']): {
+  archive?: string; archiveSha256?: string; image: ImageInfo; tag: string; warnings: string[]
+} {
   const { reference, tag, id, expected, requireCurrent } = agentRuntimeTarget(input)
+  const inspect = preparation?.inspect ?? inspectImageArchive
   const validate = (image: ImageInfo) => {
     const problems = verifySharedRuntimeImage(image, { id, arch: input.arch, fingerprint: requireCurrent ? expected?.fingerprint : undefined })
     if (problems.length) throw new Error(problems.join('；'))
@@ -91,12 +94,12 @@ export function selectAgentRuntime(input: AgentPackageInput): { archive?: string
     const { original } = registeredAgentRuntime(input.assetRoot, input.arch, input.imageArchive)
     if (input.expectedArchiveSha256 && input.expectedArchiveSha256 !== original.sha256) throw Error('平台默认标准 Runtime 原始归档已更换')
     return { archive: original.path, archiveSha256: original.sha256,
-      ...validate(inspectImageArchive(original.path, tag ?? '', input.arch)) }
+      ...validate(inspect(original.path, id ? '' : tag, input.arch)) }
   }
   const fromArchive = (archive: string) => {
     const archiveSha256 = sha256File(archive)
     if (input.expectedArchiveSha256 && input.expectedArchiveSha256 !== archiveSha256) throw Error('本批标准 Runtime 归档摘要已变更')
-    return { archive, archiveSha256, ...validate(inspectImageArchive(archive, tag ?? '', input.arch)) }
+    return { archive, archiveSha256, ...validate(inspect(archive, id ? '' : tag, input.arch)) }
   }
   if (input.imageArchive) return fromArchive(resolve(input.imageArchive))
 
@@ -132,13 +135,13 @@ export async function saveAgentRuntimeImage(imageId: string, archive: string, ho
 
 /** 普通独立包直接检查平台登记的原包。 */
 export async function prepareRegisteredAgentRelease(input: AgentPackageInput, hooks: AgentPackageHooks = {}) {
-  const { archive, archiveSha256, image } = selectAgentRuntime(input)
+  const { archive, archiveSha256, image } = selectAgentRuntime(input, hooks.runtimePreparation)
   if (!archive || !archiveSha256) throw Error('普通独立包须使用平台已登记的原始归档')
   const offline = hooks.offline ?? input.mode === 'offline'
   await prepareSelectedBusinessBuilds(input.assetRoot, input.experimentId, hooks, { offline })
   hooks.signal?.throwIfAborted()
-  assertStandardRuntimeImage(input.programRoot, input.assetRoot, input.arch, { archive, id: image.id, reuseDefault: true }, input.experimentId)
-  assertAgentRuntimeStillSelected(input, image.id, archiveSha256)
+  assertStandardRuntimeImage(input.programRoot, input.assetRoot, input.arch, { archive, id: image.id, reuseDefault: !input.currentRuntime }, input.experimentId, hooks.runtimePreparation)
+  assertAgentRuntimeStillSelected(input, image.id, archiveSha256, hooks.runtimePreparation)
 }
 
 /** 复制平台原始镜像归档，核对所选业务版本的依赖。 */
@@ -146,7 +149,7 @@ export async function prepareAgentResources(input: AgentPackageInput, hooks: Age
   hooks.signal?.throwIfAborted()
   const target = resolve(input.resourcesDir ?? defaultAgentResourcesDir(input))
   if (existsSync(target) && (lstatSync(target).isSymbolicLink() || !lstatSync(target).isDirectory())) throw new Error('运行资源目标必须是普通目录')
-  const { archive: existingArchive, archiveSha256: selectedSha256, image: info, tag } = selectAgentRuntime(input)
+  const { archive: existingArchive, archiveSha256: selectedSha256, image: info, tag } = selectAgentRuntime(input, hooks.runtimePreparation)
   const offline = hooks.offline ?? (input.mode === 'offline')
   await prepareSelectedBusinessBuilds(input.assetRoot, input.experimentId, hooks, { offline })
   mkdirSync(dirname(target), { recursive: true })
@@ -165,7 +168,7 @@ export async function prepareAgentResources(input: AgentPackageInput, hooks: Age
       await saveAgentRuntimeImage(info.id, stagedArchive, hooks)
     }
     const archiveSha256 = selectedSha256 ?? sha256File(stagedArchive)
-    assertStandardRuntimeImage(input.programRoot, input.assetRoot, input.arch, { archive: join(staging, imageArchive), id: info.id, reuseDefault: !input.currentRuntime }, input.experimentId)
+    assertStandardRuntimeImage(input.programRoot, input.assetRoot, input.arch, { archive: join(staging, imageArchive), id: info.id, reuseDefault: !input.currentRuntime }, input.experimentId, hooks.runtimePreparation)
     const manifest: AgentResourceManifest = { schemaVersion: 2, arch: input.arch, createdAt: new Date().toISOString(),
       image: { tag, id: info.id,
         fingerprint: info.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'], arch: input.arch,

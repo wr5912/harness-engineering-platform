@@ -10,6 +10,8 @@ export type Context = {
   size: (path: string) => number
   read: (path: string) => Buffer | undefined
   git: (args: string[], input?: string) => string
+  noCache?: boolean
+  qualityPhase?: (phase: { name: string; durationMs: number; cached?: number }) => void
 }
 export type Check = {
   id: string

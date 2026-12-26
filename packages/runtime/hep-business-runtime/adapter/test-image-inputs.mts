@@ -14,7 +14,8 @@ function fixture(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), 'hep-standard-runtime-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const adapter = join(root, 'packages/runtime/hep-business-runtime/adapter')
-  const names = ['build-image.sh', 'image-identity.mts', lockName, ...Object.keys(imageInputDigests(source))]
+  const names = ['build-image.sh', 'image-identity.mts', 'build-download-preflight.sh', 'build-download-preflight.mts',
+    lockName, ...Object.keys(imageInputDigests(source))]
   for (const name of names) {
     mkdirSync(dirname(join(adapter, name)), { recursive: true })
     copyFileSync(join(source, name), join(adapter, name))

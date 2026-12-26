@@ -1,7 +1,8 @@
 import { replaceWorkspaceDirectory, workspaceLocalPath } from '../../host/hep-context/contracts/paths.ts'
 import { lfxRuntimeDirectory } from '../../host/hep-mcp/contracts/lfx-runtime-layout.ts'
 import { assertPackagedNativePnpm, pnpmPackageRoot, prepareNativePnpm } from './build/build-env.mts'
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { ensureDirectory } from '../../host/hep-context/contracts/directory-layout.ts'
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { agentCommand } from './agent/process.mts'
 import { copyTree, isGlibcLibrary, isSubpath, run } from './fsutil.mts'
@@ -87,10 +88,11 @@ export async function prepareRuntimeImage(programRoot: string, arch: Arch, archi
   }
   if (existsSync(archive)) {
     try {
-      const archived = inspectImageArchive(archive, expected.tag, arch)
+      const inspect = hooks.runtimePreparation?.inspect ?? inspectImageArchive
+      const archived = inspect(archive, imageId ? '' : expected.tag, arch)
       const problems = verifySharedRuntimeImage(archived, { id: imageId, arch, fingerprint: expected.fingerprint })
       if (!problems.length) {
-        assertStandardRuntimeImage(programRoot, dataRoot, arch, { archive, id: imageId }, agentSource)
+        assertStandardRuntimeImage(programRoot, dataRoot, arch, { archive, id: imageId }, agentSource, hooks.runtimePreparation)
         return archived
       }
       for (const problem of problems) preparationWarning(problem, hooks)
@@ -98,7 +100,7 @@ export async function prepareRuntimeImage(programRoot: string, arch: Arch, archi
   }
   if (archiveSha256) throw Error('锁定 Runtime 原件未通过镜像身份校验')
   const image = imageId ? inspectImage(imageId) : await prepareLocalRuntimeImage({ programRoot, dataRoot, arch, source }, hooks)
-  assertStandardRuntimeImage(programRoot, dataRoot, arch, { id: imageId ?? image.id }, agentSource)
+  assertStandardRuntimeImage(programRoot, dataRoot, arch, { id: imageId ?? image.id }, agentSource, hooks.runtimePreparation)
   hooks.onProgress?.({ stage: 'resources', message: '正在归档标准 Runtime 镜像' })
   mkdirSync(dirname(archive), { recursive: true })
   const staging = allocateDshWork(programRoot, 'program', 'runtime-archive', { destination: dirname(archive) })
@@ -428,12 +430,25 @@ function verifyPreparedPlatformResources(input: PlatformResources, home: string)
   assertStandardRuntimeImage(programRoot, dataRoot, arch, { archive: imageArchive, id: imageId })
 }
 
+function worktreeDependencyStore(programRoot: string) {
+  try {
+    const common = run('git', ['-C', programRoot, 'rev-parse', '--path-format=absolute', '--git-common-dir'], { timeout: 5_000 }).trim()
+    if (!isAbsolute(common) || basename(common) !== '.git' || !lstatSync(common).isDirectory()) return
+    const primary = dirname(realpathSync(common))
+    if (primary === programRoot || basename(primary) !== basename(programRoot)) return
+    return ensureDirectory(dirname(primary), join(basename(primary), '.tmp/cache/dependencies/pnpm'))
+  } catch { /* 普通检出和已安装目录使用自己登记的依赖缓存。 */ }
+}
+
 async function installPlatformResourcePackages(
   { programRoot, profile, skill, staging, buildPnpm, nativePnpm }: {
     programRoot: string; profile: string; skill?: string; staging: string; buildPnpm: string; nativePnpm: string
   }, hooks: AgentPackageHooks) {
   hooks.onProgress?.({ stage: 'resources', message: '正在打包机准备平台和管理 Profile 的 Node 依赖' })
-  const dependencyEnvironment = { ...process.env, ...(process.env.HEP_OFFLINE === '1' ? { npm_config_offline: 'true' } : {}) }
+  const store = worktreeDependencyStore(programRoot)
+  const dependencyEnvironment = { ...process.env, ...(process.env.HEP_OFFLINE === '1' ? { npm_config_offline: 'true' } : {}),
+    ...(store && { pnpm_config_store_dir: store }) }
+  if (store) hooks.onProgress?.({ stage: 'resources', message: '使用同一程序仓的 pnpm 内容存储' })
   // Profile 的生命周期子进程也应通过统一具名转发器使用原生版本。
   const profileNode = process.env.HEP_NODE || process.execPath
   const profileEnvironment = { ...dependencyEnvironment, HEP_NODE: profileNode, HEP_PNPM: nativePnpm,
@@ -449,9 +464,9 @@ async function installPlatformResourcePackages(
   if (skill) {
     const target = join(staging, managerSkillAssets)
     for (const name of programDependencyContracts) copyTree(join(skill, name), join(target, name))
-    const store = (await agentCommand(buildPnpm, ['store', 'path'], { cwd: target, signal: hooks.signal, env: dependencyEnvironment })).trim()
-    if (!isAbsolute(store) || /[\r\n]/.test(store)) throw new Error('管理助手 Skill 的 pnpm 缓存目录无效')
-    await agentCommand(buildPnpm, ['install', '--frozen-lockfile', '--prod', '--ignore-scripts', '--store-dir', store],
+    const skillStore = (await agentCommand(buildPnpm, ['store', 'path'], { cwd: target, signal: hooks.signal, env: dependencyEnvironment })).trim()
+    if (!isAbsolute(skillStore) || /[\r\n]/.test(skillStore)) throw new Error('管理助手 Skill 的 pnpm 缓存目录无效')
+    await agentCommand(buildPnpm, ['install', '--frozen-lockfile', '--prod', '--ignore-scripts', '--store-dir', skillStore],
       { signal: hooks.signal, cwd: target, capture: false, env: profileEnvironment })
   }
   for (const name of [managementHostBundle.package, legacyManagementHostBundle.package, '@ai-agent-harness/harness-platform']) {

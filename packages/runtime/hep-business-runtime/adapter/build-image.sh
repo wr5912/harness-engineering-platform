@@ -232,6 +232,11 @@ if [[ "$task_locked_base_digest" =~ ^sha256:[0-9a-f]{64}$ ]] &&
     docker image tag "$task_cached_base_id" "$task_build_base"
   fi
 fi
+if [[ ${#task_build_options[@]} -gt 0 ]]; then
+  printf 'hep: 正在从实际 Docker 构建环境核对锁定下载输入\n' >&2
+  bash "$task_adapter_dir/build-download-preflight.sh" "$task_context" "$task_source_dir" \
+    "$task_platform" "$task_build_network" "$task_build_base" "$task_npm_registry" "$task_pip_index_url" >&2
+fi
 printf 'hep: 正在构建 %s 标准 Runtime 镜像\n' "$task_platform" >&2
 docker buildx build \
   --progress plain \

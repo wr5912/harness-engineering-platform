@@ -250,9 +250,14 @@ function testReachability(context: Context): Finding[] {
   const config = context.read('.hep/checks.json')
   const suites = config ? JSON.parse(config.toString()).test_suites ?? {} : {}
   const patterns = Object.values(suites).flat() as string[]
-  return context.files.filter(path => tests.test(path) && !generated.test(path) && !/(?:^|\/)fixtures\//.test(path))
+  const missingAgents = patterns.flatMap(pattern => {
+    const agent = /^agents\/([a-z0-9-]+)\//u.exec(pattern)?.[1]
+    return agent && !context.allFiles.includes(`agents/${agent}/harness.yaml`)
+      ? [{ path: '.hep/checks.json', message: `测试登记引用了不存在的 Harness：${pattern}` }] : []
+  })
+  return missingAgents.concat(context.files.filter(path => tests.test(path) && !generated.test(path) && !/(?:^|\/)fixtures\//.test(path))
     .filter(path => !patterns.some(pattern => matchesGlob(path, pattern)) && context.read(path) !== undefined)
-    .map(path => ({ path, message: '把测试接入可执行的 hep test 套件，并登记其发现路径' }))
+    .map(path => ({ path, message: '把测试接入可执行的 hep test 套件，并登记其发现路径' })))
 }
 
 function localStorageFindings(context: Context) {
