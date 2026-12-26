@@ -13,7 +13,7 @@ import { expectedImage, inspectImage, inspectImageArchive, saveImage, verifyImag
 import { inspectDataRoot } from './data.mts'
 import { snapshotRepository, repositorySnapshotPolicy } from './repository.mts'
 import { collectPlatformKnowledge } from './knowledge/platform.mts'
-import { copyDataState, deploymentInstanceStatePaths, initializeDeploymentInstanceState } from './state.mts'
+import { copyDataState, deploymentInstanceStatePaths, initializeDeploymentInstanceState, platformHostStatePaths } from './state.mts'
 import { managerHome } from '../../host/hep-context/contracts/manager-home.ts'
 import { legacyManagementHostBundle, managementHostBundle, managementHostBundleInputs, managementHostLink } from './profile/management-host-bundle.mts'
 import { packWorkspace } from './workspace.mts'
@@ -24,6 +24,7 @@ import { installedBusinessBuildDirectory } from './business-build.mts'
 import { compileProgramArtifacts } from './compiled-artifacts.mts'
 import { assertStandardRuntimeDependencies, type PackagedDependencySources } from './agent/dependencies.mts'
 import { assertStandardRuntimeImage } from './standard-runtime.mts'
+import { runtimeArchiveName } from './runtime-bundle.mts'
 import { bundlePaths, deployToolDirectoryForManifest, programCliLayout, programDeployLayout } from './bundle-layout.mts'
 import { copyPostgresImage } from './postgres-image.mts'
 import { copyBrowserTools } from './browser-image.mts'
@@ -220,7 +221,7 @@ function copyData(dataRoot: string, staging: string, assets: string, workingTree
   // 新安装通过随包镜像初始化自己的 PostgreSQL，不继承源主机的连接、凭据或项目身份。
   copyDataState(dataRoot, target, ['.hep/state/postgres', '.hep/state/asset-dependencies', '.hep/state/artifacts/agent-deployments', frozenCompositionSourceDirectory,
     '.hep/state/backups', '.hep/state/evaluation-jobs', '.hep/state/evaluation-staging', '.hep/state/artifacts/evaluation',
-    '.hep/state/instance-operations',
+    '.hep/state/instance-operations', ...platformHostStatePaths,
     dirname(managedProjectionDirectory), installedBusinessBuildDirectory,
     ...(externalHome ? [businessArtifactStoreDirectory] : []),
     ...deploymentInstanceStatePaths], true)
@@ -277,7 +278,8 @@ function copyImage(options: PackOptions, staging: string, packagedSources?: Pack
   const info = archive ? inspectImageArchive(archive, options.imageTag ?? reference, options.arch) : inspectImage(reference)
   const problems = verifyImageInfo(info, { id: options.imageId, arch: options.arch, fingerprint: options.imageFingerprint })
   if (problems.length) throw new Error(problems.join('；'))
-  const archiveName = archive ? basename(archive) : `${reference.replace(/[^A-Za-z0-9_.-]+/g, '_')}.tar`
+  const archiveName = options.imageArchiveSha256 ? runtimeArchiveName
+    : basename(options.imageArchive || `${reference.replace(/[^A-Za-z0-9_.-]+/g, '_')}.tar`)
   if (archive) copyRuntimeArchive(archive, join(target, archiveName), info.id, options.arch, options.imageArchiveSha256)
   else saveImage(info.id, join(target, archiveName))
   return {

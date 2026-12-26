@@ -24,7 +24,7 @@ import { copyProgram, pack } from '../pack.mts'
 import { verifyFrozenCompositionSources } from '../frozen-compositions.mts'
 import { verifyDeployment } from '../verify.mts'
 import { install } from '../install.mts'
-import { copyDataState } from '../state.mts'
+import { copyDataState, platformHostStatePaths } from '../state.mts'
 import { migrateSdkOperationHistory, prepareSdkOperationHistory } from '../layout/sdk-operation-history.mts'
 import { legacySdkOperationsRelative, sdkOperationPath } from '@harness-engineering-platform/hep-instances/sdk-operation-paths'
 import { compileProgramArtifacts } from '../compiled-artifacts.mts'
@@ -775,6 +775,8 @@ process.exit(result.status ?? 1)
       /mcp\/manager\.json 中分组 missing-source-group 引用了缺失的服务器 missing-source/)
     assert.ok(readdirSync(invalidMcpOutput).every(file => !file.endsWith('.zip')))
     write(managerFile, JSON.stringify(manager))
+    const hostState = platformHostStatePaths.map(path => `${path}/fixture.json`)
+    for (const path of hostState) write(join(data, path), '{}')
     const result = pack(options)
     const unpacked = join(root, 'unpacked')
     zipExtract(result.archive, unpacked)
@@ -782,13 +784,19 @@ process.exit(result.status ?? 1)
     const bundleData = join(unpacked, 'manager-workspace/harness-engineering-platform-data')
     const packedManifest = JSON.parse(readFileSync(join(unpacked, 'install/manifest.json'), 'utf8'))
     assert.equal(existsSync(join(bundleData, '.hep/state/postgres')), false)
+    for (const path of hostState) {
+      assert.equal(existsSync(join(bundleData, path)), false)
+      assert.equal(readFileSync(join(data, path), 'utf8'), '{}')
+    }
     assert.equal(readFileSync(join(data, '.hep/state/postgres/app.url'), 'utf8'), 'fixture-source-postgres')
     assert.equal(existsSync(join(bundleData, oldModule)), false)
     assert.equal(readFileSync(join(bundleData, oldRun), 'utf8'), '固定历史运行\n')
     assert.equal(readFileSync(join(bundleData, plugin, 'package.json'), 'utf8'), '{"dependencies":{"fixture-runtime":"1.0.0"}}')
     assert.match(run('git', ['bundle', 'list-heads', join(unpacked, 'install/repositories/data.bundle')]), /[a-f0-9]{40} HEAD/)
     assert.equal(existsSync(join(bundleData, '.hep/state/artifacts/business-sources/managed-projections')), false)
-    assert.equal(readFileSync(join(bundleData, '.hep/state/artifacts/business-sources/retained/source.txt'), 'utf8'), 'other source state')
+    const cachedSource = '.hep/state/artifacts/business-sources/retained/source.txt'
+    assert.equal(existsSync(join(bundleData, cachedSource)), false)
+    assert.equal(readFileSync(join(data, cachedSource), 'utf8'), 'other source state')
     const fileData = Buffer.from(large.bytes), rawDigest = createHash('sha256').update(fileData).digest('hex')
     assert.deepEqual(packedManifest.frozenCompositions, [{ id: large.entry.id, publishedVersionId: large.entry.publishedVersionId,
       flowDigest: large.flowDigest, sha256: rawDigest, bytes: fileData.length }])
@@ -993,7 +1001,8 @@ else process.exit(91)
     let frozen
     try {
       process.env.PATH = join(root, 'audit-bin') + ':' + originalPath
-      frozen = pack({ ...imageOptions, out: join(root, 'source-advanced-out'), includeWorkingTree: true })
+      frozen = pack({ ...imageOptions, imageArchive: archive, imageArchiveSha256: sha256File(archive),
+        out: join(root, 'source-advanced-out'), includeWorkingTree: true })
     } finally { process.env.PATH = originalPath }
     assert.notEqual(run('git', ['-C', program, 'rev-parse', 'HEAD']).trim(), frozenCommit)
     assert.deepEqual(JSON.parse(readFileSync(join(program, 'runtime-identity.json'), 'utf8')), identityB)
@@ -1002,6 +1011,7 @@ else process.exit(91)
     const frozenManifest = JSON.parse(readFileSync(join(frozenRoot, 'install/manifest.json'), 'utf8'))
     assert.equal(frozenManifest.package.commit, frozenCommit)
     assert.equal(frozenManifest.image.id, `sha256:${digest}`)
+    assert.equal(frozenManifest.image.archive, imagePath)
     assert.ok(frozenManifest.package.warnings.some(message => message.includes('程序来源在打包期间') && message.includes(frozenCommit)))
     assert.deepEqual(JSON.parse(readFileSync(join(frozenRoot, 'harness-engineering-platform/runtime-identity.json'), 'utf8')), identityA)
     assert.throws(() => pack({ ...options, out: join(root, 'different-source-out'), includeWorkingTree: true,

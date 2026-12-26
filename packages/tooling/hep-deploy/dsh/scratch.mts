@@ -2,7 +2,7 @@ import { existsSync, rmSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { contract, requireLayoutIdentity, splitWorkspaceForData, workspaceDirectoryLayout } from '../../../host/hep-context/contracts/directory-layout.ts'
 import { createWorkspaceOperation, sameDirectoryMount, workspaceScratchDirectory } from '../../../host/hep-context/contracts/paths.ts'
-import { allocateCommandScratch, allocateCommandTemporaryDirectory } from '../layout/temporary-gc.mts'
+import { allocateCommandScratch, allocateCommandTemporaryDirectory, platformPackageScratchReference } from '../layout/temporary-gc.mts'
 
 function dshScratchWorkspace(root: string, owner: 'program' | 'data') {
   const repository = resolve(root)
@@ -33,7 +33,7 @@ export function allocatePlatformPackageScratch(root: string, keepStaging = false
   const { repository, workspace, registered } = dshScratchWorkspace(root, 'program')
   if (registered) {
     return allocateCommandScratch(workspace, repository, 'workspace', {
-      contents: 'platform-package', references: keepStaging ? ['pack:keep-staging'] : [],
+      contents: 'platform-package', references: keepStaging ? [platformPackageScratchReference] : [],
     })
   }
   const path = createWorkspaceOperation(repository, 'platform-pack')

@@ -12,6 +12,7 @@ import { commandName, directoryFlags, fdPath, fingerprint, identity, removeTempo
   uuid, type DirectoryIdentity, type Observation, type ObservedTarget } from './temporary-gc-tree.ts'
 
 export { platformPackageDirectory } from './temporary-gc-tree.ts'
+export const platformPackageScratchReference = 'pack:keep-staging'
 
 type Candidate = Observation & { path: string }
 type State = 'active' | 'terminal'
@@ -409,6 +410,11 @@ function disposableCommand(root: string, layout: string, record: RegistryRecord,
   return !gitTracked(target.path) && !occupied(target.path)
 }
 
+function orphanedPackageScratch(root: string, layout: string, record: RegistryRecord) {
+  return record.references.length === 1 && record.references[0] === platformPackageScratchReference
+    && programPackagingScratch(root, layout, record.path) && !gcDirectory(root, record.path, layout).path
+}
+
 function commandArchiveExclusions(root: string, layout: string, registry: string) {
   let occupancy: Occupancy | undefined
   const occupied = (path: string) => (occupancy ??= inspectStorageOccupancy(root, layout))(path)
@@ -416,6 +422,7 @@ function commandArchiveExclusions(root: string, layout: string, registry: string
   return readdirSync(registry).filter(name => registryName.test(name)).flatMap(name => {
     const record = readArchiveRecord(registry, name)
     try {
+      if (record && orphanedPackageScratch(root, layout, record)) return [join(directory, name)]
       return record && disposableCommand(root, layout, record, occupied)
         ? [record.path, join(directory, name)] : []
     } catch { return [] } // 无法确认的暂存和归属记录随原目录保留。
@@ -438,7 +445,8 @@ export function withCommandArchiveExclusions<T>(root: string, archive: (paths: s
 function restoreArchiveRecord(context: GcContext, name: string) {
   const record = readArchiveRecord(context.anchor, name)
   if (!record) return
-  if (!record.references.length) {
+  // 早期介质可能只带入打包机的保留登记。源目录缺失且只有该引用时，解除这一孤立登记。
+  if (!record.references.length || orphanedPackageScratch(context.root, context.layout, record)) {
     unlinkSync(join(context.anchor, name))
     return
   }

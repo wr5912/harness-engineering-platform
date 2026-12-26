@@ -12,7 +12,7 @@ import { loadFrozenLfxBundle } from '../../../host/hep-mcp/contracts/lfx-frozen-
 import { lfxDigest } from '@harness-engineering-platform/hep-mcp/lfx-bundle-digest'
 import { publishCompositionVersion } from '../../../host/hep-mcp/contracts/composition-catalog.ts'
 import { contract } from '../../../host/hep-context/contracts/directory-layout.ts'
-import { allocateCommandScratch, cleanTmp, inspectTemporaryRegistration } from '../layout/temporary-gc.mts'
+import { allocateCommandScratch, cleanTmp, inspectTemporaryRegistration, platformPackageScratchReference } from '../layout/temporary-gc.mts'
 import { workspaceInstallDataPath } from '../workspace.mts'
 
 function fixture(t, five = false, directoryLayoutVersion) {
@@ -183,6 +183,37 @@ test('归档大小回执不符时不改动恢复目标', t => {
   assert.equal(lstatSync(f.prefix).mode & 0o777, 0o711)
   assert.deepEqual(readdirSync(f.prefix), [])
   assert.equal(existsSync(f.dataRoot), false)
+})
+
+test('历史介质遗留的打包机登记不阻断灾备恢复', t => {
+  const f = fixture(t, true, contract.splitWorkspace.version)
+  const scratch = allocateCommandScratch(f.installed, f.prefix, 'workspace', { references: [platformPackageScratchReference] })
+  const registry = join(f.dataRoot, '.hep/state/gc-runs')
+  const [record] = readdirSync(registry).filter(name => name.startsWith('record-'))
+  assert.ok(record)
+  rmSync(scratch.path, { recursive: true })
+  const legacy = { ...archiveDirectory('prechange', f.installed, f.backup), id: 'workspace' }
+  assert.ok(existsSync(join(registry, record)))
+  const current = archiveDirectory('workspace', f.installed, f.backup)
+  assert.ok(existsSync(join(registry, record)))
+  for (const archive of [legacy, current]) {
+    rmSync(f.installed, { recursive: true })
+    restoreDirectories(f.location, f.backup, [archive])
+    assert.equal(existsSync(join(registry, record)), false)
+    assert.equal(readFileSync(f.session, 'utf8'), 'local fixture session')
+  }
+})
+
+test('实际回退引用的暂存目录缺失时拒绝恢复', t => {
+  const f = fixture(t, true, contract.splitWorkspace.version)
+  const scratch = allocateCommandScratch(f.installed, f.prefix, 'workspace', {
+    references: [platformPackageScratchReference, 'platform-update:fixture'],
+  })
+  rmSync(scratch.path, { recursive: true })
+  const archive = { ...archiveDirectory('prechange', f.installed, f.backup), id: 'workspace' }
+  rmSync(f.installed, { recursive: true })
+  assert.throws(() => restoreDirectories(f.location, f.backup, [archive]), /备份缺少已引用的暂存目录/)
+  assert.equal(existsSync(f.installed), false)
 })
 
 test('备份摘要正确时仍在发放前拒绝损坏的冻结源制品', t => {

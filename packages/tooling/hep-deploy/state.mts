@@ -3,6 +3,7 @@ import { dirname, join, relative } from 'node:path'
 import { copyTree } from './fsutil.mts'
 import { localBusinessPaths, workspaceLocalPath, workspaceLocalRelativePath } from '../../host/hep-context/contracts/paths.ts'
 import { managerTasksRelativePath } from '../../host/hep-context/contracts/manager-task-files.ts'
+import { contract } from '../../host/hep-context/contracts/directory-layout.ts'
 import { dataPath } from '../../host/hep-assets/contracts/asset-files.ts'
 import { legacySdkOperationsRelative, sdkOperationsRelative } from '../../host/hep-instances/contracts/sdk-operation-paths.ts'
 import { sha256File } from './manifest.mts'
@@ -27,6 +28,7 @@ export const deploymentInstanceStatePaths = ['.hep/state/instances', '.hep/state
 
 const previousRuntimeImages = '.hep/state/runtime-images'
 const runtimeImages = '.hep/state/artifacts/runtime-images'
+export const platformHostStatePaths = [runtimeImages, relative(contract.repositories.data, contract.gc.receiptDirectories.workspace)] as const
 const digestName = /^[a-f0-9]{64}$/
 const recordName = /^[a-f0-9]{64}\.json$/
 const previousMachineState = '.hep/state/agent-access/state.json'
