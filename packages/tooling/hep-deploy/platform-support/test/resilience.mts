@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { parseArgs } from 'node:util'
 import { nativeRetryScenarioTimeoutMs } from '../../../../../tests/support/resilience-program.mts'
+import { inspectImage } from '../../image.mts'
 
 const program = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../..')
 const modules = 'tests/platform/hep-web/module-isolation.test.mjs'
@@ -34,12 +35,13 @@ const cases = {
 type Scenario = keyof typeof cases
 const options = parseArgs({ options: {
   scenario: { type: 'string', multiple: true },
+  'runtime-image': { type: 'string' },
   json: { type: 'boolean' },
   report: { type: 'string' },
   help: { type: 'boolean', short: 'h' },
 } }).values
 if (options.help) {
-  console.log('用法：hep test resilience [--scenario 场景] [--json] [--report 文件]')
+  console.log('用法：hep test resilience [--scenario 场景] [--runtime-image 镜像ID或标签] [--json] [--report 文件]')
   console.log('场景：' + Object.keys(cases).join('、'))
   process.exit(0)
 }
@@ -51,6 +53,7 @@ if (list.some(item => !Object.hasOwn(cases, item))) {
 }
 
 const scenarios = list as Scenario[]
+const runtimeImage = options['runtime-image'] ? inspectImage(options['runtime-image']).id : undefined
 if (scenarios.some(id => 'requiresBuild' in cases[id])) {
   const pnpm = process.env.HEP_PNPM
   if (!pnpm) {
@@ -78,6 +81,7 @@ const results = scenarios.map(id => {
     const ran = spawnSync(executable!, args, {
       cwd: program, encoding: 'utf8', timeout: 'timeout' in scenario ? scenario.timeout : 100_000, maxBuffer: 8 * 1024 * 1024,
       env: { ...process.env, ...('env' in scenario ? scenario.env : {}),
+        ...(runtimeImage ? { HARNESS_TEST_DSH_IMAGE: runtimeImage } : {}),
         ...(fixture ? { HEP_RESILIENCE_EVIDENCE_ROOT: fixture } : {}) },
     })
     const passed = Number(/^# pass (\d+)/m.exec(ran.stdout ?? '')?.[1] ?? 0)
@@ -92,6 +96,7 @@ const results = scenarios.map(id => {
 const dirty = dirtyAtStart || git('rev-parse', 'HEAD') !== commit || Boolean(git('--no-optional-locks', 'status', '--porcelain'))
 const report = {
   schemaVersion: 1, commit, dirty, observedAt: new Date().toISOString(),
+  ...(runtimeImage ? { runtimeImage } : {}),
   complete: results.length === Object.keys(cases).length && results.every(result => result.status === 'passed'),
   results,
 }
