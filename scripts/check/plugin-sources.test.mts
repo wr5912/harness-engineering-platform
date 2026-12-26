@@ -120,6 +120,25 @@ test('两插件仓的源码门禁覆盖标准包目录并报告 DSH 私有模块
   }
 })
 
+test('插件工作流保留 PR 检查并拒绝恢复 tag 发布与人工调度', async t => {
+  const f = fixture(t), check = externalChecks.find(item => item.id === 'C-EXT-01')!
+  const path = '.github/workflows/plugins.yml'
+  const file = join(f.platform, path)
+  mkdirSync(join(f.platform, '.github/workflows'), { recursive: true })
+  writeFileSync(file, 'on: {pull_request: {}}\njobs: {}\n')
+  git(f.platform, 'add', path)
+  const inspect = () => check.run(repositoryContext(f.platform, 'L', false, false))
+  assert.deepEqual(await inspect(), [])
+  for (const event of ['workflow_dispatch: {}', 'push: {tags: ["plugins-v*"]}']) {
+    writeFileSync(file, `on: {${event}}\njobs: {}\n`)
+    git(f.platform, 'add', path)
+    const findings = await inspect()
+    assert.equal(findings.length, 1)
+    assert.equal(findings[0].path, path)
+    assert.match(findings[0].message, /Git 签名标签/u)
+  }
+})
+
 test('锁定插件源码与原生 Bundle 均使用 DSH 公开入口', t => {
   const f = fixture(t), native = '@deepseek-ai/dsh-system-prompt'
   const dependencies = { [native]: '1.0.0' }

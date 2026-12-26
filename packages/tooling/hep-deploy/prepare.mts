@@ -428,6 +428,37 @@ function verifyPreparedPlatformResources(input: PlatformResources, home: string)
   assertStandardRuntimeImage(programRoot, dataRoot, arch, { archive: imageArchive, id: imageId })
 }
 
+async function installPlatformResourcePackages(
+  { programRoot, profile, skill, staging, buildPnpm, nativePnpm }: {
+    programRoot: string; profile: string; skill?: string; staging: string; buildPnpm: string; nativePnpm: string
+  }, hooks: AgentPackageHooks) {
+  hooks.onProgress?.({ stage: 'resources', message: '正在打包机准备平台和管理 Profile 的 Node 依赖' })
+  const dependencyEnvironment = { ...process.env, ...(process.env.HEP_OFFLINE === '1' ? { npm_config_offline: 'true' } : {}) }
+  // Profile 的生命周期子进程也应通过统一具名转发器使用原生版本。
+  const profileNode = process.env.HEP_NODE || process.execPath
+  const profileEnvironment = { ...dependencyEnvironment, HEP_NODE: profileNode, HEP_PNPM: nativePnpm,
+    PATH: [join(programRoot, 'packages/tooling/hep-deploy/platform-support/bin'), dirname(profileNode), process.env.PATH ?? ''].join(delimiter),
+    npm_config_manage_package_manager_versions: 'false' }
+  for (const [pnpm, environment, source, target, installOptions] of [
+    ...programDependencyProjects.map(directory => [buildPnpm, dependencyEnvironment, join(programRoot, directory), join(staging, 'program', directory), ['--frozen-lockfile', '--prod=false']] as const),
+    [nativePnpm, profileEnvironment, profile, join(staging, managerProfileAssets), [existsSync(join(profile, 'pnpm-lock.yaml')) ? '--frozen-lockfile' : '--no-frozen-lockfile']] as const,
+  ]) {
+    for (const name of projectDependencyFiles(source)) if (existsSync(join(source, name))) copyTree(join(source, name), join(target, name))
+    await agentCommand(pnpm, ['install', ...installOptions], { signal: hooks.signal, cwd: target, capture: false, env: environment })
+  }
+  if (skill) {
+    const target = join(staging, managerSkillAssets)
+    for (const name of programDependencyContracts) copyTree(join(skill, name), join(target, name))
+    const store = (await agentCommand(buildPnpm, ['store', 'path'], { cwd: target, signal: hooks.signal, env: dependencyEnvironment })).trim()
+    if (!isAbsolute(store) || /[\r\n]/.test(store)) throw new Error('管理助手 Skill 的 pnpm 缓存目录无效')
+    await agentCommand(buildPnpm, ['install', '--frozen-lockfile', '--prod', '--ignore-scripts', '--store-dir', store],
+      { signal: hooks.signal, cwd: target, capture: false, env: profileEnvironment })
+  }
+  for (const name of [managementHostBundle.package, legacyManagementHostBundle.package, '@ai-agent-harness/harness-platform']) {
+    rmSync(join(staging, managerProfileAssets, 'node_modules', name), { force: true })
+  }
+}
+
 export async function preparePlatformResources(input: PlatformResources, hooks: AgentPackageHooks = {}) {
   const { programRoot, dataRoot, assetsDir, imageArchive } = input
   const home = managerHomeSource(dataRoot), profile = join(home, managerProfileProject)
@@ -467,31 +498,7 @@ export async function preparePlatformResources(input: PlatformResources, hooks: 
     const container = run('docker', ['create', '--network', 'none', '--entrypoint', 'true', image.id]).trim()
     try { await agentCommand('docker', ['cp', `${container}:/opt/dsh`, join(staging, 'dsh')], { signal: hooks.signal }) }
     finally { run('docker', ['rm', container]) }
-    hooks.onProgress?.({ stage: 'resources', message: '正在打包机准备平台和管理 Profile 的 Node 依赖' })
-    const dependencyEnvironment = { ...process.env, ...(process.env.HEP_OFFLINE === '1' ? { npm_config_offline: 'true' } : {}) }
-    // Profile 的生命周期子进程也应通过统一具名转发器使用原生版本。
-    const profileNode = process.env.HEP_NODE || process.execPath
-    const profileEnvironment = { ...dependencyEnvironment, HEP_NODE: profileNode, HEP_PNPM: nativePnpm,
-      PATH: [join(programRoot, 'packages/tooling/hep-deploy/platform-support/bin'), dirname(profileNode), process.env.PATH ?? ''].join(delimiter),
-      npm_config_manage_package_manager_versions: 'false' }
-    for (const [pnpm, environment, source, target, installOptions] of [
-      ...programDependencyProjects.map(directory => [buildPnpm, dependencyEnvironment, join(programRoot, directory), join(staging, 'program', directory), ['--frozen-lockfile', '--prod=false']] as const),
-      [nativePnpm, profileEnvironment, profile, join(staging, managerProfileAssets), [existsSync(join(profile, 'pnpm-lock.yaml')) ? '--frozen-lockfile' : '--no-frozen-lockfile']] as const,
-    ]) {
-      for (const name of projectDependencyFiles(source)) if (existsSync(join(source, name))) copyTree(join(source, name), join(target, name))
-      await agentCommand(pnpm, ['install', ...installOptions], { signal: hooks.signal, cwd: target, capture: false, env: environment })
-    }
-    if (skill) {
-      const target = join(staging, managerSkillAssets)
-      for (const name of programDependencyContracts) copyTree(join(skill, name), join(target, name))
-      const store = (await agentCommand(buildPnpm, ['store', 'path'], { cwd: target, signal: hooks.signal, env: dependencyEnvironment })).trim()
-      if (!isAbsolute(store) || /[\r\n]/.test(store)) throw new Error('管理助手 Skill 的 pnpm 缓存目录无效')
-      await agentCommand(buildPnpm, ['install', '--frozen-lockfile', '--prod', '--ignore-scripts', '--store-dir', store],
-        { signal: hooks.signal, cwd: target, capture: false, env: profileEnvironment })
-    }
-    for (const name of [managementHostBundle.package, legacyManagementHostBundle.package, '@ai-agent-harness/harness-platform']) {
-      rmSync(join(staging, managerProfileAssets, 'node_modules', name), { force: true })
-    }
+    await installPlatformResourcePackages({ programRoot, profile, skill, staging, buildPnpm, nativePnpm }, hooks)
     verifyPlatformDependencyAssets(programRoot, home, staging)
     writeFileSync(join(staging, 'prepared.json'), digest())
     replacePlatformResources(programRoot, assetsDir, staging)
