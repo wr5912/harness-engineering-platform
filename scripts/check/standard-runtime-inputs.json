@@ -10,5 +10,5 @@
   "build-image.sh": "sha256:7fe872899faf7d47f7a53de7c09c7131ded1b5c14866f48a8c826431ace7b934",
   "image-identity.mts": "sha256:cc34a75f50d7f8c3bec102414ba057ee15580653e14b2206b52f9736a6f59a57",
   "build-download-preflight.sh": "sha256:40467afa617f59f40a363eefe2b194d75eb0de47d6e19db318265fe3b854202e",
-  "build-download-preflight.mts": "sha256:50767ca5a433a89b5f4419eca257ed20352e0b7ab63cbfabe5439f7f1920375b"
+  "build-download-preflight.mts": "sha256:45c32cc2fa7407fdf2b2a73a712c1196df7b9cf43464e874704c9301e906ad99"
 }
