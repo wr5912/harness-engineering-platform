@@ -5,6 +5,7 @@ import { composeProcessEnvironment } from '../../../host/hep-context/contracts/d
 import { execute } from './instance-execution.mts'
 import { managedMcpDeclarations } from './managed-mcp-seed.mts'
 import { nativePatchSchema, webProfileSeedPath } from './native-mcp-seed.mts'
+import { businessRuntimeEntry, businessRuntimeManifest, verifiedRuntimeBundleRoot } from './runtime-bundle.mts'
 import { realFileBelow, strictJson } from './source-contract.mts'
 
 const adapter = import.meta.dirname
@@ -60,11 +61,30 @@ for (const name of process.argv.slice(1)) {
 console.log(JSON.stringify(missing));
 `
 
+const fixedBusinessRuntimeProbe = `
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
+const require = createRequire('/opt/dsh/apps/cli/package.json');
+const { evaluatePluginCompatibility } = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-app-boot')).href);
+console.log(JSON.stringify(evaluatePluginCompatibility(JSON.parse(process.argv[1])) ?? null));
+`
+
 function probeImage(image: string, script: string, args: string[], stage = '核对 Runtime 插件依赖', timeout = 120_000) {
   return JSON.parse(execute('docker', ['run', '--pull', 'never', '--rm', '--network', 'none', '--read-only',
     '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
     '--mount', `type=bind,source=${adapter},target=/opt/dsh-adapter,readonly`,
     '--entrypoint', 'node', image, '--input-type=module', '-e', script, ...args], { stage, timeout, env: composeProcessEnvironment() }).stdout)
+}
+
+/** 固定的业务宿主制品沿用实例原摘要，按目标镜像的原生 DSH 规则预检。 */
+export function verifyFixedBusinessRuntimeImage(dataRoot: string, bundle: string | undefined, image: string) {
+  const root = verifiedRuntimeBundleRoot(dataRoot, bundle)
+  if (!root) return
+  const manifest = strictJson(join(root, businessRuntimeManifest(businessRuntimeEntry(root, 'fixed'))))
+  const issue = probeImage(image, fixedBusinessRuntimeProbe, [JSON.stringify(manifest)], '核对固定业务 Runtime 的 DSH 兼容性')
+  if (issue === null) return
+  if (typeof issue?.runtimeVersion !== 'string') throw new Error('固定业务 Runtime 的 DSH 兼容性回执无效')
+  throw new Error(`固定业务 Runtime 与目标 DSH ${issue.runtimeVersion} 不兼容。请预览使用 --business-runtime-bundle current 的实例启动。`)
 }
 
 type OptionalPlugin = { id: string; path: string; reason?: string }
