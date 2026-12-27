@@ -1,7 +1,7 @@
 import { join, relative, sep } from 'node:path'
 import { readProgramPackageManifest } from '../../host/hep-context/contracts/plugin-catalog.ts'
 
-export function platformClientBuildOptions(programRoot, client, plugins) {
+export function platformClientBuildOptions(programRoot, client, plugins, remoteAccessDefinition = 'undefined') {
   const { peerDependencies } = readProgramPackageManifest(join(programRoot, client.directory))
   const peers = plugins.filter(plugin => Object.hasOwn(peerDependencies ?? {}, plugin.package))
   const contracts = peers.flatMap(plugin => plugin.sourceContracts
@@ -22,7 +22,8 @@ export function platformClientBuildOptions(programRoot, client, plugins) {
     minifySyntax: true,
     loader: { '.svg': 'dataurl', '.woff2': 'dataurl' },
     external: ['react', 'react/jsx-runtime', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
-    legalComments: 'none',
+    legalComments: 'inline',
+    define: { __HEP_CLIENT_REMOTE_ACCESS_URL__: remoteAccessDefinition },
     alias,
     plugins: [{
       name: 'hep-platform-client-boundary',

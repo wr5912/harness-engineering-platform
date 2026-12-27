@@ -8,6 +8,7 @@ import { platformModuleEntries } from '../../host/hep-context/contracts/module-s
 import { managedState, ownsPort, platformNodeOptions, restoreManagedProcess, serviceOwner, waitForPlatformModuleReadiness } from './platform-lifecycle.mts'
 import { businessAgentsRoot, workspaceIdentity } from '../../host/hep-context/contracts/workspace.ts'
 import { createWorkspaceOperation, workspaceLocalPath } from '../../host/hep-context/contracts/paths.ts'
+import { platformEnvPath } from '../../host/hep-context/contracts/environment.ts'
 import { managerHome } from '../../host/hep-context/contracts/manager-home.ts'
 import { compiledModuleReferences, unresolvedManagementArtifactReferences, type JavaScriptParser } from './profile/artifact-references.mts'
 import { codexPatchForUpdate } from './profile/codex-retirement.mts'
@@ -291,6 +292,7 @@ function sourceSnapshot(options: UpdateOptions) {
   if (options.managementOnly) selected.push(...files(join(options.programRoot, 'packages/tooling/hep-deploy/platform-support/store')))
   const workspace = join(options.dataRoot, 'workspace.json')
   if (existsSync(workspace)) selected.push(workspace)
+  if (options.clientOnly) selected.push(platformEnvPath(options.programRoot), join(options.dataRoot, 'config/sites.json'))
   selected.push(...workspaceExtensionSources(options))
   selected.push(join(options.programRoot, legacyManagementHostPatch))
   const digests = new Map([...new Set(selected)].map(path => [path, sourceDigest(path, aliases)]))

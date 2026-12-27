@@ -14,10 +14,10 @@
     "mcp-v1-store": 0
   },
   "C-REV-01": {
-    "max-depth": 247,
+    "max-depth": 246,
     "max-lines": 3,
     "max-lines-per-function": 70,
-    "sonarjs/cognitive-complexity": 253,
+    "sonarjs/cognitive-complexity": 252,
     "floating-promise": 0,
     "duplicate-blocks": 14,
     "ruff-complexity": 0,
@@ -181,7 +181,6 @@
     "3cf9cf724e0d2d911cd1fcd252494f0963539643d91e3f9efc749ecf697cb166": 1,
     "3d00c87aea8ec88d36bf486535b7bda467cae1982a436cbd374af85860fd86f6": 1,
     "3d46f560a3719afe4cc3e9bf75cc75e58c2a0dae35a6d67bc03a677486955e7a": 1,
-    "3de95a0c0984ce708def23da3eedc4666867ebc1b1f2651b3203ea9eb43451b3": 1,
     "3e57befc1deb91e59b40e40c30c6b8d8a51e56bc0c5290cb0792a94b1af27b9f": 1,
     "3ee75dff892efc6833883a6ef2bf0d53eb9a4684a34f162f07d9f85fdbae1906": 1,
     "3f052c68ae28870f4172423ce2ca5add73361ab866b2e87e6d272d731a7144d8": 1,
@@ -496,7 +495,6 @@
     "c73f8e6c20f35fc83ebdb61362335c0171b7c771269312932a7c3320e1416f7e": 1,
     "c7c8c08bd4fd50c96c5439afd9cc732a9eb09047e5bfc2e78c04ef6e2e518397": 1,
     "c7e836d6fe858845f199cf068879b889798cdc0bcd8e298039b22edfacd45581": 1,
-    "c89d472dda6f21546e1810c0df6fb4082f30ce320ac51fe8a8548a519b330022": 1,
     "ca63ef28846bfaa5046e941ddf28e3a5dfc5fa9726a1f9f884fbc7b5be731c7c": 1,
     "cad59afd39a850bdef3146b7340e68d4c0a2b0a5e52d1e7df8a48706f140be3e": 1,
     "cae19d1d379564f1dd194386b0bb33f66f1a444775f20ad708c6f6e794292a5c": 1,

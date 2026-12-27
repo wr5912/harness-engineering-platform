@@ -76,6 +76,14 @@ export function validatePlatformEntryUrl(assetRoot: string, configured: string):
   return url.href
 }
 
+export function validatePlatformRemoteAccessUrl(assetRoot: string, configured: string): string {
+  const url = new URL(validatePlatformEntryUrl(assetRoot, configured))
+  if (url.protocol !== 'https:' || url.href !== url.origin + url.pathname) {
+    throw new Error('远程连接的公网地址须使用 HTTPS，且无凭据、查询参数和片段')
+  }
+  return url.href
+}
+
 /** 根路径可能已转向登录页，平台扩展仍需通过同一站点的健康探针。 */
 export async function platformHttpPhase(url: string, timeoutMs = 1000): Promise<'running' | 'initializing' | 'unavailable'> {
   if (!timeoutMs) return 'unavailable'

@@ -603,7 +603,7 @@ test('H10 管理更新退役两个聚合网关制品，验证失败时恢复原�
   './lib/support-gateway-services.js', './lib/business-gateway.js',
 ]))
 
-test('H11 管理更新退役聚合助手及解析器制品，验证失败时恢复原件', t => checkDeclaredRetirement(t, 'H11', undefined, [
+test('H11 管理更新退役聚合助手及解析器制品，验证失败时恢复原件', t => checkDeclaredRetirement(t, 'H11', 'lib/workspace-runtime.js', [
   './lib/support-assistant-tools-services.js', './lib/document-parser.js', './lib/document-parser-worker.js',
 ]))
 
@@ -1115,6 +1115,21 @@ test('显式客户端更新拒绝其他目标，客户端并行冲突仍拒绝�
   const client = fixture(t, { target: nativeClient, conflict: true })
   await assert.rejects(updatePlatform({ ...client.options, clientOnly: true }, client.services), /构建期间变化/)
   assert.equal(readFileSync(client.live, 'utf8'), 'parallel-code'); assert.deepEqual(client.events, ['build'])
+})
+
+test('客户端构建期间分享地址或站点基址改变时保留当前制品', async t => {
+  for (const path of ['.hep/state/config/hep-platform.env', 'config/sites.json']) {
+    const f = fixture(t, { target: nativeClient }), build = f.services.build
+    const file = join(path.startsWith('.hep/') ? f.programRoot : f.options.dataRoot, path)
+    mkdirSync(dirname(file), { recursive: true })
+    f.services.build = async (...args) => {
+      const entries = await build(...args)
+      writeFileSync(file, '更新后的配置\n')
+      return entries
+    }
+    await assert.rejects(updatePlatform({ ...f.options, clientOnly: true }, f.services), /构建期间变化/, path)
+    assert.equal(readFileSync(f.live, 'utf8'), 'old-code')
+  }
 })
 
 test('客户端构建后拒绝装配、资源或启动诊断源码已变化的制品', async t => {

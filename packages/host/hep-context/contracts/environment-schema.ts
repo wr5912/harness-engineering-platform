@@ -4,11 +4,12 @@ import { isAbsolute, join } from 'node:path'
 
 export type EnvScope = 'platform' | 'shared' | 'instance'
 export type EnvScalar = string | number | boolean
-type Kind = 'text' | 'port' | 'positive' | 'file' | 'ipv4' | 'range' | 'url' | 'boolean' | 'log' | 'auth'
+type Kind = 'text' | 'port' | 'positive' | 'file' | 'ipv4' | 'range' | 'url' | 'https-entry' | 'boolean' | 'log' | 'auth'
 type Setting = { kind: Kind, scope: EnvScope, reset: string, description: string, default?: EnvScalar, secret?: boolean }
 const kindDescription: Record<Kind, string> = {
   text: '非空文本', port: '1 至 65535 的端口整数', positive: '正整数', file: '绝对路径',
   ipv4: 'IPv4 地址', range: '有效的起止端口段', url: '无内嵌凭据的 HTTP(S) URL',
+  'https-entry': '无凭据、查询参数和片段的 HTTPS 地址',
   boolean: 'true 或 false', log: '规定的日志级别', auth: 'required 或 anonymous',
 }
 
@@ -21,6 +22,7 @@ export const environmentSchema: Readonly<Record<string, Setting>> = {
   HEP_PLATFORM_HOST: { kind: 'ipv4', scope: 'platform', reset: 'restart-platform', description: '本机监听 IPv4' },
   HEP_PLATFORM_PORT: { kind: 'port', scope: 'platform', reset: 'restart-platform', default: DEFAULT_PLATFORM_PORT, description: '本机监听端口' },
   HEP_PLATFORM_PUBLIC_URL: { kind: 'url', scope: 'platform', reset: 'restart-platform', description: '管理页面对外入口' },
+  HEP_PLATFORM_REMOTE_ACCESS_URL: { kind: 'https-entry', scope: 'platform', reset: 'restart-platform', description: '远程连接设置页分享的公网地址' },
   HEP_PLATFORM_HEAP_MB: { kind: 'positive', scope: 'platform', reset: 'restart-platform', default: DEFAULT_HEAP_MB, description: 'Node.js 老生代 MiB 上限' },
   HEP_DATA_ROOT: { kind: 'file', scope: 'platform', reset: 'restart-platform', description: '数据工作区绝对路径' },
   HEP_WORKSPACE_ID: { kind: 'text', scope: 'platform', reset: 'restart-platform', description: '资源所属工作区 ID' },
@@ -86,6 +88,10 @@ function parser(kind: Kind) {
       return validPort(start) && validPort(end ?? '') && extra === undefined && Number(start) <= Number(end)
     })
     case 'url': return text.refine(httpUrl)
+    case 'https-entry': return text.refine((value: string) => {
+      const url = URL.parse(value)
+      return value.startsWith('https://') && !!url?.hostname && url.href === url.origin + url.pathname
+    })
     case 'boolean': return z.enum(['true', 'false']).transform((value: string) => value === 'true')
     case 'log': return z.enum(['trace', 'debug', 'info', 'warn', 'error'])
     case 'auth': return z.enum(['required', 'anonymous'])

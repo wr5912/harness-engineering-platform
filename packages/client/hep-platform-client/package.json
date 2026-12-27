@@ -12,7 +12,8 @@
   },
   "files": [
     "lib",
-    "assets/OFL-Noto-Sans-SC.txt"
+    "assets/OFL-Noto-Sans-SC.txt",
+    "assets/ISC-qrcode.react.txt"
   ],
   "peerDependencies": {
     "@deepseek-ai/cordis": "4.2.0",
@@ -48,6 +49,14 @@
     "@deepseek-ai/dsh-api-session-controller": "0.3.0-rc.1",
     "@deepseek-ai/dsh-util-workspace-path": "0.3.0-rc.1",
     "js-yaml": "4.3.2"
+  },
+  "dependencies": {
+    "qrcode.react": "4.2.0"
+  },
+  "devDependencies": {
+    "@deepseek-ai/dsh-client-locale": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-client-remote-connection": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-host-webserver": "0.3.0-rc.1"
   },
   "dsh": {
     "client": {

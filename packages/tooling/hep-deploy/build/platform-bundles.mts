@@ -12,6 +12,9 @@ import { mcpImplementationFiles } from '../../../host/hep-mcp/contracts/implemen
 import { businessMcpManagerArtifact, businessMcpManagerModule, nativeMcpArtifactDirectory, nativeMcpArtifactFiles,
   nativeMcpClientSource, nativeMcpManifestSource } from '../../../host/hep-mcp/contracts/native-manager-artifact.ts'
 import { nativeManagementPackages, platformSupportSources } from '../../../host/hep-context/contracts/plugin-catalog.ts'
+import { loadEnvironment } from '../../../host/hep-context/contracts/environment.ts'
+import { defaultAssetRoot } from '../../../host/hep-context/contracts/paths.ts'
+import { validatePlatformRemoteAccessUrl } from '../../../host/hep-context/contracts/platform-entry.ts'
 import { linkNativeManagementPackagePeers } from '../profile/native-package-links.mts'
 
 import { buildRuntimeBundles, buildRuntimeWeb, managementSources, managedModelRuntimeOptions, modelBindingRuntimeOptions, nativeMcpOptions,
@@ -63,8 +66,8 @@ async function main() {
   const nativeOutput = (artifact: Artifact) => stageDirectory ? join(outputDirectory, artifact.stagedOutput) : join(programRoot, artifact.output)
   const buildNativeNode = (entry: Artifact & { source: string }, define?: Record<string, string>) =>
     build(nativeNodeBuildOptions(programRoot, entry.source, nativeOutput(entry), define))
-  const buildClient = () => build({
-    ...(platformClientBuildOptions(programRoot, nativeClient, nativeManagement) as BuildOptions), outfile: nativeOutput(nativeClient),
+  const buildClient = () => build({ outfile: nativeOutput(nativeClient),
+    ...(platformClientBuildOptions(programRoot, nativeClient, nativeManagement, remoteAccessDefinition(clientOnly)) as BuildOptions),
   })
   const buildEvaluationDriver = () => build({ entryPoints: {
     'evaluation-wait': join(programRoot, 'packages/runtime/hep-business-runtime/adapter/evaluation-wait.mts'),
@@ -153,4 +156,11 @@ async function main() {
   await writeFile(outputPath(businessMcpManagerArtifact), businessMcpManagerModule(Boolean(stageDirectory)))
   await buildClient()
 }
+
+function remoteAccessDefinition(clientOnly?: boolean): string | undefined {
+  if (!clientOnly) return
+  const { value } = loadEnvironment({ root: programRoot }).HEP_PLATFORM_REMOTE_ACCESS_URL
+  return typeof value === 'string' ? JSON.stringify(validatePlatformRemoteAccessUrl(defaultAssetRoot(), value)) : 'null'
+}
+
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) await main()

@@ -21,10 +21,10 @@ test('当前客户端源码通过 DSH 浏览器加载合同注册并解析依赖
   const bootstrap = target.pendingQueue.shift()
   assert.equal(bootstrap.id, loaderId)
   const bootstrapExports = bootstrap.factory(nativeRequire)
-  const url = '/hep/client-fixture.js', fetched = []
-  const staticModules = Object.fromEntries(clientSourceOptions.external.map(id => [id,
-    id === '@deepseek-ai/dsh-client-ui-primitives' ? {} : require(id),
-  ]))
+  const url = `plugins/??${client.package}/client.js&rev=fixture`, fetched = []
+  const staticModules = clientSourceOptions.external.map(id => ({
+    id, factory: () => id === '@deepseek-ai/dsh-client-ui-primitives' ? {} : require(id),
+  }))
   const loader = bootstrapExports.createClientModuleSystem(target, { id: loaderId, exports: bootstrapExports }, {
     boot: {
       rev: 'fixture', release: { version },

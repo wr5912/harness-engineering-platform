@@ -39,6 +39,7 @@ import { PlatformUpdateSettingsRow } from './platform-update-settings.tsx'
 import { WorkspaceFileSearch } from './assistant/workspace-file-search.tsx'
 import { AssistantRepositoryPicker } from './assistant/repository-sync.tsx'
 import { DeploymentNotifications } from './deployment/notifications.tsx'
+import { registerRemoteAccessCard } from './remote-access-card.tsx'
 import type { GatewayAssistantBridge } from './business-control/window.tsx'
 
 export const name = 'hep-platform-client'
@@ -525,6 +526,7 @@ function registerPlatformSettings(ctx: ClientContext, databaseSettingsForm: Data
 
 export function apply(ctx: ClientContext) {
   try { sessionStorage.removeItem(LOGIN_THEME_DRAFT) } catch {}
+  registerRemoteAccessCard(ctx)
   ctx.effect(() => ctx.theme.overrideTokens('harness-platform-dark', nativeThemeOverrides))
   ctx.effect(() => bindNewConversation(ctx))
   let modelRevision = 0
