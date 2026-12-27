@@ -28,7 +28,7 @@ function git(directory: string, args: string[], timeout = 8000) {
 }
 
 function sourceAtTag(root: string, from: DshSourceLock, tag: string, source?: string): DshSourceLock {
-  if (!tagPattern.test(tag)) throw Error('请使用版本标签，例如 dsh-v0.3.0-rc.1')
+  if (!tagPattern.test(tag)) throw Error('请使用 DSH 发布标签，格式为 dsh-v<版本>')
   const temporary = source ? undefined : allocateDshWork(root, 'program', 'dsh-release-source')
   const directory = resolve(source ?? temporary!)
   try {
@@ -62,7 +62,7 @@ export function prepareDshUpgrade(root: string, business: string | undefined,
     phases: [
       { id: 'source', state: 'pass' },
       { id: 'api', state: 'pending', command: `hep dsh upgrade --to ${options.to} --declarations <候选 DSH 声明目录>` },
-      { id: 'image', state: 'pending', command: 'packages/runtime/hep-business-runtime/adapter/build-image.sh --arch <amd64|arm64>' },
+      { id: 'image', state: 'pending', command: 'tools/hep-lab runtime build --environment <环境> --directory <新原件目录> --declarations <候选声明目录>' },
       { id: 'contracts', state: 'pending', command: 'tools/hep-lab workspace test node' },
       { id: 'resilience', state: 'pending', command: 'tools/hep-lab workspace test resilience' },
       { id: 'switch_lock', state: 'pending' },

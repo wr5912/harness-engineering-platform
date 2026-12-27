@@ -34,7 +34,7 @@ async function browserHost(t, account) {
   await root.plugin(WebServer, { host: '127.0.0.1', port: 0 })
   await root.plugin(Connection)
   const installAuth = (branding, audit) => root.plugin({ name: 'login-test-auth',
-    inject: ['connection', 'connection.authentication', 'credentials', 'webServer', 'settingsController'],
+    inject: ['connection', 'connection:authentication', 'credentials', 'webServer', 'settingsController'],
     apply(ctx) { return applyAuthentication(ctx, assetRoot, branding, audit) } })
   const origin = `http://127.0.0.1:${root.webServer.port}`
   return { root, assetRoot, accountPath, configure, installAuth, origin, loginUrl: origin + root.webServer.publicPath('/login') }

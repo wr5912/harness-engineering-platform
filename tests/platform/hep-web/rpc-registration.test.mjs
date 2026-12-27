@@ -81,9 +81,9 @@ test('真实 Cordis 提供方 Fiber 无 webServer 注入时，插件仍经原生
   // 只隔离认证持久化；Cordis、Connection 注册、认证判定和 HTTP 桥均执行真实实现。
   await root.plugin({
     name: 'test-connection-authentication',
-    inject: ['connection', 'connection.authentication'],
+    inject: ['connection', 'connection:authentication'],
     apply(ctx) {
-      ctx['connection.authentication'].register({
+      ctx['connection:authentication'].register({
         authenticate: request => ({ 'Bearer fixture': browser, 'Bearer primary-fixture': primary })[request.headers.authorization],
       })
     },

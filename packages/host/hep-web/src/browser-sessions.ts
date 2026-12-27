@@ -213,7 +213,7 @@ export async function createBrowserSessions(ctx: Context, assetRoot: string, pub
   }
   const cookieHeader = (req: ConnectionTrustRequest, value: string, age: number, name = cookieName(req)) =>
     `${name}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${age}${authority(req).startsWith('https:') ? '; Secure' : ''}`
-  ctx['connection.authentication'].register({
+  ctx['connection:authentication'].register({
     authenticate(req) {
       const session = active && sessionOf(req)
       return session && (session.account.role !== 'operator' || allowsOperatorRequest(ctx, req)) ? peers.getPeer(session.digest, cookieName(req)) : undefined

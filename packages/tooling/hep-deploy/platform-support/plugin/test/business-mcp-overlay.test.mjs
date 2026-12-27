@@ -584,7 +584,7 @@ test('托管分组装载禁止混合组的资源注册，普通组保留原生�
     inner.provide('webServer', { publicPath: path => path, register: () => () => {} })
     inner.provide('connection', { requestRejection: () => undefined })
     inner.provide('businessRuntime', { groupUrl, groupFetch: () => fetch, resourceServers })
-    new SystemPrompt(inner, {})
+    new SystemPrompt(inner, SystemPrompt.Config({}))
     new ToolRuntime(inner)
     applyNativeToolExecutor(inner)
     new McpResourceRuntime(inner, {})

@@ -11,6 +11,7 @@ task_base_image_archive=""
 task_evidence_file=""
 task_build_network=""
 task_build_options=()
+task_api_options=()
 task_node="$HEP_NODE"
 task_npm_registry="$HEP_NPM_REGISTRY"
 task_pip_index_url="$HEP_PIP_INDEX_URL"
@@ -18,7 +19,7 @@ task_pip_index_url="$HEP_PIP_INDEX_URL"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --help)
-      printf 'Usage: %s [--source business:agent-id] [--arch amd64|arm64] [--base-image-archive FILE] [--evidence-output FILE] [--build-network host] [--no-cache]\n' "$0"
+      printf 'Usage: %s [--source business:agent-id] [--arch amd64|arm64] [--declarations DIR] [--base-image-archive FILE] [--evidence-output FILE] [--build-network host] [--no-cache]\n' "$0"
       printf 'Build the locked official DSH source and Debian dependency snapshot.\n'
       printf 'Loopback HTTP proxies automatically use the host build network; --build-network host selects it explicitly.\n'
       exit 0
@@ -37,6 +38,14 @@ while [[ $# -gt 0 ]]; do
         exit 2
       fi
       task_source_id="$2"
+      shift 2
+      ;;
+    --declarations)
+      if [[ $# -lt 2 || ! -d "$2" || ${#task_api_options[@]} -ne 0 ]]; then
+        printf 'Expected one --declarations directory\n' >&2
+        exit 2
+      fi
+      task_api_options=(--declarations "$2")
       shift 2
       ;;
     --arch)
@@ -85,7 +94,7 @@ for task_command in git docker; do
   command -v "$task_command" >/dev/null || { printf '标准 Runtime 构建缺少命令：%s；请安装后重试。\n' "$task_command" >&2; exit 1; }
 done
 printf 'hep: 正在核对锁定 DSH 公开 API 与插件类型\n' >&2
-"$task_node" "$task_repo_dir/apps/cli/dsh.mts" check --program-root "$task_repo_dir" --json >&2
+"$task_node" "$task_repo_dir/apps/cli/dsh.mts" check --program-root "$task_repo_dir" "${task_api_options[@]}" --json >&2
 "$task_node" "$task_repo_dir/scripts/check/runner.mts" --root "$task_repo_dir" --point B --id C-DEP-07 >&2
 if ! task_buildx_version="$(docker buildx version 2>&1)"; then
   printf '标准 Runtime 构建需要 Docker Buildx 插件；docker buildx version 失败：\n%s\n请安装与当前主机架构匹配的 Buildx 后重试。\n' "$task_buildx_version" >&2
@@ -260,7 +269,8 @@ docker buildx build \
   -f "$task_context/Dockerfile" \
   "$task_context" >&2
 
-"$task_node" "$task_repo_dir/packages/tooling/hep-deploy/standard-runtime-cli.mts" "$task_repo_dir" "$HARNESS_ASSET_ROOT" "${task_platform#linux/}" "$task_image_tag" "${task_dependency_scope[@]}" >&2
+HEP_DSH_DECLARATIONS_ROOT="${task_api_options[1]:-${HEP_DSH_DECLARATIONS_ROOT:-}}" \
+  "$task_node" "$task_repo_dir/packages/tooling/hep-deploy/standard-runtime-cli.mts" "$task_repo_dir" "$HARNESS_ASSET_ROOT" "${task_platform#linux/}" "$task_image_tag" "${task_dependency_scope[@]}" >&2
 
 task_diagnostic_probe() {
   local task_probe_name="$1" task_probe_output

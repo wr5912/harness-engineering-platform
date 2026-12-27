@@ -18,7 +18,7 @@ export { registerShell }
 const WebApp: typeof NativeWebApp = await runtimeModule('@deepseek-ai/dsh-web-app')
 
 export const name = 'hep-web'
-export const inject = ['connection', 'connection.authentication', 'webServer', 'platformBranding', 'credentials', 'workspaceRegistry', 'workspaceController', 'sessionController', 'settingsController', 'workingDirectory']
+export const inject = ['connection', 'connection:authentication', 'webServer', 'platformBranding', 'credentials', 'workspaceRegistry', 'workspaceController', 'sessionController', 'settingsController', 'workingDirectory']
 export const Config = WebApp.Config
 export type Config = NativeWebApp.Config
 

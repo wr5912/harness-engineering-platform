@@ -26,6 +26,7 @@ export function declarationsRoot(programRoot: string, lock: DshSourceLock, expli
   const candidates = supplied ? [resolve(supplied)] : [
     join(programRoot, '.hep/toolchain/installed/dsh'),
     workspaceLocalPath(programRoot, 'deploy-platform-assets', arch, 'dsh'),
+    workspaceLocalPath(programRoot, 'dsh-declarations', arch, lock.commit),
   ]
   const notes: string[] = []
   for (const root of candidates) {

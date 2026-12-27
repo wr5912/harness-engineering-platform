@@ -102,13 +102,13 @@ export class BusinessConnection extends NativeConnection.HostConnectionService {
 
   static create(ctx: Context, config: BusinessRuntimeConfig, control: BusinessControl): BusinessConnection {
     const authentication = new NativeConnection.ConnectionAuthentication(ctx)
-    return new BusinessConnection(ctx.extend({ 'connection.authentication': authentication }), config, control)
+    return new BusinessConnection(ctx.extend({ 'connection:authentication': authentication }), config, control)
   }
 
   private constructor(ctx: Context, readonly businessConfig: BusinessRuntimeConfig, readonly control: BusinessControl) {
     super(ctx, (ctx.get('webStartup' as never) as { trustedHosts?: string[] } | undefined)?.trustedHosts ?? [])
     const admission = new AsyncLocalStorage<Extract<BusinessAdmission, { peer: PeerScope }>>()
-    ctx['connection.authentication'].register({ authenticate: request => this.authenticateCarrier(request, () => admission.getStore()?.peer) })
+    ctx['connection:authentication'].register({ authenticate: request => this.authenticateCarrier(request, () => admission.getStore()?.peer) })
     ctx.on('webserver/request', async (request, response, next) => {
       const path = new URL(request.url || '/', 'http://runtime').pathname
       const publicPath = ctx.webServer.publicPath('/')

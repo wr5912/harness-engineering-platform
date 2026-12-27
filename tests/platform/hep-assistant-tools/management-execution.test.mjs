@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url'
 import { workspaceDirectoryLayout } from '@harness-engineering-platform/hep-context/directory-layout'
 import { createWorkspaceOperation } from '@harness-engineering-platform/hep-context/paths'
 import { managementExecutionSandbox } from '../../../packages/host/hep-assistant-tools/src/management-execution-sandbox.ts'
-import { managementExecutionTransport } from '../../../packages/host/hep-assistant-tools/src/management-execution.ts'
+import { bindManagementExecution, managementExecutionTransport } from '../../../packages/host/hep-assistant-tools/src/management-execution.ts'
 import { bindWorkspaceFilesystem } from '../../../packages/host/hep-assistant-tools/src/workspace-filesystem.ts'
 
 const program = new URL('../../../', import.meta.url).pathname
@@ -32,6 +32,39 @@ function prepareWorkspace(root) {
   writeFileSync(join(manager, '.manager-workspace'), '')
   return { worktree, manager, data, authoredHome }
 }
+
+test('管理会话在 DSH 主机策略中只获准使用已绑定的隔离任务主机', {
+  skip: process.platform !== 'linux' || !existsSync('/usr/bin/bwrap'),
+}, async t => {
+  const root = createWorkspaceOperation(program, 'management-execution-policy')
+  const { manager, data } = prepareWorkspace(root)
+  const [{ Context }, { default: ExecHostRegistry }] = await Promise.all([
+    load('@deepseek-ai/cordis'), load('@deepseek-ai/dsh-exec-host'),
+  ])
+  const ctx = new Context()
+  t.after(async () => {
+    try { await ctx.fiber.dispose() } finally { rmSync(root, { recursive: true, force: true }) }
+  })
+  await ctx.plugin(ExecHostRegistry)
+  const agent = { session: { header: { cwd: manager } } }
+  let current = { kind: 'local' }, allowed, guard
+  await ctx.plugin({ name: 'management-policy-fixture', apply(inner) {
+    inner.provide('tools', { guard(callback) { guard = callback; return () => {} } })
+    inner.provide('execHostPolicy', {
+      setAllowedHosts(session, hosts) { assert.equal(session, agent.session); allowed = hosts },
+      currentHost() { return current },
+      async setCurrentHost(owner, host) { assert.equal(owner, agent); current = host },
+    })
+  } })
+  await bindManagementExecution(ctx, data, async () => undefined, [])
+  const result = await ctx.waterfall('agent/pre-step', { agent, signal: new AbortController().signal }, async () => '继续执行')
+  assert.equal(result, '继续执行')
+  assert.equal(current.kind, 'exec-host')
+  assert.match(current.id, /^hep-manager-/)
+  assert.deepEqual(allowed, [current])
+  assert.equal(guard({ agent, definition: { host: 'bound' }, host: { id: current.id } }), undefined)
+  assert.match(guard({ agent, definition: { host: 'bound' }, host: { id: 'other-host' } }), /没有绑定/)
+})
 
 test('管理终端保留普通工作区的 /tmp 任务别名，临时目录内的工作区仍可读写任务且顶层只读', {
   skip: process.platform !== 'linux' || !existsSync('/usr/bin/bwrap'),

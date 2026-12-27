@@ -4,10 +4,10 @@
   "omit-dsh-mcp-test-deps.mts": "sha256:92ecc41e8d9185d3b44e0425a0ab70601a3367b485c1b11a4d0c0136cf9b7bea",
   "apt-snapshot.sources": "sha256:7bde8bae616f31b3abcf46ea33ede833218c42a71388642b04329a0fd3b4fd81",
   "apt-snapshot.sha256": "sha256:639c1a2821b5da9eb08fe709bc95920da1351d9e25c71f2951145742808a1a97",
-  "standalone-deps/package.json": "sha256:87af13a55617259d64cdf799f3bfc566862673b08af15336ccb08fae547f78a3",
-  "standalone-deps/package-lock.json": "sha256:2d90e0e4718c55dc22f4cf059d325524e8e8686350ad25b2c3379fbdab1504f6",
+  "standalone-deps/package.json": "sha256:4b3321d3e11b47c8a918e6729c267eee5a27881b3df2c16763793e3011ff2a99",
+  "standalone-deps/package-lock.json": "sha256:009c34b47e24fc091d12abf24c0b4ad47b1e281d18d50dacd6f3ea1941bfcdf8",
   "standalone-deps/requirements.txt": "sha256:a00f933e87f072bf26e880dce84cde64e6644fa273def55f54f47d3846212212",
-  "build-image.sh": "sha256:7fe872899faf7d47f7a53de7c09c7131ded1b5c14866f48a8c826431ace7b934",
+  "build-image.sh": "sha256:19f4a661cf6fa083448005dd9cc1f4fa0881a80a461bc7720d14358b7b95d253",
   "image-identity.mts": "sha256:cc34a75f50d7f8c3bec102414ba057ee15580653e14b2206b52f9736a6f59a57",
   "build-download-preflight.sh": "sha256:40467afa617f59f40a363eefe2b194d75eb0de47d6e19db318265fe3b854202e",
   "build-download-preflight.mts": "sha256:45c32cc2fa7407fdf2b2a73a712c1196df7b9cf43464e874704c9301e906ad99"

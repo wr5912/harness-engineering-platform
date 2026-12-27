@@ -150,19 +150,31 @@ async function setup(t, { localTools = [], emptyWorkspace = false, registrationF
     inner.provide('workingDirectory', { ensure: async () => workspacePath })
     if (!nativeSessions) inner.provide('fs', { resolve() { assert.fail('路由夹具不得读写文件') } })
   } })
+  function workspaceRow(id, path, title) {
+    const now = new Date().toISOString()
+    return { id, defaultEnvironmentId: `${id}-environment`, path, title, sessionIds: [], createdAt: now, updatedAt: now }
+  }
   const workspaceRows = emptyWorkspace ? [] : [
-    { id: 'native-fixed-workspace', path: workspacePath, title: '固定业务工作区', sessionIds: [], createdAt: Date.now(), updatedAt: Date.now() },
-    { id: 'native-hidden-workspace', path: join(assetRoot, 'other'), title: 'OTHER_PRIVATE_WORKSPACE', sessionIds: [], createdAt: Date.now(), updatedAt: Date.now() },
+    workspaceRow('native-fixed-workspace', workspacePath, '固定业务工作区'),
+    workspaceRow('native-hidden-workspace', join(assetRoot, 'other'), 'OTHER_PRIVATE_WORKSPACE'),
   ]
+  const environments = {
+    require(id) {
+      const workspace = workspaceRows.find(row => row.defaultEnvironmentId === id)
+      assert.ok(workspace, `未登记工作区环境 ${id}`)
+      return { id, resources: [{ kind: 'dir', path: workspace.path }], createdAt: workspace.createdAt, updatedAt: workspace.updatedAt }
+    },
+    mainDirectory(id) { return environments.require(id).resources[0].path },
+  }
   const registrationConnections = []
   const workspaceRegistry = { list: () => workspaceRows, resolveByPath: path => workspaceRows.find(item => item.path === path), async create(path) {
     registrationConnections.push(Boolean(ctx.get('connection')))
     if (registrationFailure) throw new Error('EACCES: 固定工作区不可读')
     if (path !== workspacePath) throw new Error('不应登记其他目录')
     let row = workspaceRows.find(item => item.path === path)
-    if (!row) { row = { id: 'native-fixed-workspace', path, title: '固定业务工作区', sessionIds: [], createdAt: Date.now(), updatedAt: Date.now() }; workspaceRows.unshift(row) }
+    if (!row) { row = workspaceRow('native-fixed-workspace', path, '固定业务工作区'); workspaceRows.unshift(row) }
     return row
-  }, archivedSessionIds: [], pinnedSessionIds: [] }
+  }, environments, archivedSessionIds: [], pinnedSessionIds: [] }
   await ctx.plugin({ name: 'fixture-workspace-storage', apply(ctx) { ctx.provide('workspaceRegistry', workspaceRegistry) } })
   if (feedbackMode) await ctx.plugin((await runtimeModule('@deepseek-ai/dsh-message-feedback')).default, { maxNoteBytes: 8192 })
   const centerRoot = join(fixtureRoot, 'center-assets')
@@ -1060,6 +1072,9 @@ test('原生工作区仅登记服务端固定目录，创建回执与follow均�
   const received = []; socket.on('message', data => received.push(JSON.parse(data.toString()))); socket.send(JSON.stringify({ type: 'open', streamId: 'workspace', endpoint: 'workspace/follow', payload: { args: {} } }))
   const limit = Date.now() + 1000; while (!received.length && Date.now() < limit) await new Promise(resolve => setTimeout(resolve, 10))
   const baseline = received.find(frame => frame.type === 'item')?.value; assert.equal(baseline?.type, 'baseline', JSON.stringify(received)); assert.deepEqual(baseline.value.items.map(item => item.workspaceId), ['native-fixed-workspace']); assert.deepEqual(baseline.value.items[0].sessionIds, [ownId]); assert.deepEqual(baseline.value.archivedSessionIds, [ownId]); assert.deepEqual(baseline.value.pinnedSessionIds, [ownId]); assert.ok(!JSON.stringify(baseline).includes('OTHER_PRIVATE_WORKSPACE'))
+  assert.deepEqual(baseline.value.environments.map(({ environmentId, resources }) => ({ environmentId, resources })), [
+    { environmentId: workspaceRows[0].defaultEnvironmentId, resources: [{ kind: 'dir', path: workspacePath }] },
+  ])
   socket.close(); await once(socket, 'close')
 })
 test('慢用户信任复核按凭据去重，撤销只关闭本人Peer且不拖住Agent续租与其他用户', async t => {
@@ -1116,7 +1131,7 @@ test('业务 Profile 替换连接，保留来源对原生工具和自动化任�
   for (const id of ['schedule', 'ui-schedule']) assert.ok(!patch.some(item => item.id === id && item.disabled))
   const client = patch.flatMap(item => item.insert ?? []).find(item => item.id === 'business-client-connection')
   assert.equal(client.name, '@deepseek-ai/dsh-client-connection')
-  assert.deepEqual(client.isolate, { connection: true, 'connection.authentication': true, webServer: true })
+  assert.deepEqual(client.isolate, { connection: true, 'connection:authentication': true, webServer: true })
 })
 
 

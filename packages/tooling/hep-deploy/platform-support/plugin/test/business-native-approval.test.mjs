@@ -70,7 +70,7 @@ async function nativeSession(t, sessionId) {
   await ctx.plugin(require('@deepseek-ai/dsh-session-store').default)
   await ctx.plugin(require('@deepseek-ai/dsh-session-projection').default)
   await ctx.plugin({ name: 'approval-transport-fixture', apply(inner) {
-    new SystemPrompt(inner, {})
+    new SystemPrompt(inner, SystemPrompt.Config({}))
     new ToolRuntime(inner)
     nativeRegistry(inner)
   } })

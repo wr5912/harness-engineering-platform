@@ -8,7 +8,7 @@ const connection = {
   admit: () => ({ rejection: 403 }),
   browserPeer: { id: 'native-owner-peer' },
 }
-apply({ connection, 'connection.authentication': { register(value) { provider = value } },
+apply({ connection, 'connection:authentication': { register(value) { provider = value } },
   webServer: { publicPath: path => path.startsWith('/assistant/') ? path : '/assistant' + path },
   on: (event, listener) => listeners.set(event, listener) })
 const rows = []

@@ -99,13 +99,13 @@ test('平台更新 HTTP 上传使用原生认证和同源约束，只有获准 Z
   await root.plugin(Connection)
   const uploads = []
   const valid = '2ff21769-bd90-4f3b-ac62-f66e221e7087'
-  await root.plugin({ name: 'platform-update-web-fixture', inject: ['webServer', 'connection', 'connection.authentication'], apply(ctx) {
+  await root.plugin({ name: 'platform-update-web-fixture', inject: ['webServer', 'connection', 'connection:authentication'], apply(ctx) {
     const peers = ['owner', 'member'].map(name => {
       const peer = ctx.connection.createPeer({ principal: ctx.connection.browserPeer.principal })
       registerAuthenticatedUser(peer, () => `platform-account:${name}`, { primaryAdministrator: name === 'owner' })
       return peer
     })
-    ctx['connection.authentication'].register({ authenticate: request => ({
+    ctx['connection:authentication'].register({ authenticate: request => ({
       'Bearer owner': peers[0], 'Bearer member': peers[1],
     })[request.headers.authorization] })
     registerPlatformUpdateUpload(ctx, async ({ stream, contentLength }, _peer, id) => {

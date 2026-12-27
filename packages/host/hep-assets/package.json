@@ -43,8 +43,8 @@
     "typescript": "5.9.3"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "4.2.0",
-    "@deepseek-ai/dsh-client-connection": "0.3.0-rc.1",
+    "@deepseek-ai/cordis": "4.3.0",
+    "@deepseek-ai/dsh-client-connection": "0.4.0-rc.1",
     "@harness-engineering-platform/hep-business-control": "0.1.0",
     "@harness-engineering-platform/hep-context": "0.1.0"
   },

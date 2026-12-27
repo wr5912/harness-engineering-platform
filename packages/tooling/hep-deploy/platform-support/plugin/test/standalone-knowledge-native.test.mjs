@@ -74,7 +74,7 @@ async function mountNative(t, indexPath, config) {
     ctx = new Context()
     await ctx.plugin({ name: 'offline-knowledge-tool-fixture', apply(inner) {
       inner.provide('agents', { list: () => [...agents.values()], get: id => agents.get(id) })
-      new SystemPrompt(inner, {})
+      new SystemPrompt(inner, SystemPrompt.Config({}))
       new ToolRuntime(inner)
       applyNativeToolExecutor(inner)
     } })

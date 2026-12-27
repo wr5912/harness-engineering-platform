@@ -1,9 +1,9 @@
 export const name = 'web-unsafe-no-auth'
-export const inject = ['connection', 'connection.authentication', 'webServer']
+export const inject = ['connection', 'connection:authentication', 'webServer']
 
 export function apply(ctx) {
   const { connection, webServer } = ctx
-  ctx['connection.authentication'].register({
+  ctx['connection:authentication'].register({
     authenticate: () => connection.browserPeer,
   })
   ctx.on('webserver/entry-url', (base, entries) => {

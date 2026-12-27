@@ -40,7 +40,7 @@ export function createBusinessRuntimePatch(config: BusinessRuntimeConfig, runtim
   return [...disabled.map(id => ({ id, disabled: true })),
     // 原生连接包向浏览器公布同步配置。隔离其 Host 服务和 HTTP 监听域，业务连接拥有实际路由。
     { insert: [{ id: 'business-client-connection', name: '@deepseek-ai/dsh-client-connection',
-      isolate: { connection: true, 'connection.authentication': true, webServer: true } }] },
+      isolate: { connection: true, 'connection:authentication': true, webServer: true } }] },
     ...(binding ? [{ insert: [{ id: businessRuntimePackages.control, name: entry('control'), config: binding }] }] : []),
     { insert: [{ id: businessRuntimePackages.host, name: runtimePlugin, inject: businessRuntimeInject, config }] },
     ...(config.feedbackMode ? [{ insert: [{ id: businessRuntimePackages.feedback, name: entry('feedback') },
