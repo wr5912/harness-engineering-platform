@@ -1,6 +1,6 @@
 import { businessPluginDirectory } from '@harness-engineering-platform/hep-assets/harness-runtime-config'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { isBuiltin } from 'node:module'
 import { isDeepStrictEqual } from 'node:util'
@@ -12,6 +12,7 @@ import { businessAssetRootExclusions } from '@harness-engineering-platform/hep-a
 import { readBusinessAssetContract, validateBusinessAsset, type AssetContractMajor } from '@harness-engineering-platform/hep-assets/business-asset-contract'
 import { programRoot } from '@harness-engineering-platform/hep-context/workspace'
 import { writeWorkspaceFile } from '@harness-engineering-platform/hep-context/paths'
+import { businessArtifacts } from '@harness-engineering-platform/hep-deploy/agent-artifacts'
 import { assetCompiler, AssetCompileError, compileManagedAsset, protectedBuildSource, recordedBuildSource } from '@harness-engineering-platform/hep-engineering/asset-compiler'
 import historicalWorkflowSources from '../resources/historical-workflow-sources.json' with { type: 'json' }
 
@@ -35,11 +36,25 @@ function sourceInfo(root: string, selector: string) {
   const source = businessSource(root, selector), candidate = resolve(source.repository_root, source.candidate_root, '..')
   return { pluginDirectory: businessPluginDirectory(candidate), id: source.source_id as string, candidate, manifest: dataPath(candidate, 'harness.yaml'),
     repository: source.business_repository as string, commit: source.source_commit as string | undefined, readonly: source.tag !== undefined,
-    rootExclusions: businessAssetRootExclusions(source.variant_id) }
+    rootExclusions: businessAssetRootExclusions(source.variant_id), readCandidateInput: candidateBuildInput(root, candidate) }
 }
 const sourceDigest = (source: ReturnType<typeof sourceInfo>) => candidateDigest(source.candidate, source.rootExclusions)
 
 const readCurrentBuildInput = (program: string, path: string) => readFileSync(dataPath(program, path))
+
+function candidateBuildInput(assetRoot: string, candidate: string) {
+  let artifacts: ReturnType<typeof businessArtifacts> | undefined
+  return (path: string, sha256: string) => {
+    const file = dataPath(candidate, path)
+    const inline = lstatSync(file, { throwIfNoEntry: false })
+    if (inline?.isFile()) return readFileSync(file)
+    if (!inline) {
+      const artifact = (artifacts ??= businessArtifacts(candidate, assetRoot)).get(path)
+      if (artifact?.sha256 === sha256) return readFileSync(artifact.sourcePath)
+    }
+    throw new Error('缺少构建输入普通文件：' + path)
+  }
+}
 
 function readRecordedBuildInput(program: string, path: string, sha256: string) {
   const frozen = historicalWorkflowSources.files.find(file => file.path === path && file.sha256 === sha256)
@@ -51,17 +66,17 @@ export function inspectAssetBuild(assetRoot: string, experimentId: string, resol
 }
 
 function inspectAssetBuildReceipts(assetRoot: string, experimentId: string, resolveDependencies: ResolveDependencies, entryPath: string | undefined,
-  readFrozen = false) {
+  reviewSource?: ReturnType<typeof sourceInfo>) {
   try {
-    const source = sourceInfo(assetRoot, experimentId)
+    const source = reviewSource ?? sourceInfo(assetRoot, experimentId)
     const change = load(readFileSync(source.manifest, 'utf8')) as Body
     const receipts = Object.values(change.asset_builds ?? {}) as Body[]
     const selected = entryPath ? receipts.filter(item => item.entry_path === entryPath) : receipts
     if (!selected.length) return { verified: false, reasons: ['尚未构建该 Managed TypeScript 入口'], receipts: [] }
     const program = programRoot()
     const reasons: string[] = [], compilers = [assetCompiler(program).receipt]
-    if (readFrozen) compilers.push(historicalWorkflowSources.compiler)
-    const readPlatformInput = readFrozen ? readRecordedBuildInput : readCurrentBuildInput
+    if (reviewSource) compilers.push(historicalWorkflowSources.compiler)
+    const readPlatformInput = reviewSource ? readRecordedBuildInput : readCurrentBuildInput
     for (const receipt of selected) {
       const identityKeys = [...buildInputKeys, 'source_inputs_version']
       if (receipt.source_inputs_version !== 1) reasons.push('构建回执未完整记录实际输入，需要重新受控构建')
@@ -72,7 +87,7 @@ function inspectAssetBuildReceipts(assetRoot: string, experimentId: string, reso
         || hash(JSON.stringify(Object.fromEntries(identityKeys.map(key => [key, receipt[key]])))) !== receipt.build_digest) reasons.push('受控构建输入身份不匹配')
       if (receipt.schema_version !== 1 || hash(JSON.stringify(receipt.source_files)) !== receipt.source_sha256) reasons.push('构建回执格式或源码清单摘要不匹配')
       if (!compilers.some(compiler => isDeepStrictEqual(receipt.compiler, compiler))) reasons.push('编译器或平台依赖锁已变化')
-      if (!Array.isArray(receipt.source_files) || receipt.source_files.some((item: Body) => hash(readFileSync(dataPath(source.candidate, item.path))) !== item.sha256)) reasons.push('Managed 源码已变化')
+      if (!Array.isArray(receipt.source_files) || receipt.source_files.some((item: Body) => hash(source.readCandidateInput(item.path, item.sha256)) !== item.sha256)) reasons.push('Managed 源码已变化')
       if (!Array.isArray(receipt.platform_sources) || !receipt.platform_sources.length || receipt.platform_sources.some((item: Body) => !recordedBuildSource(item.path))
         || hash(JSON.stringify(receipt.platform_sources)) !== receipt.platform_sources_sha256
         || receipt.platform_sources.some((item: Body) => hash(readPlatformInput(program, item.path, item.sha256)) !== item.sha256)) reasons.push('共享运行器已变化')
@@ -104,7 +119,7 @@ export function assetBuildReviewEvidence(assetRoot: string, experimentId: string
     const change = load(changeText) as Body, generated: Body[] = [], sources = new Map<string, Body>()
     for (const candidate of Object.values(change.asset_builds ?? {}) as Body[]) {
       if (typeof candidate?.entry_path !== 'string') continue
-      const checked = inspectAssetBuildReceipts(assetRoot, experimentId, resolveDependencies, candidate.entry_path, true)
+      const checked = inspectAssetBuildReceipts(assetRoot, experimentId, resolveDependencies, candidate.entry_path, source)
       if (!checked.verified || checked.receipts.length !== 1) continue
       const receipt = checked.receipts[0]
       if (receipt.source_inputs_version !== 1) continue
@@ -112,7 +127,7 @@ export function assetBuildReviewEvidence(assetRoot: string, experimentId: string
       if (receipt.dependencies_sha256 !== null && dependencies.status !== 'ready') continue
       const program = programRoot()
       const material = [
-        ...readReviewSources('candidate', receipt.source_files, file => readCurrentBuildInput(source.candidate, file.path)),
+        ...readReviewSources('candidate', receipt.source_files, file => source.readCandidateInput(file.path, file.sha256)),
         ...readReviewSources('platform', receipt.platform_sources, file => readRecordedBuildInput(program, file.path, file.sha256)),
       ]
       generated.push({ path: receipt.output_path, sha256: receipt.esm_sha256,
