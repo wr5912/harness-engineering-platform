@@ -1,0 +1,11 @@
+{
+  "name": "@harness-engineering-platform/examples",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@harness-engineering-platform/hep-context": "workspace:*",
+    "@harness-engineering-platform/hep-engineering": "workspace:*",
+    "@harness-engineering-platform/hep-instances": "workspace:*"
+  }
+}

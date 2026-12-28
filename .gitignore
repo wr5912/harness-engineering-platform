@@ -10,7 +10,7 @@ __pycache__/
 .coverage
 htmlcov/
 .venv/
-node_modules/
+node_modules
 
 # 安装器生成的运行工具与启动入口
 /bin/dsh
@@ -26,8 +26,39 @@ node_modules/
 # 本地分析缓存
 .code-review-graph/
 
-# 本地开发入口；HOME/缓存/临时工作区
+# 旧本地目录与当前状态
 .local/
+/.tmp/
+/.hep/state/
+/.hep/cache/
+/.hep/toolchain/
+/.hep/operations/
+/.hep/evidence/
+/.hep/releases/
 
 # 离线安装包输出
 dist/
+
+# 平台启动参数由当前安装生成。
+/config/hep-platform.env
+/config/hep-platform.env.lock
+
+# 准生产生成产物和本地证据
+lib/
+artifacts/
+evidence/
+screenshots/
+*.log
+*.tsbuildinfo
+
+# 工作区同步生成的研发 Skill。
+/.agents/skills/hep-code-review
+
+# 暂存与本机状态
+/.tmp/
+/.hep/state/
+/.hep/cache/
+/.hep/toolchain/
+/.hep/operations/
+/.hep/evidence/
+/.hep/releases/

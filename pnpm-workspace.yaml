@@ -1,0 +1,9 @@
+packages:
+  - apps/*
+  - examples
+  - apps/cli/management-host
+  - packages/host/*
+  - packages/provider/*
+  - packages/client/*
+  - packages/runtime/*
+  - packages/tooling/*

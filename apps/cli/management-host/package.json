@@ -1,0 +1,16 @@
+{
+  "name": "@harness-engineering-platform/hep-management-host",
+  "version": "0.1.0",
+  "private": true,
+  "description": "管理平台的原生 DSH Host 装配与模型默认值",
+  "type": "module",
+  "exports": {
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

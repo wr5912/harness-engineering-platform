@@ -1,0 +1,15 @@
+export const VERSION_ID = /^(?!VAR-.*-\d{3}-[mf]-r[0-9a-f]{12}$)(?:EXP|VAR)-([a-z0-9]+(?:-[a-z0-9]+)*)-(\d{3})(?:-([mf])-r[0-9a-f]{12}|(?:-r[0-9a-f]{12})?)$/
+
+export function versionRole(id: string): 'm' | 'f' | null {
+  return VERSION_ID.exec(id)?.[3] as 'm' | 'f' | undefined ?? null
+}
+
+export function validVersionId(id: string): boolean {
+  return VERSION_ID.test(id) && (!versionRole(id) || id.startsWith('EXP-') && /-r[0-9a-f]{12}$/.test(id))
+}
+
+export function isVariantIdentity(id: string, change?: Record<string, any>): boolean {
+  return id.startsWith('VAR-') || Boolean(change?.compute_variant)
+    || change?.variant_kind === 'exploratory' || change?.variant_kind === 'end'
+    || change?.kind === 'end' || change?.variant === 'end'
+}

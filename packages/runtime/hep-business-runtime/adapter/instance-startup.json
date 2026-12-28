@@ -1,0 +1,5 @@
+{
+  "evaluationQueueSeconds": 360,
+  "evaluationWorkSeconds": 240,
+  "stagePrefix": "dsh-dev startup stage: "
+}
