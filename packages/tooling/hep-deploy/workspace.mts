@@ -170,8 +170,8 @@ export function alignBusinessRepository(manifest: Manifest, prefix: string, data
   if (!Array.isArray(config.repositories)) throw new Error(`${file} 的 repositories 必须为数组`)
   let entry = config.repositories.find((item: { id: string }) => item.id === 'business-agents')
   if (!entry) config.repositories.push(entry = { id: 'business-agents', url: business.origin })
-  const ref = business.branch === null ? business.commit : business.branch ?? 'main'
-  Object.assign(entry, { path: relative(dataRoot, workspace.business), ref })
+  const snapshotRef = business.branch === null ? business.commit : business.branch ?? 'main'
+  Object.assign(entry, { path: relative(dataRoot, workspace.business), ref: entry.ref ?? snapshotRef })
   delete entry.commit
   const plugins = config.repositories.find((item: { id: string }) => item.id === businessPluginRepositoryId)
   if (plugins) plugins.path = relative(dataRoot, businessPluginRepositoryPath(workspace.root))

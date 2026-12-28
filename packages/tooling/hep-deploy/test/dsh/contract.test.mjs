@@ -321,10 +321,10 @@ test('标准 Runtime 构建遇到 API 签名破坏时在调用 Docker 前失败'
   write(root, 'bin/docker', '#!/usr/bin/env bash\nprintf touched > "$HEP_DOCKER_TEST_MARKER"\nexit 99\n')
   chmodSync(docker, 0o755)
   const marker = join(root, 'docker.called')
-  const result = spawnSync('bash', [join(program, build)], { encoding: 'utf8', timeout: 30000, env: {
+  const result = spawnSync('bash', [join(program, build), '--declarations', native], { encoding: 'utf8', timeout: 30000, env: {
     ...process.env, PATH: `${dirname(docker)}:${process.env.PATH}`, HEP_DOCKER_TEST_MARKER: marker,
     HEP_NODE: process.execPath, HEP_PYTHON: process.execPath, HEP_PNPM: 'fixture',
-    HEP_DSH_DECLARATIONS_ROOT: native, HARNESS_BUSINESS_AGENTS_ROOT: business,
+    HARNESS_BUSINESS_AGENTS_ROOT: business,
   } })
   assert.equal(result.status, 1, result.stderr)
   assert.match(result.stderr, /C-EXT-02/)

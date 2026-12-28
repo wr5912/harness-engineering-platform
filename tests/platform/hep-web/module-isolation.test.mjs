@@ -64,11 +64,11 @@ async function createShell(t, extensions) {
   await root.plugin(Loader)
   await root.plugin(WebServer, { host: '127.0.0.1', port: 0 })
   await root.plugin(Connection)
-  await root.plugin({ name: 'module-test-authentication', inject: ['connection', 'connection.authentication'], apply(ctx) {
+  await root.plugin({ name: 'module-test-authentication', inject: ['connection', 'connection:authentication'], apply(ctx) {
     const peer = ctx.connection.createPeer({ principal: ctx.connection.browserPeer.principal })
     registerAuthenticatedUser(peer, () => 'platform-account:module-fixture', { platformRole: 'admin' })
     ctx.effect(() => () => peer.dispose())
-    ctx['connection.authentication'].register({
+    ctx['connection:authentication'].register({
       authenticate: request => request.headers.authorization === 'Bearer fixture' ? peer : undefined,
     })
   } })

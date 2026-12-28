@@ -136,7 +136,7 @@ function createBrowserPeers(ctx: Context, credentials: ReturnType<typeof createC
   }
   function issueBrowser(digest: string, name: string, target: URL) {
     const login = ready() && credentials.lookup(digest)
-    if (!login || login.account.role === 'operator' || login.account.role === 'member'
+    if (!login || login.account.role === 'operator' || login.account.role === 'member' || login.account.role === 'developer'
       || login.expires <= Date.now() || new URL(login.authority).origin !== target.origin) return
     const value = randomBytes(32).toString('base64url')
     const key = hash(value)
@@ -153,7 +153,7 @@ function createBrowserPeers(ctx: Context, credentials: ReturnType<typeof createC
     const account = activeSession(digest)?.account
     if (!account) return
     const member: PlatformMemberPrincipal = { kind: 'hep-platform-member', subject: account.subject }
-    const peer = connection.createPeer({ principal: account.role === 'member' ? member : connection.browserPeer.principal })
+    const peer = connection.createPeer({ principal: account.role === 'member' || account.role === 'developer' ? member : connection.browserPeer.principal })
     const directLogin = !browserSessions.has(digest)
     registerAuthenticatedUser(peer, () => ready() ? activeSession(digest)?.account.subject : undefined,
       directLogin ? { issueBrowserGrant: target => issueBrowser(digest, name, target),
@@ -213,7 +213,7 @@ export async function createBrowserSessions(ctx: Context, assetRoot: string, pub
   }
   const cookieHeader = (req: ConnectionTrustRequest, value: string, age: number, name = cookieName(req)) =>
     `${name}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${age}${authority(req).startsWith('https:') ? '; Secure' : ''}`
-  ctx['connection.authentication'].register({
+  ctx['connection:authentication'].register({
     authenticate(req) {
       const session = active && sessionOf(req)
       return session && (session.account.role !== 'operator' || allowsOperatorRequest(ctx, req)) ? peers.getPeer(session.digest, cookieName(req)) : undefined

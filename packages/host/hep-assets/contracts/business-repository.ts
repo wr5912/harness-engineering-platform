@@ -1,18 +1,19 @@
 import { execFile } from 'node:child_process'
-import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync } from 'node:fs'
+import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { promisify } from 'node:util'
-import { contract, splitWorkspaceForData } from '../../hep-context/contracts/directory-layout.ts'
-import { ensurePublicationParent, writeMigrationFile } from '../../hep-context/contracts/migration-file.ts'
+import { contract, controlRootMountedReadOnly, splitWorkspaceForData } from '../../hep-context/contracts/directory-layout.ts'
+import { allocatePublicationScratch, ensurePublicationParent, writeMigrationFile } from '../../hep-context/contracts/migration-file.ts'
 import { withWorkspaceConfigLockSync } from '../../hep-context/contracts/config-lock.ts'
-import { resolveWorkspaceLocation } from '../../hep-context/contracts/paths.ts'
+import { resolveWorkspaceLocation, sameDirectoryMount } from '../../hep-context/contracts/paths.ts'
+import { taskFiles } from '../../hep-context/contracts/manager-task-files.ts'
 import { sameRepositorySource } from '../../hep-context/contracts/repository-remotes.ts'
 import { businessPluginRepositoryId, businessPluginRepositoryPath } from '../../hep-context/contracts/business-plugin-source.ts'
 import { verifyBusinessPluginCheckout } from './business-plugin-checkout.ts'
 import { repositoryCredentialReference, repositoryGitAuthentication, repositoryGitEnvironment } from './repository-credentials.ts'
 export { repositoryGitEnvironment }
 
-export type BusinessRepositoryRequest = { url: string; baseBranch: string; personalBranch?: string; credentialRef?: string }
+export type BusinessRepositoryRequest = { url: string; baseBranch: string; credentialRef?: string }
 export type BusinessRepositoryConnection = { url: string; subject: string; credentialRef?: string }
 export type BusinessRepositoryId = 'business-agents' | typeof businessPluginRepositoryId
 type Checkout = { commit: string; tracking: string }
@@ -22,17 +23,17 @@ const fullCommit = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u
 const registry = 'config/repositories.json'
 const sshAccount = /^[a-zA-Z_][a-zA-Z0-9_.-]*$/u
 
-function sourceUrl(value: unknown) {
+export function businessRepositoryUrl(value: unknown) {
   if (typeof value !== 'string') throw new Error('请填写业务 Git 仓库地址')
   const url = value.trim()
   if (/^[a-zA-Z_][a-zA-Z0-9_.-]*@[a-zA-Z0-9.-]+:[a-zA-Z0-9_./-]+$/u.test(url)) return url
   try {
     const parsed = new URL(url)
-    if ((parsed.protocol === 'https:' && !parsed.username || parsed.protocol === 'ssh:' && sshAccount.test(parsed.username))
+    if ((['http:', 'https:'].includes(parsed.protocol) && !parsed.username || parsed.protocol === 'ssh:' && sshAccount.test(parsed.username))
       && parsed.hostname && parsed.pathname.length > 1 && !parsed.password && !parsed.search && !parsed.hash
       && !/[\u0000-\u0020\u007f]/u.test(url)) return url
   } catch { /* 拒绝不受支持的传输和含凭据的输入。 */ }
-  throw new Error('业务仓地址须使用不含凭据的 HTTPS 或 SSH')
+  throw new Error('业务仓地址须使用不含凭据的 HTTPS、内网 HTTP 或 SSH')
 }
 
 async function git(args: string[], cwd?: string, failure = '无法核对业务 Git 仓库', connection?: BusinessRepositoryConnection, signal?: AbortSignal) {
@@ -42,6 +43,7 @@ async function git(args: string[], cwd?: string, failure = '无法核对业务 G
     return (await execute('git', [
       '-c', 'core.hooksPath=/dev/null',
       '-c', 'protocol.allow=never',
+      ...(connection?.url.startsWith('http://') ? ['-c', 'protocol.http.allow=always'] : []),
       '-c', 'protocol.https.allow=always',
       '-c', 'protocol.ssh.allow=always',
       ...flags, ...args,
@@ -95,7 +97,7 @@ function registryEntry(state: ReturnType<typeof readRegistry>, id: BusinessRepos
 
 function currentRegistryEntry(state: ReturnType<typeof readRegistry>, id: BusinessRepositoryId, target: string, url: string, data: string) {
   const entry = registryEntry(state, id)
-  if (entry && (typeof entry.url !== 'string' || !sameRepositorySource(sourceUrl(entry.url), url)
+  if (entry && (typeof entry.url !== 'string' || !sameRepositorySource(businessRepositoryUrl(entry.url), url)
     || typeof entry.path !== 'string' || resolve(data, entry.path) !== target)) {
     throw new Error('已有业务仓登记的来源或目录与本次选择不同')
   }
@@ -123,7 +125,7 @@ async function inspectCheckout(path: string, url: string, branch: string, baseBr
   const top = await git(['rev-parse', '--show-toplevel'], path, '业务仓目标已有其他内容，需使用独立 Git 工作树')
   if (realpathSync(top) !== path) throw new Error('业务仓目标须为独立 Git 工作树根')
   const origin = await git(['remote', 'get-url', 'origin'], path, '业务仓缺少可核对的 origin')
-  if (!sameRepositorySource(sourceUrl(origin), url)) throw new Error('现有业务仓的 origin 与所选来源不同')
+  if (!sameRepositorySource(businessRepositoryUrl(origin), url)) throw new Error('现有业务仓的 origin 与所选来源不同')
   const actualBranch = await git(['symbolic-ref', '--short', 'HEAD'], path, '现有业务仓应检出所选本地分支')
   if (branch !== actualBranch) throw new Error('现有业务仓的本地分支与本次选择不同')
   if (await git(['status', '--porcelain', '--untracked-files=all', '--ignore-submodules=none'], path)) {
@@ -147,18 +149,17 @@ function credentialChoice(value: unknown) {
 export async function previewBusinessRepository(data: string, input: BusinessRepositoryRequest, subject = 'bootstrap', signal?: AbortSignal,
   id: BusinessRepositoryId = 'business-agents') {
   const { owner, target } = businessRepositoryLocation(data, id)
-  const url = sourceUrl(input?.url)
+  const url = businessRepositoryUrl(input?.url)
   const baseBranch = await branchName(input?.baseBranch)
-  const branch = input.personalBranch === undefined || input.personalBranch === '' ? baseBranch : await branchName(input.personalBranch)
   const credentialRef = credentialChoice(input.credentialRef)
   const state = readRegistry(data)
   currentRegistryEntry(state, id, target, url, data)
   const occupancy = targetState(target)
   const connection = { url, subject, credentialRef }
   const baseCommit = await readBusinessRemoteRevision(connection, baseBranch, signal)
-  const checkout = occupancy === 'existing' ? await inspectCheckout(target, url, branch, baseBranch, baseCommit)
+  const checkout = occupancy === 'existing' ? await inspectCheckout(target, url, baseBranch, baseBranch, baseCommit)
     : { commit: baseCommit, tracking: 'origin/' + baseBranch }
-  return { id, owner, target, url, baseBranch, branch, baseCommit, occupancy, checkout, originalRegistry: state.text, connection }
+  return { id, owner, target, url, baseBranch, branch: baseBranch, baseCommit, occupancy, checkout, originalRegistry: state.text, connection }
 }
 
 export type BusinessRepositoryPlan = Awaited<ReturnType<typeof previewBusinessRepository>>
@@ -195,8 +196,6 @@ export async function verifyBusinessPluginRevision(checkout: string) {
 
 async function stageBusinessCheckout(plan: BusinessRepositoryPlan, staging: string, signal?: AbortSignal) {
   await cloneBusinessRevision(plan.connection, plan.baseBranch, plan.baseCommit, staging, { signal })
-  if (plan.branch !== plan.baseBranch) await git(['switch', '-c', plan.branch, '--track', 'origin/' + plan.baseBranch], staging,
-    '无法从选定基线建立个人业务分支')
   await inspectCheckout(staging, plan.url, plan.branch, plan.baseBranch, plan.baseCommit)
   return staging
 }
@@ -206,7 +205,15 @@ export function declaredBusinessRepositoryCredential(data: string, id: BusinessR
   if (entry?.credential_ref === undefined) return
   const credentialRef = credentialChoice(entry.credential_ref)
   if (!credentialRef) throw new Error('业务仓登记的 Git 凭据引用无效')
-  return { url: sourceUrl(entry.url), credentialRef }
+  return { url: businessRepositoryUrl(entry.url), credentialRef }
+}
+
+export function requireDeclaredBusinessRepository(data: string, id: BusinessRepositoryId) {
+  const location = businessRepositoryLocation(data, id)
+  const state = readRegistry(data)
+  const url = businessRepositoryUrl(registryEntry(state, id)?.url)
+  currentRegistryEntry(state, id, location.target, url, data)
+  return { id, url, ...location }
 }
 
 function bindBusinessCheckout(state: ReturnType<typeof readRegistry>, destinationData: string, plan: BusinessRepositoryPlan) {
@@ -242,6 +249,28 @@ function installBusinessTarget(plan: BusinessRepositoryPlan, checkout: string, f
 }
 
 export type PreparedBusinessCheckout = { plan: BusinessRepositoryPlan; checkout: string }
+
+/** 运行中接入的仓须在管理工作区所属挂载内暂存，核验完成后才原子就位。 */
+export async function withBusinessCheckoutScratch<T>(dataRoot: string, target: string, use: (checkout: string) => Promise<T>) {
+  const { owner } = businessRepositoryLocation(dataRoot)
+  if (!controlRootMountedReadOnly(owner)) {
+    const scratch = allocatePublicationScratch(owner, { deferCollection: true })
+    try { return await use(join(scratch.path, 'checkout')) } finally { scratch.close() }
+  }
+  const task = taskFiles('open', { dataRoot })
+  const checkout = join(task.tmp, 'checkout')
+  let state = 'failed'
+  try {
+    if (!sameDirectoryMount(task.tmp, dirname(target))) throw new Error('业务仓与管理工作区暂存须使用同一挂载')
+    const result = await use(checkout)
+    state = 'completed'
+    return result
+  } finally {
+    rmSync(checkout, { recursive: true, force: true })
+    taskFiles('close', { dataRoot, taskId: task.task_id, state })
+  }
+}
+
 type CheckoutPublication = {
   activate?: () => void
   authorize?: () => void
@@ -288,7 +317,7 @@ export async function businessRepositoryInfo(data: string, id: BusinessRepositor
   const branch = repo ? await git(['branch', '--show-current'], path) : ''
   const commit = repo ? await git(['rev-parse', 'HEAD'], path).catch(() => '') : ''
   const url = [entry?.url, repo ? await git(['remote', 'get-url', 'origin'], path).catch(() => '') : '']
-    .map(value => { try { return sourceUrl(value) } catch { return '' } }).find(Boolean) ?? ''
+    .map(value => { try { return businessRepositoryUrl(value) } catch { return '' } }).find(Boolean) ?? ''
   const configuredBase = typeof entry?.base_ref === 'string' ? entry.base_ref : entry?.ref
   const baseBranch = typeof configuredBase === 'string' && !fullCommit.test(configuredBase) ? configuredBase : branch
   const credentialRef = typeof entry?.credential_ref === 'string' && repositoryCredentialReference.test(entry.credential_ref)

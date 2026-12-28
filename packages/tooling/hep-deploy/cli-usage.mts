@@ -19,6 +19,9 @@ export const usage = `用法：
   dsh-deploy pack-platform-update --release-root <HEAD 冻结安装介质目录> --signing-key <签名私钥> --out <制品 ZIP>
     从完整安装介质选取程序、平台插件和预置管理资产并签名。
 
+  dsh-deploy sign-platform-update-catalog --input <出包回执中的 release 数组> --signing-key <签名私钥> --out <catalog.json>
+    签发各架构和升级起点可用的版本目录。
+
   dsh-deploy verify-platform-update (--bundle <制品 ZIP> | --bundle-root <制品目录> | --bundle-url <HTTPS 地址>)
     --trusted-key <本机受信公钥> [--preview]
     核对签名、摘要及兼容性。预览列出程序改动、冲突和应保留的管理 HOME 覆盖。

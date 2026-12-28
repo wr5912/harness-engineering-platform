@@ -3,6 +3,8 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { processBirth } from '../../host/hep-context/contracts/platform-entry.ts'
 import type { PlatformServiceState } from './platform-service-state.mts'
 
+export const foregroundReadyTimeoutMs = 10 * 60_000
+
 export function remainingReadyTime(deadline: number, max = 1000): number {
   return Math.max(0, Math.min(max, Math.ceil(deadline - performance.now())))
 }
@@ -171,7 +173,7 @@ export function preflightSummary(output: string, dataRoot: string, programRoot: 
 }
 export async function waitForDirectHttp(state: PlatformServiceState, explicitTimeout: number | undefined, foreground: boolean,
   ownsListener: () => boolean, checkProcess: () => Promise<void>, logOffset: number, defaultTimeout: number) {
-  const timeout = explicitTimeout ?? (foreground ? 10 * 60_000 : defaultTimeout)
+  const timeout = explicitTimeout ?? (foreground ? foregroundReadyTimeoutMs : defaultTimeout)
   console.log(`平台启动中：${state.publicUrl ?? state.url}\nPID：${state.pid}\n日志：${state.log}`)
   const phase = await waitForPlatformHttp({
     url: state.url, timeout, full: explicitTimeout !== undefined, ownsListener,

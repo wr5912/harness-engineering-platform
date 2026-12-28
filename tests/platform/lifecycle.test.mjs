@@ -1415,6 +1415,7 @@ fs.appendFileSync(${JSON.stringify(calls)}, action + '\\n')
 if (action === 'is-failed') process.exit(mode === 'failed' ? 0 : 1)
 if (action === 'show') {
   if (mode === 'failed') console.log('ActiveState=failed\\nSubState=failed\\nResult=exit-code')
+  else if (mode === 'configuration') console.log('ActiveState=failed\\nSubState=failed\\nResult=exit-code\\nExecMainStatus=78')
   else if (mode === 'auto-restart') console.log('ActiveState=activating\\nSubState=auto-restart\\nResult=exit-code')
   else console.log('ActiveState=active\\nSubState=running\\nResult=success')
 }
@@ -1453,6 +1454,29 @@ test('systemd 显式启动跟踪真实 HTTP，区分 unit 失败、自动重启�
   const started = await finishInitialization(f, f.start(f.serviceEnv, ['start', '--ready-timeout-ms', '600000']), 3)
   assert.match(started.stdout, /平台已启动（systemd）/)
   assert.match(readFileSync(calls, 'utf8'), /reset-failed\nstart\nshow\n/)
+})
+
+test('已应用平台冷启动交给所属服务校验，重启前仍执行只读预检', async t => {
+  const f = await lifecycleFixture(t), { mode, calls } = installSystemdFixture(f)
+  const managerRoot = join(dirname(f.repo), 'manager-workspace')
+  writeFileSync(join(f.repo, '.hep/state/applied-platform.json'), JSON.stringify({
+    schemaVersion: 1, directoryLayoutVersion: 3, dataRoot: f.data, managerWorkspaceRoot: managerRoot,
+    businessRoot: join(managerRoot, 'business-agents'), platform: '/hep/', assistant: '/assistant/',
+    workspace: { schemaVersion: 1, id: 'workspace-lifecycle-probe' }, extensions: [],
+  }))
+  const invalid = join(f.data, 'fixture-invalid.txt')
+  writeFileSync(invalid, '外层预检不宜重复派发')
+  writeFileSync(mode, 'configuration')
+  const started = f.cliWithEnv(f.serviceEnv, 'start', '--ready-timeout-ms', '600000')
+  assert.equal(started.status, 78, started.stderr)
+  assert.match(started.stderr, /systemd 平台启动失败.*ExecMainStatus=78/)
+  assert.match(readFileSync(calls, 'utf8'), /reset-failed\nstart\nshow\n/)
+
+  const beforeRestart = readFileSync(calls, 'utf8')
+  const restarted = f.cliWithEnv(f.serviceEnv, 'restart')
+  assert.equal(restarted.status, 78, restarted.stderr)
+  assert.match(restarted.stderr, /扩展尚未按当前来源构建/)
+  assert.equal(readFileSync(calls, 'utf8'), beforeRestart)
 })
 
 async function restoreFixture(t) {

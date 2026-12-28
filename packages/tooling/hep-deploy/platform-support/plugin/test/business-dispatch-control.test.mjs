@@ -24,7 +24,7 @@ const binding = managedBinding(identity,'rev-1',{},true)
 async function fixture(t) {
   const ctx = new Context()
   await ctx.plugin(Loader)
-  new SystemPrompt(ctx,{})
+  new SystemPrompt(ctx, SystemPrompt.Config({}))
   new ToolRuntime(ctx)
   native(ctx)
   const agent = {id:'notes',session:{id:'session-a'}}, scope = createScope(ctx,agent)

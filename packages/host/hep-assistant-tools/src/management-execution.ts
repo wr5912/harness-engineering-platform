@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import { createRequire } from 'node:module'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ExecHostTransport } from '@deepseek-ai/dsh-exec-host'
-import type {} from '@deepseek-ai/dsh-tool-exec-host'
+import type { AllowedHost } from '@deepseek-ai/dsh-exec-host-policy'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { splitWorkspaceForData } from '@harness-engineering-platform/hep-context/directory-layout'
 import { managementExecutionSandbox } from './management-execution-sandbox.ts'
@@ -46,7 +46,7 @@ export async function bindManagementExecution(ctx: Context, dataRoot: string, ta
   if (!splitWorkspaceForData(dataRoot)) return
   const sandbox = await managementWorkspaceSandbox(dataRoot)
   const registry = ctx.execHosts
-  const selection = ctx.toolExecHosts
+  const selection = ctx.execHostPolicy
   const bound = new Map<Agent, BoundHost>()
   const independent = new Set([...hostIndependentTools, ...platformToolNames])
   ctx.effect(() => ctx.tools.guard(execution => {
@@ -72,15 +72,17 @@ export async function bindManagementExecution(ctx: Context, dataRoot: string, ta
       registered = { handle, taskId: launch.taskId, cwd: launch.cwd, dispose }
       bound.set(agent, registered)
     }
-    const current = selection.selectionOf(agent.session)
-    if (current?.host !== registered.handle || current.cwd !== registered.cwd) {
-      try {
-        await selection.set(agent.session, { host: registered.handle, cwd: registered.cwd })
-      } catch (error) {
-        bound.delete(agent)
-        registered.dispose()
-        throw error
+    const host: AllowedHost = { kind: 'exec-host', id: registered.handle, cwd: registered.cwd }
+    try {
+      selection.setAllowedHosts(agent.session, [host])
+      const current = selection.currentHost(agent.session)
+      if (current.kind !== host.kind || current.id !== host.id || current.cwd !== host.cwd) {
+        await selection.setCurrentHost(agent, host, signal)
       }
+    } catch (error) {
+      bound.delete(agent)
+      registered.dispose()
+      throw error
     }
     signal.throwIfAborted()
     return next()

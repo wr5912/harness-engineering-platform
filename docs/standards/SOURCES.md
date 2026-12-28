@@ -6,7 +6,7 @@
 
 ## 数据仓库索引参考
 
-[Karpathy 的 LLM Wiki](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f) 于 2026-11-05 查阅，作为数据仓库知识整理与导航的思想来源。数据维护规则见[数据仓研发指引](https://github.com/wr5912/harness-engineering-platform-data/blob/feat/PLATFORM-quasi-production-20261122/AGENTS.md)。
+[Karpathy 的 LLM Wiki](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f) 于 2026-11-05 查阅，作为数据仓库知识整理与导航的思想来源。数据维护规则见[数据仓研发指引](https://github.com/wr5912/harness-engineering-platform-data/blob/main/AGENTS.md)。
 
 ## 目录与资产模型参考
 
@@ -55,4 +55,4 @@
 - 核对输入：用户提供的同名 PDF，1,639,223 字节，79 个 PDF 页面；SHA-256 为 `0765fed2924ba437401d653c7e5419b396f81b276b529fead8fc7da274e75f47`。正文印刷页 1 对应 PDF 第 7 页。原文件保留在仓库外，不维护可编辑全文副本。
 - 采用范围：正文第 10–13 页的任务过程与能力数据需求，第 22–30 页的场景构造和标注方法，第 31–33 页的质量评价与任务反馈，以及第 34–38 页的资产盘点、独立评测、版本和持续更新。
 
-按[七仓审查原则](https://github.com/wr5912/hep-lab/blob/feat/PLATFORM-quasi-production-20261122/REVIEW.md)核对任务、标注依据、数据独立性、实际消费与效果反馈。过程证据取可见输入、动作、工具结果及反馈。样本量、质量阈值与审批按具体任务约定，领域真值和真实评测另行核实。
+按[七仓审查原则](https://github.com/wr5912/hep-lab/blob/main/REVIEW.md)核对任务、标注依据、数据独立性、实际消费与效果反馈。过程证据取可见输入、动作、工具结果及反馈。样本量、质量阈值与审批按具体任务约定，领域真值和真实评测另行核实。

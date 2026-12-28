@@ -7,7 +7,7 @@ import { prepareGatewayHttps } from '../../../host/hep-business-control/contract
 import { redactInstanceText } from '../../../host/hep-context/contracts/redaction.ts'
 import { prepareRuntimeConfiguration, registerStartedBusinessInstance, syncSourceMcp } from './business.ts'
 import { readStrictJson } from '../../../host/hep-context/contracts/strict-json.ts'
-import { managedPluginDependencies, verifySelectedLegacyMcp } from './evaluation-execution-plugins.mts'
+import { managedPluginDependencies, verifyFixedBusinessRuntimeImage, verifySelectedLegacyMcp } from './evaluation-execution-plugins.mts'
 import { InstancePortConflict, sitesConfig, workspaceId } from './evaluation-workspace.mts'
 import { inspectAssets } from './instance-assets.mts'
 import { confirmManagedInstanceLaunch, LaunchConfirmationError } from './managed-instance-launch-confirmation.mts'
@@ -168,6 +168,7 @@ async function validateUpPlan(program: string, dataRoot: string, launch: Up, sig
 function preflightAssets(dataRoot: string, launch: Up, imageId: string) {
   if (launch.options.analysis_workspace) return
   const { contract } = launch
+  verifyFixedBusinessRuntimeImage(dataRoot, contract.business_control?.runtime_bundle, imageId)
   const dependencies = launchAssetDependencies(dataRoot, contract, imageId)
   if (dependencies != null) contract.asset_dependencies = dependencies
   contract.optional_managed_plugins = managedPluginDependencies(contract, imageId, {})

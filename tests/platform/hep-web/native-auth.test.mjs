@@ -10,7 +10,7 @@ import { PassThrough } from 'node:stream'
 import test from 'node:test'
 import { registerWebSourceAssets } from '../../../packages/host/hep-web/tests/web-test-source.mjs'
 import { authenticatedUser } from '../../../packages/host/hep-context/contracts/authenticated-peer.ts'
-import { issuePlatformAccountCode, redeemPlatformAccountCode } from '../../../packages/host/hep-context/contracts/platform-account-store.ts'
+import { newPlatformAccountFile } from '../../../packages/host/hep-context/contracts/platform-account-store.ts'
 import { isolateBusinessEnvironment } from '../../support/business-workspace.mjs'
 import { registerProgramPluginSources } from '../../support/program-plugin-sources.mjs'
 
@@ -90,8 +90,14 @@ test('平台登录保护原生 API、三个写入域与 MCP，旧 Token/Cookie �
   mkdirSync(join(assetRoot, 'config'), { recursive: true })
   writeFileSync(join(assetRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-auth-test' }))
   copyFileSync(new URL('../../support/fixtures/mcp-compositions.json', import.meta.url), join(assetRoot, 'config/mcp-compositions.json'))
-  writeFileSync(join(assetRoot, '.hep/state/credentials/admin.json'), JSON.stringify({ username: 'admin', password: 'admin123',
-    additionalAdministrators: [{ username: 'reviewer', password: 'fixture-reviewer-password', role: 'superadmin' }] }))
+  const accounts = newPlatformAccountFile()
+  accounts.legacyHistory = true
+  accounts.accounts = [
+    { username: 'admin', legacyPassword: 'admin123', role: 'admin' },
+    { username: 'reviewer', legacyPassword: 'fixture-reviewer-password', role: 'superadmin' },
+    { username: 'member-test', legacyPassword: 'fixture-member-password', role: 'member' },
+  ]
+  writeFileSync(join(assetRoot, '.hep/state/credentials/admin.json'), JSON.stringify(accounts))
   const index = join(assetRoot, 'index.html')
   writeFileSync(index, '<html><head></head><body>index</body></html>')
   const originalDist = WebApp.internals.resolveDistIndex
@@ -268,9 +274,7 @@ test('平台登录保护原生 API、三个写入域与 MCP，旧 Token/Cookie �
     const account = await request('/harness-platform/auth/current', envelope('auth/current'), session)
     assert.deepEqual((await account.json()).result.value, { username, role })
   }
-  const memberPassword = 'Fixture member password'
-  const invitation = issuePlatformAccountCode(assetRoot, 'admin', 'member-test', 'invite')
-  redeemPlatformAccountCode(assetRoot, 'member-test', invitation.secret, memberPassword)
+  const memberPassword = 'fixture-member-password'
   const memberLogin = await login(new URLSearchParams({ username: 'member-test', password: memberPassword }))
   assert.equal(memberLogin.status, 303)
   const memberCookie = memberLogin.headers.get('set-cookie').split(';')[0]

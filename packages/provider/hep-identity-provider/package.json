@@ -17,8 +17,8 @@
     "contracts"
   ],
   "peerDependencies": {
-    "@deepseek-ai/cordis": "4.2.0",
-    "@deepseek-ai/dsh-credentials": "0.3.0-rc.1",
+    "@deepseek-ai/cordis": "4.3.0",
+    "@deepseek-ai/dsh-credentials": "0.4.0-rc.1",
     "@harness-engineering-platform/hep-business-control": "0.1.0"
   }
 }

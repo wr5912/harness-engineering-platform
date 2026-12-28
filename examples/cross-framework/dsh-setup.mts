@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { AgentAccessService, changeExternalManagement, currentExternalDetail, currentExternalInstance, currentExternalList, probeExternal } from '@harness-engineering-platform/hep-instances/instance-access'
 import { readSampleEndpoints } from './endpoints.mts'
 import { readDshSourceLock } from '@harness-engineering-platform/hep-context/source-lock'
@@ -13,7 +14,8 @@ const root = resolve(process.argv[2]), sample = resolve(process.argv[3]), creden
 if (!root.includes('/.hep/state/') || !sample.includes('/.hep/state/')) throw new Error('样本只允许使用独立 .hep/state/ 数据目录')
 const endpoints = readSampleEndpoints(root)
 const target = JSON.parse(readFileSync(join(sample, 'target.json'), 'utf8'))
-if (target.commit !== 'bb6cdc38265d7e445b9ae6e18ff025cc918a9b87' || target.version !== '0.3.0-rc.1') throw new Error('DSH 样本版本与锁定来源不一致')
+const locked = readDshSourceLock(fileURLToPath(new URL('../../', import.meta.url)), { requireIdentity: true })
+if (target.commit !== locked.commit || target.version !== locked.cli_version) throw new Error('DSH 样本版本与锁定来源不一致')
 const credentials = workspaceLocalPath(root, 'credentials/external'); mkdirSync(credentials, { recursive: true, mode: 0o700 })
 copyFileSync(credentialFile, join(credentials, 'cross-framework-dsh.json'))
 if (!await currentExternalInstance(root, id)) await changeExternalManagement(root, 'save', { revision: (await currentExternalList(root)).revision, requestId: randomUUID(),

@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { businessPluginRepositoryId, declaredBusinessPluginSource } from '@harness-engineering-platform/hep-context/business-plugin-source'
-import { sameRepositorySource, transportCandidates } from '@harness-engineering-platform/hep-context/repository-remotes'
+import { sameRepositorySource } from '@harness-engineering-platform/hep-context/repository-remotes'
 import { assistantWorkspaceScope } from '@harness-engineering-platform/hep-context/workspace'
 
 import type { RepositoryChoice, RepositorySnapshot } from '../contracts/repositories.ts'
@@ -24,10 +24,17 @@ function publicRepositoryUrl(value: string | null): string | null {
 }
 function optionalGit(path: string, args: string[]) { try { return git(path, args) || null } catch { return null } }
 function sourceFields(url: string | null) {
-  if (!url) return { canonical_url: null, effective_transport_url: null, transport_candidates: [] as string[] }
-  const candidates = transportCandidates(url)
-  return { canonical_url: url, effective_transport_url: candidates[0] ?? url, transport_candidates: candidates }
+  return { canonical_url: url }
 }
+
+function validateRegisteredUrl(address: string) {
+  if (!address.includes('://')) return
+  let url: URL
+  try { url = new URL(address) } catch { throw new Error('仓库地址无效') }
+  if (!['http:', 'https:', 'ssh:', 'file:'].includes(url.protocol) || url.password || url.search || url.hash
+    || ['http:', 'https:'].includes(url.protocol) && url.username) throw new Error('仓库地址不能携带凭据或查询参数')
+}
+
 function declarations(root: string): Declaration[] {
   const path = join(root, 'config/repositories.json')
   if (!existsSync(path)) return []
@@ -39,11 +46,7 @@ function declarations(root: string): Declaration[] {
     if (!item || typeof item !== 'object' || typeof item.id !== 'string' || !/^[a-z][a-z0-9-]*$/.test(item.id) || ids.has(item.id)
       || typeof item.url !== 'string' || !item.url || typeof item.path !== 'string' || !item.path
       || typeof item.ref !== 'string' || !item.ref) throw new Error('仓库登记字段无效或 ID 重复')
-    if (item.url.includes('://')) {
-      let url: URL
-      try { url = new URL(item.url) } catch { throw new Error('仓库地址无效') }
-      if (!['http:', 'https:', 'ssh:', 'file:'].includes(url.protocol) || url.password || url.search || url.hash || ['http:', 'https:'].includes(url.protocol) && url.username) throw new Error('仓库地址不能携带凭据或查询参数')
-    }
+    validateRegisteredUrl(item.url)
     if (item.agent_path !== undefined && (typeof item.agent_path !== 'string' || !item.agent_path || isAbsolute(item.agent_path) || item.agent_path.split(/[\\/]/).some((part: string) => !part || part === '.' || part === '..'))) throw new Error('agent_path 必须是仓库内相对路径')
     ids.add(item.id)
   }

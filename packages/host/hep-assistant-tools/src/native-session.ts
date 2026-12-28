@@ -1,7 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import { pluginRecordOf } from '@deepseek-ai/dsh-session-store'
-import { authenticatedMemberSubject, authenticatedPlatformRole, type PlatformMemberPrincipal } from '@harness-engineering-platform/hep-context/authenticated-peer'
+import { authenticatedMemberIsDeveloper, authenticatedMemberSubject, type PlatformMemberPrincipal } from '@harness-engineering-platform/hep-context/authenticated-peer'
 import { runtimeModule } from '@harness-engineering-platform/hep-context/dsh-runtime'
 import type { Peer } from './assistant-authority.ts'
 import { recordType, type AssistantState } from './assistant-projection.ts'
@@ -22,13 +22,21 @@ type SessionAccess = {
 }
 
 const writes = new Set(['create', 'prompt', 'cancel', 'updateQueue', 'selectModel', 'rename', 'fork'])
-const query = ['list', 'search', 'attachment', 'page', 'events', 'state', 'wait', 'projections']
-const streams = new Set(['observeEvent', 'observeProjections', 'observeState', 'follow', 'control'])
-const memberQuery = { name: '平台成员会话查询', resource: 'global', actions: ['session/list', 'session/search', 'session/control'] }
+const query = ['list', 'attachment', 'page', 'events', 'state', 'wait', 'projections']
+const streams = new Set(['observeEvent', 'observeProjections', 'observeState', 'follow', 'control', 'searchStream'])
+const memberQuery = { name: '平台成员会话查询', resource: 'global', actions: ['session/list', 'session/searchStream', 'session/control'] }
 const memberRead = { name: '平台成员本人会话', resource: 'session',
   actions: [...query, ...streams].map(method => `session/${method}`).filter(action => !memberQuery.actions.includes(action)) }
 const terminalStreams = ['watch', 'retain', 'attach']
 const terminalMethods = ['environment', 'shells', 'list', 'create', 'rename', 'handBack', 'close', ...terminalStreams]
+const developerQuery = { ...memberQuery, name: '平台开发者会话入口', actions: [...memberQuery.actions, 'session/create', 'models/catalog',
+  ...['changeRequestStates', 'providerHosts', 'hostReadiness', 'reviewLists', 'reviewCount', 'reviewChangeRequest',
+    'reviewDescription', 'reviewActivity', 'reviewChecks', 'reviewThreads', 'reviewDiff', 'reviewCommits', 'reviewText']
+    .map(action => 'forgePanel/' + action)] }
+const developerSession = { ...memberRead, name: '平台开发者本人会话',
+  actions: [...memberRead.actions, ...Array.from(writes, method => `session/${method}`).filter(action => action !== 'session/create'),
+    ...terminalMethods.map(action => 'terminal/' + action),
+    ...['follow', 'diffBases', 'localDiff', 'localCommits', 'localText', 'track', 'dismiss'].map(action => 'forgePanel/' + action)] }
 
 function sessionTarget(request: NativeSessionRequest) {
   if (request.address?.kind === 'subagent') return request.address.parentSessionId
@@ -118,26 +126,50 @@ async function readSession(method: string, request: NativeSessionRequest, scope:
   return { ...result, items }
 }
 
-async function searchSessions(provider: Context['sessionQuery'], query: string, scope: SessionScope) {
-  const visible = await provider.listSessions(scope.signal)
-  const ids = new Set<(typeof visible)[number]['header']['id']>()
-  for (const { header } of visible) {
+type SearchFrame = ReturnType<Context['sessionController']['searchStream']> extends AsyncIterable<infer T> ? T : never
+type SearchRequest = Parameters<Context['sessionController']['searchStream']>[0]
+
+async function searchPage(frames: AsyncIterable<SearchFrame>, scope: SessionScope, seen: Set<NonNullable<SearchRequest['seen']>[number]>) {
+  const hits: Extract<SearchFrame, { type: 'matches' }>['items'][number][] = []
+  let filtered = false
+  for await (const frame of frames) {
     scope.signal.throwIfAborted()
-    if (!header.cwd || header.origin === 'subagent' || header.origin === 'side') continue
-    if (await scope.canRead(header.id)) ids.add(header.id)
+    if (frame.type === 'done') return { hits, filtered, completion: frame }
+    const fresh = frame.items.filter(item => !seen.has(item.sessionId))
+    for (const item of fresh) seen.add(item.sessionId)
+    const allowed = await scopedItems(fresh, item => item.sessionId, scope)
+    filtered ||= allowed.length < fresh.length
+    hits.push(...allowed)
   }
-  if (!ids.size) return { items: [], hasMore: false }
-  // 原生索引按当前主体可见的会话检索，结果上限只计入授权范围内的会话。
-  const page = await provider.searchSessions({ query, sessionFilters: [{ kind: 'id', values: [...ids] }],
-    eventFilters: [{ kind: 'type', values: ['user/message', 'assistant/message'] }, { kind: 'surface', values: ['current'] }], limit: 20,
-  }, { signal: scope.signal })
-  const hits = page.items.filter(({ header, bestMatch }) => ids.has(header.id) && bestMatch.sessionId === header.id
-    && bestMatch.surface === 'current' && (bestMatch.type === 'user/message' || bestMatch.type === 'assistant/message'))
-  const allowed = await scopedItems(hits, hit => hit.header.id, scope)
-  const items = allowed.map(({ header, bestMatch }) => ({ sessionId: header.id, snippet: Array.from(bestMatch.snippet).slice(0, 240).join('') }))
-  await scope.audit()
-  scope.signal.throwIfAborted()
-  return { items, hasMore: page.nextCursor !== undefined && items.length === page.items.length }
+  throw new Error('原生会话检索未返回结束状态')
+}
+
+async function* scopedSearch(request: SearchRequest, scope: SessionScope,
+  open: (request: SearchRequest) => AsyncIterable<SearchFrame>, remember: (ids: string[]) => void) {
+  const seen = new Set(request.seen)
+  let remaining = request.expanded ? 100 : 20
+  let next = request
+  let excluded = false
+  // 其他账号的高排名匹配可能占满原生窗口。通过原生分页继续读取，
+  // 让已授权的会话使用当前开发者的结果额度。
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const before = seen.size
+    const { hits, filtered, completion } = await searchPage(open(next), scope, seen)
+    excluded ||= filtered
+    const items = hits.slice(0, remaining)
+    if (items.length) {
+      await scope.audit()
+      scope.signal.throwIfAborted()
+      remember(items.map(item => item.sessionId))
+      remaining -= items.length
+      yield { type: 'matches', items }
+    }
+    if (hits.length > items.length || !completion.hasMore || !excluded || seen.size === before || attempt === 7 || seen.size > 1024) {
+      yield { ...completion, hasMore: hits.length > items.length || completion.hasMore && !excluded }
+      return
+    }
+    next = { ...request, seen: [...seen], expanded: true, continuation: true }
+  }
 }
 
 type ControlFrame = { type: 'projection'; sessionId: string } | { type: 'baseline'; value: { projections: Record<string, unknown> } }
@@ -213,8 +245,9 @@ function memberSessionIndex(ctx: Context, authorize: SessionAccess, projection: 
   for (const session of ctx.sessions.list()) rememberLive(session)
   return {
     discover, remember,
-    bindings(subject: string) {
-      return Array.from(byMember.get(subject) ?? [], id => ({ resource: { kind: 'session', id }, role: memberRead }))
+    bindings(subject: string, developer: boolean) {
+      return Array.from(byMember.get(subject) ?? [], id => ({ resource: { kind: 'session', id },
+        role: developer ? developerSession : memberRead }))
     },
     clear() { owners.clear(); byMember.clear() },
   }
@@ -231,7 +264,8 @@ function bindMemberReadPolicy(ctx: Context, authorize: SessionAccess, projection
       bindings(principal: PlatformMemberPrincipal) {
         const subject = membersCanRead && authenticatedMemberSubject(principal)
         if (!subject) return []
-        return [{ resource: { kind: 'global' }, role: memberQuery }, ...index.bindings(subject)]
+        const developer = authenticatedMemberIsDeveloper(principal)
+        return [{ resource: { kind: 'global' }, role: developer ? developerQuery : memberQuery }, ...index.bindings(subject, developer)]
       },
     })
     collectionController = child.sessionController
@@ -270,7 +304,7 @@ export async function bindNativeSessionAccess(ctx: Context, authorize: SessionAc
     return function (this: Invocation, request: NativeSessionRequest, signal?: AbortSignal) {
       const invocation = this.ctx?.invocation
       // 成员查询由当前传输层按持久会话主体过滤，原生列表在可信上下文读取。
-      const memberCollection = method === 'list' && authenticatedPlatformRole(invocation?.peer) === 'member'
+      const memberCollection = method === 'list' && invocation?.peer?.principal.kind === 'hep-platform-member'
       const invoke = (active = signal) => Reflect.apply(original,
         memberCollection && members.controller ? members.controller : this, [request, active])
       if (invocation?.request.namespace !== 'session') return invoke()
@@ -283,12 +317,7 @@ export async function bindNativeSessionAccess(ctx: Context, authorize: SessionAc
             members.discover(invocation.peer, result.items.map(item => item.sessionId))
             return result
           }
-          if (method !== 'search') return await readSession(method, request, scope, invoke)
-          const query = request.query?.trim()
-          if (!query || query.length > 500 || query.includes('\0')) throw new RemoteError('gateway/bad-request', '搜索词需为 1 至 500 个字符', {})
-          const result = await searchSessions(ctx.sessionQuery, query, scope)
-          members.discover(invocation.peer, result.items.map(item => item.sessionId))
-          return result
+          return await readSession(method, request, scope, invoke)
         } catch (error) { remoteFailure(method, error) }
       })()
     }
@@ -298,17 +327,26 @@ export async function bindNativeSessionAccess(ctx: Context, authorize: SessionAc
     return async function* (this: Invocation, request: NativeSessionRequest | AbortSignal, signal?: AbortSignal) {
       const invocation = this.ctx?.invocation
       if (invocation?.request.namespace !== 'session') { yield* Reflect.apply(original, this, arguments); return }
+      const peer = invocation.peer
+      const remember = (ids: string[]) => members.discover(peer, ids)
+      const controller = peer?.principal.kind === 'hep-platform-member' ? members.controller ?? this : this
       try {
         if (method === 'control') {
-          const scope = authorize.nativeSessionScope(invocation.peer, request as AbortSignal, 'session/control')
-          const controller = authenticatedPlatformRole(invocation.peer) === 'member' ? members.controller : this
-          for await (const frame of scopedControl(Reflect.apply(original, controller ?? this, [scope.signal]), scope)) {
-            members.discover(invocation.peer, frame.type === 'baseline' ? Object.keys(frame.value.projections) : [frame.sessionId])
+          const scope = authorize.nativeSessionScope(peer, request as AbortSignal, 'session/control')
+          for await (const frame of scopedControl(Reflect.apply(original, controller, [scope.signal]), scope)) {
+            remember(frame.type === 'baseline' ? Object.keys(frame.value.projections) : [frame.sessionId])
             yield frame
           }
           return
         }
-        const scope = authorize.nativeSessionScope(invocation.peer, signal, `session/${method}`)
+        const scope = authorize.nativeSessionScope(peer, signal, `session/${method}`)
+        if (method === 'searchStream') {
+          const input = request as SearchRequest
+          const query = input.query?.trim()
+          if (!query || query.length > 500 || query.includes('\0')) throw new RemoteError('gateway/bad-request', '搜索词需为 1 至 500 个字符', {})
+          yield* scopedSearch({ ...input, query }, scope, page => Reflect.apply(original, controller, [page, scope.signal]), remember)
+          return
+        }
         const access = await requireTarget(request as NativeSessionRequest, scope)
         await scope.audit()
         const input = method === 'follow' && access !== 'owner' ? { ...request, activate: false } : request

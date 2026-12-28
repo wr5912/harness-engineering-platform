@@ -58,7 +58,7 @@
     "resources/migrations"
   ],
   "peerDependencies": {
-    "@deepseek-ai/cordis": "4.2.0",
+    "@deepseek-ai/cordis": "4.3.0",
     "@harness-engineering-platform/hep-context": "0.1.0",
     "kysely": "0.29.8",
     "pg": "8.23.1"

@@ -300,10 +300,11 @@ function revalidateCommittedSources(prefix: string, manifest: Manifest) {
 export function inspectUpdate(target: Target) {
   if (![target.prefix, target.dataRoot].every(path => path.startsWith('/') && !/[\r\n\0]/.test(path))) throw new Error('安装路径必须为绝对路径')
   if (existsSync(workspaceLocalPath(target.prefix, 'applied-platform.json'))) {
-    throw new Error('该平台安装使用整包升级与 update --component')
+    throw new Error('该平台安装使用签名平台升级与整包升级')
   }
   const manifest: Manifest = JSON.parse(readFileSync(workspaceLocalPath(target.prefix, 'installation.json'), 'utf8'))
   if (manifest.schemaVersion !== 1) throw new Error('安装清单无效')
+  if (manifest.gitSnapshotPolicy) throw new Error('该平台安装使用签名平台升级与整包升级')
   const { artifacts, revalidated } = inspectArtifacts(target.prefix, manifest.files)
   const dependencyState = inspectDependencies(target.prefix, manifest.files)
   const sources = revalidateCommittedSources(target.prefix, manifest)

@@ -18,16 +18,16 @@
     "lib"
   ],
   "peerDependencies": {
-    "@deepseek-ai/cordis": "4.2.0",
-    "@deepseek-ai/cordis-plugin-loader": "1.2.0",
-    "@deepseek-ai/dsh-api-session-controller": "0.3.0-rc.1",
-    "@deepseek-ai/dsh-api-settings-controller": "0.3.0-rc.1",
-    "@deepseek-ai/dsh-api-workspace-controller": "0.3.0-rc.1",
-    "@deepseek-ai/dsh-client-connection": "0.3.0-rc.1",
-    "@deepseek-ai/dsh-credentials": "0.3.0-rc.1",
-    "@deepseek-ai/dsh-host-webserver": "0.3.0-rc.1",
-    "@deepseek-ai/dsh-typert-protocol": "0.3.0-rc.1",
-    "@deepseek-ai/dsh-web-app": "0.3.0-rc.1",
+    "@deepseek-ai/cordis": "4.3.0",
+    "@deepseek-ai/cordis-plugin-loader": "1.3.0",
+    "@deepseek-ai/dsh-api-session-controller": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-api-settings-controller": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-api-workspace-controller": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-client-connection": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-credentials": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-host-webserver": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-typert-protocol": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-web-app": "0.4.0-rc.1",
     "@harness-engineering-platform/hep-assets": "0.1.0",
     "@harness-engineering-platform/hep-branding": "0.1.0",
     "@harness-engineering-platform/hep-context": "0.1.0",
@@ -39,7 +39,7 @@
     "react-dom": "19.3.1"
   },
   "devDependencies": {
-    "@deepseek-ai/dsh-agent": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-agent": "0.4.0-rc.1",
     "esbuild": "0.25.12"
   }
 }

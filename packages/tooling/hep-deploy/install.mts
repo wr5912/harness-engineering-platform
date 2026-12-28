@@ -13,7 +13,7 @@ import { installRuntime } from './runtime.mts'
 import { dockerAvailable, installImageArchive } from './image.mts'
 import { retainBundledPlatformArchive } from './runtime-image-archive.mts'
 import { inspectDataRoot } from './data.mts'
-import { inspectInstallationRepositories, restoreInstallationRepository } from './installation-repositories.mts'
+import { inspectInstallationRepositories, inspectPersonalWorktrees, restoreInstallationRepository, restorePersonalWorktrees } from './installation-repositories.mts'
 import { deploymentFirewallPath, prepareDeploymentFirewall } from './firewall.mts'
 import { validatePlatformEntryUrl } from '../../host/hep-context/contracts/platform-entry.ts'
 import { initializeBusinessAccess } from '../../host/hep-business-control/contracts/configuration.ts'
@@ -29,7 +29,7 @@ import { installBrowserTools } from './browser-image.mts'
 import { inspectFrozenCompositions, restoreFrozenCompositions, retainFrozenCompositionSources } from './frozen-compositions.mts'
 import { inspectManagedRuntimeLinks, restoreManagedRuntimeLinks } from '../../runtime/hep-business-runtime/adapter/runtime-bundle.mts'
 import { inspectWorkspaceBusinessArtifacts, restoreWorkspaceBusinessArtifacts } from './workspace-artifacts.mts'
-import { restoreWorkspaceBusinessOutputs, verifyWorkspaceBusinessOutputs } from './business-build.mts'
+import { removeInstalledBusinessOutputCopies, restoreWorkspaceBusinessOutputs, verifyWorkspaceBusinessOutputs } from './business-build.mts'
 import { migrateMcpForUpgrade } from './mcp-migrate.mts'
 import { assertBundledManagerWorkspace, assertManagerWorkspaceHistory } from './manager-workspace-state.mts'
 import type { FreshDatabaseReport } from './fresh-database.mts'
@@ -268,13 +268,16 @@ function installBundleImages(context: InstallContext, runtime: ReturnType<typeof
   return postgresImage
 }
 
-function copyDeploymentSources({ workspace, bundleRoot, manifest, report }: InstallContext) {
+function copyDeploymentSources({ workspace, bundleRoot, manifest, report, options }: InstallContext) {
   const { prefix, dataRoot } = report
   console.error('install: 正在安装程序、工作区和配置')
   if (workspace) {
     const sourceData = join(bundleRoot, bundlePaths.data)
     const split = dataRoot !== join(workspace.root, bundlePaths.data)
-    copyTree(bundleRoot, workspace.root, source => source !== join(bundleRoot, bundlePaths.install) && !(split && source === sourceData))
+    const personal = options.preserveFrom && inspectPersonalWorktrees(options.preserveFrom.dataRoot)
+    const packagedBusiness = join(bundleRoot, bundlePaths.business)
+    copyTree(bundleRoot, workspace.root, source => source !== join(bundleRoot, bundlePaths.install)
+      && !(split && source === sourceData) && !(personal && source.startsWith(packagedBusiness + sep)))
     if (split) copyTree(sourceData, dataRoot)
     for (const path of [prefix, dataRoot, workspace.managerHome, workspace.business]) {
       if (!lstatSync(path, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`完整工作区缺少真实仓目录：${path}`)
@@ -433,18 +436,26 @@ function restoreInstallationRepositories({ options, bundleRoot, manifest, report
     copyManagerState(options.preserveFrom.managerHome, workspace.managerHome, 'update')
     report.rewritten.push(...rewriteKnownPaths(dataRoot, previousMappings, file => file.startsWith(workspace.managerHome + sep)).changed)
   }
-  report.repositories = repositories.inputs.map(repo => {
+  const personal = options.preserveFrom && inspectPersonalWorktrees(options.preserveFrom.dataRoot)
+  report.repositories = repositories.inputs.filter(repo => !personal || repo.name !== 'business').map(repo => {
     const restored = restoreInstallationRepository(bundleRoot, repo, repositories.frozen, warnings)
     if (repo.name === 'control') assertManagerWorkspaceHistory(repo.path)
     return restored
   })
+  if (personal && options.preserveFrom) {
+    report.repositories.push(...(restorePersonalWorktrees(options.preserveFrom.dataRoot, dataRoot) ?? []))
+    return
+  }
   const business = workspace && report.repositories.find(repository => repository.path === workspace.business)
   const actual = business ? { ...manifest, workspace: { ...manifest.workspace!,
     repositories: manifest.workspace!.repositories.map(repository => repository.name === 'business' ? { ...repository, commit: business.actual } : repository),
   } } : manifest
   alignBusinessRepository(actual, prefix, dataRoot)
   if (workspace) restoreWorkspaceBusinessArtifacts(workspace.business, dataRoot, businessArtifacts)
-  if (business) restoreWorkspaceBusinessOutputs(dataRoot, business.actual, businessOutputs, workspace!.business)
+  if (business) {
+    restoreWorkspaceBusinessOutputs(dataRoot, business.actual, businessOutputs, workspace!.business)
+    removeInstalledBusinessOutputCopies(workspace!.business, businessOutputs)
+  }
 }
 
 function prepareInstalledPlatform({ options, report, workspace }: InstallContext, env: NodeJS.ProcessEnv) {

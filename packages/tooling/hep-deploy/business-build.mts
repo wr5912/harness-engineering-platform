@@ -1,6 +1,6 @@
 import { businessPluginDirectory } from '@harness-engineering-platform/hep-assets/harness-runtime-config'
 import { allocatePublicationScratch, ensurePublicationParent, withPublicationScratch } from '@harness-engineering-platform/hep-context/migration-file'
-import { chmodSync, copyFileSync, existsSync, globSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, globSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, delimiter, dirname, join, posix, relative, resolve } from 'node:path'
 import { sameDirectoryMount, userHome, workspaceLocalPath, workspaceLocalRelativePath } from '../../host/hep-context/contracts/paths.ts'
 import { preparedBuildNpm } from './build/build-npm.mts'
@@ -447,7 +447,7 @@ export function verifyWorkspaceBusinessOutputs(bundleRoot: string, manifest: Man
     const problems = verifyEntries(variantMedia, listed)
     if (problems.length) throw new Error(`固定变体制品介质校验失败：${problems.join('、')}`)
   } else if (listed.length) throw new Error('固定变体制品介质缺失')
-  return { main, variantMedia }
+  return { main, variantMedia, business }
 }
 
 /** 随包发行文件按业务来源固化，固定 Git 解包和现场升级共用；不依赖打包机 Node。 */
@@ -471,4 +471,24 @@ export function restoreWorkspaceBusinessOutputs(dataRoot: string, commit: string
   if (groups.size) throw new Error('离线介质含未登记变体的构建产物')
   for (const { build, files } of outputs.main) install(build, files, build.root, commit)
   for (const item of frozen) install(item.build, item.files, item.from, item.commit)
+}
+
+/** 缓存已验证就位后，从新安装工作树回收随包展开的未跟踪构建副本。 */
+export function removeInstalledBusinessOutputCopies(repository: string, outputs: ReturnType<typeof verifyWorkspaceBusinessOutputs>) {
+  const { business } = outputs
+  if (!business) return
+  const tracked = new Set(run('git', ['-C', repository, 'ls-files', '-z']).split('\0'))
+  const duplicates = []
+  for (const { build, files } of outputs.main) {
+    for (const file of files) {
+      const path = relative(business, dataPath(build.root, file.path))
+      if (tracked.has(path)) continue
+      const target = dataPath(repository, path)
+      const info = lstatSync(target, { throwIfNoEntry: false })
+      if (!info) continue
+      if (!info.isFile() || sha256File(target) !== file.sha256) throw new Error(`安装生成副本与已核验的制品不同：${path}`)
+      duplicates.push(target)
+    }
+  }
+  for (const target of duplicates) unlinkSync(target)
 }

@@ -111,11 +111,10 @@ export function renderProfile({ templates, webserverPath, extensions, knowledgeI
 - insert:
     - id: exec-host
       name: ${yamlString(join(managementExecutionPackages, 'dsh-exec-host/lib/index.js'))}
-    - id: tool-exec-host
-      name: ${yamlString(join(managementExecutionPackages, 'dsh-tool-exec-host/lib/index.js'))}
+    - id: exec-host-policy
+      name: ${yamlString(join(managementExecutionPackages, 'dsh-exec-host-policy/lib/index.js'))}
       config:
         style: switch
-        allowHostSwitch: false
     - id: hep-workspace-filesystem
       name: '@harness-engineering-platform/hep-assistant-tools/workspace-runtime'
       inject: [execHosts]
@@ -143,7 +142,7 @@ export function renderProfile({ templates, webserverPath, extensions, knowledgeI
   isolate:
     fs: hep-management-workspace
 - id: hep-assistant-tools
-  inject: [execHosts, toolExecHosts]
+  inject: [execHosts, execHostPolicy]
 ` : ''
   const manifestTemplate = fill(templates['package.json'])
   return {

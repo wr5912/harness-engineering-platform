@@ -6,7 +6,7 @@ import { BUSINESS_TRANSPORT_HEADER, BUSINESS_TRANSPORT_VERSION, type BusinessCon
 import { PRINCIPAL, matchesInstance, type BusinessPrincipal } from './connection.ts'
 import { businessWorkspaceFileActions } from './workspace-files.ts'
 
-const generalReads = ['session/list', 'session/search', 'models/catalog', 'session/control', 'remoteAccess/follow',
+const generalReads = ['session/list', 'session/searchStream', 'models/catalog', 'session/control', 'remoteAccess/follow',
   'settings/describe', 'credentials/describe', 'permissionPresets/catalog', 'llm/listProviders',
   'dynamicCordisRunner/inventory', 'dynamicCordisRunner/syncInspectManifest', 'commands/list', 'skills/list', 'voiceMode/follow',
   'pluginInventory/list', 'pluginManager/listBundles', 'pluginManager/listPlugins']

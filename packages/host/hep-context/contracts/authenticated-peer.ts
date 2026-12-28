@@ -17,13 +17,19 @@ const members = new WeakMap<object, Lifetime>()
 export function registerAuthenticatedUser(peer: Lifetime, user: Registration['user'], options?: Omit<Registration, 'user'>) {
   if (peer.signal.aborted || users.has(peer)) throw Error('无法重复登记已认证 Peer')
   users.set(peer, { ...options, user })
-  if (options?.platformRole === 'member' && peer.principal?.kind === 'hep-platform-member') members.set(peer.principal, peer)
+  if ((options?.platformRole === 'member' || options?.platformRole === 'developer') && peer.principal?.kind === 'hep-platform-member') {
+    members.set(peer.principal, peer)
+  }
 }
 
 /** DSH 的同步策略只接收 Principal。按对象身份反查当前登录，不能凭相同的账号名复用授权。 */
 export function authenticatedMemberSubject(principal: PlatformMemberPrincipal) {
   const peer = members.get(principal)
   if (peer?.principal === principal && authenticatedUser(peer) === principal.subject) return principal.subject
+}
+
+export function authenticatedMemberIsDeveloper(principal: PlatformMemberPrincipal) {
+  return Boolean(authenticatedMemberSubject(principal) && authenticatedDeveloper(members.get(principal)))
 }
 
 export function authenticatedUser(peer?: Lifetime) {
@@ -36,6 +42,14 @@ export function authenticatedManagementUser(peer?: Lifetime & { principal: { kin
 
 export function authenticatedPlatformRole(peer?: Lifetime) {
   return authenticatedUser(peer) && peer ? users.get(peer)?.platformRole : undefined
+}
+
+export function authenticatedDeveloper(peer?: Lifetime) {
+  return peer?.principal?.kind === 'hep-platform-member' && authenticatedPlatformRole(peer) === 'developer' ? authenticatedUser(peer) : undefined
+}
+
+export function authenticatedPlatformUpdater(peer?: Parameters<typeof authenticatedManagementUser>[0]) {
+  return authenticatedPrimaryAdministrator(peer) ?? authenticatedDeveloper(peer)
 }
 
 export function authenticatedPlatformOperator(peer?: Lifetime) {

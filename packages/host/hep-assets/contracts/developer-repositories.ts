@@ -1,0 +1,239 @@
+import { execFile } from 'node:child_process'
+import { existsSync, readdirSync, rmdirSync, renameSync } from 'node:fs'
+import { promisify } from 'node:util'
+import { developerBranch, developerRepositoryIds, platformDeveloper,
+  type DeveloperBinding, type DeveloperRepositoryId } from '../../hep-context/contracts/platform-account-store.ts'
+import { ensurePublicationParent } from '../../hep-context/contracts/migration-file.ts'
+import { resolveWorkspaceLocation, userHome } from '../../hep-context/contracts/paths.ts'
+import { requireDeclaredBusinessRepository, verifyBusinessPluginRevision, withBusinessCheckoutScratch } from './business-repository.ts'
+
+const execute = promisify(execFile)
+const commitPattern = /^[a-f0-9]{40}$/u
+const personalRef = (branch: string) => 'refs/heads/' + branch
+type GitHubIdentity = { id: number; login: string }
+type GitHubRepository = { id: number; full_name: string; default_branch: string; archived: boolean; permissions?: { push: boolean } }
+type Location = ReturnType<typeof requireDeclaredBusinessRepository>
+type Remote = Location & { slug: string }
+
+function githubRepositoryUrl(url: string) {
+  const match = /^(?:https:\/\/github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([a-z0-9_.-]+\/[a-z0-9_.-]+?)(?:\.git)?\/?$/iu.exec(url)
+  if (!match || match[1]!.split('/').some(segment => segment === '..' || segment === '.')) {
+    throw new Error('开发项目须登记有效的 GitHub 仓库地址')
+  }
+  const slug = match[1]!.toLowerCase()
+  return { slug, url: `https://github.com/${slug}.git` }
+}
+
+function hostEnvironment(): NodeJS.ProcessEnv {
+  return {
+    PATH: process.env.PATH, HOME: userHome(), LANG: process.env.LANG,
+    XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, GH_CONFIG_DIR: process.env.GH_CONFIG_DIR,
+    HTTPS_PROXY: process.env.HTTPS_PROXY, NO_PROXY: process.env.NO_PROXY,
+    GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1',
+    GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0',
+  }
+}
+
+async function run(command: 'git' | 'gh', args: string[], signal: AbortSignal, cwd?: string) {
+  signal.throwIfAborted()
+  try {
+    return (await execute(command, args, { cwd: cwd ?? '/', env: hostEnvironment(), timeout: 90_000,
+      signal, maxBuffer: 1024 * 1024 })).stdout.trim()
+  } catch {
+    signal.throwIfAborted()
+    throw new Error(command === 'gh' ? 'GitHub 操作失败，请核对本机 gh 登录、仓库权限和操作状态'
+      : 'Git 操作失败，请核对工作树、分支和远端状态')
+  }
+}
+
+function git(args: string[], signal: AbortSignal, cwd?: string) {
+  return run('git', [
+    '-c', 'core.hooksPath=/dev/null', '-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always',
+    '-c', 'http.followRedirects=false', '-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential',
+    ...args,
+  ], signal, cwd)
+}
+
+async function github<T>(args: string[], signal: AbortSignal) {
+  return JSON.parse(await run('gh', ['api', '--hostname', 'github.com', ...args], signal)) as T
+}
+
+async function githubIdentity(signal: AbortSignal) {
+  const user = await github<GitHubIdentity>(['user'], signal)
+  if (!Number.isSafeInteger(user.id) || user.id <= 0 || !/^[a-z0-9][a-z0-9-]{0,38}$/iu.test(user.login)) {
+    throw new Error('GitHub 未返回有效的个人身份')
+  }
+  return user
+}
+
+function location(root: string, id: DeveloperRepositoryId): Remote {
+  const declared = requireDeclaredBusinessRepository(root, id)
+  return { ...declared, ...githubRepositoryUrl(declared.url) }
+}
+
+async function githubProject(repo: Remote, signal: AbortSignal) {
+  const project = await github<GitHubRepository>(['repos/' + repo.slug], signal)
+  if (project.full_name.toLowerCase() !== repo.slug || !project.permissions?.push || project.archived || project.default_branch !== 'main') {
+    throw new Error(`${repo.id} 须允许当前 GitHub 用户推送开发分支，并以 main 为默认分支`)
+  }
+  return project.id
+}
+
+async function remoteCommit(repo: Remote, branch: string, signal: AbortSignal) {
+  const row = await git(['ls-remote', '--refs', '--', repo.url, personalRef(branch)], signal)
+  if (!row) return
+  const [commit, ref, extra] = row.split(/\s+/u)
+  if (!commitPattern.test(commit ?? '') || ref !== personalRef(branch) || extra) throw new Error('GitHub 分支没有唯一提交')
+  return commit!
+}
+
+async function configuredOrigin(repo: Remote, signal: AbortSignal) {
+  const top = await git(['rev-parse', '--show-toplevel'], signal, repo.target)
+  if (top !== repo.target || resolveWorkspaceLocation(top) !== top) throw new Error(`${repo.id} 须使用登记目录中的独立 Git 工作树`)
+  for (const options of [[], ['--push']]) {
+    const url = await git(['remote', 'get-url', ...options, '--all', 'origin'], signal, repo.target)
+    if (githubRepositoryUrl(url).slug !== repo.slug) throw new Error(`${repo.id} 的 origin 与已登记项目不同`)
+  }
+}
+
+async function requireTracking(repo: Remote, branch: string, signal: AbortSignal) {
+  await configuredOrigin(repo, signal)
+  const checkout = await git(['branch', '--show-current'], signal, repo.target)
+  const upstream = await git(['for-each-ref', '--format=%(upstream:short)', personalRef(branch)], signal, repo.target)
+  if (checkout !== branch || upstream !== 'origin/' + branch) throw new Error(`${repo.id} 须检出 ${branch} 并跟踪 origin/${branch}`)
+}
+
+async function clean(repo: Remote, signal: AbortSignal) {
+  if (await git(['--no-optional-locks', 'status', '--porcelain=v1', '--untracked-files=all'], signal, repo.target)) {
+    throw new Error(`${repo.id} 有未提交内容，请先处理后再切换或同步分支`)
+  }
+  for (const marker of ['MERGE_HEAD', 'REBASE_HEAD', 'CHERRY_PICK_HEAD', 'rebase-merge', 'rebase-apply']) {
+    const gitPath = await git(['rev-parse', '--path-format=absolute', '--git-path', marker], signal, repo.target)
+    if (existsSync(gitPath)) throw new Error(`${repo.id} 有尚未结束的 Git 操作`)
+  }
+}
+
+function fetchBranch(repo: Remote, branch: string, signal: AbortSignal, unshallow = false) {
+  return git(['fetch', '--no-tags', '--no-recurse-submodules', ...(unshallow ? ['--unshallow'] : []), '--',
+    repo.url, `+${personalRef(branch)}:refs/remotes/origin/${branch}`], signal, repo.target)
+}
+
+function author(user: GitHubIdentity) {
+  return { name: user.login, email: `${user.id}+${user.login}@users.noreply.github.com` }
+}
+
+async function confirmPublishedCheckout(repo: Remote, branch: string, signal: AbortSignal) {
+  const unpublished = (upstream: string) => git(['rev-list', '-1', 'HEAD', '--not', 'origin/' + upstream], signal, repo.target)
+  if (!await unpublished(branch)) return
+  await fetchBranch(repo, 'main', signal)
+  if (await unpublished('main')) throw new Error(`${repo.id} 当前分支包含远端 main 和个人分支都没有的提交，请先保全本地成果`)
+}
+
+async function enrollCheckout(dataRoot: string, repo: Remote, branch: string, user: GitHubIdentity, signal: AbortSignal) {
+  if (resolveWorkspaceLocation(repo.target) !== repo.target) throw new Error('业务工作树须使用实体路径')
+  if (!existsSync(repo.target) || !readdirSync(repo.target).length) {
+    await withBusinessCheckoutScratch(dataRoot, repo.target, async staged => {
+      await git(['clone', '--no-tags', '--branch', branch, '--', repo.url, staged], signal)
+      if (repo.id === 'dsh-business-plugins') await verifyBusinessPluginRevision(staged)
+      signal.throwIfAborted()
+      ensurePublicationParent(repo.target, repo.owner)
+      if (existsSync(repo.target)) rmdirSync(repo.target)
+      renameSync(staged, repo.target)
+    })
+  } else {
+    await configuredOrigin(repo, signal)
+    const current = await git(['branch', '--show-current'], signal, repo.target)
+    if (current !== branch) {
+      await clean(repo, signal)
+      const shallow = await git(['rev-parse', '--is-shallow-repository'], signal, repo.target)
+      await fetchBranch(repo, branch, signal, shallow === 'true')
+      await confirmPublishedCheckout(repo, branch, signal)
+      const local = await git(['for-each-ref', '--format=%(refname)', personalRef(branch)], signal, repo.target)
+      await git(['switch', '--no-overwrite-ignore', ...(local ? [branch] : ['--track', 'origin/' + branch])], signal, repo.target)
+      if (local) await git(['branch', '--set-upstream-to=origin/' + branch, branch], signal, repo.target)
+    }
+  }
+  await requireTracking(repo, branch, signal)
+  const identity = author(user)
+  await git(['config', '--local', 'user.name', identity.name], signal, repo.target)
+  await git(['config', '--local', 'user.email', identity.email], signal, repo.target)
+}
+
+export async function provisionDeveloperRepositories(root: string, username: string,
+  invitation: { githubLogin: string; adoptExisting?: true }, reserve: (binding: DeveloperBinding, hasExisting: boolean) => void,
+  signal: AbortSignal) {
+  const branch = developerBranch(username)
+  const user = await githubIdentity(signal)
+  if (user.login.toLowerCase() !== invitation.githubLogin.toLowerCase()) {
+    throw new Error('本机 gh 登录身份与邀请登记的 GitHub 账号不同')
+  }
+  const plans = await Promise.all(developerRepositoryIds.map(async id => {
+    const repo = location(root, id)
+    const [project, base, existing] = await Promise.all([githubProject(repo, signal),
+      github<{ protected: boolean; commit: { sha: string } }>(['repos/' + repo.slug + '/branches/main'], signal),
+      remoteCommit(repo, branch, signal)])
+    if (!base.protected || !commitPattern.test(base.commit.sha)) throw new Error(`${id} 的 main 尚未受保护`)
+    if (existsSync(repo.target) && readdirSync(repo.target).length) {
+      await configuredOrigin(repo, signal)
+      const current = await git(['branch', '--show-current'], signal, repo.target)
+      if (current !== branch) await clean(repo, signal)
+    }
+    return { repo, project, base: base.commit.sha, existing }
+  }))
+  const binding: DeveloperBinding = { githubUserId: user.id,
+    repositoryIds: Object.fromEntries(plans.map(({ repo, project }) => [repo.id, project])) as DeveloperBinding['repositoryIds'] }
+  reserve(binding, plans.some(plan => Boolean(plan.existing)))
+  for (const { repo, base, existing } of plans) {
+    if (!existing) await github(['--method', 'POST', 'repos/' + repo.slug + '/git/refs',
+      '-f', 'ref=' + personalRef(branch), '-f', 'sha=' + base], signal)
+    await enrollCheckout(root, repo, branch, user, signal)
+  }
+  for (const { repo } of plans) {
+    await requireTracking(repo, branch, signal)
+    if (!await remoteCommit(repo, branch, signal)) throw new Error(`${repo.id} 的个人分支未通过远端回读`)
+  }
+  return binding
+}
+
+export async function developerRepositoryCommand(root: string, subject: string, id: DeveloperRepositoryId, action: string,
+  input: { message?: string; paths?: string[] }, signal: AbortSignal) {
+  const account = platformDeveloper(root, subject)
+  if (!account) throw new Error('该操作需要已绑定个人分支的开发者')
+  const repo = location(root, id)
+  const branch = account.branch
+  const [user, project] = await Promise.all([githubIdentity(signal), githubProject(repo, signal), requireTracking(repo, branch, signal)])
+  if (user.id !== account.binding.githubUserId || project !== account.binding.repositoryIds[id]) {
+    throw new Error('本机 GitHub 登录或当前远端已偏离开发者绑定')
+  }
+  const inRepo = (args: string[]) => git(args, signal, repo.target)
+  const identity = ['-c', 'user.name=' + author(user).name, '-c', 'user.email=' + author(user).email]
+  switch (action) {
+    case 'status':
+      return { branch, commit: await inRepo(['rev-parse', 'HEAD']), summary: await inRepo(['status', '--short']), project: repo.slug }
+    case 'pull':
+      await clean(repo, signal)
+      await fetchBranch(repo, branch, signal)
+      return { commit: await inRepo(['merge', '--ff-only', '--no-overwrite-ignore', 'origin/' + branch]) }
+    case 'sync-main':
+      await clean(repo, signal)
+      await fetchBranch(repo, 'main', signal)
+      return { commit: await inRepo([...identity, 'merge', '--no-edit', '--no-overwrite-ignore', 'origin/main']) }
+    case 'commit': {
+      if (!input.message?.trim() || input.message.length > 4000 || !input.paths?.length || input.paths.length > 100
+        || input.paths.some(path => !path || path.includes('\\') || path.split('/').some(part => !part || part === '.' || part === '..')
+          || /[\u0000-\u001f\u007f]/u.test(path))) throw new Error('请选择提交的文件并填写提交说明')
+      await inRepo(['--literal-pathspecs', 'add', '--', ...input.paths])
+      return { commit: await inRepo([...identity, '--literal-pathspecs', 'commit', '--only', '-m', input.message, '--', ...input.paths]) }
+    }
+    case 'push':
+      await inRepo(['push', '--porcelain', '--', repo.url, `${personalRef(branch)}:${personalRef(branch)}`])
+      return { commit: await remoteCommit(repo, branch, signal) }
+    case 'pr': {
+      const url = await run('gh', ['pr', 'create', '--repo', repo.slug, '--base', 'main', '--head', branch, '--fill'], signal, repo.target)
+      const expected = new RegExp('^https://github\\.com/' + repo.slug.replaceAll('.', '\\.') + '/pull/[0-9]+$', 'iu')
+      if (!expected.test(url)) throw new Error('未取得当前项目的 PR 地址，请在 GitHub 查看')
+      return { url }
+    }
+    default: throw new Error('未知的开发仓操作')
+  }
+}

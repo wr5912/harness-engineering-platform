@@ -13,7 +13,7 @@ tools/hep-lab platform dsh upgrade --to <TAG> --declarations <候选声明目录
 
 预演优先读取官方锁中的仓库。离线时使用 `--source <含目标标签的 DSH Git 仓库>`。候选声明有类型问题时输出插件路径、行号与 TypeScript 诊断。
 
-在验证分支使用候选锁构建 AMD64 和 ARM64 镜像，通过镜像内装载、`tools/hep-lab workspace test node` 与 `tools/hep-lab workspace test resilience` 后再提交锁。预演回执逐项列出当前检查状态。切换前记录上一版通过验证的镜像身份，供覆盖安装回滚使用。
+在验证分支按目标环境生成 AMD64 和 ARM64 镜像原件。通过 `tools/hep-lab runtime build --environment <环境> --directory <目录> --declarations <候选声明目录>` 将同一版声明交给构建前的 API 检查。通过镜像内装载、`tools/hep-lab workspace test node` 与 `tools/hep-lab workspace test resilience` 后再提交锁。切换前记录上一版通过验证的镜像身份，供覆盖安装回滚使用。
 
 ```bash
 tools/hep-lab platform dsh rollback --from upgrade.json

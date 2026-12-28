@@ -1,6 +1,6 @@
-export type PlatformAccountRole = 'superadmin' | 'admin' | 'member'
+export type PlatformAccountRole = 'superadmin' | 'admin' | 'member' | 'developer'
 
-type Administrator = { username: string; password: string; role?: Exclude<PlatformAccountRole, 'member'> }
+type Administrator = { username: string; password: string; role?: 'admin' | 'superadmin' }
 
 function validAdministrator(value: unknown): value is Administrator {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false

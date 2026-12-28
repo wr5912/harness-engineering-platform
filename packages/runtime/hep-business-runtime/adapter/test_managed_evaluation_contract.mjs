@@ -5,12 +5,13 @@ import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
 import { temporaryDirectory } from '../../../../tests/support/testkit.mts'
-import { managedPluginDependencies } from './evaluation-execution-plugins.mts'
+import { managedPluginDependencies, verifyFixedBusinessRuntimeImage } from './evaluation-execution-plugins.mts'
 import { apply as applyJudgeGuard } from './evaluation-judge-guard.mjs'
 import { managedInstanceEnvironment, managedLaunchComposeEnvironment } from './managed-instance-environment.mts'
 import { prepareManagedWebProfile, renderManagedLaunch } from './managed-launch-assembly.mts'
 import { validateAnalysisWorkspace } from './managed-launch-workspace.mts'
 import { analysisModelPolicy, requiredEnvNames } from './run-record-policy.mts'
+import { bindRuntimeBundle } from './runtime-bundle.mts'
 
 const adapter = import.meta.dirname, program = resolve(adapter, '../../../..')
 const { load } = createRequire(new URL('../../../tooling/hep-deploy/platform-support/plugin/package.json', import.meta.url))('js-yaml')
@@ -53,6 +54,27 @@ test('标准 Runtime 依赖探针固定镜像、无网络、只读且保留失�
   assert.throws(() => f.probe(), /标准 Runtime 插件依赖回执无效/)
   f.reply({ 'dsh-voice-hub': ['pinyin-pro（要求 ^3.29.4，实际 3.0.0）'] })
   assert.throws(() => f.probe(), error => ['dsh-voice-hub/package.json', 'pinyin-pro（要求 ^3.29.4，实际 3.0.0）', image].every(value => error.message.includes(value)))
+})
+
+test('固定业务宿主制品由目标镜像的原生 DSH 判定兼容性', t => {
+  const f = dependencyFixture(t), program = join(f.root, 'plugin-output')
+  const host = 'business/packages/hep-business-runtime'
+  const manifest = { name: '@harness-engineering-platform/hep-business-runtime', version: '0.1.0',
+    peerDependencies: { '@deepseek-ai/dsh-agent': '0.3.0-rc.1' } }
+  put(join(program, 'business/runtime-layout.json'), '{"schemaVersion":1,"layout":"independent-packages"}')
+  put(join(program, host, 'package.json'), JSON.stringify(manifest))
+  put(join(program, host, 'lib/index.js'), 'export {}\n')
+  const fixed = bindRuntimeBundle(f.root, program, { control: false, feedback: false, mcp: false }, undefined, true)
+  verifyFixedBusinessRuntimeImage(f.root, 'current', image)
+  assert.equal(f.recorded().length, 0)
+  f.reply({ runtimeVersion: '0.4.0-rc.1', requirements: manifest.peerDependencies })
+  assert.throws(() => verifyFixedBusinessRuntimeImage(f.root, fixed.sha256, image), /DSH 0\.4\.0-rc\.1 不兼容.*--business-runtime-bundle current/)
+  const [call] = f.recorded()
+  assert.ok(call.includes(image))
+  assert.match(call.at(-2), /evaluatePluginCompatibility/)
+  assert.deepEqual(JSON.parse(call.at(-1)), manifest)
+  f.reply(null)
+  assert.doesNotThrow(() => verifyFixedBusinessRuntimeImage(f.root, fixed.sha256, image))
 })
 
 test('缺失必需依赖拒绝启动，宿主目录和参数均不能替代标准镜像', t => {

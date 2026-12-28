@@ -18,6 +18,8 @@
     "./plugin-retirement": "./contracts/plugin-retirement.ts",
     "./http-response": "./contracts/http-response.ts",
     "./platform-rpc": "./contracts/platform-rpc.ts",
+    "./platform-update-catalog": "./contracts/platform-update-catalog.ts",
+    "./installed-workspace-identity": "./contracts/installed-workspace-identity.ts",
     "./platform-web": "./contracts/platform-web.ts",
     "./rpc-result": "./contracts/rpc-result.ts",
     "./mcp-group-reference": "./contracts/mcp-group-reference.ts",
@@ -62,9 +64,9 @@
     "zod": "4.6.6"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "4.2.0",
-    "@deepseek-ai/dsh-api-session-controller": "0.3.0-rc.1",
-    "@deepseek-ai/dsh-api-settings-controller": "0.3.0-rc.1",
-    "@deepseek-ai/dsh-client-connection": "0.3.0-rc.1"
+    "@deepseek-ai/cordis": "4.3.0",
+    "@deepseek-ai/dsh-api-session-controller": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-api-settings-controller": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-client-connection": "0.4.0-rc.1"
   }
 }

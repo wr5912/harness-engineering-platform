@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path'
 import { atomicWrite } from '../../../host/hep-assets/contracts/asset-files.ts'
 import { redactInstanceText } from '../../../host/hep-context/contracts/redaction.ts'
 import { InstanceRegistry, instanceBelongsToWorkspace } from './evaluation-workspace.mts'
+import { verifyFixedBusinessRuntimeImage } from './evaluation-execution-plugins.mts'
 import { readManagedInstanceTarget, verifyManagedDockerRegistration } from './managed-instance-target.mts'
 import { switchedEnvironment, switchedSource, verifySwitchedLegacyMcp } from './managed-instance-switch-input.mts'
 import { migrateSwitchFallbackVolume, observeSwitchedContainer, startSwitchedInstance,
@@ -194,6 +195,7 @@ export async function switchLockedRuntimeInstance(program: string, target: Switc
   catch { signal.throwIfAborted(); warning('未取得当前实例的镜像记录，继续执行切换。') }
   const pending = !request.dryRun ? pendingSwitch(target, image) : undefined
   const manifest = pending?.previous_manifest ?? await actualPrevious(target.manifest, running?.image, operations)
+  verifyFixedBusinessRuntimeImage(target.dataRoot, manifest.business_control?.runtime_bundle, image.image_id)
   const previous = previousImage(manifest)
   if (!request.dryRun && !pending && previous.image_id === image.image_id && running?.image === image.image_id && running.running) {
     await operations.synchronize()

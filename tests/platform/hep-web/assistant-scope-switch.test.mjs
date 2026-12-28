@@ -116,7 +116,7 @@ test('真实HTTP管理任务切换保留全部原生工具、Skill和权限决�
   const base = origin + '/hep/'
   await ctx.plugin({ name: 'scope-switch-services', apply(inner) {
     const authentication = new ConnectionAuthentication(inner)
-    const connection = new HostConnectionService(inner.extend({ 'connection.authentication': authentication }), [])
+    const connection = new HostConnectionService(inner.extend({ 'connection:authentication': authentication }), [])
     registerAuthenticatedUser(connection.browserPeer, () => 'platform-account:scope-fixture')
     authentication.register({ authenticate: request => request.headers.authorization === 'Bearer fixture' ? connection.browserPeer : undefined })
     new MemorySessionDataService(inner)

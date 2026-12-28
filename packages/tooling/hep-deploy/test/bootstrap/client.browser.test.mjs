@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import test from 'node:test'
-import { baseBranch, branch, businessGitFixture, git } from './business-repository.fixture.mjs'
+import { baseBranch, businessGitFixture, git } from './business-repository.fixture.mjs'
 
 // 浏览器依赖按现有本地验收环境提供；正常源码校验无需安装浏览器。
 const modulePath = process.env.HARNESS_BROWSER_MODULE
@@ -36,7 +36,7 @@ const port = Number(new URL(instance.url).port)
 instance.server.on('close',async()=>{const selected=JSON.parse(await readFile(${JSON.stringify(result)},'utf8')).root;const base=JSON.parse(await readFile(selected+'/config/sites.json','utf8')).platform;createServer((req,res)=>{res.setHeader('content-type','text/html; charset=utf-8');if(req.url===base+'login')res.end('<form><input id="login-account"></form>');else if(req.url===base)res.end('<h1>平台已就绪</h1>');else{res.statusCode=404;res.end('没有此入口')}}).listen(port,'127.0.0.1')})
 console.log(JSON.stringify({url:instance.url}))
 `)
-  const child = spawn(process.execPath, [launcher], { env: { ...process.env, HOME: home }, stdio: ['ignore', 'pipe', 'pipe'] })
+  const child = spawn(process.execPath, [launcher], { env: { ...process.env, HOME: home, XDG_CONFIG_HOME: join(home, '.config') }, stdio: ['ignore', 'pipe', 'pipe'] })
   let browser
   t.after(async () => { await browser?.close(); child.kill('SIGKILL'); await new Promise(resolve => child.exitCode !== null || child.signalCode !== null ? resolve() : child.once('exit', resolve)); await rm(directory, { recursive: true, force: true }) })
   let stderr = ''
@@ -84,15 +84,22 @@ browserTest('首次向导分别预览并接入业务仓和可选业务插件仓'
   assert.match(await page.locator('#error').innerText(), /无法读取所选业务远端分支/)
   await assert.rejects(stat(business.root), { code: 'ENOENT' })
   await page.locator('#business-base').fill(baseBranch)
-  await page.locator('#business-personal').fill(branch)
   await page.getByRole('checkbox', { name: '接入业务插件源码仓库' }).check()
   await page.getByLabel('业务插件 Git 地址').fill(plugins.request.url)
   await page.locator('#business-plugin-base').fill(baseBranch)
+  await page.getByRole('button', { name: '保存 Git 仓库配置' }).click()
+  await page.getByText('Git 仓库配置已保存，可以继续检查并预览。').waitFor()
+  await page.reload()
+  await page.waitForFunction(() => document.querySelector('#business-url').value.length > 0)
+  assert.equal(await page.getByLabel('业务 Git 地址').inputValue(), business.request.businessRepository.url)
+  assert.equal(await page.getByLabel('业务插件 Git 地址').inputValue(), plugins.request.url)
+  await page.locator('input[value=new]').check()
+  await page.locator('#root').fill(business.root)
   await preview(page)
   const result = await page.locator('#business-preview').innerText()
   assert.ok(result.includes(business.commit))
   assert.ok(result.includes(business.business))
-  assert.ok(result.includes(branch))
+  assert.ok(result.includes(baseBranch))
   const pluginPreview = await page.locator('#business-plugin-preview').innerText()
   assert.ok(pluginPreview.includes(plugins.commit) && pluginPreview.includes(pluginRoot))
   await assert.rejects(stat(business.business), { code: 'ENOENT' })
@@ -106,6 +113,7 @@ browserTest('首次向导分别预览并接入业务仓和可选业务插件仓'
   assert.equal(registry.repositories[0].path, '../business-agents')
   assert.equal(registry.repositories[1].path, '../dsh-business-plugins')
   assert.equal(git(pluginRoot, 'rev-parse', 'HEAD'), plugins.commit)
+  await assert.rejects(stat(join(fx.directory, 'home/.config/harness-engineering-platform/bootstrap.repositories.json')), { code: 'ENOENT' })
   assert.deepEqual(fx.errors, [])
 })
 

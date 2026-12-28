@@ -2,11 +2,12 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { sameBrowserOrigin } from './browser-origin.ts'
 import type { PlatformAuditEvent } from '@harness-engineering-platform/hep-context/platform-web'
-import { changePlatformPassword, issuePlatformAccountCode, PlatformAccountPermissionError, platformAccountCodePurpose,
+import { provisionDeveloperRepositories } from '@harness-engineering-platform/hep-assets/developer-repositories'
+import { activatePlatformDeveloper, changePlatformPassword, issuePlatformAccountCode, PlatformAccountPermissionError, platformAccountCodePurpose,
   platformPasswordMinLength, redeemPlatformAccountCode, validatePlatformMemberUsername } from '@harness-engineering-platform/hep-context/platform-account-store'
 import type { Authentication } from './auth.ts'
 
-const roles = { admin: '管理员', superadmin: '超级管理员', member: '普通成员' }
+const roles = { admin: '管理员', superadmin: '超级管理员', member: '普通成员', developer: '智能体开发者' }
 type ReadForm = (request: IncomingMessage) => Promise<string>
 type RecordAudit = (event: PlatformAuditEvent) => Promise<void>
 type AccountSession = NonNullable<ReturnType<Authentication['accountSessionOf']>>
@@ -50,15 +51,17 @@ function accountPage(ctx: Context, account: Account, notice = '') {
     </form>
     ${account.role === 'admin' ? `
       <form method="post" action="${html(path)}">${action('issue')}
-        <label>成员用户名<input name="username" autocomplete="off" required></label>
-        <label>用途<select name="purpose"><option value="invite">邀请新成员</option><option value="reset">重置成员密码</option></select></label>
+        <label>平台用户名<input name="username" autocomplete="off" required></label>
+        <label>用途<select name="purpose"><option value="invite">邀请智能体开发者</option><option value="reset">重置用户密码</option></select></label>
+        <label>开发者 GitHub 用户名（邀请时填写）<input name="githubLogin" autocomplete="off" maxlength="39"></label>
+        <label><span><input type="checkbox" name="adoptExisting" value="yes"> 已核实本人在两个仓库的同名远端分支，可接回既有成果</span></label>
         <button type="submit">生成一次性凭据</button>
       </form>` : ''}
     <nav><a href="${html(ctx.webServer.publicPath('/'))}">返回平台</a></nav>`
 }
 
 function redemptionPage(ctx: Context, notice = '') {
-  return `${notice}<form method="post" action="${html(ctx.webServer.publicPath('/account/redeem'))}">
+  return `${notice}<p>新开发者须先在本机用 <code>gh auth login</code> 登录受邀的 GitHub 账号。两个业务仓的个人分支绑定后，平台账号才会激活。</p><form method="post" action="${html(ctx.webServer.publicPath('/account/redeem'))}">
     <label>用户名<input name="username" autocomplete="username" required></label>
     <label>邀请或重置凭据<input name="code" type="password" autocomplete="off" required></label>
     ${passwordFields()}<button type="submit">保存密码</button></form>
@@ -81,7 +84,7 @@ async function accountAudit<T>(audit: RecordAudit, actor: string, target: string
   const write = (outcome: string) => audit({ actor, action, outcome, objectKind: 'platform-account', objectId: target })
   await write('requested')
   let result
-  try { result = operation() }
+  try { result = await operation() }
   catch (error) {
     await write('rejected')
     throw error
@@ -116,8 +119,10 @@ async function submitAccount(ctx: Context, root: string, auth: Authentication, r
   const username = field(form, 'username'), purpose = field(form, 'purpose')
   if (purpose !== 'invite' && purpose !== 'reset') throw new Error('该凭据用途无效')
   validatePlatformMemberUsername(username)
+  const invitation = purpose === 'invite' ? { githubLogin: field(form, 'githubLogin').trim(),
+    ...(form.get('adoptExisting') === 'yes' && { adoptExisting: true as const }) } : undefined
   const receipt = await write(username, `account/${purpose}-issue`, () =>
-    issuePlatformAccountCode(root, account.username, username, purpose))
+    issuePlatformAccountCode(root, account.username, username, purpose, invitation))
   const redeem = html(ctx.webServer.publicPath('/account/redeem'))
   show(res, 200, '账号设置', accountPage(ctx, account,
     `<p role="status">请将一次性凭据交给 ${html(username)}，由本人在<a href="${redeem}">设置密码页面</a>使用。</p>
@@ -130,8 +135,17 @@ async function submitRedemption(ctx: Context, root: string, auth: Authentication
   const purpose = platformAccountCodePurpose(root, username, code)
   if (!purpose) throw new Error('邀请或重置凭据无效')
   try {
-    await accountAudit(audit, `platform-account:${username}`, username, `account/${purpose}-redeem`, () =>
-      redeemPlatformAccountCode(root, username, code, next))
+    await accountAudit(audit, `platform-account:${username}`, username, `account/${purpose}-redeem`, async () => {
+      if (purpose === 'reset') return redeemPlatformAccountCode(root, username, code, next)
+      const active = new AbortController()
+      const disconnect = () => active.abort()
+      res.once('close', disconnect)
+      try {
+        await activatePlatformDeveloper(root, username, code, next, (invitation, reserve) =>
+          provisionDeveloperRepositories(root, username, invitation, reserve, active.signal))
+        return { purpose }
+      } finally { res.off('close', disconnect) }
+    })
   } finally { await auth.refreshAccounts() }
   signedOut(ctx, auth, req, res)
 }

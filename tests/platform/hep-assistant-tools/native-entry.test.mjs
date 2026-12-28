@@ -114,7 +114,7 @@ test('助手经原生 Loader 装载，准备只读历史投影并可卸载重装
       projected = ctx.sessionProjections.getProjections(source, ['harnessPlatformAssistant'])
       return { source: 'prepared', [Symbol.dispose]() {} }
     } })
-    new SystemPrompt(ctx, {})
+    new SystemPrompt(ctx, SystemPrompt.Config({}))
     new Tools(ctx)
     ctx.provide('agents', new Map())
   } })

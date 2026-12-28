@@ -8,7 +8,6 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { zipSync, strToU8 } from 'fflate'
 import { inspectMigrationSource, readMigrationSource } from '../src/migration-source.ts'
-import { transportCandidates } from '@harness-engineering-platform/hep-context/repository-remotes'
 
 const success = result => { assert.equal(result.ok, true, JSON.stringify(result)); return result.value }
 const write = (root, path, content) => { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), content) }
@@ -37,14 +36,13 @@ function fixture(t) {
   return { root, source, handler }
 }
 
-test('业务镜像清点按环境尝试来源，保留登记 URL，提交解析失败不切源', async t => {
+test('业务仓清点只访问登记主站，远端失败与提交解析失败分别可见', async t => {
   const fx = fixture(t)
   git(fx.source, ['init']); git(fx.source, ['config', 'user.name', 'Fixture']); git(fx.source, ['config', 'user.email', 'fixture@example.invalid'])
   write(fx.source, 'role.md', '读取用户材料并给出摘要。')
   git(fx.source, ['add', '.']); git(fx.source, ['commit', '-m', '固定镜像内容'])
   const commit = git(fx.source, ['rev-parse', 'HEAD'])
   const url = 'http://172.16.138.233/ai-soc/business-agents.git'
-  const candidates = transportCandidates(url)
   const originalPath = process.env.PATH
   const realGit = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim()
   const bin = join(fx.root, 'bin'), log = join(fx.root, 'mirror-attempts.jsonl'), failMarker = join(fx.root, 'fail-first')
@@ -55,7 +53,7 @@ const args = process.argv.slice(2)
 if (args.includes('clone')) {
   const source = args.at(-2), target = args.at(-1)
   fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(source) + '\\n')
-  if (fs.existsSync(${JSON.stringify(failMarker)}) && source === ${JSON.stringify(candidates[0])}) {
+  if (fs.existsSync(${JSON.stringify(failMarker)}) && source === ${JSON.stringify(url)}) {
     fs.mkdirSync(target, { recursive: true }); fs.writeFileSync(target + '/partial', '失败的本次临时目录')
     process.stderr.write('mirror unavailable'); process.exit(1)
   }
@@ -68,16 +66,18 @@ process.exit(result.status ?? 1)
   process.env.PATH = bin + ':' + originalPath
   t.after(() => { if (originalPath === undefined) delete process.env.PATH; else process.env.PATH = originalPath })
   const attempts = () => readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse)
-  const fixed = success(await fx.handler('inspect', { source: { kind: 'git', url, ref: commit } }))
-  assert.deepEqual(attempts(), candidates)
-  assert.equal(fixed.provenance.url, url)
-  assert.equal(fixed.provenance.transport_url ?? fixed.provenance.url, candidates[1])
-  assert.equal(fixed.provenance.commit, commit)
+  const unavailable = await fx.handler('inspect', { source: { kind: 'git', url, ref: commit } })
+  assert.equal(unavailable.ok, false)
+  assert.deepEqual(attempts(), [url])
   rmSync(failMarker); writeFileSync(log, '')
+  const fixed = success(await fx.handler('inspect', { source: { kind: 'git', url, ref: commit } }))
+  assert.equal(fixed.provenance.url, url)
+  assert.equal(fixed.provenance.commit, commit)
+  writeFileSync(log, '')
   const failed = await fx.handler('inspect', { source: { kind: 'git', url, ref: 'missing-ref' } })
   assert.equal(failed.error.code, 'source_read_failed')
   assert.match(failed.error.message, /解析提交/)
-  assert.deepEqual(attempts(), [candidates[0]], '成功取回后的错误 ref 不能通过换源掩盖')
+  assert.deepEqual(attempts(), [url])
 })
 
 test('远程 Git 清点一次取回正文，不逐文件联网补取，失败说明具体阶段', async t => {

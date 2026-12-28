@@ -2,6 +2,7 @@ import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, op
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { retiredAgentRegistryPath, workspaceLocalPath, workspaceScratchDirectory } from '../../host/hep-context/contracts/paths.ts'
+import { platformDeveloper } from '../../host/hep-context/contracts/platform-account-store.ts'
 import { splitWorkspaceForData } from '../../host/hep-context/contracts/directory-layout.ts'
 import { businessArtifactObject, inspectBusinessArtifact } from './agent/artifact-groups.mts'
 import { bundlePaths } from './bundle-layout.mts'
@@ -521,6 +522,7 @@ export async function updateComponent(options: UpdateOptions) {
     throw new Error('当前安装清单没有完整的随包仓库来源')
   }
   const data = join(workspace, workspaceInstallDataPath(installed.workspace.directoryLayoutVersion))
+  if (component === businessComponent && platformDeveloper(data)) throw new Error('个人业务工作树通过 Git 协作同步，不能用业务快照替换')
   const business = join(workspace, bundlePaths.business)
   const repository = component === businessComponent ? business : data
   assertRepository(data)

@@ -194,7 +194,8 @@ export function createPlatformHandler(assetRoot: string, domains: Partial<Record
     return result
   }
   return async (endpoint, payload, signal, peer) => {
-    if (endpoint !== 'auth/current' && authenticatedPlatformRole(peer) === 'member') {
+    const role = authenticatedPlatformRole(peer)
+    if (endpoint !== 'auth/current' && (role === 'member' || role === 'developer')) {
       return failure('forbidden', '该平台资源未授权给当前成员')
     }
     return dispatch(endpoint, payload, signal, peer)

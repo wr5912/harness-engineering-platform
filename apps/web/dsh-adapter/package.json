@@ -17,7 +17,7 @@
     "typescript": "^5.8.0"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-host-webserver": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-host-webserver": "0.4.0-rc.1",
     "@harness-engineering-platform/hep-context": "0.1.0"
   },
   "peerDependenciesMeta": {

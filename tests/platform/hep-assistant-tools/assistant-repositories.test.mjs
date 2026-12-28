@@ -34,7 +34,6 @@ const { Context } = await runtimeModule('@deepseek-ai/cordis', runtime)
 const { appendPluginRecord } = await runtimeModule('@deepseek-ai/dsh-session-store', runtime)
 const { createUserMessage } = await runtimeModule('@deepseek-ai/dsh-llm', runtime)
 const { assistantWorkspaceScope } = await import('@harness-engineering-platform/hep-context/workspace')
-const { transportCandidates } = await import('@harness-engineering-platform/hep-context/repository-remotes')
 const { currentRepositorySource, resolveRepository, listRepositories } = await import('../../../packages/host/hep-assistant-tools/src/repositories.ts')
 const { createAssistant } = await import('../../../packages/host/hep-assistant-tools/src/assistant.ts')
 const { bindConversationWorkspace } = await import('../../../packages/host/hep-web/src/conversation-workspace.ts')
@@ -101,25 +100,12 @@ test('HTTP GitLab 主源与 GitHub 镜像并存时，按登记地址解析而不
   }
 })
 
-test('business-agents 的 GitLab 登记可核对 GitHub 镜像，回执保留登记 URL', t => {
+test('业务仓使用项目登记主站，不从 GitHub 同名镜像接管', t => {
   const f = fixture(t)
   f.entry.url = 'http://172.16.138.233/ai-soc/business-agents.git'; f.save()
   f.git('remote', 'set-url', 'origin', 'git@github.com:wr5912/business-agents.git')
-  const repository = resolveRepository(f.root, 'business-agents')
-  assert.equal(repository.url, f.entry.url)
-  assert.equal(repository.commit, f.git('rev-parse', 'HEAD'))
-  f.git('remote', 'set-url', 'origin', 'git@github.com:someone/business-agents.git')
   assert.throws(() => resolveRepository(f.root, 'business-agents'), /远端与登记不一致/)
-})
-
-test('当前来源策略独立于历史仓库快照，遵循当前主机的双远端优先级', t => {
-  const f = fixture(t)
-  f.entry.url = 'http://172.16.138.233/ai-soc/business-agents.git'; f.save()
-  const policy = currentRepositorySource(f.root, 'business-agents')
-  assert.equal(policy.repository_id, 'business-agents')
-  const candidates = transportCandidates(f.entry.url)
-  assert.equal(policy.effective_transport_url, candidates[0])
-  assert.deepEqual(policy.transport_candidates, candidates)
+  assert.deepEqual(currentRepositorySource(f.root, 'business-agents'), { repository_id: 'business-agents', canonical_url: f.entry.url })
 })
 
 test('业务工作区只暴露 data 与 business-agents，程序仓和管理 HOME 保持运行时角色', t => {
@@ -220,7 +206,7 @@ test('目标仓库预备会话只创建不投递，续接固定来源且冷恢�
   const task = { session_id: id, request_id: 'fixed-request', task: '读取仓库项目规则' }
   const first = await call('session', task)
   assert.equal(first.ok, true, JSON.stringify(first))
-  assert.match(prompts[0].content[1].text, /当前来源事实/)
+  assert.match(prompts[0].content[1].text, /当前项目登记的 Git 地址/)
   assert.match(prompts[0].content[1].text, /github\.com:fixture\/business/)
   assert.equal((await call('session', task)).ok, true); assert.equal(prompts.length, 1)
   assert.equal((await call('session', { ...task, repository_id: 'data' })).ok, false)

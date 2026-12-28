@@ -9,7 +9,6 @@ type Preview = BusinessRepositoryReceipt & { token: string; action: 'adopt' | 'c
 const fields = [
   { key: 'url', label: '业务 Git 地址', required: true },
   { key: 'baseBranch', label: '远端基线分支', required: true },
-  { key: 'personalBranch', label: '个人本地分支（可选）', required: false },
   { key: 'credentialRef', label: '凭据引用（可选）', required: false },
 ] as const
 
@@ -31,8 +30,7 @@ function RepositoryPreview({ value }: { value: Preview }) {
 }
 
 function repositoryDraft(status: Status): BusinessRepositoryRequest {
-  return { url: status.url, baseBranch: status.baseBranch, credentialRef: status.credentialRef,
-    personalBranch: status.branch === status.baseBranch ? '' : status.branch }
+  return { url: status.url, baseBranch: status.baseBranch, credentialRef: status.credentialRef }
 }
 
 function RepositoryAttachment({ rpc, id, action, status, onSaved }: {
