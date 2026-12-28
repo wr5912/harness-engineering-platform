@@ -1,0 +1,96 @@
+import { createHash } from 'node:crypto'
+import { lstatSync, readFileSync, rmSync } from 'node:fs'
+import { dirname, isAbsolute, join } from 'node:path'
+import { businessRepositoryUrl, type BusinessRepositoryRequest } from '../../../host/hep-assets/contracts/business-repository.ts'
+import { repositoryCredentialReference } from '../../../host/hep-assets/contracts/repository-credentials.ts'
+import { ensurePublicationParent, withPublishedFile, writeMigrationFile } from '../../../host/hep-context/contracts/migration-file.ts'
+import { workspaceLocator } from '../../../host/hep-context/contracts/paths.ts'
+
+export type BootstrapRepositories = { repositoryUrl?: string; businessRepository?: BusinessRepositoryRequest | null;
+  businessPluginRepository?: BusinessRepositoryRequest | null }
+
+function draftPath() {
+  return join(dirname(workspaceLocator()), 'bootstrap.repositories.json')
+}
+
+function record(value: unknown, allowed: string[]) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !allowed.includes(key))) {
+    throw new Error('首次初始化的 Git 仓库配置无效')
+  }
+  return value as Record<string, unknown>
+}
+
+export function dataRepositoryUrl(value?: string) {
+  const url = value?.trim() ?? ''
+  if (!url) throw new Error('请选择数据 Git 仓库地址')
+  if (isAbsolute(url)) return url
+  if (/^[a-z][a-z0-9-]*@[a-zA-Z0-9.-]+:[a-zA-Z0-9_./-]+$/.test(url)) return url
+  try {
+    const parsed = new URL(url)
+    if (['http:', 'https:', 'ssh:'].includes(parsed.protocol) && !parsed.password && !parsed.search && !parsed.hash && (!parsed.username || parsed.protocol === 'ssh:' && parsed.username === 'git')) return url
+  } catch { /* 返回统一错误，不回显可能包含凭据的输入。 */ }
+  throw new Error('仓库地址须为 SSH、无凭据的 HTTP(S) 地址或本地 Git 绝对目录；请通过已有 Git 认证访问私有仓库')
+}
+
+function businessCheckout(input: unknown) {
+  if (input === undefined || input === null) return
+  const { url, baseBranch = 'main', credentialRef } = record(input, ['url', 'baseBranch', 'credentialRef'])
+  if (typeof baseBranch !== 'string' || !baseBranch.trim()) throw new Error('请填写首次初始化的业务 Git 基准分支')
+  if (credentialRef !== undefined && typeof credentialRef !== 'string') throw new Error('Git 凭据引用格式无效')
+  const reference = credentialRef?.trim()
+  if (reference && !repositoryCredentialReference.test(reference)) throw new Error('Git 凭据引用格式无效')
+  return { url: businessRepositoryUrl(url), baseBranch: baseBranch.trim(), credentialRef: reference || undefined }
+}
+
+function repositories(input: unknown): BootstrapRepositories {
+  const { repositoryUrl, businessRepository, businessPluginRepository } = record(input,
+    ['repositoryUrl', 'businessRepository', 'businessPluginRepository'])
+  if (repositoryUrl !== undefined && typeof repositoryUrl !== 'string') throw new Error('请填写有效的数据 Git 仓库地址')
+  return { repositoryUrl: repositoryUrl?.trim() ? dataRepositoryUrl(repositoryUrl) : undefined,
+    businessRepository: businessCheckout(businessRepository), businessPluginRepository: businessCheckout(businessPluginRepository) }
+}
+
+function readContent(path: string) {
+  const status = lstatSync(path, { throwIfNoEntry: false })
+  if (!status) return
+  if (!status.isFile() || status.size > 16_384) throw new Error('首次初始化的 Git 仓库配置须为普通文件且不超过 16 KiB')
+  return readFileSync(path)
+}
+
+function revision(content: string | Buffer | undefined) {
+  return content === undefined ? null : createHash('sha256').update(content).digest('hex')
+}
+
+export function readBootstrapRepositoryDraft() {
+  const path = draftPath()
+  const content = lstatSync(dirname(path), { throwIfNoEntry: false }) ? withPublishedFile(path, readContent) : undefined
+  if (content === undefined) return { repositories: {}, revision: null }
+  let input: unknown
+  try { input = JSON.parse(content.toString()) }
+  catch { throw new Error('首次初始化的 Git 仓库配置须为有效的 JSON') }
+  return { repositories: repositories(input), revision: revision(content) }
+}
+
+export function saveBootstrapRepositoryDraft(input: unknown) {
+  const { repositories: submitted, revision: expected } = record(input, ['repositories', 'revision'])
+  if (expected !== null && (typeof expected !== 'string' || !/^[a-f0-9]{64}$/u.test(expected))) {
+    throw new Error('请先读取首次初始化的 Git 仓库配置')
+  }
+  const settings = repositories(submitted)
+  const content = JSON.stringify(settings, null, 2) + '\n'
+  const path = draftPath()
+  ensurePublicationParent(path, undefined, 0o700)
+  writeMigrationFile(dirname(path), path, content, 0o600, expected === null, target => {
+    if (expected !== revision(readContent(target))) throw new Error('Git 仓库配置已变化，请重新读取状态后保存')
+  })
+  return { repositories: settings, revision: revision(content) }
+}
+
+export function retireBootstrapRepositoryDraft(expected: string | null) {
+  if (!expected) return
+  const path = draftPath()
+  if (!lstatSync(dirname(path), { throwIfNoEntry: false })) return
+  withPublishedFile(path, target => {
+    if (expected === revision(readContent(target))) rmSync(target, { force: true })
+  })
+}

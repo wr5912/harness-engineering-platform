@@ -5,7 +5,7 @@ const harnessIcon = `data:image/svg+xml;base64,${readFileSync(new URL('../../../
 
 type BootstrapState = {
   plan: any; planRequest: string; checking: boolean; applying: boolean; entering: boolean; needsAccount: boolean
-  normalUrl: string; poll?: ReturnType<typeof setInterval>
+  normalUrl: string; savingRepositories?: boolean; repositoryDraftRevision?: string | null; poll?: ReturnType<typeof setInterval>
 }
 
 function bootstrapView() {
@@ -13,6 +13,7 @@ function bootstrapView() {
   const form = get<HTMLFormElement>('setup'), root = get<HTMLInputElement>('root')
   const repository = get<HTMLInputElement>('repository')
   const preview = get<HTMLButtonElement>('preview'), apply = get<HTMLButtonElement>('apply')
+  const saveRepositories = get<HTMLButtonElement>('save-repositories')
   const status = get<HTMLElement>('status'), error = get<HTMLElement>('error'), progress = get<HTMLElement>('progress')
   const action = () => (form.querySelector('input[name=action]:checked') as HTMLInputElement).value
   const message = (text = '') => { error.textContent = text; error.hidden = !text }
@@ -26,14 +27,16 @@ function bootstrapView() {
     baseBranch: get<HTMLInputElement>(`${prefix}-base`).value.trim(),
     credentialRef: get<HTMLInputElement>(`${prefix}-credential`).value.trim(),
   } : null
-  const values = () => ({ action: action(), root: root.value.trim(),
-    repositoryUrl: action() === 'clone' ? repository.value.trim() : undefined,
+  const repositories = () => ({ repositoryUrl: repository.value.trim(),
     businessRepository: repositoryInput('business'), businessPluginRepository: repositoryInput('business-plugin') })
+  const values = () => ({ ...repositories(), action: action(), root: root.value.trim(),
+    repositoryUrl: action() === 'clone' ? repository.value.trim() : undefined })
   function controls(state: BootstrapState) {
-    const busy = state.applying || state.entering
+    const busy = Boolean(state.applying || state.entering || state.savingRepositories)
     for (const field of form.querySelectorAll<HTMLInputElement | HTMLButtonElement>('input,button')) field.disabled = busy
     preview.disabled = state.checking || busy
     apply.disabled = state.checking || busy || !state.plan?.canApply
+    saveRepositories.disabled = state.checking || busy || state.repositoryDraftRevision === undefined
     get<HTMLButtonElement>('refresh').disabled = state.checking || busy
     get<HTMLElement>('repository-field').hidden = action() !== 'clone'
     repository.required = action() === 'clone'
@@ -73,7 +76,7 @@ function bootstrapView() {
     if (!result.canApply) message('当前检查未通过，请按上方提示调整后重试。')
     status.textContent = result.canApply ? '检查完成。请核对将写入的内容。' : '当前条件尚不满足初始化。'
   }
-  return { get, form, root, repository, apply, status, progress, action, message, useExisting, values, controls, checks, renderPlan }
+  return { get, form, root, repository, apply, saveRepositories, status, progress, action, message, useExisting, values, repositories, controls, checks, renderPlan }
 }
 
 async function bootstrapRequest(endpoint: string, body?: any) {
@@ -119,6 +122,7 @@ function bootstrapLifecycle(view: ReturnType<typeof bootstrapView>, state: Boots
     acceptNormalUrl(current.normalUrl)
     if (initial) {
       invalidate()
+      state.repositoryDraftRevision = current.repositoryDraftRevision
       view.root.value = current.root || ''
       view.repository.value = current.repositoryUrl || ''
       for (const [prefix, key] of [['business', 'businessRepository'], ['business-plugin', 'businessPluginRepository']]) {
@@ -173,9 +177,21 @@ function bootstrapClient(view: ReturnType<typeof bootstrapView>, request: typeof
   const { acceptNormalUrl, enterPlatform, refresh, stopPolling } = lifecycle(view, state, request, invalidate)
   view.form.addEventListener('change', invalidate)
   view.form.addEventListener('input', invalidate)
+  view.saveRepositories.addEventListener('click', async () => {
+    if (view.saveRepositories.disabled) return
+    const input = { repositories: view.repositories(), revision: state.repositoryDraftRevision }
+    state.savingRepositories = true
+    invalidate()
+    try {
+      const saved = await request('repositories', input)
+      state.repositoryDraftRevision = saved.repositoryDraftRevision
+      view.status.textContent = 'Git 仓库配置已保存，可以继续检查并预览。'
+    } catch (error) { view.message(error instanceof Error ? error.message : String(error)) }
+    finally { state.savingRepositories = false; view.controls(state) }
+  })
   view.form.addEventListener('submit', async event => {
     event.preventDefault()
-    if (state.checking || state.applying || state.entering) return
+    if (state.checking || state.applying || state.entering || state.savingRepositories) return
     const input = view.values()
     if (!input.root || input.action === 'clone' && !input.repositoryUrl) { view.message('请填写数据目录；克隆时还需填写 Git 地址。'); return }
     const requested = JSON.stringify(input)
@@ -185,6 +201,7 @@ function bootstrapClient(view: ReturnType<typeof bootstrapView>, request: typeof
     try {
       const result = await request('preview', input)
       if (requested !== JSON.stringify(view.values())) { view.message('填写内容已变化，请重新检查。'); return }
+      if (result.repositoryDraftRevision !== state.repositoryDraftRevision) { view.message('Git 仓库配置已变化，请重新读取状态。'); return }
       state.plan = result; state.planRequest = requested; state.needsAccount = result.needsAccount === true
       acceptNormalUrl(result.normalUrl)
       view.renderPlan(result)
@@ -192,7 +209,7 @@ function bootstrapClient(view: ReturnType<typeof bootstrapView>, request: typeof
     finally { state.checking = false; view.controls(state) }
   })
   view.apply.addEventListener('click', async () => {
-    if (!state.plan?.canApply || state.applying || state.entering || state.checking) return
+    if (view.apply.disabled || !state.plan?.canApply) return
     const input = view.values()
     if (JSON.stringify(input) !== state.planRequest) { invalidate(); view.message('填写内容已变化，请重新检查。'); return }
     state.applying = true; view.controls(state); view.message(); view.progress.hidden = false
@@ -246,7 +263,7 @@ export function bootstrapHtml(): string {
 <label id="repository-field" class="field" hidden><span>Git 仓库地址</span><input id="repository" type="text" spellcheck="false" autocomplete="off"><p class="hint">私有 SSH 仓库需要服务器已具备 Git 访问权限。此处不收集 PAT 或其他访问凭据。</p></label>
 ${repositoryFields('business', '接入业务智能体仓库', '业务 Git 地址', '目标目录为 manager-workspace/business-agents。')}
 ${repositoryFields('business-plugin', '接入业务插件源码仓库', '业务插件 Git 地址', '目标目录为 manager-workspace/dsh-business-plugins。仅核对并接入源码。')}
-<div class="actions"><button id="preview" type="submit" class="secondary">检查并预览</button><span class="hint">先核对路径与将发生的写入。</span></div></section>
+<div class="actions"><button id="save-repositories" type="button" class="secondary" disabled>保存 Git 仓库配置</button><button id="preview" type="submit" class="secondary">检查并预览</button><span class="hint">先核对路径与将发生的写入。</span></div></section>
 <section id="plan" class="card" hidden><h2>2. 确认初始化内容</h2><p class="path" id="planned-root"></p><pre class="path" id="business-preview" style="white-space:pre-wrap" hidden></pre><pre class="path" id="business-plugin-preview" style="white-space:pre-wrap" hidden></pre><ul id="plan-checks" class="checks"></ul><h3 class="hint">将执行</h3><ul id="changes"></ul><div id="extensions-section" class="subsection" hidden><h3>工作区扩展声明</h3><ul id="extensions"></ul></div><p class="notice">只准备本次确认的源码仓库和工作区声明的扩展。第三方服务由对应配置单独接入。</p></section>
 <section id="account" class="card" hidden><h2>初始化平台账号</h2><p>在部署主机上分别为 <code>admin</code> 和 <code>superadmin</code> 设置密码。</p><p>运行 <code>dsh-deploy account-recover --username admin</code> 或 <code>dsh-deploy account-recover --username superadmin</code>。</p></section>
 <div id="error" class="error" role="alert" hidden></div><div id="progress" class="progress" hidden>正在准备，请勿重复提交。</div>
