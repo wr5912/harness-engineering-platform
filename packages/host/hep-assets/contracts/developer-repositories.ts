@@ -123,6 +123,13 @@ function author(user: GitHubIdentity) {
   return { name: user.login, email: `${user.id}+${user.login}@users.noreply.github.com` }
 }
 
+async function confirmPublishedCheckout(repo: Remote, branch: string, signal: AbortSignal) {
+  const unpublished = (upstream: string) => git(['rev-list', '-1', 'HEAD', '--not', 'origin/' + upstream], signal, repo.target)
+  if (!await unpublished(branch)) return
+  await fetchBranch(repo, 'main', signal)
+  if (await unpublished('main')) throw new Error(`${repo.id} 当前分支包含远端 main 和个人分支都没有的提交，请先保全本地成果`)
+}
+
 async function enrollCheckout(repo: Remote, branch: string, user: GitHubIdentity, signal: AbortSignal) {
   if (resolveWorkspaceLocation(repo.target) !== repo.target) throw new Error('业务工作树须使用实体路径')
   if (!existsSync(repo.target) || !readdirSync(repo.target).length) {
@@ -143,7 +150,7 @@ async function enrollCheckout(repo: Remote, branch: string, user: GitHubIdentity
       await clean(repo, signal)
       const shallow = await git(['rev-parse', '--is-shallow-repository'], signal, repo.target)
       await fetchBranch(repo, branch, signal, shallow === 'true')
-      await git(['merge-base', '--is-ancestor', 'HEAD', 'origin/' + branch], signal, repo.target)
+      await confirmPublishedCheckout(repo, branch, signal)
       const local = await git(['for-each-ref', '--format=%(refname)', personalRef(branch)], signal, repo.target)
       await git(['switch', '--no-overwrite-ignore', ...(local ? [branch] : ['--track', 'origin/' + branch])], signal, repo.target)
       if (local) await git(['branch', '--set-upstream-to=origin/' + branch, branch], signal, repo.target)

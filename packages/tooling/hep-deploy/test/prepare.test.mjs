@@ -12,7 +12,8 @@ import { command, fixture, write } from './agent-fixture.mjs'
 import { collectEntries, sha256File } from '../manifest.mts'
 import { inspectImageArchive } from '../image.mts'
 import { collectKnowledge } from '../knowledge/index.mts'
-import { copyWorkspaceBusinessOutputs, preparePlatformBusinessBuilds, prepareSelectedBusinessBuilds, restoreWorkspaceBusinessOutputs, runtimeBusinessOutputs, verifyWorkspaceBusinessOutputs } from '../business-build.mts'
+import { copyWorkspaceBusinessOutputs, preparePlatformBusinessBuilds, prepareSelectedBusinessBuilds, removeInstalledBusinessOutputCopies,
+  restoreWorkspaceBusinessOutputs, runtimeBusinessOutputs, verifyWorkspaceBusinessOutputs } from '../business-build.mts'
 import { syncBusinessArtifacts } from '../agent/artifact-groups.mts'
 import { packWorkspaceBusinessArtifacts } from '../workspace-artifacts.mts'
 import { bundlePaths } from '../bundle-layout.mts'
@@ -46,9 +47,19 @@ test('预制业务制品核对实际介质输入，完整准备复用已安装�
     write(join(media, 'agents/alpha/dsh/managed/weather/build.mjs'), 'process.exit(97)\n')
     write(join(media, 'agents/alpha/dsh/managed/weather/lib/client.js'), output)
     const manifest = { workspace: { repositories: [{ name: 'business' }] }, files: collectEntries(mediaRoot) }
-    restoreWorkspaceBusinessOutputs(f.data, commit, verifyWorkspaceBusinessOutputs(mediaRoot, manifest))
+    const outputs = verifyWorkspaceBusinessOutputs(mediaRoot, manifest)
+    restoreWorkspaceBusinessOutputs(f.data, commit, outputs)
+    return outputs
   }
-  restore(declaration, 'export const weather = "固定准备结果"\n')
+  const generated = 'export const weather = "固定准备结果"\n'
+  const outputs = restore(declaration, generated)
+  const installedCopy = join(plugin, 'lib/client.js')
+  write(installedCopy, '本地改动\n')
+  assert.throws(() => removeInstalledBusinessOutputCopies(f.business, outputs), /安装生成副本与已核验的制品不同/)
+  assert.equal(readFileSync(installedCopy, 'utf8'), '本地改动\n')
+  write(installedCopy, generated)
+  removeInstalledBusinessOutputCopies(f.business, outputs)
+  assert.equal(existsSync(installedCopy), false)
   await verify()
   assert.equal(existsSync(join(f.data, '.hep/state/artifacts/business-sources')), false)
   await preparePlatformBusinessBuilds(f.data, { onProgress() { assert.fail('已安装制品不能重新构建') } }, { offline: true })
