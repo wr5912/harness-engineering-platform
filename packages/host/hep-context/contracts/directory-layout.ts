@@ -30,7 +30,7 @@ type Rule = {
 }
 type FileRule = { pattern: Segment[]; kind: 'file' | 'socket' }
 type Layout = { rules: Rule[]; roots: Rule[]; files: FileRule[] }
-export type TemporaryGcRule = GcRuleDefinition & { parent: string; matches(path: string): boolean }
+export type TemporaryGcRule = LayoutContract['gc']['temporary'][number] & { parent: string; matches(path: string): boolean }
 type WorkspaceSeed = { seed?: string }
 
 function segments(path: string) {
