@@ -11,7 +11,7 @@
 | [06｜界面建设](06_界面与前后端渐进建设.md) | [UI 原则与验收口径](06_界面与前后端渐进建设.md#ui-principles)、业务交互与 Logo 参考 |
 | [平台与业务资产合同](../adr/0006-business-asset-contract.md) | 业务仓合同、DSH 接口与独立提交 |
 | [验收证据和规范入口](../adr/0007-acceptance-evidence.md) | 当前规则与未来设计的适用关系 |
-| [决策样本研究](https://github.com/wr5912/platform-manager-dsh-home/blob/feat/PLATFORM-quasi-production-20261122/docs/harness-research/decision-samples.md) | 管理助手 HOME 的样本来源、标注、复核与导出方法。平台的数据协议见本页的数据契约。 |
+| [决策样本研究](https://github.com/wr5912/platform-manager-dsh-home/blob/main/docs/harness-research/decision-samples.md) | 管理助手 HOME 的样本来源、标注、复核与导出方法。平台的数据协议见本页的数据契约。 |
 | [20｜业务访问与运行控制插件规范](20_业务访问与运行控制插件开发规范.md) | 智能体身份、风险评估与访问控制的合同、界面配置、原生接入和一致性测试 |
 | [23｜离线一键打包与安装](23_离线一键打包与安装.md) | 源码部署、离线安装、升级、迁移与恢复 |
 | [24｜第三方风险评估接口](24_第三方风险评估接口协议.md) | 风险事实、条件证据、范围与时效、不可用处理及接入核对的当前协议 |
