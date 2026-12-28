@@ -6,6 +6,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { readAppliedPlatform } from '../../host/hep-context/contracts/applied-platform.ts'
 import { requireLayout } from '../../host/hep-context/contracts/directory-layout.ts'
 import { platformAddressArgs } from '../../host/hep-context/contracts/platform-entry.ts'
+import { inspectPersonalWorktrees } from './installation-repositories.mts'
 import { allocateCommandScratch } from './layout/temporary-gc.mts'
 import { managedState, ownsPort, waitForPlatformModuleReadiness, type PlatformServiceState } from './platform-service-state.mts'
 import { activationWorkerIdentity, finishPlatformActivation, loadPlatformActivation, recordActivationPhase,
@@ -21,12 +22,18 @@ type Original = {
   service: PlatformServiceState | null
   sessions: string[]
   binding: ReturnType<typeof readAppliedPlatform> | null
+  personal?: ReturnType<typeof developmentBinding>
 }
 
 const readyTimeoutMs = 90_000
 const stateOf = (location: Location) => managedState(location.binding.dataRoot, location.binding.programRoot)
 const reportError = (error: unknown) => (error instanceof Error ? error.message : String(error)).slice(0, 600)
 const sameProcess = (a: Service, b: Service) => a?.pid === b?.pid && a?.birth === b?.birth && a?.url === b?.url
+
+function developmentBinding(dataRoot: string) {
+  const personal = inspectPersonalWorktrees(dataRoot)
+  return personal && { account: personal.developer, repositories: personal.repositories.map(repository => repository.path) }
+}
 
 function launcher(location: Location) {
   const executable = join(location.binding.programRoot, 'packages/tooling/hep-deploy/platform-support/dsh-platform')
@@ -76,6 +83,9 @@ async function verifyOnline(location: Location, running: PlatformServiceState, o
     || !isDeepStrictEqual(readAppliedPlatform(programRoot, dataRoot) ?? null, original.binding)) {
     throw new Error('平台重启后工作区绑定、原会话或进程不符')
   }
+  if (!isDeepStrictEqual(developmentBinding(dataRoot), original.personal)) {
+    throw new Error('平台重启后开发者绑定或个人仓位置不符')
+  }
   requireLayout(location.root)
   return { pid: running.pid, birth: running.birth, url: running.url, workspaceId, preservedSessions: original.sessions.length }
 }
@@ -101,7 +111,7 @@ async function inspectActivation(location: Location, release: Receipt['release']
   launcher(location)
   verifyPlatformSwitch(location, transaction)
   if (!sameProcess(service, stateOf(location))) throw new Error('切换前受管平台进程已变化')
-  return { original: { service: service ?? null, sessions, binding } }
+  return { original: { service: service ?? null, sessions, binding, personal: developmentBinding(dataRoot) } }
 }
 
 function publishSwitch(location: Location, candidate: string, transaction: PlatformSwitch, direction: 'before' | 'after') {

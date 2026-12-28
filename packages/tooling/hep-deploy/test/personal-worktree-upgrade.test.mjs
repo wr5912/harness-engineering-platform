@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { activatePlatformDeveloper, developerRepositoryIds, issuePlatformAccountCode, newPlatformAccountFile } from '../../../host/hep-context/contracts/platform-account-store.ts'
 import { restorePersonalWorktrees } from '../installation-repositories.mts'
+import { alignBusinessRepository } from '../workspace.mts'
 
 function runGit(path, ...args) {
   return execFileSync('git', ['-C', path, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
@@ -22,6 +23,22 @@ function site(root, label) {
   writeFileSync(join(data, 'config/repositories.json'), JSON.stringify({ schemaVersion: 1, repositories: repos }))
   return { workspace, data, accounts, path: id => join(workspace, 'manager-workspace', id) }
 }
+
+test('初装保留站点 main 基准，随包分支只表示业务快照', t => {
+  const root = mkdtempSync(join(tmpdir(), 'hep-personal-install-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const installed = site(root, 'installed')
+  const config = join(installed.data, 'config')
+  writeFileSync(join(config, 'assistant-workspace.json'), JSON.stringify({
+    schemaVersion: 1, defaultRepositoryId: 'manager-workspace', excludedRepositoryIds: [],
+  }))
+  alignBusinessRepository({ workspace: { directoryLayoutVersion: 3, repositories: [{
+    name: 'business', branch: 'frozen-build', origin: 'https://github.com/test/business-agents',
+  }] } }, join(installed.workspace, 'harness-engineering-platform'), installed.data)
+  const { repositories } = JSON.parse(readFileSync(join(config, 'repositories.json'), 'utf8'))
+  assert.deepEqual(repositories.map(({ id, ref, path }) => [id, ref, path]), developerRepositoryIds.map(id =>
+    [id, 'main', '../manager-workspace/' + id]))
+})
 
 test('完整平台升级从回退原件保留两仓分支、索引和未提交工作', async t => {
   const root = mkdtempSync(join(tmpdir(), 'hep-personal-upgrade-'))
