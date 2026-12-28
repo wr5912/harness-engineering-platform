@@ -1,4 +1,3 @@
-import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { contract, managerControlGitKey, verifyManagerControlGit } from '../../packages/host/hep-context/contracts/directory-layout.ts'
 import { checkManagerSkillProfile } from '../../packages/tooling/hep-deploy/manager-skill-profile.mts'
@@ -12,8 +11,7 @@ export function launchManager(command: string[]): never {
   if (mount) {
     const control = mount.enclosing.find(root => join(root, 'manager-workspace') === cwd
       && join(root, contract.repositories.program) === process.env.HARNESS_PROGRAM_ROOT)
-    const checkout = control && !existsSync(join(control, contract.repositories.program, '.hep/state/installation.json'))
-      ? ['--setenv', managerControlGitKey, verifyManagerControlGit(control)] : []
+    const checkout = control ? ['--setenv', managerControlGitKey, verifyManagerControlGit(control)] : []
     command = [mount.executable, ...mount.args, ...checkout, '--', ...command]
     executable = mount.executable
   }

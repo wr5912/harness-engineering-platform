@@ -553,8 +553,8 @@ function allocateTracked(root: string, relative: string, layout: string, lease?:
 export function allocateCommandTemporaryDirectory(root: string, owner: string, pid: number, references: string[] = [], layout = 'workspace',
   contents?: 'platform-package') {
   const base = resolve(root)
-  const { control, program, data } = layout === 'workspace' ? workspaceDirectoryLayout(base).repositories : contract.repositories
-  const ownedPaths = layout === 'standalone' ? [''] : [control, program, data]
+  const { control, program, data, business } = layout === 'workspace' ? workspaceDirectoryLayout(base).repositories : contract.repositories
+  const ownedPaths = layout === 'standalone' ? [''] : [control, program, data, business]
   const repository = ownedPaths.find(path => join(base, path) === owner)
   if (repository === undefined) throw new Error('须核实宿主暂存所属仓或独立安装根')
   const path = join(layout === 'standalone' ? 'state' : repository, '.tmp/work', 'operation-command-' + randomUUID())

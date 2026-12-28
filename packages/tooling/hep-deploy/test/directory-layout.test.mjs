@@ -549,6 +549,59 @@ assert.equal(ensureDirectory(${JSON.stringify(root)}, ${JSON.stringify(temporary
   assert.equal(existsSync(join(root, temporary)), true)
 })
 
+test('已安装的分离布局在管理挂载内原子发布业务资产并执行 GC', t => {
+  const root = workspace(t), manager = join(root, 'manager-workspace')
+  const { program: programPath, business, data } = contract.repositories
+  const currentData = join(root, contract.splitWorkspace.data)
+  const version = contract.splitWorkspace.version, commit = 'a'.repeat(40), origin = 'https://example.invalid/repo.git'
+  renameSync(join(root, data), currentData)
+  mkdirSync(join(root, '.hep'))
+  writeFileSync(join(root, '.hep/sources.json'), JSON.stringify({ directory_layout_version: version }))
+  const programRoot = join(root, programPath)
+  const installation = join(ensureDirectory(root, programPath + '/.hep/state'), 'installation.json')
+  const repositories = [['control', '.'], ['manager-home', contract.repositories.managerHome], ['business', business]]
+  writeFileSync(installation, JSON.stringify({ schemaVersion: 1, package: { commit }, data: { commit },
+    source: { programOrigin: origin, dataOrigin: origin }, workspace: { directoryLayoutVersion: version,
+      repositories: repositories.map(([name, path]) => ({ name, path, commit, origin })) } }))
+  ensureDirectory(root, '.tmp/work')
+  const harness = ensureDirectory(root, business + '/agents/fixture/dsh-home')
+  const target = join(harness, 'AGENTS.md')
+  const gc = new URL('../layout/temporary-gc.mts', import.meta.url).href
+  const assets = new URL('../../../host/hep-assets/contracts/asset-files.ts', import.meta.url).href
+  const artifacts = new URL('../agent/artifact-groups.mts', import.meta.url).href
+  const migration = new URL('../../../host/hep-context/contracts/migration-file.ts', import.meta.url).href
+  const script = `
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { existsSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { atomicWrite } from ${JSON.stringify(assets)}
+import { cleanTmp } from ${JSON.stringify(gc)}
+import { copyBusinessArtifact } from ${JSON.stringify(artifacts)}
+import { withPublicationScratch } from ${JSON.stringify(migration)}
+const [root, data, target] = process.argv.slice(1)
+assert.equal(existsSync(root + '/.git'), false)
+atomicWrite(data, target, 'created')
+atomicWrite(data, target, 'updated')
+assert.equal(existsSync(join(data, '.tmp/work')), false)
+withPublicationScratch(data, staging => {
+  const source = join(staging, 'fixture')
+  const inline = join(dirname(target), 'fixture.txt')
+  writeFileSync(source, 'artifact')
+  const sha256 = createHash('sha256').update('artifact').digest('hex')
+  copyBusinessArtifact({ path: 'fixture.txt', inline, sha256 }, source, inline, 0o644, staging, data)
+})
+assert.equal(cleanTmp(root, { apply: true, automatic: true, inspectOccupancy: () => () => false }).status, 'completed')`
+  execFileSync(process.execPath, [join(program, 'apps/cli/manager-process.mts'), process.execPath,
+    '--input-type=module', '-e', script, root, currentData, target], {
+    cwd: manager, env: { ...process.env, DSH_HOME: undefined, HARNESS_MANAGER_WORKSPACE_ROOT: manager,
+      HARNESS_PROGRAM_ROOT: programRoot }, timeout: 20_000, stdio: 'pipe',
+  })
+  assert.equal(readFileSync(target, 'utf8'), 'updated')
+  assert.equal(readFileSync(join(harness, 'fixture.txt'), 'utf8'), 'artifact')
+  assert.equal(existsSync(join(root, business, '.tmp/work')), true)
+})
+
 test('MCP 迁移仅登记固定的锁和回执路径，回执不属于受管暂存', t => {
   const root = workspace(t)
   const state = contract.repositories.data + '/.hep/state'
@@ -860,7 +913,7 @@ test('命令暂存按进程身份跟踪，终止后先记录保留期再由定�
   const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'])
   t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM') })
   await once(child, 'spawn')
-  assert.throws(() => allocateCommandTemporaryDirectory(root, join(root, contract.repositories.business), child.pid), /所属仓/)
+  assert.throws(() => allocateCommandTemporaryDirectory(root, join(root, contract.repositories.managerHome), child.pid), /所属仓/)
   const directory = allocateCommandTemporaryDirectory(root, owner, child.pid)
   const path = relative(root, directory)
   const registry = join(root, contract.gc.receiptDirectories.workspace)
