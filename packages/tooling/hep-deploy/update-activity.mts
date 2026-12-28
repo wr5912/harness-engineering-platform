@@ -14,16 +14,17 @@ import { processBirth } from '../../host/hep-context/contracts/platform-entry.ts
 
 export type BusyItem = { kind: string; id: string; state: string }
 
-type ActivityOptions = { programRoot: string; dataRoot: string; clientOnly?: boolean; interruptSessions?: boolean }
+type ActivityOptions = { programRoot: string; dataRoot: string; clientOnly?: boolean; interruptSessions?: boolean; readTimeoutMs?: number }
 type ServiceAddress = { url: string; publicUrl?: string }
 type UpdateRpc = Awaited<ReturnType<typeof connectUpdateRpc>>
 
 const json = (path: string) => JSON.parse(readFileSync(path, 'utf8'))
+export const nativeUpdateReadTimeoutMs = 120_000
 
-export async function connectUpdateRpc(options: Pick<ActivityOptions, 'dataRoot'>, state: ServiceAddress) {
+export async function connectUpdateRpc(options: Pick<ActivityOptions, 'dataRoot' | 'readTimeoutMs'>, state: ServiceAddress) {
   const account = json(workspaceLocalPath(options.dataRoot, 'credentials/admin.json'))
   const url = new URL(account.schemaVersion === 2 ? state.url : state.publicUrl ?? state.url)
-  const request = { redirect: 'error' as const, signal: AbortSignal.timeout(30_000) }
+  const request = { redirect: 'error' as const }
   // 启停通过同步子进程执行，旧连接的关闭事件可能尚未处理；核验不得复用上一进程的连接。
   const headers = { origin: url.origin, connection: 'close' }
   const authenticate = () => fetch(new URL('login', url), { ...request, signal: AbortSignal.timeout(30_000), redirect: 'manual', method: 'POST', headers: { ...headers, 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ username: account.username, password: account.password }) })
@@ -37,7 +38,8 @@ export async function connectUpdateRpc(options: Pick<ActivityOptions, 'dataRoot'
   if (login.status !== 303 || !cookie) throw new Error(`更新前平台认证失败（HTTP ${login.status}），未应用`)
   async function rpc(endpoint: string, payload: object, native = false) {
     const failure = endpoint === 'pluginManager/setPluginEnabled' ? '插件热加载失败' : '更新前只读核对失败'
-    const response = await fetch(new URL(`${native ? 'api' : 'harness-platform'}/${endpoint}`, url), { ...request, signal: AbortSignal.timeout(native ? 120_000 : 30_000), method: 'POST', headers: { ...headers, cookie, 'content-type': 'application/json' }, body: JSON.stringify({ type: 'client-request', rpcId: `platform-update-${randomUUID()}`, method: endpoint, payload }) })
+    const timeout = Math.max(native ? nativeUpdateReadTimeoutMs : 30_000, options.readTimeoutMs ?? 0)
+    const response = await fetch(new URL(`${native ? 'api' : 'harness-platform'}/${endpoint}`, url), { ...request, signal: AbortSignal.timeout(timeout), method: 'POST', headers: { ...headers, cookie, 'content-type': 'application/json' }, body: JSON.stringify({ type: 'client-request', rpcId: `platform-update-${randomUUID()}`, method: endpoint, payload }) })
       .catch(error => { throw new Error(`${failure}：${endpoint}（${error.cause?.code ?? error.name}）`) })
     if (!response.ok) throw new Error(`${failure}：${endpoint} HTTP ${response.status}`)
     const value = await response.json() as any

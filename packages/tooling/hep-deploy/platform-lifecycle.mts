@@ -18,7 +18,7 @@ import { checkSourceWorkspaceDataRoot, lockSourceWorkspaceLayout, sourceWorkspac
 import { managedSourcePlatformState, pendingSourceBootstrap, platformReadyState, sourceBootstrapHandoff, sourceBootstrapServicePath,
   sourceDataRoot, sourcePlatformServiceDataRoot } from './bootstrap/source-layout.mts'
 
-import { existingHttpPhase, formatPlatformStatus, httpPhase, preflightSummary, printReady, ReadyTimeoutError, remainingReadyTime, startupDiagnostic,
+import { existingHttpPhase, foregroundReadyTimeoutMs, formatPlatformStatus, httpPhase, preflightSummary, printReady, ReadyTimeoutError, remainingReadyTime, startupDiagnostic,
   stripLauncherPrefix, waitForDirectHttp, waitForPlatformHttp, waitForPlatformModules } from './platform-readiness.mts'
 
 import { managedState, ownsPort, stopPlatformProcess, type PlatformServiceState as State } from './platform-service-state.mts'
@@ -184,7 +184,7 @@ export function renderAutostartUnit(root = programRoot, dataRoot = defaultAssetR
     `Environment=${systemdQuote(`HARNESS_MANAGER_DSH_HOME=${managerHome(dataRoot)}`)}`,
     `EnvironmentFile=-${systemdPath(platformEnvPath(root))}`,
     `ExecStart=${systemdQuote(join(root, 'packages/tooling/hep-deploy/platform-support/dsh-platform'))} start --foreground --recover`, 'Restart=always', 'RestartPreventExitStatus=78', 'RestartSec=500ms',
-    'TimeoutStartSec=10min', 'TimeoutStopSec=45s', 'KillMode=control-group', '', '[Install]', 'WantedBy=default.target', ''].join('\n')
+    `TimeoutStartSec=${foregroundReadyTimeoutMs / 60_000}min`, 'TimeoutStopSec=45s', 'KillMode=control-group', '', '[Install]', 'WantedBy=default.target', ''].join('\n')
 }
 function commandEnvironment(command: string, args: string[]) {
   return command === 'systemctl' && args.includes('--user') ? systemdUserEnvironment() : process.env
@@ -200,11 +200,15 @@ function systemctl(args: string[]) { return commandResult('systemctl', ['--user'
 class ConfigurationError extends Error { exitCode = 78 }
 async function runStartPreflight(args: string[]): Promise<string> {
   try {
-    const { stdout } = await execute(process.execPath, managerStartArgs([...args, '--dry-run']), { encoding: 'utf8', timeout: 20_000 })
+    const { stdout } = await execute(process.execPath, managerStartArgs([...args, '--dry-run']), {
+      encoding: 'utf8', timeout: defaultReadyTimeoutMs, killSignal: 'SIGKILL',
+    })
     return stdout.trim()
   } catch (error) {
     const failure = error as ExecFileException & { stdout?: string; stderr?: string }
-    if (typeof failure.code !== 'number' && !failure.signal) throw new Error(`无法执行启动预检：${failure.message}`)
+    if (failure.killed) throw new ReadyTimeoutError(`启动预检等待超过 ${defaultReadyTimeoutMs} 毫秒`)
+    if (failure.signal) throw new Error(`启动预检异常退出（${failure.signal}）`)
+    if (typeof failure.code !== 'number') throw new Error(`无法执行启动预检：${failure.message}`)
     const output = stripLauncherPrefix(`${failure.stderr ?? ''}${failure.stdout ?? ''}`).trim()
     throw new ConfigurationError(output || '启动预检未通过')
   }
@@ -374,12 +378,14 @@ function acceptsHttpPhase(phase: Awaited<ReturnType<typeof httpPhase>>, full: bo
 
 function checkSystemdStartup(service: string, timeout: number, logs: string) {
   // Type=simple 的 start 成功只表示进程已交给 systemd，进程可能随后进入自动重启。
-  const unit = probe('systemctl', ['--user', 'show', '-p', 'ActiveState', '-p', 'SubState', '-p', 'Result', service], timeout)
+  const unit = probe('systemctl', ['--user', 'show', '-p', 'ActiveState', '-p', 'SubState', '-p', 'Result', '-p', 'ExecMainStatus', service], timeout)
   if (unit.timedOut) return
   if (!unit.available || unit.status !== 0) throw new Error(`无法核对 systemd 平台启动状态；请运行 ${logs}`)
   const fields = Object.fromEntries(unit.output.split('\n').map(line => line.split('=', 2)))
   if (['failed', 'inactive'].includes(fields.ActiveState) || fields.SubState?.startsWith('auto-restart')) {
-    throw new Error(`systemd 平台启动失败（${fields.ActiveState}/${fields.SubState}，Result=${fields.Result ?? 'unknown'}）；请运行 ${logs}`)
+    const detail = `systemd 平台启动失败（${fields.ActiveState}/${fields.SubState}，Result=${fields.Result ?? 'unknown'}，ExecMainStatus=${fields.ExecMainStatus ?? 'unknown'}）；请运行 ${logs}`
+    if (fields.Result === 'exit-code' && fields.ExecMainStatus === '78') throw new ConfigurationError(detail)
+    throw new Error(detail)
   }
 }
 
@@ -650,7 +656,8 @@ function explicitStop(dataRoot: string) {
 
 async function launchWithSystemd(input: Launch) {
   const { command, dataRoot, service, autostartService, readyTimeoutMs, overrides, flags, requestPath } = input
-  if (command === 'restart' || command === 'start' && !managedState(dataRoot)) await checkStart(input.startArgs)
+  // 已应用制品由所属单元在启动时校验。手动 restart 保留停旧进程前的只读预检。
+  if (command === 'restart' || command === 'start' && !managedState(dataRoot) && !appliedPlatform(dataRoot)) await checkStart(input.startArgs)
   if (command === 'stop') {
     mkdirSync(service, { recursive: true })
     explicitStop(dataRoot)
@@ -702,7 +709,9 @@ async function prepareRestart(input: Launch) {
     console.log(preflightSummary(checked.checked, input.dataRoot, programRoot))
     return checked
   } catch (error) {
-    throw new Error(`${error instanceof Error ? error.message : String(error)}；原平台进程已保留`)
+    const message = `${error instanceof Error ? error.message : String(error)}；原平台进程已保留`
+    if (error instanceof ReadyTimeoutError) throw new ReadyTimeoutError(message)
+    throw new Error(message)
   }
 }
 
