@@ -20,7 +20,7 @@ const ipAddressOptions = { encoding: 'utf8', timeout: 2000 } as const
 const readIpAddresses = promisify(execFile)
 let ipv4Snapshot: { expiresAt: number; addresses: Promise<Set<string>> } | undefined
 
-function ownsInterfaceAddress(host: string): boolean {
+export function ownsInterfaceAddress(host: string): boolean {
   return Object.values(networkInterfaces()).flat().some(item => item?.address === host)
 }
 
