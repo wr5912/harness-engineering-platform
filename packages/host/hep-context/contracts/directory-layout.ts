@@ -293,12 +293,15 @@ export function verifyManagerControlGit(root: string) {
   return verifyGitRoots(realRoot(root))
 }
 
+export function controlRootMountedReadOnly(base: string, mounts = readMountEntries()) {
+  return mounts.some(entry => entry.path === base && entry.type === 'tmpfs' && entry.readOnly)
+}
+
 function maskedManagerControlGit(base: string, mounts?: MountEntry[]) {
   const control = process.env[managerControlGitKey]
   if (!control || !isAbsolute(control) || process.env.HARNESS_MANAGER_WORKSPACE_ROOT !== join(base, 'manager-workspace')
     || process.env.HARNESS_PROGRAM_ROOT !== join(base, contract.repositories.program)) return
-  const masked = (mounts ?? readMountEntries()).some(entry => entry.path === base && entry.type === 'tmpfs' && entry.readOnly)
-  if (masked) return control
+  if (controlRootMountedReadOnly(base, mounts)) return control
 }
 
 export function managerControlGitMasked(root: string) {

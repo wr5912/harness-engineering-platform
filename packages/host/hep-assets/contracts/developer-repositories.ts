@@ -1,12 +1,11 @@
 import { execFile } from 'node:child_process'
 import { existsSync, readdirSync, rmdirSync, renameSync } from 'node:fs'
-import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { developerBranch, developerRepositoryIds, platformDeveloper,
   type DeveloperBinding, type DeveloperRepositoryId } from '../../hep-context/contracts/platform-account-store.ts'
-import { allocatePublicationScratch, ensurePublicationParent } from '../../hep-context/contracts/migration-file.ts'
+import { ensurePublicationParent } from '../../hep-context/contracts/migration-file.ts'
 import { resolveWorkspaceLocation, userHome } from '../../hep-context/contracts/paths.ts'
-import { requireDeclaredBusinessRepository, verifyBusinessPluginRevision } from './business-repository.ts'
+import { requireDeclaredBusinessRepository, verifyBusinessPluginRevision, withBusinessCheckoutScratch } from './business-repository.ts'
 
 const execute = promisify(execFile)
 const commitPattern = /^[a-f0-9]{40}$/u
@@ -130,19 +129,17 @@ async function confirmPublishedCheckout(repo: Remote, branch: string, signal: Ab
   if (await unpublished('main')) throw new Error(`${repo.id} 当前分支包含远端 main 和个人分支都没有的提交，请先保全本地成果`)
 }
 
-async function enrollCheckout(repo: Remote, branch: string, user: GitHubIdentity, signal: AbortSignal) {
+async function enrollCheckout(dataRoot: string, repo: Remote, branch: string, user: GitHubIdentity, signal: AbortSignal) {
   if (resolveWorkspaceLocation(repo.target) !== repo.target) throw new Error('业务工作树须使用实体路径')
   if (!existsSync(repo.target) || !readdirSync(repo.target).length) {
-    const scratch = allocatePublicationScratch(repo.owner)
-    try {
-      const staged = join(scratch.path, 'checkout')
+    await withBusinessCheckoutScratch(dataRoot, repo.target, async staged => {
       await git(['clone', '--no-tags', '--branch', branch, '--', repo.url, staged], signal)
       if (repo.id === 'dsh-business-plugins') await verifyBusinessPluginRevision(staged)
       signal.throwIfAborted()
       ensurePublicationParent(repo.target, repo.owner)
       if (existsSync(repo.target)) rmdirSync(repo.target)
       renameSync(staged, repo.target)
-    } finally { scratch.close() }
+    })
   } else {
     await configuredOrigin(repo, signal)
     const current = await git(['branch', '--show-current'], signal, repo.target)
@@ -189,7 +186,7 @@ export async function provisionDeveloperRepositories(root: string, username: str
   for (const { repo, base, existing } of plans) {
     if (!existing) await github(['--method', 'POST', 'repos/' + repo.slug + '/git/refs',
       '-f', 'ref=' + personalRef(branch), '-f', 'sha=' + base], signal)
-    await enrollCheckout(repo, branch, user, signal)
+    await enrollCheckout(root, repo, branch, user, signal)
   }
   for (const { repo } of plans) {
     await requireTracking(repo, branch, signal)
