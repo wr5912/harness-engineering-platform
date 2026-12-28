@@ -4,7 +4,8 @@ import { createRequire } from 'node:module'
 import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { processBirth } from '../../host/hep-context/contracts/platform-entry.ts'
-import { insidePlatformAutostartService } from './platform-lifecycle.mts'
+import { platformUpdateControllerKey } from '../../host/hep-context/contracts/runtime-environment.ts'
+import { insidePlatformAutostartService, insideService } from './platform-lifecycle.mts'
 import { finishPlatformActivation, loadPlatformActivation, recordActivationPhase, stagedDirectory, updateDigest,
   updateReference, withPlatformActivationLock } from './platform-update-activation.mts'
 import { type PlatformUpdateSource, withVerifiedPlatformUpdate } from './platform-update-media.mts'
@@ -37,7 +38,8 @@ async function launchWorker(location: Location, mode: Mode) {
   try {
     const entry = fstatSync(log)
     if (!entry.isFile() || entry.nlink !== 1 || entry.uid !== process.getuid?.()) throw new Error('平台升级日志归属无效')
-    const scope = insidePlatformAutostartService(dataRoot, programRoot)
+    const controller = process.env[platformUpdateControllerKey]
+    const scope = insidePlatformAutostartService(dataRoot, programRoot) || controller && insideService(controller)
       ? `hep-platform-update-${location.id}-${randomUUID().slice(0, 8)}.scope` : undefined
     await startUpdateWorker([file, mode, programRoot, dataRoot, location.id], {
       cwd: programRoot, log, scope,
