@@ -18,6 +18,7 @@
     "./plugin-retirement": "./contracts/plugin-retirement.ts",
     "./http-response": "./contracts/http-response.ts",
     "./platform-rpc": "./contracts/platform-rpc.ts",
+    "./platform-update-catalog": "./contracts/platform-update-catalog.ts",
     "./platform-web": "./contracts/platform-web.ts",
     "./rpc-result": "./contracts/rpc-result.ts",
     "./mcp-group-reference": "./contracts/mcp-group-reference.ts",

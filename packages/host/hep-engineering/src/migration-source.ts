@@ -7,7 +7,6 @@ import { gunzipSync } from 'node:zlib'
 import { strFromU8, unzipSync } from 'fflate'
 import { workspaceLocalRelativePath } from '@harness-engineering-platform/hep-context/paths'
 import { allocatePublicationScratch, publishStagedDirectory } from '@harness-engineering-platform/hep-context/migration-file'
-import { transportCandidates } from '@harness-engineering-platform/hep-context/repository-remotes'
 import { dataPath, sha256 } from '@harness-engineering-platform/hep-assets/asset-files'
 import { assetText } from '@harness-engineering-platform/hep-assets/assets'
 
@@ -316,20 +315,9 @@ function readArchiveSource(input: MigrationMap, provenance: MigrationMap, files:
   for (const entry of tarEntries(bytes)) files.add(entry.path, entry.bytes, entry.mode, entry.excluded, entry.size)
 }
 
-async function cloneSourceRepository(root: string, url: string, repository: string, provenance: MigrationMap, signal?: AbortSignal) {
+async function cloneSourceRepository(root: string, url: string, repository: string, signal?: AbortSignal) {
   mkdirSync(dirname(repository), { recursive: true })
-  const candidates = transportCandidates(url)
-  for (const [index, transport] of candidates.entries()) {
-    try {
-      await git(root, ['clone', '--bare', '--', transport, repository], signal, 1024 * 1024)
-      if (transport !== url) provenance.transport_url = transport
-      return
-    } catch (error) {
-      rmSync(repository, { recursive: true, force: true })
-      assertInspectionActive(signal)
-      if (index === candidates.length - 1) throw error
-    }
-  }
+  await git(root, ['clone', '--bare', '--', url, repository], signal, 1024 * 1024)
 }
 
 async function readGitFiles(repository: string, commit: string, { add }: SourceFiles, signal?: AbortSignal) {
@@ -356,7 +344,7 @@ async function readGitSource(root: string, input: MigrationMap, provenance: Migr
   const scratch = local ? undefined : allocatePublicationScratch(root)
   try {
     const repository = scratch ? join(scratch.path, 'repository.git') : realSourcePath(url)
-    if (scratch) await cloneSourceRepository(root, url, repository, provenance, signal)
+    if (scratch) await cloneSourceRepository(root, url, repository, signal)
     const commit = (await git(repository, ['rev-parse', '--verify', ref + '^{commit}'], signal)).toString().trim()
     if (!/^[a-f0-9]{40}$/.test(commit)) migrationFail('Git 来源无法固定到提交')
     Object.assign(provenance, { url, requested_ref: ref, commit })

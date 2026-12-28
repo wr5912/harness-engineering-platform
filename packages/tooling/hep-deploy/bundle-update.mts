@@ -26,6 +26,7 @@ import { sha256File } from './manifest.mts'
 import { describeBundleTransaction, readBundleTransaction, sameDirectory, saveBundleTransaction, stampDirectory, type BundleUpdateTransaction } from './bundle-update-transaction.mts'
 import { assertPluginReleaseHistory } from './plugin-release-media.mts'
 import { bundleBusinessSourceImpact } from './business-source-impact.mts'
+import { inspectPersonalWorktrees } from './installation-repositories.mts'
 import { confirmRetiredBusinessSources, describeRetirement, finishSourceRetirement, pendingSourceRetirement,
   planRetiredBusinessSources, purgeRetiredBusinessSources } from './retired-business-sources.mts'
 
@@ -155,6 +156,8 @@ async function inspectBundleUpdate(options: UpdateOptions, { manifest, report }:
   assertPluginReleaseHistory(source.dataRoot, manifest.pluginMedia)
   const managerWorkspace = targets && join(targets.root, managerWorkspaceRoot)
   const previousManagerWorkspace = targets && join(previousRoot, managerWorkspaceRoot)
+  const personal = inspectPersonalWorktrees(source.dataRoot)
+  if (personal && !targets) throw new Error('个人开发安装的完整升级需要同时保留两仓的工作区布局')
   const preserveFrom = { prefix: source.prefix, dataRoot: source.dataRoot, managerHome: source.home, managerWorkspace: previousManagerWorkspace }
   report.storage = installationDiskBudget(locations.target.roots, options, manifest, { action: '全量更新', preserveFrom })
   if (relocating) report.migratedFrom = { root: previousRoot, prefix: source.prefix, dataRoot: source.dataRoot }
@@ -166,7 +169,8 @@ async function inspectBundleUpdate(options: UpdateOptions, { manifest, report }:
   const retirementScope = { source, targetRoot: locations.target.roots[0]!.path,
     packageSha256: sha256File(join(options.bundleRoot, bundlePaths.manifest)) }
   const pending = pendingSourceRetirement(retirementScope)
-  const impact = pending ? undefined : await bundleBusinessSourceImpact(source, options.bundleRoot, manifest)
+  if (personal && pending) throw new Error('先恢复原安装的旧源码处置事务，再升级个人开发环境')
+  const impact = pending || personal ? undefined : await bundleBusinessSourceImpact(source, options.bundleRoot, manifest)
   const retirement = pending?.plan ?? await planRetiredBusinessSources(retirementScope, impact?.retired ?? [])
   report.sourceRetirement = describeRetirement(retirement)
   if (impact?.blocked.length) report.sourceRetirementBlocked = impact.blocked

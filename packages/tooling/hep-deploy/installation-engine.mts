@@ -6,6 +6,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import { inspectBundle, install, type InstallOptions, type InstallReport } from './install.mts'
 import { updateBundle } from './bundle-update.mts'
+import { platformDeveloper } from '../../host/hep-context/contracts/platform-account-store.ts'
 import { readUpdateActivity } from './update.mts'
 import { readManifest, sha256File } from './manifest.mts'
 import { installationProgressOutput, safeRelative } from './fsutil.mts'
@@ -446,6 +447,7 @@ async function resumeOverwrite(options: EngineOptions, root: string, packageSha2
 async function overwriteInstallation(options: EngineOptions, root: string, packageSha256: string, verified: ReturnType<typeof verifyMedia>) {
   const path = operationPath(root)
   const location = installedLocation(options.prefix, options.dataRoot)
+  if (platformDeveloper(location.dataRoot)) throw new InstallUsageError('个人开发安装请使用保留两仓工作树的更新流程')
   if (operationsRoot(location) !== root) throw new Error('安装介质与已有安装的目录布局不同')
   assertPluginReleaseHistory(location.dataRoot, verified.manifest.pluginMedia)
   const value = await snapshot(location)

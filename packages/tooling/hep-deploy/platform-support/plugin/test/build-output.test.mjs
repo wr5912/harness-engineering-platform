@@ -49,7 +49,7 @@ const supportCompatibility = {
     ['hep-context/manager-home', ['managerHome']],
     ['hep-context/workspace', ['appliedPlatform', 'businessAgentsRoot', 'programRoot', 'workspaceConfigPath', 'workspaceIdentity']],
     ['hep-context/paths', ['instanceStateRoot', 'workspaceLocalPath']],
-    ['hep-context/repository-remotes', ['sameRepositorySource', 'transportCandidates']],
+    ['hep-context/repository-remotes', ['sameRepositorySource']],
     ['hep-context/dsh-runtime', ['runtimeModule']],
     ['hep-persistence-postgres/evaluation-registration', ['evaluationEnabled', 'evaluationStaging']],
   ],

@@ -9,6 +9,7 @@ export interface PlatformUpdateOptions {
   offline: boolean
   online: boolean
   uploadPath: string
+  releases?: { version: string; arch: string; to: string }[]
 }
 
 export interface PlatformUpdateStatus {

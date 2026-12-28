@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { authenticatedDeveloper } from '@harness-engineering-platform/hep-context/authenticated-peer'
 import { randomUUID } from 'node:crypto'
 import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
 import type { MessageSource } from '@deepseek-ai/dsh-llm'
@@ -45,7 +46,7 @@ export function createAssistantAuthority(resolveUser: (peer: Peer) => string | u
   const sessions = new Map<string, Map<string, Admission>>()
 
   function identify(peer: Peer | undefined) {
-    if (!peer || peer.principal?.kind !== 'owner' || !peer.signal || peer.signal.aborted) {
+    if (!peer?.signal || peer.signal.aborted || peer.principal?.kind !== 'owner' && !authenticatedDeveloper(peer)) {
       forbidden('管理操作须由已认证的管理身份发起')
     }
     const user = resolveUser(peer)
@@ -76,7 +77,8 @@ export function createAssistantAuthority(resolveUser: (peer: Peer) => string | u
     const { index, source } = currentUserInput(events)
     const requestId = source && nativeRequestId(source)
     const grant = requestId && sessions.get(sessionId)?.get(requestId)
-    if (!owner || source && 'principal' in source && source.principal && source.principal.kind !== 'owner'
+    if (!owner || source && 'principal' in source && source.principal
+      && source.principal.kind !== 'owner' && source.principal.kind !== grant?.peer.principal.kind
       || !grant || index < grant.eventCount || grant.contextId !== contextId || grant.owner !== owner) {
       forbidden('工具调用缺少当前管理会话、任务和输入的授权，请通过平台助手提交任务')
     }

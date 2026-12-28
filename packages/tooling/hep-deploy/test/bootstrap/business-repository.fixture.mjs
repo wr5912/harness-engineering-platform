@@ -9,7 +9,6 @@ import { businessAgentsRoot } from '@harness-engineering-platform/hep-context/wo
 import { temporaryDirectory } from '../../../../../tests/support/testkit.mts'
 
 export const baseBranch = 'feat/platform-acceptance'
-export const branch = 'dev/workstation'
 export const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
 export const json = (path, value) => {
   mkdirSync(dirname(path), { recursive: true })
@@ -63,7 +62,7 @@ export async function businessGitFixture(t, authorize = () => true) {
   const manager = join(workstation, 'manager-workspace'), root = join(manager, 'harness-engineering-platform-data')
   const url = `https://127.0.0.1:${server.address().port}/`
   return { workstation, source, commit, root, business: join(manager, 'business-agents'),
-    request: { action: 'new', root, businessRepository: { url: url + 'repository.git', baseBranch, personalBranch: branch } },
+    request: { action: 'new', root, businessRepository: { url: url + 'repository.git', baseBranch } },
     addBusinessPlugins(options) { return createBusinessPluginFixture(directory, sources, url, options) } }
 }
 

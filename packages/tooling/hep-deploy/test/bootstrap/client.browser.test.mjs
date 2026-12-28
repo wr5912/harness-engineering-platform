@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import test from 'node:test'
-import { baseBranch, branch, businessGitFixture, git } from './business-repository.fixture.mjs'
+import { baseBranch, businessGitFixture, git } from './business-repository.fixture.mjs'
 
 // 浏览器依赖按现有本地验收环境提供；正常源码校验无需安装浏览器。
 const modulePath = process.env.HARNESS_BROWSER_MODULE
@@ -84,7 +84,6 @@ browserTest('首次向导分别预览并接入业务仓和可选业务插件仓'
   assert.match(await page.locator('#error').innerText(), /无法读取所选业务远端分支/)
   await assert.rejects(stat(business.root), { code: 'ENOENT' })
   await page.locator('#business-base').fill(baseBranch)
-  await page.locator('#business-personal').fill(branch)
   await page.getByRole('checkbox', { name: '接入业务插件源码仓库' }).check()
   await page.getByLabel('业务插件 Git 地址').fill(plugins.request.url)
   await page.locator('#business-plugin-base').fill(baseBranch)
@@ -92,7 +91,7 @@ browserTest('首次向导分别预览并接入业务仓和可选业务插件仓'
   const result = await page.locator('#business-preview').innerText()
   assert.ok(result.includes(business.commit))
   assert.ok(result.includes(business.business))
-  assert.ok(result.includes(branch))
+  assert.ok(result.includes(baseBranch))
   const pluginPreview = await page.locator('#business-plugin-preview').innerText()
   assert.ok(pluginPreview.includes(plugins.commit) && pluginPreview.includes(pluginRoot))
   await assert.rejects(stat(business.business), { code: 'ENOENT' })

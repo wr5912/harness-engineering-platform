@@ -23,10 +23,11 @@ export function declaredBusinessPluginSource(data: string, workspace: string) {
   const [entry, duplicate] = registry.repositories.filter(value => value?.id === businessPluginRepositoryId)
   if (!entry) return
   const target = businessPluginRepositoryPath(workspace)
+  const main = entry.ref === 'main' && entry.base_ref === undefined && entry.base_commit === undefined
   if (duplicate || entry.path !== relative(data, target) || typeof entry.url !== 'string' || !entry.url
-    || typeof entry.ref !== 'string' || !entry.ref || typeof entry.base_ref !== 'string' || !entry.base_ref
-    || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(entry.base_commit ?? '')) {
+    || typeof entry.ref !== 'string' || !entry.ref || !main && (typeof entry.base_ref !== 'string' || !entry.base_ref
+      || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(entry.base_commit ?? ''))) {
     throw new Error('业务插件仓登记须使用目录合同和已核对的 Git 来源')
   }
-  return { target, url: entry.url as string, branch: entry.ref as string, baseBranch: entry.base_ref as string }
+  return { target, url: entry.url as string, branch: entry.ref as string, baseBranch: main ? 'main' : entry.base_ref as string }
 }

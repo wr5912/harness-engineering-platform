@@ -18,10 +18,32 @@ import { prepareSourceBootstrapServicePath, sourceBootstrapSeed } from './source
 import type { PlatformServiceState } from '../platform-service-state.mts'
 
 const execute = promisify(execFile)
-export const defaultRepository = 'git@github.com:wr5912/harness-engineering-platform-data.git'
 export type Check = { id: string; label: string; status: 'ok' | 'missing' | 'invalid'; detail: string }
 export type SetupRequest = { action: 'existing' | 'clone' | 'new'; root: string; repositoryUrl?: string; previewRevision?: string;
-  account?: { username: string; password: string }; businessRepository?: BusinessRepositoryRequest; businessPluginRepository?: BusinessRepositoryRequest }
+  account?: { username: string; password: string }; businessRepository?: BusinessRepositoryRequest | null;
+  businessPluginRepository?: BusinessRepositoryRequest | null }
+
+export function bootstrapRepositoryDefaults(): Pick<SetupRequest, 'repositoryUrl' | 'businessRepository' | 'businessPluginRepository'> {
+  const directory = dirname(workspaceLocator())
+  const path = join(directory, 'bootstrap.repositories.json')
+  if (!lstatSync(path, { throwIfNoEntry: false })) return {}
+  readable(path, directory)
+  const value = JSON.parse(readFileSync(path, 'utf8'))
+  if (!value || typeof value !== 'object' || Object.keys(value).some(key => !['repositoryUrl', 'businessRepository', 'businessPluginRepository'].includes(key))
+    || value.repositoryUrl !== undefined && typeof value.repositoryUrl !== 'string') {
+    throw new Error('首次初始化的 Git 仓库配置无效')
+  }
+  function checkout(input: unknown) {
+    if (input === undefined || input === null) return
+    if (typeof input !== 'object') throw new Error('首次初始化的业务 Git 仓库配置无效')
+    const { url, baseBranch, credentialRef } = input as Partial<BusinessRepositoryRequest>
+    if (typeof url !== 'string' || baseBranch !== undefined && typeof baseBranch !== 'string'
+      || credentialRef !== undefined && typeof credentialRef !== 'string') throw new Error('请核对首次初始化的仓库地址和凭据引用')
+    return { url, baseBranch: baseBranch ?? 'main', credentialRef }
+  }
+  return { repositoryUrl: value.repositoryUrl, businessRepository: checkout(value.businessRepository),
+    businessPluginRepository: checkout(value.businessPluginRepository) }
+}
 function configurations(root: string): Record<string, { label: string; value: () => unknown; valid: (value: any) => boolean }> { return {
   'workspace.json': { label: '工作区身份', value: () => ({ schemaVersion: 1, id: `workspace-${randomUUID()}`, legacyRoots: [], extensions: [] }), valid: v => v?.schemaVersion === 1 && typeof v.id === 'string' && /^workspace-[a-zA-Z0-9-]+$/.test(v.id) && Array.isArray(v.legacyRoots ?? []) && (v.legacyRoots ?? []).every((p: unknown) => typeof p === 'string' && isAbsolute(p)) },
   'config/sites.json': { label: '站点配置', value: () => ({ assistant: '/assistant/', platform: '/hep/' }), valid: v => ['assistant', 'platform'].every(k => typeof v?.[k] === 'string' && /^\/[a-z][a-z0-9-]*\/$/.test(v[k])) },
@@ -135,7 +157,8 @@ export function extensionDigest(root: string, extensions: WorkspaceExtension[]) 
 }
 
 function repositoryUrl(value?: string) {
-  const url = value?.trim() || defaultRepository
+  const url = value?.trim() ?? ''
+  if (!url) throw new Error('请选择数据 Git 仓库地址')
   if (isAbsolute(url)) return url
   if (/^[a-z][a-z0-9-]*@[a-zA-Z0-9.-]+:[a-zA-Z0-9_./-]+$/.test(url)) return url
   try {
@@ -201,14 +224,15 @@ function requirePlannedSources(source: SourceSeed, action: SetupRequest['action'
 async function workspacePlan(input: SetupRequest, programRoot?: string) {
   if (!input || !['existing', 'clone', 'new'].includes(input.action)) throw new Error('请选择已有工作区、克隆仓库或新建工作区')
   if (input.account !== undefined) throw new Error('请通过本机命令初始化平台账号和密码')
-  const root = selectedRoot(input.root)
+  const selected = { ...bootstrapRepositoryDefaults(), ...input }
+  const root = selectedRoot(selected.root)
   const source = programRoot ? sourceBootstrapSeed(programRoot, root) : undefined
   const state = await inspectWorkspace(root)
-  const dataRepository = checkDataSelection(input, root)
+  const dataRepository = checkDataSelection(selected, root)
   const ignore = missingIgnoreRules(root)
-  const business = input.businessRepository === undefined ? undefined : await previewBusinessRepository(root, input.businessRepository)
-  const plugins = input.businessPluginRepository === undefined ? undefined
-    : await previewBusinessRepository(root, input.businessPluginRepository, 'bootstrap', undefined, businessPluginRepositoryId)
+  const business = selected.businessRepository ? await previewBusinessRepository(root, selected.businessRepository) : undefined
+  const plugins = selected.businessPluginRepository
+    ? await previewBusinessRepository(root, selected.businessPluginRepository, 'bootstrap', undefined, businessPluginRepositoryId) : undefined
   const repositories = [business, plugins].filter(repository => repository !== undefined)
   if (source) requirePlannedSources(source, input.action, repositories)
   const businessRepository = business && businessRepositoryReceipt(business)

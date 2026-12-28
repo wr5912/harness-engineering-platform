@@ -5,7 +5,7 @@ import { dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { isHepLabRoot } from '@harness-engineering-platform/hep-context/paths'
 import { assistantWorkspaceScope } from '@harness-engineering-platform/hep-context/workspace'
-import { sameRepositorySource, transportCandidates } from '@harness-engineering-platform/hep-context/repository-remotes'
+import { sameRepositorySource } from '@harness-engineering-platform/hep-context/repository-remotes'
 import { acquireRepositoryUpdateLock, compareRepositoryRevisions, fastForwardArguments, requireRepositoryTracking,
   requireSafeRepositoryUpdate, requireUnchangedWorktree } from '@harness-engineering-platform/hep-context/repository-fast-forward'
 import { allocatePublicationScratch } from '@harness-engineering-platform/hep-context/migration-file'
@@ -140,14 +140,10 @@ async function fetchPreview(assetRoot: string, target: Target, user: string, sig
       return { remote, commit }
     } finally { scratch.close() }
   }
-  for (const remote of transportCandidates(target.source.url)) {
-    try {
-      const commit = await readRemote(target, remote, user, signal)
-      await remoteGit(target.path, [...fetchObjects, remote, commit], signal)
-      return { remote, commit }
-    } catch { signal.throwIfAborted() }
-  }
-  throw new Error('无法从已登记远端预览同步')
+  const remote = target.source.url
+  const commit = await readRemote(target, remote, user, signal)
+  await remoteGit(target.path, [...fetchObjects, remote, commit], signal)
+  return { remote, commit }
 }
 
 export class RepositorySynchronization {

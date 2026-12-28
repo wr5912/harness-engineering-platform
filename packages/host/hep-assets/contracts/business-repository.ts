@@ -12,7 +12,7 @@ import { verifyBusinessPluginCheckout } from './business-plugin-checkout.ts'
 import { repositoryCredentialReference, repositoryGitAuthentication, repositoryGitEnvironment } from './repository-credentials.ts'
 export { repositoryGitEnvironment }
 
-export type BusinessRepositoryRequest = { url: string; baseBranch: string; personalBranch?: string; credentialRef?: string }
+export type BusinessRepositoryRequest = { url: string; baseBranch: string; credentialRef?: string }
 export type BusinessRepositoryConnection = { url: string; subject: string; credentialRef?: string }
 export type BusinessRepositoryId = 'business-agents' | typeof businessPluginRepositoryId
 type Checkout = { commit: string; tracking: string }
@@ -28,11 +28,11 @@ function sourceUrl(value: unknown) {
   if (/^[a-zA-Z_][a-zA-Z0-9_.-]*@[a-zA-Z0-9.-]+:[a-zA-Z0-9_./-]+$/u.test(url)) return url
   try {
     const parsed = new URL(url)
-    if ((parsed.protocol === 'https:' && !parsed.username || parsed.protocol === 'ssh:' && sshAccount.test(parsed.username))
+    if ((['http:', 'https:'].includes(parsed.protocol) && !parsed.username || parsed.protocol === 'ssh:' && sshAccount.test(parsed.username))
       && parsed.hostname && parsed.pathname.length > 1 && !parsed.password && !parsed.search && !parsed.hash
       && !/[\u0000-\u0020\u007f]/u.test(url)) return url
   } catch { /* 拒绝不受支持的传输和含凭据的输入。 */ }
-  throw new Error('业务仓地址须使用不含凭据的 HTTPS 或 SSH')
+  throw new Error('业务仓地址须使用不含凭据的 HTTPS、内网 HTTP 或 SSH')
 }
 
 async function git(args: string[], cwd?: string, failure = '无法核对业务 Git 仓库', connection?: BusinessRepositoryConnection, signal?: AbortSignal) {
@@ -42,6 +42,7 @@ async function git(args: string[], cwd?: string, failure = '无法核对业务 G
     return (await execute('git', [
       '-c', 'core.hooksPath=/dev/null',
       '-c', 'protocol.allow=never',
+      ...(connection?.url.startsWith('http://') ? ['-c', 'protocol.http.allow=always'] : []),
       '-c', 'protocol.https.allow=always',
       '-c', 'protocol.ssh.allow=always',
       ...flags, ...args,
@@ -149,16 +150,15 @@ export async function previewBusinessRepository(data: string, input: BusinessRep
   const { owner, target } = businessRepositoryLocation(data, id)
   const url = sourceUrl(input?.url)
   const baseBranch = await branchName(input?.baseBranch)
-  const branch = input.personalBranch === undefined || input.personalBranch === '' ? baseBranch : await branchName(input.personalBranch)
   const credentialRef = credentialChoice(input.credentialRef)
   const state = readRegistry(data)
   currentRegistryEntry(state, id, target, url, data)
   const occupancy = targetState(target)
   const connection = { url, subject, credentialRef }
   const baseCommit = await readBusinessRemoteRevision(connection, baseBranch, signal)
-  const checkout = occupancy === 'existing' ? await inspectCheckout(target, url, branch, baseBranch, baseCommit)
+  const checkout = occupancy === 'existing' ? await inspectCheckout(target, url, baseBranch, baseBranch, baseCommit)
     : { commit: baseCommit, tracking: 'origin/' + baseBranch }
-  return { id, owner, target, url, baseBranch, branch, baseCommit, occupancy, checkout, originalRegistry: state.text, connection }
+  return { id, owner, target, url, baseBranch, branch: baseBranch, baseCommit, occupancy, checkout, originalRegistry: state.text, connection }
 }
 
 export type BusinessRepositoryPlan = Awaited<ReturnType<typeof previewBusinessRepository>>
@@ -195,8 +195,6 @@ export async function verifyBusinessPluginRevision(checkout: string) {
 
 async function stageBusinessCheckout(plan: BusinessRepositoryPlan, staging: string, signal?: AbortSignal) {
   await cloneBusinessRevision(plan.connection, plan.baseBranch, plan.baseCommit, staging, { signal })
-  if (plan.branch !== plan.baseBranch) await git(['switch', '-c', plan.branch, '--track', 'origin/' + plan.baseBranch], staging,
-    '无法从选定基线建立个人业务分支')
   await inspectCheckout(staging, plan.url, plan.branch, plan.baseBranch, plan.baseCommit)
   return staging
 }
@@ -207,6 +205,14 @@ export function declaredBusinessRepositoryCredential(data: string, id: BusinessR
   const credentialRef = credentialChoice(entry.credential_ref)
   if (!credentialRef) throw new Error('业务仓登记的 Git 凭据引用无效')
   return { url: sourceUrl(entry.url), credentialRef }
+}
+
+export function requireDeclaredBusinessRepository(data: string, id: BusinessRepositoryId) {
+  const location = businessRepositoryLocation(data, id)
+  const state = readRegistry(data)
+  const url = sourceUrl(registryEntry(state, id)?.url)
+  currentRegistryEntry(state, id, location.target, url, data)
+  return { id, url, ...location }
 }
 
 function bindBusinessCheckout(state: ReturnType<typeof readRegistry>, destinationData: string, plan: BusinessRepositoryPlan) {

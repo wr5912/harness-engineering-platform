@@ -1,7 +1,8 @@
 import { lstatSync, readdirSync } from 'node:fs'
 import { once } from 'node:events'
 import { createServer } from 'node:net'
-import { join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
+import { inspectPersonalWorktrees } from './installation-repositories.mts'
 import { managerTasksRelativePath } from '../../host/hep-context/contracts/manager-task-files.ts'
 import { ownsPort } from './platform-lifecycle.mts'
 import { bundlePaths } from './bundle-layout.mts'
@@ -88,6 +89,13 @@ function preservedStateDemands(previous: PreservedState | undefined, bundled: bo
   if (bundled && previous.managerWorkspace) demands.push({
     root: 'workspace', path: managerTasksRelativePath, source: join(previous.managerWorkspace, managerTasksRelativePath), bundledBytes: 0,
   })
+  if (bundled && previous.managerWorkspace) {
+    const personal = inspectPersonalWorktrees(previous.dataRoot)
+    for (const repository of personal?.repositories ?? []) {
+      const path = join(dirname(bundlePaths.business), relative(previous.managerWorkspace, repository.path))
+      demands.push({ root: 'workspace', path, source: repository.path, replacedMedia: path, bundledBytes: 0 })
+    }
+  }
   return demands
 }
 

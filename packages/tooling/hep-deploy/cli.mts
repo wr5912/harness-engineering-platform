@@ -86,6 +86,7 @@ function validateOptions(command: string, options: Options): void {
     relocate: ['prefix', 'from-data-root', 'data-root', 'ssh'],
     'pack-component': ['component', 'commit', 'environment', 'out', 'program-root', 'data-root'],
     'pack-platform-update': ['release-root', 'signing-key', 'out', 'program-root', 'data-root'],
+    'sign-platform-update-catalog': ['input', 'signing-key', 'out'],
     'verify-platform-update': ['bundle-root', 'bundle', 'bundle-url', 'trusted-key', 'program-root', 'data-root'],
     'prepare-platform-update': ['bundle-root', 'bundle', 'bundle-url', 'trusted-key', 'program-root', 'data-root', 'transaction-id'],
     'apply-platform-update': ['bundle-root', 'bundle', 'bundle-url', 'trusted-key', 'program-root', 'data-root', 'transaction-id'],
@@ -319,14 +320,6 @@ async function updateComponentCommand(options: Options, _command: string) {
 
 function platformUpdateWorkspace(options: Options) {
   return { programRoot: resolve(text(options, 'program-root', REPO)!), dataRoot: resolve(text(options, 'data-root', defaultAssetRoot())!) }
-}
-
-async function packPlatformUpdateCommand(options: Options) {
-  const releaseRoot = text(options, 'release-root'), signingKey = text(options, 'signing-key'), out = text(options, 'out')
-  if (!releaseRoot || !signingKey || !out) throw new Error('pack-platform-update 需要 --release-root、--signing-key 和 --out')
-  const { packPlatformUpdate } = await import('./platform-update-pack.mts')
-  console.log(JSON.stringify(packPlatformUpdate({ releaseRoot, signingKey, out, ...platformUpdateWorkspace(options) }), null, 2))
-  return 0
 }
 
 function platformUpdateInput(options: Options) {
@@ -794,7 +787,10 @@ const deploymentCommands: Readonly<Record<string, (options: Options, command: st
   'mcp-migrate': migrateMcpCommand,
   'validate-component-extensions': validateExtensionsCommand,
   'pack-component': packComponentCommand,
-  'pack-platform-update': packPlatformUpdateCommand,
+  'pack-platform-update': async options => (await import('./platform-update-distribution.mts')).packUpdate(
+    text(options, 'release-root'), text(options, 'signing-key'), text(options, 'out'), platformUpdateWorkspace(options)),
+  'sign-platform-update-catalog': async options => (await import('./platform-update-distribution.mts')).signCatalog(
+    text(options, 'input'), text(options, 'signing-key'), text(options, 'out')),
   'verify-platform-update': verifyPlatformUpdateCommand,
   'prepare-platform-update': preparePlatformUpdateCommand,
   'apply-platform-update': activatePlatformUpdateCommand,

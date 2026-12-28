@@ -110,15 +110,38 @@ function UpdateImpact({ result }: { result: PlatformUpdateStatus }) {
 function UpdateControls({ rpc, options }: { rpc: Rpc; options: PlatformUpdateOptions }) {
   const { id, result, problem, busy, submit, reset, refresh } = useUpdateTransaction(rpc)
   const [file, setFile] = useState<File>()
+  const [versions, setVersions] = useState<PlatformUpdateOptions['releases']>()
+  const [target, setTarget] = useState('')
+  const [catalogIssue, setCatalogIssue] = useState('')
+  useEffect(() => {
+    if (!options.releases) return
+    const active = new AbortController()
+    background('读取可更新版本', async () => {
+      try {
+        const available = await request<NonNullable<PlatformUpdateOptions['releases']>>(rpc, 'versions', {}, active.signal)
+        if (!active.signal.aborted) setVersions(available)
+      } catch (error) {
+        if (!active.signal.aborted) setCatalogIssue(error instanceof Error ? error.message : '无法读取版本目录')
+      }
+    })
+    return () => active.abort()
+  }, [rpc, options])
   const retryId = result && retryable.has(result.status) ? result.id : undefined
   const update = (name: string, allow: boolean) => submit(signal => request(rpc, name, { id, ...(allow && { confirm: true }) }, signal), allow)
-  const checkOnline = () => submit(signal => request(rpc, 'prepare-online', retryId ? { id: retryId } : {}, signal))
+  const checkOnline = () => submit(signal => request(rpc, 'prepare-online', {
+    ...(retryId && { id: retryId }), ...(target && { target }),
+  }, signal))
   return <>
     {!options.offline && <p>部署主机尚未登记平台更新信任配置。</p>}
     {options.offline && <form onSubmit={event => { event.preventDefault(); if (file) submit(signal => uploadZip(options, file, retryId, signal)) }}>
+      {options.releases && <label>兼容的在线版本 <select value={target} onChange={event => setTarget(event.target.value)} disabled={busy}>
+        <option value="">{versions?.length === 0 ? '当前版本没有匹配的更新' : '选择目标版本'}</option>
+        {versions?.map(item => <option key={item.to} value={item.to}>{item.version} · {item.arch} · {item.to.slice(0, 12)}</option>)}
+      </select></label>}
+      {catalogIssue && <p role="alert">{catalogIssue}</p>}
       <label>离线更新 ZIP <input type="file" accept=".zip,application/zip" disabled={busy} onChange={event => setFile(event.target.files?.[0])}/></label>
       <div className="hep-software-update-actions">
-        {options.online && <button type="button" disabled={busy} onClick={checkOnline}>检查更新</button>}
+        {options.online && <button type="button" disabled={busy || Boolean(options.releases && !target)} onClick={checkOnline}>检查更新</button>}
         <button type="submit" disabled={busy || !file}>导入离线包并预检</button>
       </div>
     </form>}

@@ -1,6 +1,9 @@
+import { lstatSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
+import { requireDeclaredBusinessRepository, businessRepositoryLocation } from '../../host/hep-assets/contracts/business-repository.ts'
+import { developerRepositoryIds, platformDeveloper } from '../../host/hep-context/contracts/platform-account-store.ts'
 import { bundlePaths } from './bundle-layout.mts'
-import { run } from './fsutil.mts'
+import { copyTree, run } from './fsutil.mts'
 import type { Manifest } from './manifest.mts'
 import { inspectFrozenBundleRevision, readRepositorySnapshot, repositorySnapshotPolicy, restoreRepository } from './repository.mts'
 import { assertFullOfflineManifest } from './workspace.mts'
@@ -57,4 +60,38 @@ export function restoreInstallationRepository(bundleRoot: string, repo: Reposito
   const restored = run('git', ['-C', repo.path, 'rev-parse', 'HEAD']).trim()
   if (restored !== actual) throw new Error('恢复后的 Git HEAD 与随包快照不一致：' + repo.name)
   return { path: repo.path, declared: repo.commit, actual: restored }
+}
+
+/** 全量升级已把原安装整体搬到回退目录。个人工作树和索引从该原件恢复。 */
+export function inspectPersonalWorktrees(data: string) {
+  const developer = platformDeveloper(data)
+  if (!developer) return
+  const repositories = developerRepositoryIds.map(id => {
+    const { target: path } = requireDeclaredBusinessRepository(data, id)
+    const gitDirectory = join(path, '.git')
+    if (!lstatSync(gitDirectory, { throwIfNoEntry: false })?.isDirectory() || realpathSync(gitDirectory) !== gitDirectory
+      || lstatSync(join(gitDirectory, 'objects/info/alternates'), { throwIfNoEntry: false })) {
+      throw new Error(`${id} 的 Git 状态须完全保存在可回退的本机工作树中`)
+    }
+    const git = (...args: string[]) => run('git', ['--no-optional-locks', '-C', path, ...args]).trim()
+    if (git('branch', '--show-current') !== developer.branch
+      || git('rev-parse', '--abbrev-ref', '@{upstream}') !== 'origin/' + developer.branch) {
+      throw new Error(`${id} 当前分支或上游偏离个人绑定，先保全开发现场`)
+    }
+    return { id, path, actual: git('rev-parse', 'HEAD') }
+  })
+  return { developer, repositories }
+}
+
+export function restorePersonalWorktrees(sourceData: string, targetData: string) {
+  const source = inspectPersonalWorktrees(sourceData)
+  if (!source) return
+  for (const repo of source.repositories) copyTree(repo.path, businessRepositoryLocation(targetData, repo.id).target)
+  copyTree(join(sourceData, 'config/repositories.json'), join(targetData, 'config/repositories.json'))
+  const result = inspectPersonalWorktrees(targetData)
+  if (!result || JSON.stringify(source.developer) !== JSON.stringify(result.developer)
+    || result.repositories.some((repo, index) => repo.actual !== source.repositories[index]?.actual)) {
+    throw new Error('升级后的开发者账号或业务仓提交与回退原件不一致')
+  }
+  return result.repositories
 }

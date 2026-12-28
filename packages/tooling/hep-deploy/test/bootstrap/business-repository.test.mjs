@@ -7,7 +7,7 @@ import { businessSources } from '@harness-engineering-platform/hep-assets/source
 import { businessAgentsRoot } from '@harness-engineering-platform/hep-context/workspace'
 import { requireLayoutIdentity, requireWorkspaceBootstrapSeed, workspaceDirectoryLayout, isDeclaredDirectory } from '@harness-engineering-platform/hep-context/directory-layout'
 import { pendingSourceBootstrap, sourceBootstrapServicePath } from '../../bootstrap/source-layout.mts'
-import { baseBranch, branch, businessGitFixture, git, json, publish, validRelease } from './business-repository.fixture.mjs'
+import { baseBranch, businessGitFixture, git, json, publish, validRelease } from './business-repository.fixture.mjs'
 
 test('真实控制根只在首次向导暂缓计划导入的仓，完成后恢复完整校验', async t => {
   const f = await businessGitFixture(t)
@@ -77,10 +77,10 @@ test('向导绑定独立业务仓，预览固定远端提交并保留个人分�
   const f = await businessGitFixture(t)
   const plan = await previewWorkspace(f.request)
   assert.equal(plan.businessRepository.baseCommit, f.commit)
-  assert.equal(plan.businessRepository.branch, branch)
+  assert.equal(plan.businessRepository.branch, baseBranch)
   assert.equal(existsSync(f.workstation), false)
   assert.equal(await initializeWorkspace(f.request, plan.revision), f.root)
-  assert.equal(git(f.business, 'branch', '--show-current'), branch)
+  assert.equal(git(f.business, 'branch', '--show-current'), baseBranch)
   assert.equal(git(f.business, 'rev-parse', '--abbrev-ref', '@{upstream}'), 'origin/' + baseBranch)
   assert.equal(git(f.business, 'rev-parse', 'HEAD'), f.commit)
   assert.equal(git(f.root, 'rev-parse', '--show-toplevel'), f.root)
@@ -90,7 +90,7 @@ test('向导绑定独立业务仓，预览固定远端提交并保留个人分�
   const before = readFileSync(file, 'utf8')
   const [registration] = JSON.parse(before).repositories
   assert.deepEqual([registration.path, registration.ref, registration.base_ref, registration.base_commit],
-    ['../business-agents', branch, baseBranch, f.commit])
+    ['../business-agents', baseBranch, baseBranch, f.commit])
   const existing = { ...f.request, action: 'existing' }
   assert.equal(await initializeWorkspace(existing), f.root)
   assert.equal(readFileSync(file, 'utf8'), before)

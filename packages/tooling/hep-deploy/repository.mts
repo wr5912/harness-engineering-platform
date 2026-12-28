@@ -1,7 +1,6 @@
 import { chmodSync, closeSync, constants, cpSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readlinkSync,
   readSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
-import { networkInterfaces } from 'node:os'
 import { StringDecoder } from 'node:string_decoder'
 import { pathToFileURL } from 'node:url'
 import { installBusinessAssetHistory, validateBusinessAssetHistory, type BusinessAssetHistory } from '../../host/hep-assets/contracts/business-git-history.ts'
@@ -79,10 +78,9 @@ export function writeRepositorySnapshot(source: string, file: string, commit: st
 }
 
 export function repositoryOrigin(source: string): string {
-  const remotes = run('git', ['-C', source, 'remote']).trim().split('\n')
-  const internal = Object.values(networkInterfaces()).flat().some(address => address?.family === 'IPv4' && address.address.startsWith('172.16.'))
-  const preferred = internal ? 'gitlab' : 'github'
-  const name = remotes.includes(preferred) ? preferred : remotes.includes('origin') ? 'origin' : remotes[0]
+  const remotes = git(source, 'remote').split('\n').filter(Boolean)
+  const name = remotes.includes('origin') ? 'origin' : remotes.length === 1 ? remotes[0] : undefined
+  if (!name) throw new Error('无法确定仓库主站，请配置 origin')
   return run('git', ['-C', source, 'remote', 'get-url', name]).trim()
 }
 

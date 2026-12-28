@@ -33,6 +33,7 @@ import { BrandingSettingsRow, useBranding, type BrandingForm } from './branding.
 import { BRANDING_NAMESPACE, DEFAULT_BRANDING, type BrandingSettings } from '@harness-engineering-platform/hep-branding/defaults'
 import { DatabasePage } from './database/client.tsx'
 import { MemberWorkspace, useWorkspaceAccount, type WorkspaceAccount } from './member-workspace.tsx'
+import { DeveloperTools } from './developer-tools.tsx'
 import { DatabaseSettingsRow, useDatabaseSettings, type DatabaseSettingsForm } from './database/settings.tsx'
 import { BusinessRepositorySettingsRow } from './business-repository-settings.tsx'
 import { PlatformUpdateSettingsRow } from './platform-update-settings.tsx'
@@ -450,17 +451,18 @@ function PlatformSite(props: PlatformProps) {
   const role = account?.role
   const { catalog, updates, setSettingsLauncherTarget } = props
   useLayoutEffect(() => {
-    if (!role || role === 'member') return
+    if (!role || role === 'member' || role === 'developer') return
     setSettingsLauncherTarget(document.getElementById('harness-settings'))
     return () => setSettingsLauncherTarget(null)
   }, [role, setSettingsLauncherTarget])
   useEffect(() => {
-    if (!role || role === 'member') return
+    if (!role || role === 'member' || role === 'developer') return
     background('读取平台资产', () => catalog.refresh())
     return updates.start()
   }, [catalog, role, updates])
   if (!account) return <p role="status">正在读取账号…</p>
-  if (role === 'member') return <MemberWorkspace enterConversation={props.enterConversation} showNativeConversation={props.showNativeConversation}/>
+  if (role === 'member' || role === 'developer') return <MemberWorkspace enterConversation={props.enterConversation}
+    showNativeConversation={props.showNativeConversation} developerTools={role === 'developer' ? <DeveloperTools rpc={props.rpc}/> : undefined}/>
   return <PlatformPage {...props} account={account}/>
 }
 

@@ -71,7 +71,7 @@ export function repositoryGitAuthentication(url: string, subject: string, refere
   const flags = ['-c', 'http.followRedirects=false', '-c', 'credential.helper=']
   if (!reference) return { flags, env }
   const { grant, file } = configuredGrant(reference, subject, url)
-  if (!url.startsWith('https://')) {
+  if (!/^https?:\/\//u.test(url)) {
     env.GIT_SSH_COMMAND = sshIdentity(file)
     return { flags, env }
   }

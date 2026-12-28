@@ -24,9 +24,8 @@ function bootstrapView() {
   const repositoryInput = (prefix: string) => enabled(prefix) ? {
     url: get<HTMLInputElement>(`${prefix}-url`).value.trim(),
     baseBranch: get<HTMLInputElement>(`${prefix}-base`).value.trim(),
-    personalBranch: get<HTMLInputElement>(`${prefix}-personal`).value.trim(),
     credentialRef: get<HTMLInputElement>(`${prefix}-credential`).value.trim(),
-  } : undefined
+  } : null
   const values = () => ({ action: action(), root: root.value.trim(),
     repositoryUrl: action() === 'clone' ? repository.value.trim() : undefined,
     businessRepository: repositoryInput('business'), businessPluginRepository: repositoryInput('business-plugin') })
@@ -122,6 +121,13 @@ function bootstrapLifecycle(view: ReturnType<typeof bootstrapView>, state: Boots
       invalidate()
       view.root.value = current.root || ''
       view.repository.value = current.repositoryUrl || ''
+      for (const [prefix, key] of [['business', 'businessRepository'], ['business-plugin', 'businessPluginRepository']]) {
+        const preset = current[key]
+        view.get<HTMLInputElement>(`${prefix}-enabled`).checked = Boolean(preset)
+        view.get<HTMLInputElement>(`${prefix}-url`).value = preset?.url ?? ''
+        view.get<HTMLInputElement>(`${prefix}-base`).value = preset?.baseBranch ?? 'main'
+        view.get<HTMLInputElement>(`${prefix}-credential`).value = preset?.credentialRef ?? ''
+      }
       view.get<HTMLElement>('default-root').textContent = current.root || ''
     }
     state.needsAccount = current.needsAccount === true
@@ -221,7 +227,6 @@ function repositoryFields(prefix: string, title: string, urlLabel: string, hint:
 <div id="${prefix}-fields" hidden>
 <label class="field"><span>${urlLabel}</span><input id="${prefix}-url" type="text" spellcheck="false" autocomplete="off"></label>
 <label class="field"><span>远端基线分支</span><input id="${prefix}-base" type="text" spellcheck="false" autocomplete="off"></label>
-<label class="field"><span>个人本地分支（可选）</span><input id="${prefix}-personal" type="text" spellcheck="false" autocomplete="off"></label>
 <label class="field"><span>凭据引用（可选）</span><input id="${prefix}-credential" type="text" spellcheck="false" autocomplete="off"></label>
 <p class="hint">${hint}</p></div></div>`
 }

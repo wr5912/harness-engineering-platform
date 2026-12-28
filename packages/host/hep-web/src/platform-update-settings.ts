@@ -4,23 +4,24 @@ import { lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
-import { authenticatedPrimaryAdministrator } from '@harness-engineering-platform/hep-context/authenticated-peer'
+import { authenticatedPlatformUpdater } from '@harness-engineering-platform/hep-context/authenticated-peer'
 import { contract, requirePlatformLayout } from '@harness-engineering-platform/hep-context/directory-layout'
 import type { PlatformUpdateOptions, PlatformUpdateStatus } from '@harness-engineering-platform/hep-context/platform-rpc'
+import { platformCatalogByteLimit, verifyPlatformUpdateCatalog } from '@harness-engineering-platform/hep-context/platform-update-catalog'
 import { failure } from '@harness-engineering-platform/hep-context/rpc-result'
 import { programRoot } from '@harness-engineering-platform/hep-context/workspace'
 import { receivePlatformUpdate, type UpdateUpload } from './platform-update-upload.ts'
 
 type Peer = Parameters<ConnectionRpcHandler>[3]
 type Command = 'prepare-platform-update' | 'apply-platform-update' | 'recover-platform-update' | 'platform-update-status'
-type Media = { flag: '--bundle-url' | '--bundle'; value: string; close?(): void }
+type Media = { flag: '--bundle-url' | '--bundle'; value: string; expectedManifest?: string; close?(): void }
 type Pending = { id: string; actor: string; media: Media }
 type Receipt = { id: string; status: string; release?: { arch: string; manifestSha256: string;
   compatibility: { programCommit: string }; components: { program: { commit: string } } };
   preview?: { program: { changes: string[]; conflicts: string[] }; managerHome: { changes: string[]; preserveLocal: string[] } };
   busy?: unknown[]; failure?: unknown; recoveryError?: unknown; cleanupError?: unknown }
 type RunUpdate = (data: string, command: Command, args: string[]) => Promise<Receipt>
-type Config = { key: string; online?: string }
+type Config = { key: string; online?: string; catalog?: string }
 
 const execFile = promisify(execute)
 const transactionPattern = new RegExp(`^${contract.segments.UUID}$`, 'u')
@@ -43,6 +44,13 @@ function protectedFile(path: string) {
   return info
 }
 
+function httpsSource(value: unknown, name: string) {
+  if (typeof value !== 'string') throw new Error(`${name}须为 HTTPS 地址`)
+  const url = new URL(value)
+  if (url.protocol !== 'https:' || url.username || url.password || url.hash) throw new Error(`${name}须为 HTTPS 地址`)
+  return url.href
+}
+
 function updateConfig(data: string): Config | undefined {
   const location = join(data, 'config/platform-update.json')
   if (!lstatSync(location, { throwIfNoEntry: false })) return
@@ -50,15 +58,13 @@ function updateConfig(data: string): Config | undefined {
   let value: unknown
   try { value = JSON.parse(readFileSync(location, 'utf8')) }
   catch { throw new Error('平台更新配置须为有效的 JSON 文件') }
-  const { trustedKey, sourceUrl } = fields(value, ['trustedKey', 'sourceUrl'])
+  const { trustedKey, sourceUrl, catalogUrl } = fields(value, ['trustedKey', 'sourceUrl', 'catalogUrl'])
   if (typeof trustedKey !== 'string' || !trustedKey.trim()) throw new Error('请在平台更新配置中登记受信公钥')
   const key = resolve(data, 'config', trustedKey)
   protectedFile(key)
-  if (sourceUrl === undefined) return { key }
-  if (typeof sourceUrl !== 'string') throw new Error('平台更新的在线来源须为 HTTPS 地址')
-  const url = new URL(sourceUrl)
-  if (url.protocol !== 'https:' || url.username || url.password || url.hash) throw new Error('平台更新的在线来源须为 HTTPS 地址')
-  return { key, online: url.href }
+  if (sourceUrl !== undefined && catalogUrl !== undefined) throw new Error('请为此站点选择一个平台更新来源')
+  if (catalogUrl !== undefined) return { key, catalog: httpsSource(catalogUrl, '平台版本目录') }
+  return sourceUrl === undefined ? { key } : { key, online: httpsSource(sourceUrl, '平台更新的在线来源') }
 }
 
 function configured(data: string) {
@@ -96,19 +102,54 @@ function view(receipt: Receipt, sourceReady: boolean): PlatformUpdateStatus {
 }
 
 function authorization(peer: Peer, signal = peer.signal) {
-  const actor = authenticatedPrimaryAdministrator(peer)
+  const actor = authenticatedPlatformUpdater(peer)
   const verify = () => {
     signal.throwIfAborted()
-    if (!actor || authenticatedPrimaryAdministrator(peer) !== actor) throw new Error('平台更新需要主管理员直接登录')
+    if (!actor || authenticatedPlatformUpdater(peer) !== actor) throw new Error('平台更新需要主管理员或本机已绑定的开发者直接登录')
   }
-  if (!actor) throw new Error('平台更新需要主管理员直接登录')
+  if (!actor) throw new Error('平台更新需要主管理员或本机已绑定的开发者直接登录')
   return { actor, verify }
 }
 
 function updateOptions(data: string, uploadPath: string, payload: unknown): PlatformUpdateOptions {
   fields(payload, [])
   const config = updateConfig(data)
-  return { offline: Boolean(config), online: Boolean(config?.online), uploadPath }
+  return { offline: Boolean(config), online: Boolean(config?.online || config?.catalog), uploadPath,
+    ...(config?.catalog && { releases: [] }) }
+}
+
+async function onlineReleases(config: Config, signal: AbortSignal) {
+  if (!config.catalog) throw new Error('部署主机尚未配置签名版本目录')
+  const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(15_000)])
+  const request = fetch(config.catalog, { redirect: 'error', signal: requestSignal })
+  const installed = execFile('git', ['-C', resolve(programRoot()), 'rev-parse', 'HEAD'], { signal: requestSignal, timeout: 3000 })
+  const [response, { stdout }] = await Promise.all([request, installed])
+  if (!response.ok || !response.body) throw new Error('无法读取平台版本目录')
+  const reader = response.body.getReader()
+  const chunks: Buffer[] = []
+  let bytes = 0
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      bytes += value.byteLength
+      if (bytes > platformCatalogByteLimit) throw new Error('平台版本目录超出大小限制')
+      chunks.push(Buffer.from(value))
+    }
+  } finally { await reader.cancel().catch(() => {}) }
+  const arch = process.arch === 'x64' ? 'amd64' : process.arch
+  return verifyPlatformUpdateCatalog(Buffer.concat(chunks), readFileSync(config.key))
+    .filter(entry => entry.arch === arch && entry.from === stdout.trim())
+}
+
+async function onlineMedia(config: Config, target: unknown, signal: AbortSignal): Promise<Media> {
+  if (config.catalog) {
+    const entry = (await onlineReleases(config, signal)).find(item => item.to === target)
+    if (!entry) throw new Error('所选版本不再适用于当前安装，请重新检查')
+    return { flag: '--bundle-url', value: new URL(entry.media, config.catalog).href, expectedManifest: entry.manifestSha256 }
+  }
+  if (!config.online || target !== undefined) throw new Error('部署主机尚未配置所选在线更新来源')
+  return { flag: '--bundle-url', value: config.online }
 }
 
 function updateArguments(data: string, id: string, media?: Media) {
@@ -137,6 +178,9 @@ export function createPlatformUpdateSettings(data: string, uploadPath: string, r
     verify()
     const receipt = await invoke('prepare-platform-update', candidate.id, candidate.media)
     verify()
+    if (candidate.media.expectedManifest && receipt.release?.manifestSha256 !== candidate.media.expectedManifest) {
+      throw new Error('取得的升级包与签名版本目录记录不同')
+    }
     if (pending !== candidate) dropPending()
     pending = candidate
     return view(receipt, true)
@@ -149,13 +193,16 @@ export function createPlatformUpdateSettings(data: string, uploadPath: string, r
     const { actor, verify } = authorization(peer, AbortSignal.any([peer.signal, signal]))
     verify()
     if (endpoint === 'options') return updateOptions(data, uploadPath, payload)
-    if (endpoint === 'prepare-online') {
-      const { id } = fields(payload, ['id'])
-      const media = configured(data).online
-      if (!media) throw new Error('部署主机尚未配置在线更新来源')
-      return exclusive(() => prepare({ id: id === undefined ? randomUUID() : transactionId(id), actor,
-        media: { flag: '--bundle-url', value: media } }, verify))
+    if (endpoint === 'versions') {
+      fields(payload, [])
+      const releases = await onlineReleases(configured(data), AbortSignal.any([peer.signal, signal]))
+      return releases.map(({ version, arch, to }) => ({ version, arch, to }))
     }
+    if (endpoint === 'prepare-online') return exclusive(async () => {
+      const { id, target } = fields(payload, ['id', 'target'])
+      const media = await onlineMedia(configured(data), target, AbortSignal.any([peer.signal, signal]))
+      return prepare({ id: id === undefined ? randomUUID() : transactionId(id), actor, media }, verify)
+    })
     const input = fields(payload, endpoint === 'apply' || endpoint === 'recover' ? ['id', 'confirm'] : ['id'])
     const id = transactionId(input.id)
     if (endpoint === 'status') return view(await invoke('platform-update-status', id), pending?.id === id && pending.actor === actor)
@@ -171,8 +218,8 @@ export function createPlatformUpdateSettings(data: string, uploadPath: string, r
   }
 
   const handle: ConnectionRpcHandler = async (endpoint, payload, signal, peer) => {
-    if (!authenticatedPrimaryAdministrator(peer)) return failure('forbidden', '平台更新需要主管理员直接登录')
-    if (!['options', 'prepare-online', 'recheck', 'status', 'apply', 'recover'].includes(endpoint)) return failure('not_found', '未知的平台更新操作')
+    if (!authenticatedPlatformUpdater(peer)) return failure('forbidden', '平台更新需要主管理员或本机已绑定的开发者直接登录')
+    if (!['options', 'versions', 'prepare-online', 'recheck', 'status', 'apply', 'recover'].includes(endpoint)) return failure('not_found', '未知的平台更新操作')
     try { return { ok: true, value: await request(endpoint, payload, peer, signal) } }
     catch (error) { return failure('platform_update_failed', error instanceof Error ? error.message : '平台更新操作失败') }
   }

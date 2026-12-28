@@ -7,7 +7,7 @@ import { requirePlatformLayout } from '../../../host/hep-context/contracts/direc
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
-import { defaultRepository, extensionDigest, initializeWorkspace, inspectWorkspace, previewWorkspace, rememberWorkspace, type SetupRequest } from './workspace.ts'
+import { bootstrapRepositoryDefaults, extensionDigest, initializeWorkspace, inspectWorkspace, previewWorkspace, rememberWorkspace, type SetupRequest } from './workspace.ts'
 import { managedState } from '../platform-lifecycle.mts'
 import { installedToolBin } from '../bundle-layout.mts'
 import { lockSourceWorkspaceLayout, sourceWorkspaceRoot } from '../workspace-layout-lock.mts'
@@ -170,7 +170,7 @@ async function serveBootstrapApi(context: BootstrapContext, path: string, req: I
   }
   if (path === base + 'bootstrap/status' && req.method === 'GET') {
     const current = await inspectWorkspace(context.root)
-    return reply(res, 200, { ...current, repositoryUrl: defaultRepository, phase: context.phase, error: context.error })
+    return reply(res, 200, { ...current, ...bootstrapRepositoryDefaults(), phase: context.phase, error: context.error })
   }
   if (req.method !== 'POST' || req.headers.origin !== `http://${req.headers.host}`) {
     return reply(res, 403, { error: '请从初始化页面发起操作' })

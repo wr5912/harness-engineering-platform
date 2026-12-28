@@ -23,6 +23,7 @@
     "./business-identity": "./contracts/business-identity.ts",
     "./business-module": "./contracts/business-module.ts",
     "./business-repository": "./contracts/business-repository.ts",
+    "./developer-repositories": "./contracts/developer-repositories.ts",
     "./candidate-files": "./contracts/candidate-files.ts",
     "./dependency-declarations": "./contracts/dependency-declarations.ts",
     "./candidate-path": "./contracts/candidate-path.ts",

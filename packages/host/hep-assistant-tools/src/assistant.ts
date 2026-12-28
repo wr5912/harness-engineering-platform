@@ -166,8 +166,7 @@ class Assistant {
   private sourceNotice(repositoryId: string | undefined) {
     const policy = currentRepositorySource(this.root, repositoryId === 'data' ? 'data' : 'business-agents')
     if (!policy) return ''
-    const fallback = policy.transport_candidates.slice(1).join('、') || '无'
-    return `当前来源事实（优先于历史 Session、registry source_repository 和 remote 名称）：有效传输地址为 ${policy.effective_transport_url}；备用地址为 ${fallback}。当前有效地址才是推送和评测目标。`
+    return `当前项目登记的 Git 地址是 ${policy.canonical_url}。本次同步、推送和评测使用该地址。`
   }
 
   private async inspect(id: string, signal?: AbortSignal, readOnly = false) {
@@ -828,15 +827,16 @@ class Assistant {
       const operationSignal = signal ? AbortSignal.any([signal, peer.signal]) : peer.signal
       operationSignal.throwIfAborted()
       if (request.cwd !== undefined) requireWritableManagementCwd(this.root, request.cwd)
-      if (request.sessionId) {
-        const { state, session, observedEvents } = await this.inspect(request.sessionId, operationSignal, true)
+      const target = request.address?.kind === 'subagent' ? request.address.parentSessionId : request.address?.sessionId ?? request.sessionId
+      if (target) {
+        const { state, session, observedEvents } = await this.inspect(target, operationSignal, true)
         this.requireSessionOwner(state, session.header.cwd)
         requireWritableManagementCwd(this.root, session.header.cwd, state.repository)
         if (method === 'cancel') {
           const events = observedEvents ?? session.snapshotEvents()
           operationSignal.throwIfAborted()
           const received = await invoke(operationSignal)
-          this.authority.revokeTurn(request.sessionId, events)
+          this.authority.revokeTurn(target, events)
           return received
         }
       }

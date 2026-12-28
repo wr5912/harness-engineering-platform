@@ -57,7 +57,7 @@
       { "from": "@harness-engineering-platform/hep-context/workspace",
         "exports": ["appliedPlatform", "businessAgentsRoot", "programRoot", "workspaceConfigPath", "workspaceIdentity"] },
       { "from": "@harness-engineering-platform/hep-context/paths", "exports": ["instanceStateRoot", "workspaceLocalPath"] },
-      { "from": "@harness-engineering-platform/hep-context/repository-remotes", "exports": ["sameRepositorySource", "transportCandidates"] },
+      { "from": "@harness-engineering-platform/hep-context/repository-remotes", "exports": ["sameRepositorySource"] },
       { "from": "@harness-engineering-platform/hep-context/dsh-runtime", "exports": ["runtimeModule"] },
       { "from": "@harness-engineering-platform/hep-persistence-postgres/evaluation-registration", "exports": ["evaluationEnabled", "evaluationStaging"] }
     ],

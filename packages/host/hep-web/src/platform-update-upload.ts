@@ -6,7 +6,7 @@ import { pipeline } from 'node:stream/promises'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
 import type {} from '@deepseek-ai/dsh-host-webserver'
-import { authenticatedPrimaryAdministrator } from '@harness-engineering-platform/hep-context/authenticated-peer'
+import { authenticatedPlatformUpdater } from '@harness-engineering-platform/hep-context/authenticated-peer'
 import { allocatePublicationScratch } from '@harness-engineering-platform/hep-context/migration-file'
 import { PLATFORM_UPDATE_UPLOAD, type PlatformUpdateStatus } from '@harness-engineering-platform/hep-context/platform-rpc'
 import { browserAuthority, sameBrowserOrigin } from './browser-origin.ts'
@@ -54,7 +54,7 @@ function uploadRequest(req: IncomingMessage) {
 export function registerPlatformUpdateUpload(ctx: Context, upload: Upload, publicUrl?: string) {
   ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: PLATFORM_UPDATE_UPLOAD, auth: 'required',
     async handler(req, res, peer) {
-      if (!peer || !authenticatedPrimaryAdministrator(peer)) return send(res, 403, { error: '平台更新需要主管理员直接登录' })
+      if (!peer || !authenticatedPlatformUpdater(peer)) return send(res, 403, { error: '平台更新需要主管理员或本机已绑定的开发者直接登录' })
       if (req.method !== 'POST') return send(res, 405, { error: '仅接受 ZIP 上传' }, { allow: 'POST' })
       if (!sameBrowserOrigin(req, browserAuthority(ctx.webServer.protocol, req, publicUrl))) {
         return send(res, 403, { error: '平台更新只接受同源上传' })
