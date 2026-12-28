@@ -6,10 +6,10 @@ Harness工程平台（HEP）使用 DeepSeek Harness（DSH）构建、调试和�
 
 ## 快速启动
 
-完整源码环境从[七仓控制仓](https://github.com/wr5912/hep-lab/tree/feat/PLATFORM-quasi-production-20261122)开始。首次初始化按锁定来源准备六个子仓。先核对[源码主机部署条件](docs/platform-design/23_离线一键打包与安装.md#源码主机部署)，业务实例需 Docker 和目标架构的标准 Runtime。
+完整源码环境从[七仓控制仓](https://github.com/wr5912/hep-lab/tree/main)开始。首次初始化按锁定来源准备六个子仓。先核对[源码主机部署条件](docs/platform-design/23_离线一键打包与安装.md#源码主机部署)，业务实例需 Docker 和目标架构的标准 Runtime。
 
 ```bash
-git clone --branch feat/PLATFORM-quasi-production-20261122 https://github.com/wr5912/hep-lab.git
+git clone --branch main https://github.com/wr5912/hep-lab.git
 cd hep-lab
 source ./tools/hep-env.sh --inherit
 ./tools/hep-lab workspace init
@@ -17,7 +17,7 @@ source ./tools/hep-env.sh --inherit
 ./tools/hep-lab platform platform start
 ```
 
-已有本程序仓、需要准备另一套完整环境时，可运行 `packages/tooling/hep-deploy/platform-support/hep-lab-bootstrap.sh --ref feat/PLATFORM-quasi-production-20261122 --destination "$HOME/hep-lab"`。已有集成工作区直接在根目录加载环境，核对来源后启动。
+已有本程序仓、需要准备另一套完整环境时，可运行 `packages/tooling/hep-deploy/platform-support/hep-lab-bootstrap.sh --ref main --destination "$HOME/hep-lab"`。已有集成工作区直接在根目录加载环境，核对来源后启动。
 
 打开终端给出的 `/hep/` 地址，默认 http://127.0.0.1:18120/hep/ 。按引导完成工作区绑定。新部署按[账号说明](packages/host/hep-web/README.md)分别设置管理员密码。初次使用管理对话前，在「设置 → 模型」配置模型。管理登录与业务实例的访问方式独立。
 
@@ -39,6 +39,6 @@ source ./tools/hep-env.sh --inherit
 
 ## 研发入口
 
-- [协作约定](AGENTS.md) · [平台设计](docs/platform-design/README.md) · [七仓审查原则](https://github.com/wr5912/hep-lab/blob/feat/PLATFORM-quasi-production-20261122/REVIEW.md)
+- [协作约定](AGENTS.md) · [平台设计](docs/platform-design/README.md) · [七仓审查原则](https://github.com/wr5912/hep-lab/blob/main/REVIEW.md)
 - [命令行](apps/cli/README.md) · [工程检查](scripts/check/README.md) · [平台验收](docs/acceptance.md)
 - [规范来源与适用范围](docs/standards/SOURCES.md#适用范围)
