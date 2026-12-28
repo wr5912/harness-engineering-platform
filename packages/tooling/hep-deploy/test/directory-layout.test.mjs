@@ -709,13 +709,17 @@ test('安装后的管理进程在业务仓所在挂载内暂存并发布检出',
   writeFileSync(installation, JSON.stringify({ schemaVersion: 1, package: { commit }, data: { commit },
     source: { programOrigin: origin, dataOrigin: origin },
     workspace: { directoryLayoutVersion: contract.splitWorkspace.version, repositories } }))
+  ensureDirectory(root, '.tmp')
   const mount = managerWorkspaceMount(manager)
   const module = new URL('../../../host/hep-assets/contracts/business-repository.ts', import.meta.url).href
+  const layout = new URL('../../../host/hep-context/contracts/directory-layout.ts', import.meta.url).href
   const script = `import assert from 'node:assert/strict'
     import { existsSync, mkdirSync, renameSync } from 'node:fs'
     import { withBusinessCheckoutScratch } from ${JSON.stringify(module)}
+    import { requireLayout } from ${JSON.stringify(layout)}
     const [root, data, target] = process.argv.slice(1)
     assert.equal(existsSync(root + '/.git'), false)
+    requireLayout(root)
     await withBusinessCheckoutScratch(data, target, async checkout => {
       assert.ok(checkout.startsWith(root + '/manager-workspace/.tmp/'))
       mkdirSync(checkout)
