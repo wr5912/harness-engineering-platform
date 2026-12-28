@@ -5,16 +5,13 @@ import { dshSourceLockPath } from '../../host/hep-context/contracts/source-lock.
 import { workspaceExtensionPaths } from './extensions/entries.mts'
 import { assertSafeArchive, isSubpath, run, tarExtract } from './fsutil.mts'
 import { sha256File, verifyEntries, type FileEntry } from './manifest.mts'
-import { platformLayoutResource, type verifyPlatformUpdate } from './platform-update-manifest.mts'
+import { platformLayoutResource, programMigrationPath, type verifyPlatformUpdate } from './platform-update-manifest.mts'
 import { inventoryName, observed, planPlatformAssets, type UpdateChange } from './platform-update-preview.mts'
 import { managerProfileProject } from './program-dependencies.mts'
 import { managerWorkspaceDescriptor } from './profile/manager-context.mts'
 import { overlayName, profileSourcesName, readManagementProjection } from './profile/management-projection.mts'
 import { renderPreparedProfileProjection } from './profile/prepare.mts'
 import { readRepositorySnapshot, snapshotMetadataSuffix, validateBundledBranch } from './repository.mts'
-
-const migrationRoots = ['packages/host/hep-persistence-postgres/resources/migrations', 'platform/store/migrations']
-export const programMigrationPath = (path: string) => migrationRoots.some(prefix => path === prefix || path.startsWith(prefix + '/'))
 
 export function availableUpdateBytes(root: string) {
   const info = statfsSync(root)
