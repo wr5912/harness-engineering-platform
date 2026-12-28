@@ -1,0 +1,23 @@
+# 平台管理助手默认使用 DeepSeek-V4.1-Flash（API ID: deepseek-flash）。
+# 默认配置处于 bundle 层，原生配置编辑器可写入 Profile 用户 Patch；业务实例独立配置。
+- id: agent-default-model
+  config:
+    provider: deepseek-official
+    model: deepseek-flash
+    reasoningEffort: max
+- id: llm-deepseek
+  config:
+    thinking: enabled
+    reasoningEffort: max
+- id: directory-picker
+  disabled: true
+- insert:
+    - id: platform-branding
+      name: ./lib/branding-config.js
+      disabled: false
+    - id: mcp-session-manager
+      name: ./lib/platform-mcp-manager.js
+      disabled: false
+    - id: platform-directory-picker
+      name: '@deepseek-ai/dsh-host-directory-picker-browse'
+      disabled: false

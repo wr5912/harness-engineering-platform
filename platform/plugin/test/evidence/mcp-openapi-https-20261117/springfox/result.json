@@ -1,0 +1,34 @@
+{
+  "passed": true,
+  "framework": {
+    "springfox-swagger-common": "2.9.2",
+    "springfox-swagger2": "2.9.2",
+    "swagger-annotations": "1.5.20",
+    "swagger-models": "1.5.20"
+  },
+  "specUrl": "https://127.0.0.1:34369/fixture/v2/api-docs",
+  "swagger": "2.0",
+  "basePath": "/fixture",
+  "tools": [
+    "springfox_create",
+    "springfox_get"
+  ],
+  "checks": [
+    "real-framework-generated-spec",
+    "default-skip-certificate-verification",
+    "strict-certificate-rejection",
+    "authenticated-discovery",
+    "int64-path",
+    "enum-and-array-query",
+    "nested-model",
+    "json-post-201",
+    "native-mcp-call",
+    "legacy-platform-call",
+    "strict-private-ca-call",
+    "business-plugin-to-platform-mcp-to-real-https",
+    "business-dependency-graph",
+    "mcp-url-and-token-only",
+    "native-mcp-get",
+    "native-mcp-post"
+  ]
+}

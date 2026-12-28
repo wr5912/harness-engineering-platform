@@ -1,8 +1,0 @@
-{
-  "name": "hep-tools-browser-dependencies",
-  "version": "1.0.0",
-  "private": true,
-  "dependencies": {
-    "playwright": "1.61.1"
-  }
-}

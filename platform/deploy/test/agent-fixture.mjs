@@ -1,0 +1,95 @@
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { copyFileSync, readFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { collectEntries, writeChecksums } from '../manifest.mts'
+import { dockerResourceVersions } from '../docker-resources.mts'
+
+const hash = value => createHash('sha256').update(value).digest('hex')
+export function write(path, text, mode) { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text, mode ? { mode } : {}) }
+export function command(name, args, cwd) { const result = spawnSync(name, args, { cwd, encoding: 'utf8' }); assert.equal(result.status, 0, result.stderr); return result.stdout.trim() }
+export function elf(arch) { const bytes = Buffer.alloc(64); bytes.set([0x7f, 0x45, 0x4c, 0x46, 2, 1]); bytes.writeUInt16LE(arch === 'arm64' ? 183 : 62, 18); return bytes }
+export function fixture(t, arch = 'amd64', id = 'business:alpha') {
+  const root = mkdtempSync(join(tmpdir(), 'standalone-pack-')), program = join(root, 'program'), data = join(root, 'data'), business = join(root, 'business'), resources = join(root, 'resources'), out = join(root, 'out')
+  t.after(() => {
+    rmSync(root, { recursive: true, force: true })
+  })
+  const candidate = join(business, 'agents/alpha'), fingerprint = 'sha256:' + 'f'.repeat(64), tag = `dsh:fixture-${arch}`
+  write(join(data, 'config/repositories.json'), JSON.stringify({ repositories: [{ id: 'business-agents', path: business }] }))
+  write(join(business, 'manifest.yaml'), 'agents:\n- {agent_id: alpha, path: agents/alpha, status: active}\n')
+  write(join(candidate, 'harness.yaml'), 'agent: {id: alpha}\nloadable_assets:\n  workspace: dsh/workspace\n  preset_root: dsh/presets\n  managed_root: dsh/managed\n  preset_id: alpha-main\n  profile_patch: dsh/managed/alpha.patch.yml\ncredential_environment_keys: [TEST_MODEL_KEY]\n')
+  write(join(candidate, 'dsh/workspace/AGENTS.md'), '# 初版\n')
+  write(join(candidate, 'dsh/workspace/.env'), 'TEST_MODEL_KEY="synthetic-fixture-value"\n')
+  write(join(candidate, 'dsh/presets/alpha-main/agent.cordis.yml'), '[]\n')
+  write(join(candidate, 'dsh/managed/alpha.patch.yml'), '[]\n')
+  write(join(data, 'agents/other/private.md'), '其他业务资料，不应进入包')
+  write(join(candidate, 'RuntimeHOME/sessions/private.jsonl'), '旧会话，不应进入包')
+  command('git', ['init', '-q'], business)
+  command('git', ['add', '.'], business)
+  command('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', '原始测试资产'], business)
+  if (id.includes('@')) command('git', ['tag', decodeURIComponent(id.split('@')[1])], business)
+  write(join(candidate, 'dsh/workspace/AGENTS.md'), '# 当前已保存且未提交的业务规则\n')
+  write(join(program, 'runtime/adapters/dsh-container/source_contract.py'), `import json\nprint(json.dumps({"tag":${JSON.stringify(tag)},"fingerprint":${JSON.stringify(fingerprint)}}))\n`)
+  for (const name of ['mcp-client-manager.js', 'mcp-manager.js', 'business-runtime.js', 'standalone-bootstrap.js', 'standalone-plugin.js', 'standalone-bridge.js', 'standalone-connection.js', 'standalone-knowledge.js']) write(join(program, 'platform/plugin/lib', name), 'export {}\n')
+  symlinkSync(new URL('../../plugin/node_modules', import.meta.url), join(program, 'platform/plugin/node_modules'), 'dir')
+  write(join(program, 'runtime/adapters/dsh-web/lib/container-webserver.mjs'), 'export {}\n')
+  write(join(program, 'runtime/adapters/dsh-container/runtime-compat/index.mjs'), 'export {}\n')
+  mkdirSync(join(program, 'platform/deploy'), { recursive: true })
+  copyFileSync(new URL('../bootstrap-docker.sh', import.meta.url), join(program, 'platform/deploy/bootstrap-docker.sh'))
+  mkdirSync(join(program, 'platform/deploy/agent/runtime'), { recursive: true })
+  for (const name of ['standalone_agent_launcher', 'install.sh', 'README.md', 'config.README.md']) copyFileSync(new URL(`../agent/runtime/${name}`, import.meta.url), join(program, 'platform/deploy/agent/runtime', name))
+  const image = join(root, 'image'), config = JSON.stringify({ architecture: arch, os: 'linux', config: { Labels: { 'org.harness-engineering-platform.dsh.image-build-fingerprint': fingerprint } } })
+  const imageId = hash(config)
+  write(join(image, imageId + '.json'), config)
+  write(join(image, 'manifest.json'), JSON.stringify([{ Config: imageId + '.json', RepoTags: [tag], Layers: [] }]))
+  mkdirSync(join(resources, 'images'), { recursive: true })
+  command('tar', ['-C', image, '-cf', join(resources, 'images/dsh-runtime.tar'), 'manifest.json', imageId + '.json'])
+  const dockerFiles = join(root, 'docker-files')
+  write(join(dockerFiles, 'docker/docker'), elf(arch), 0o755)
+  write(join(dockerFiles, 'docker/dockerd'), elf(arch), 0o755)
+  mkdirSync(join(resources, 'docker'), { recursive: true })
+  command('tar', ['-C', dockerFiles, '-czf', join(resources, 'docker/docker-fixture.tgz'), 'docker'])
+  write(join(resources, 'docker/docker-compose'), elf(arch), 0o755)
+  const hostResources = join(program, '.local/docker-resources', arch)
+  mkdirSync(hostResources, { recursive: true })
+  copyFileSync(join(resources, 'docker/docker-fixture.tgz'), join(hostResources, `docker-${dockerResourceVersions.docker}.tgz`))
+  copyFileSync(join(resources, 'docker/docker-compose'), join(hostResources, 'docker-compose'))
+  const hostFiles = collectEntries(hostResources)
+  write(join(hostResources, 'manifest.json'), JSON.stringify({ schemaVersion: 1, arch, version: dockerResourceVersions.docker, composeVersion: dockerResourceVersions.compose, files: hostFiles, sources: { docker: {}, compose: {} } }))
+  writeChecksums(hostResources, hostFiles)
+  const resourceManifest = { schemaVersion: 1, arch, createdAt: '2026-10-29T00:00:00Z', image: { tag, id: `sha256:${imageId}`, arch, fingerprint, archive: 'images/dsh-runtime.tar' }, docker: { files: collectEntries(join(resources, 'docker')) }, dependencies: [] }
+  write(join(resources, 'resources.json'), JSON.stringify(resourceManifest))
+  write(join(program, 'platform/plugin/package.json'), JSON.stringify({ dependencies: {} }))
+  catalog({ program })
+  const beforePath = process.env.PATH, bin = join(root, 'audit-bin'), trace = join(root, 'audit-calls.jsonl')
+  write(join(bin, 'docker'), `#!${process.execPath}
+const fs = require('node:fs')
+const args = process.argv.slice(2)
+fs.appendFileSync(${JSON.stringify(trace)}, JSON.stringify(args) + '\\n')
+if (args[0] === 'image' && args[1] === 'inspect') {
+  console.log(JSON.stringify([{ Id: ${JSON.stringify('sha256:' + imageId)}, Architecture: ${JSON.stringify(arch)},
+    Os: 'linux', Config: { Labels: { 'org.harness-engineering-platform.dsh.image-build-fingerprint': ${JSON.stringify(fingerprint)} } },
+    RepoTags: [${JSON.stringify(tag)}] }]))
+} else if (args[0] === 'run') {
+  const input = fs.readFileSync(0, 'utf8')
+  if (!input.includes('const contract = ')) throw new Error('Runtime probe was not provided on stdin')
+  console.log(JSON.stringify({ status: 'passed' }))
+} else {
+  process.exit(91)
+}
+`, 0o755)
+  process.env.PATH = bin + ':' + beforePath
+  t.after(() => { process.env.PATH = beforePath })
+  return { root, candidate, program, data, business, resources, out, id, trace, input: { programRoot: program, assetRoot: data, agentId: 'alpha', experimentId: id, arch, mode: 'online', resourcesDir: resources, out } }
+}
+
+export function catalog(f, dependencies = {}, python = '') {
+  write(join(f.program, 'runtime/adapters/dsh-container/standalone-deps/package.json'), JSON.stringify({ dependencies }))
+  write(join(f.program, 'runtime/adapters/dsh-container/standalone-deps/package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: { '': { dependencies }, ...Object.fromEntries(Object.entries(dependencies).map(([name, version]) => ['node_modules/' + name, { version, integrity: 'sha512-fixture' }])) } }))
+  write(join(f.program, 'runtime/adapters/dsh-container/standalone-deps/requirements.txt'), python)
+}
+export function exportRecord(f, result) {
+  return JSON.parse(readFileSync(join(f.data, '.local/artifacts/agent-deployments', result.manifest.package.name + '.export.json'), 'utf8'))
+}

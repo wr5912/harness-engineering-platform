@@ -1,0 +1,15 @@
+{
+  "passed": true,
+  "checks": [
+    "create",
+    "skip-verification-default",
+    "explicit-strict",
+    "save-reread",
+    "certificate-reason",
+    "edit-tls",
+    "https-discovery",
+    "type-switch",
+    "mobile-dark-no-overflow"
+  ],
+  "browserErrors": []
+}

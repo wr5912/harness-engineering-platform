@@ -1,0 +1,10 @@
+{
+  "passed": true,
+  "checks": [
+    "business-plugin-to-platform-mcp-to-real-upstream",
+    "business-dependency-graph",
+    "mcp-url-and-token-only",
+    "native-mcp-get",
+    "native-mcp-post"
+  ]
+}

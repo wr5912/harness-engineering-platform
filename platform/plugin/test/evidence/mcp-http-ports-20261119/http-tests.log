@@ -1,0 +1,18 @@
+(node:309063) ExperimentalWarning: DecompressInterceptor is experimental and subject to change
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ 平台 HTTP 传输不能进入业务 Runtime 构建 (15.937918ms)
+✔ HTTP/HTTPS 的完整 Fetch 禁止端口集合均能派发至底层传输 (148.073045ms)
+✔ 真实 HTTP 10080 支持 Request 输入、Header、状态和压缩响应 (43.261421ms)
+✔ 真实 HTTPS 10080 保留服务级证书开关与私有 CA (40.118334ms)
+✔ 重定向保持显式端口，按规则改写方法并剥离跨源凭据 (29.056805ms)
+✔ SSE 返回流而非等待结束；读取可取消且关闭底层连接 (10.067663ms)
+✔ 连接失败和响应中断保留真实原因、阶段、HTTP 方法及 URL (26.38221ms)
+✔ 真实第三方 MCP 10080 经管理页面 API 发现、SDK SSE 调用及关闭 (1480.411649ms)
+ℹ tests 8
+ℹ suites 0
+ℹ pass 8
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 2339.287227

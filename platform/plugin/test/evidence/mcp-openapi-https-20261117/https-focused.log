@@ -1,0 +1,53 @@
+✔ 流式响应超限即取消；目录预算覆盖字节和深度 (44.35627ms)
+✔ 共享发现独立取消，最后调用者取消上游，全局最多四个执行 (47.58809ms)
+✔ 小型共享引用文档拒绝指数展开，正常文档仍能发现 (93.802926ms)
+▶ 13 个规范版本：HTTPS → 实际 MCP 初始化/目录/GET/POST/Resource
+  ✔ 1.0 (336.131676ms)
+  ✔ 1.1 (139.037845ms)
+  ✔ 1.2 (158.762638ms)
+  ✔ Swagger 2.0 / OpenAPI 2.0 (156.310858ms)
+  ✔ 3.0.0 (127.546526ms)
+  ✔ 3.0.1 (111.829264ms)
+  ✔ 3.0.2 (73.01643ms)
+  ✔ 3.0.3 (94.035366ms)
+  ✔ 3.0.4 (105.2962ms)
+  ✔ 3.1.0 (309.49723ms)
+  ✔ 3.1.1 (202.415074ms)
+  ✔ 3.1.2 (171.548398ms)
+  ✔ 3.2.0 (172.231631ms)
+✔ 13 个规范版本：HTTPS → 实际 MCP 初始化/目录/GET/POST/Resource (2191.438711ms)
+✔ 默认忽略证书，显式严格模式展示真实原因且服务级变更立即生效 (76.637606ms)
+✔ 私有 CA 通过 NODE_EXTRA_CA_CERTS 在启动时加载，严格模式完成规范与实际调用 (1471.587693ms)
+Using configuration from /tmp/hep-openapi-https-YKV4Mq/signing.conf
+Check that the request matches the signature
+Signature ok
+The Subject's Distinguished Name is as follows
+commonName            :ASN.1 12:'expired'
+Certificate is to be certified until Jan  2 00:00:00 2020 GMT (-2512 days)
+
+Write out database with 1 new entries
+Database updated
+Using configuration from /tmp/hep-openapi-https-YKV4Mq/signing.conf
+Check that the request matches the signature
+Signature ok
+The Subject's Distinguished Name is as follows
+commonName            :ASN.1 12:'hostname'
+Certificate is to be certified until Nov 19 08:06:25 2026 GMT (1 days)
+
+Write out database with 1 new entries
+Database updated
+✔ 显式严格模式保留过期与主机名错误码，恢复默认后均可访问 (820.701287ms)
+✔ Swagger2/3.0/3.1/3.2 外部 YAML 引用按服务凭据隔离，同 URL 并行解析不串缓存 (205.002351ms)
+✔ HTTPS 登录、凭据刷新和 POST 失败不重放；跨源跳转不带凭据 (51.725042ms)
+✔ HTTP、语法、外部引用、DNS、连接、取消的错误保留具体原因与阶段 (49.554184ms)
+✔ JSON body null/标量只编码一次，3.2 querystring 与额外 HTTP 方法通过共享请求构造 (56.16341ms)
+✔ Swagger 1.2 多个声明保留各自 HTTPS basePath、同名模型和 Header 安全声明 (23.038739ms)
+✔ 不支持的递归、上传及未知版本明确拒绝；登录错误给出地址、阶段和缺失字段 (73.794423ms)
+ℹ tests 26
+ℹ suites 0
+ℹ pass 26
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 7178.402083

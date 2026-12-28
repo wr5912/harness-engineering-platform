@@ -1,0 +1,290 @@
+import { managerHome } from '../manager-home.mts'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join, resolve, sep } from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { copyTree, run, safeRelative } from './fsutil.mts'
+import { readManifest } from './manifest.mts'
+import { rewriteDeploymentAddress, rewriteKnownPaths, scanKnownOldPaths } from './paths.mts'
+import { installRuntime } from './runtime.mts'
+import { dockerAvailable, findAvailableImage, loadImageArchive } from './image.mts'
+import { inspectDataRoot } from './data.mts'
+import { restoreRepository } from './repository.mts'
+import { prepareDeploymentFirewall } from './firewall.mts'
+import { validatePlatformEntryUrl } from '../plugin/src/business-control/group-link.ts'
+import { copyDataState, initializeDeploymentInstanceState } from './state.mts'
+import { alignBusinessRepository, copyManagerState, restrictManagerCredentialPermissions, workspaceTargets } from './workspace.mts'
+import { bundlePaths } from './bundle-layout.mts'
+import { initializeLocalAccount } from '../bootstrap/workspace.ts'
+
+export interface InstallOptions {
+  bundleRoot: string
+  prefix: string
+  dataRoot: string
+  host?: string
+  port: number
+  gatewayPort?: number
+  publicUrl?: string
+  skipImage: boolean
+  skipPrepare: boolean
+  start: boolean
+  dryRun: boolean
+  json: boolean
+  preserveFrom?: { prefix: string; dataRoot: string; managerHome?: string }
+}
+
+export interface InstallReport {
+  status: 'planned' | 'installed' | 'updated'
+  prefix: string
+  dataRoot: string
+  arch: string
+  runtime: Record<string, string>
+  warnings: string[]
+  rewritten: string[]
+  oldReferences: Array<{ file: string; pattern: string }>
+  image?: { tag?: string; id?: string; loaded: boolean; reused?: boolean; selected?: boolean }
+  prepare: 'skipped' | 'ok'
+  autostart: 'skipped' | 'enabled'
+  pendingInstances: string[]
+  sensitive: boolean
+  backups?: { prefix: string; dataRoot: string; managerHome?: string; workspace?: string }
+  repositories?: Array<{ path: string; declared?: string; actual: string }>
+}
+
+function instanceNames(dataRoot: string): string[] {
+  const root = join(dataRoot, '.local', 'instances')
+  if (!existsSync(root)) return []
+  return readdirSync(root).sort()
+}
+
+export function inspectBundle(options: InstallOptions, updating = false) {
+  const bundleRoot = resolve(options.bundleRoot)
+  const prefix = resolve(options.prefix)
+  const dataRoot = resolve(options.dataRoot)
+  const manifest = readManifest(join(bundleRoot, bundlePaths.manifest))
+  const workspace = workspaceTargets(manifest, prefix, dataRoot)
+  if (workspace && !updating && existsSync(workspace.root) && readdirSync(workspace.root).length) {
+    throw new Error(`五仓安装目录已存在且非空：${workspace.root}`)
+  }
+  if (workspace && (bundleRoot === workspace.root || bundleRoot.startsWith(workspace.root + sep))) throw new Error('安装包解包目录须在五仓安装目录之外')
+  if (options.publicUrl && !options.host) throw new Error('--public-url 需要同时指定 --host')
+  if (options.publicUrl) {
+    if (new URL(options.publicUrl).hash) throw new Error('--public-url 不能包含片段')
+    validatePlatformEntryUrl(manifest.data ? join(bundleRoot, bundlePaths.data) : dataRoot, options.publicUrl)
+  }
+  if (!updating && existsSync(prefix) && readdirSync(prefix).length > 0) throw new Error(`目标程序目录已存在且非空：${prefix}`)
+  if (!updating && existsSync(dataRoot) && readdirSync(dataRoot).length > 0) throw new Error(`目标数据根已存在且非空：${dataRoot}`)
+  if (prefix === dataRoot || prefix.startsWith(dataRoot + sep) || dataRoot.startsWith(prefix + sep)) throw new Error('程序目录和数据根必须相互独立')
+  if ([prefix, dataRoot].some(root => bundleRoot === root || bundleRoot.startsWith(root + sep))) throw new Error('安装包解包目录必须位于程序和数据根之外')
+
+  const warnings: string[] = []
+  if (manifest.package.arch !== (process.arch === 'arm64' ? 'arm64' : 'amd64')) warnings.push(`安装清单架构为 ${manifest.package.arch}，当前主机为 ${process.arch}；使用包内实际运行时执行`)
+  const report: InstallReport = {
+    status: options.dryRun ? 'planned' : 'installed',
+    prefix,
+    dataRoot,
+    arch: manifest.package.arch,
+    runtime: {},
+    warnings,
+    rewritten: [],
+    oldReferences: [],
+    image: manifest.image ? { tag: manifest.image.tag, id: manifest.image.id, loaded: false } : undefined,
+    prepare: 'skipped',
+    autostart: 'skipped',
+    pendingInstances: [],
+    sensitive: Boolean(manifest.data?.sensitive || manifest.sensitivePaths?.length),
+  }
+  if (manifest.data) {
+    const sourceData = join(bundleRoot, bundlePaths.data)
+    if (!existsSync(sourceData)) throw new Error(`安装包声明包含数据根，但缺少 ${bundlePaths.data}/ 目录`)
+  }
+  return { manifest, report }
+}
+
+export function install(options: InstallOptions): InstallReport {
+  console.error('install: 正在核对安装包文件与目标架构')
+  const { manifest, report } = inspectBundle(options)
+  const { prefix, dataRoot } = report
+  const bundleRoot = resolve(options.bundleRoot), warnings = report.warnings
+  if (options.dryRun) return report
+
+
+  const workspace = workspaceTargets(manifest, prefix, dataRoot)
+  const targets = (workspace ? [workspace.root] : [prefix, dataRoot]).map(path => ({ path, existed: existsSync(path) }))
+  let env: NodeJS.ProcessEnv
+  try {
+    console.error('install: 正在安装程序、工作区和配置')
+    if (workspace) {
+      // 五仓保持介质原有的相对目录；离线材料只参与安装，不重复复制到运行目录。
+      copyTree(bundleRoot, workspace.root, source => source !== join(bundleRoot, bundlePaths.install))
+    } else {
+      copyTree(join(bundleRoot, bundlePaths.program), prefix)
+      if (manifest.data) copyTree(join(bundleRoot, bundlePaths.data), dataRoot)
+    }
+    let dataCheck: ReturnType<typeof inspectDataRoot> | undefined
+    if (manifest.data) {
+      initializeDeploymentInstanceState(dataRoot)
+      dataCheck = inspectDataRoot(dataRoot)
+      if (dataCheck.missing.length) warnings.push(`数据根元信息缺失：${dataCheck.missing.join('、')}；继续采用当前内容`)
+    }
+    if (manifest.source.programRoot !== prefix || manifest.source.dataRoot !== dataRoot || manifest.source.home !== homedir() || manifest.source.managerDshHome) {
+      const mappings = [{ from: manifest.source.home, to: homedir() }]
+      if (manifest.source.programRoot) mappings.push({ from: manifest.source.programRoot, to: prefix })
+      if (manifest.source.dataRoot) mappings.push({ from: manifest.source.dataRoot, to: dataRoot })
+      if (manifest.source.managerDshHome) mappings.push({ from: manifest.source.managerDshHome, to: workspace?.managerHome ?? join(dataRoot, '.local/platform-home') })
+      if (workspace && manifest.workspace) mappings.push({ from: manifest.workspace.sourceRoot, to: workspace.root })
+      const changedMappings = mappings.filter(mapping => mapping.from !== mapping.to)
+      const rewritten = rewriteKnownPaths(dataRoot, mappings)
+      report.rewritten = rewritten.changed
+      report.oldReferences = rewritten.oldReferences
+      const remaining = scanKnownOldPaths(dataRoot, changedMappings.map(mapping => mapping.from), mappings.map(mapping => mapping.to))
+      if (remaining.length) warnings.push(`数据根保留 ${remaining.length} 处旧来源路径；使用当前配置继续安装`)
+      report.oldReferences.push(...remaining)
+    }
+    if (options.preserveFrom) {
+      // 现场配置和原生 HOME 属于目标安装，业务资产则完整采用包内快照。
+      for (const relative of ['.local']) {
+        const source = options.preserveFrom.prefix, target = prefix
+        if (!existsSync(join(source, relative))) continue
+        rmSync(join(target, relative), { recursive: true, force: true })
+        copyTree(join(source, relative), join(target, relative))
+      }
+      copyDataState(options.preserveFrom.dataRoot, dataRoot, !workspace)
+      report.rewritten.push(...rewriteKnownPaths(dataRoot, [
+        { from: options.preserveFrom.prefix, to: prefix },
+        { from: options.preserveFrom.dataRoot, to: dataRoot },
+        { from: managerHome(options.preserveFrom.dataRoot), to: managerHome(dataRoot) },
+      ]).changed)
+      const workspacePath = join(dataRoot, 'workspace.json')
+      const workspaceIdentity = JSON.parse(readFileSync(workspacePath, 'utf8'))
+      const previous = JSON.parse(readFileSync(join(options.preserveFrom.dataRoot, 'workspace.json'), 'utf8'))
+      workspaceIdentity.id = previous.id
+      workspaceIdentity.legacyRoots = [...new Set([...(workspaceIdentity.legacyRoots ?? []), ...(previous.legacyRoots ?? [])])]
+      writeFileSync(workspacePath, JSON.stringify(workspaceIdentity, null, 2) + '\n')
+    }
+    for (const extension of manifest.extensions ?? []) {
+      const output = safeRelative(extension.output)
+      if (!['.local/build-cache/', 'mcp/.local/build-cache/'].some(root => output.startsWith(root))) throw new Error(`扩展 ${extension.id} 的制品不属于数据根构建缓存`)
+      // 现场状态恢复会排除旧缓存，随后放回本包携带的扩展制品。
+      copyTree(join(bundleRoot, bundlePaths.data, output), join(dataRoot, output))
+    }
+    if (options.host && rewriteDeploymentAddress(dataRoot, options.host, options.port, options.gatewayPort, options.publicUrl)) {
+      report.rewritten.push(join(dataRoot, 'config', 'business-access.json'))
+    }
+    // 包内不含打包机的本地凭据；在现场状态恢复后补齐首次登录账号。
+    initializeLocalAccount(dataRoot)
+    report.pendingInstances = instanceNames(dataRoot)
+
+    console.error('install: 正在安装随包 Node、Python、Git 和 DSH')
+    const runtime = installRuntime(bundleRoot, prefix, dataRoot)
+    mkdirSync(join(prefix, '.local'), { recursive: true })
+    writeFileSync(join(prefix, '.local/installation.json'), JSON.stringify(manifest), { mode: 0o600 })
+    report.runtime = runtime.versions
+    warnings.push(...runtime.warnings)
+
+    env = runtime.env
+
+    if (manifest.image && !options.skipImage) {
+      console.error('install: 正在导入或复用随包标准 Runtime 镜像')
+      let composeAvailable = false
+      try { run('bash', [join(prefix, 'platform/deploy/bootstrap-docker.sh'), '--check-compose']); composeAvailable = true } catch { /* 由随包宿主资源补齐。 */ }
+      if ((!dockerAvailable() || !composeAvailable) && existsSync(join(bundleRoot, bundlePaths.hostResources))) {
+        console.error('install: 正在使用随包资源准备 Docker 与 Compose')
+        const bootstrap = spawnSync('bash', [join(prefix, 'platform/deploy/bootstrap-docker.sh'), join(bundleRoot, bundlePaths.hostResources)], { stdio: 'inherit' })
+        if (bootstrap.status !== 0) throw new Error(`Docker 离线准备失败（退出码 ${bootstrap.status}）；请核对包内 host-resources 和目标系统`)
+      }
+      if (!dockerAvailable()) {
+        throw new Error('Docker 不可用；无法导入标准 Runtime 镜像。请启动 Docker 后重试，或显式使用 --skip-image')
+      } else {
+        const existing = findAvailableImage(manifest.image)
+        const info = existing ?? loadImageArchive(join(bundleRoot, manifest.image.archive), manifest.image)
+        const tag = info.repoTags?.find(tag => tag === manifest.image!.tag) ?? info.repoTags?.[0] ?? info.id
+        if (manifest.image.tag && tag !== manifest.image.tag) warnings.push(`清单镜像标签 ${manifest.image.tag} 与实际所选 ${tag} 不同；使用实际镜像 ${info.id}`)
+        report.image = { tag, id: info.id, loaded: !existing, ...(existing ? { reused: true } : {}) }
+        if (existing) warnings.push('复用主机上现有的所选 Runtime 镜像；未重复导入归档')
+        if (!options.preserveFrom) {
+          console.error('install: 正在将随包实际镜像设为新部署的默认 Runtime')
+          const selection = JSON.parse(run(runtime.node, [join(prefix, 'platform/deploy/cli.mts'), 'runtime-image-select',
+            '--program-root', prefix, '--data-root', dataRoot, '--image', info.id,
+            ...(['amd64', 'arm64'].includes(info.arch ?? '') ? ['--arch', info.arch!] : []), '--json'], { env: runtime.env }))
+          warnings.push(...(selection.warnings ?? []))
+          report.image.selected = true
+        }
+      }
+    } else if (manifest.image && options.skipImage) {
+      warnings.push('按要求跳过镜像导入')
+    }
+
+    const previousPath = process.env.PATH
+    process.env.PATH = env.PATH
+    try {
+      // HOME 状态枚举和五仓恢复都使用已安装、已核验的随包 Git。
+      if (workspace && options.preserveFrom?.managerHome) copyManagerState(options.preserveFrom.managerHome, workspace.managerHome, 'update')
+      const repositories = [
+        ...(manifest.source.programOrigin ? [{ path: prefix, name: 'program', commit: manifest.package.commit, origin: manifest.source.programOrigin }] : []),
+        ...(manifest.source.dataOrigin ? [{ path: dataRoot, name: 'data', commit: manifest.data?.commit, origin: manifest.source.dataOrigin }] : []),
+        ...(workspace ? manifest.workspace!.repositories.map(repository => ({ ...repository, path: join(workspace.root, repository.path) })) : []),
+      ]
+      report.repositories = []
+      for (const repository of repositories) {
+        const bundle = join(bundleRoot, bundlePaths.repositories, `${repository.name}.bundle`)
+        const actual = run('git', ['bundle', 'list-heads', bundle, 'HEAD']).trim().split(/\s+/)[0]
+        if (repository.commit !== actual) warnings.push(`${repository.path} 的清单提交 ${repository.commit ?? '缺失'} 与随包 HEAD ${actual} 不同；恢复实际随包仓库，保留工作树修改`)
+        restoreRepository(repository.path, bundle, actual, repository.origin)
+        report.repositories.push({ path: repository.path, declared: repository.commit, actual })
+      }
+      const business = workspace && report.repositories.find(repository => repository.path === workspace.business)
+      const actual = business ? { ...manifest, workspace: { ...manifest.workspace!,
+        repositories: manifest.workspace!.repositories.map(repository => repository.name === 'business' ? { ...repository, commit: business.actual } : repository),
+      } } : manifest
+      alignBusinessRepository(actual, prefix, dataRoot)
+    } finally { process.env.PATH = previousPath }
+    restrictManagerCredentialPermissions(workspace?.managerHome ?? join(dataRoot, '.local/platform-home'))
+    if (options.skipPrepare) {
+      warnings.push('按要求跳过 prepare；平台 Profile 与运行链接尚未配置，不能直接启动')
+    } else {
+      console.error('install: 正在使用随包制品离线配置平台')
+      const prepared = spawnSync(join(prefix, 'platform', 'dsh-platform'), ['prepare', '--offline', '--use-prebuilt'], {
+        cwd: prefix,
+        env,
+        stdio: 'inherit',
+      })
+      if (prepared.status !== 0) throw new Error(`离线 prepare 失败（退出码 ${prepared.status}）`)
+      report.prepare = 'ok'
+      if (dataCheck?.workspaceId) {
+        const locator = join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'harness-engineering-platform', 'workspace.json')
+        if (!existsSync(locator)) {
+          mkdirSync(join(locator, '..'), { recursive: true })
+          writeFileSync(locator, JSON.stringify({ assetRoot: dataRoot, managerDshHome: managerHome(dataRoot) }, null, 2) + '\n', { mode: 0o600 })
+        }
+      }
+    }
+  } catch (error) {
+    for (const target of targets) {
+      rmSync(target.path, { recursive: true, force: true })
+      if (target.existed) mkdirSync(target.path, { recursive: true })
+    }
+    throw error
+  }
+
+  if (options.start) {
+    console.error('install: 正在启动平台并启用自启动')
+    if (options.host) {
+      const gatewayPath = join(dataRoot, 'config/business-access.json')
+      const access = existsSync(gatewayPath) ? JSON.parse(readFileSync(gatewayPath, 'utf8')) : undefined
+      try {
+        warnings.push(prepareDeploymentFirewall(options.host, [options.port,
+          ...(access?.enabled === true && access.gateway ? [access.gateway.port] : [])]))
+      } catch (error) {
+        throw new Error(`安装目录已保留；${error instanceof Error ? error.message : '防火墙配置失败'}`)
+      }
+    }
+    const args = options.host ? ['--host', options.host, '--port', String(options.port), ...(options.publicUrl ? ['--public-url', options.publicUrl] : [])] : []
+    const started = spawnSync(join(prefix, 'platform', 'dsh-platform'), ['start', ...args], { cwd: prefix, env, stdio: 'inherit' })
+    if (started.status !== 0) throw new Error(`平台启动失败（退出码 ${started.status}）；安装目录已保留，可重试 ${prefix}/platform/dsh-platform start`)
+    const autostart = spawnSync(join(prefix, 'platform', 'dsh-platform'), ['autostart', 'enable'], { cwd: prefix, env, stdio: 'inherit' })
+    if (autostart.status !== 0) throw new Error(`平台已启动，但自启动配置失败（退出码 ${autostart.status}）；安装目录已保留，可重试 ${prefix}/platform/dsh-platform autostart enable`)
+    report.autostart = 'enabled'
+  }
+  return report
+}

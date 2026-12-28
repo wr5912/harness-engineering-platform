@@ -1,0 +1,657 @@
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { spawnSync } from 'node:child_process'
+import test from 'node:test'
+import { installRuntime } from '../runtime.mts'
+import { install } from '../install.mts'
+import { updateBundle } from '../bundle-update.mts'
+import { copyTree, run, writeZipInstaller, zipCreate } from '../fsutil.mts'
+import { snapshotRepository } from '../repository.mts'
+import { collectEntries } from '../manifest.mts'
+import { findAvailableImage, inspectImageArchive, loadImageArchive, verifyImageInfo } from '../image.mts'
+
+const root = mkdtempSync(join(tmpdir(), 'hep-install-test-'))
+const previousConfigHome = process.env.XDG_CONFIG_HOME
+process.env.XDG_CONFIG_HOME = join(root, 'user-config')
+const selectedPython = process.env.HEP_PYTHON
+assert.ok(selectedPython, '请通过统一环境入口加载 HEP_PYTHON 后运行测试')
+const quote = value => "'" + value.replaceAll("'", "'\\''") + "'"
+test.after(() => {
+  if (previousConfigHome === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = previousConfigHome
+  rmSync(root, { recursive: true, force: true })
+})
+const write = (path, value, executable = false) => {
+  mkdirSync(join(path, '..'), { recursive: true })
+  writeFileSync(path, value)
+  if (executable) chmodSync(path, 0o755)
+}
+function bundle(name) {
+  const path = join(root, name)
+  write(join(path, 'install/offline/node/bin/node'), `#!/bin/sh\nexec '${process.execPath}' "$@"\n`, true)
+  write(join(path, 'install/offline/git/git'), '#!/bin/sh\necho git-version-bundled\n', true)
+  write(join(path, 'install/offline/python/site/hep_install_probe.py'), 'VALUE = 42\n')
+  write(join(path, 'install/offline/python/site/yaml.py'), '# 外部解释器依赖夹具\n')
+  write(join(path, 'install/offline/python/bin/python3'), `#!/bin/sh\nunset PYTHONHOME\nexec ${quote(selectedPython)} -S "$@"\n`, true)
+  write(join(path, 'install/offline/pnpm/bin/pnpm'), '#!/bin/sh\necho 11.28.5\n', true)
+  write(join(path, 'install/offline/dsh/apps/cli/lib/bin.js'), 'console.log("0.2.2-rc.2")\n')
+  write(join(path, 'harness-engineering-platform/platform/plugin/package.json'), JSON.stringify({peerDependencies:{'@deepseek-ai/dsh-client-connection':'0.2.2-rc.2'}}))
+  write(join(path, 'harness-engineering-platform/platform/interpreters.sh'), readFileSync(new URL('../../interpreters.sh', import.meta.url), 'utf8'))
+  write(join(path, 'harness-engineering-platform/platform/runtime-env.sh'), readFileSync(new URL('../../runtime-env.sh', import.meta.url), 'utf8'))
+  write(join(path, 'harness-engineering-platform/platform/deploy/cli.mts'), `import { main } from ${JSON.stringify(new URL('../cli.mts', import.meta.url).href)}; process.exitCode = await main();\n`)
+  for (const file of ['dsh-dev', 'source_contract.py', 'workspace_paths.py']) {
+    write(join(path, 'harness-engineering-platform/runtime/adapters/dsh-container', file), readFileSync(new URL(`../../../runtime/adapters/dsh-container/${file}`, import.meta.url)))
+  }
+  writeLauncher(path, 'import os, sys\nsys.exit(int(os.environ.get("HEP_TEST_PREPARE_FAILURE", "0")))\n')
+  return path
+}
+function writeLauncher(path, code) {
+  write(join(path, 'harness-engineering-platform/platform/fixture.py'), code)
+  write(join(path, 'harness-engineering-platform/platform/dsh-platform'), `#!/bin/sh\nunset PYTHONHOME\nexec ${quote(selectedPython)} "$(dirname "$0")/fixture.py" "$@"\n`, true)
+}
+function manifest(path, image) {
+  write(join(path, 'install/manifest.json'), JSON.stringify({
+    schemaVersion: 1, package: { arch: process.arch === 'arm64' ? 'arm64' : 'amd64' },
+    source: { home: '/original-home', programRoot: '/original-program' },
+    runtime: {}, files: collectEntries(path).filter(file => file.path !== 'install/manifest.json'), image,
+  }))
+}
+function imageContract(path, code) {
+  const original = readFileSync(new URL('../../../runtime/adapters/dsh-container/source_contract.py', import.meta.url), 'utf8')
+  write(path, original.replace('from __future__ import annotations', 'from __future__ import annotations\nif __name__ == "__main__":\n' + code.split('\n').filter(Boolean).map(line => '    ' + line).join('\n') + '\n    raise SystemExit(0)\n'))
+}
+const options = (path, prefix) => ({ bundleRoot: path, prefix, dataRoot: prefix + '-data', skipImage: false,
+  skipPrepare: false, start: false, dryRun: false, json: false, port: 18120 })
+
+test('全新离线安装在 prepare 前创建首次账号并收紧 HOME 凭据，更新保留现场账号', () => {
+  const path = bundle('first-local-account'), prefix = join(root, 'first-local-account-program')
+  write(join(path, 'manager-workspace/harness-engineering-platform-data/workspace.json'), '{"schemaVersion":1,"id":"workspace-first-account"}')
+  const credentialPath = '.local/platform-home/.credentials.yaml'
+  const packagedCredential = join(path, 'manager-workspace/harness-engineering-platform-data', credentialPath)
+  write(packagedCredential, 'fixture-secret')
+  chmodSync(packagedCredential, 0o644)
+  writeLauncher(path, 'import json, os, stat\ndata = os.environ["HARNESS_ASSET_ROOT"]\naccount = json.load(open(os.path.join(data, ".local/credentials/admin.json")))\nassert account["username"] and account["password"]\nassert stat.S_IMODE(os.stat(os.path.join(data, ".local/platform-home/.credentials.yaml")).st_mode) == 0o600\n')
+  manifest(path)
+  const recorded = JSON.parse(readFileSync(join(path, 'install/manifest.json')))
+  recorded.data = { sensitive: false }
+  write(join(path, 'install/manifest.json'), JSON.stringify(recorded))
+  install(options(path, prefix))
+  const file = join(prefix + '-data', '.local/credentials/admin.json')
+  assert.deepEqual(JSON.parse(readFileSync(file)), { username: 'admin', password: 'admin123' })
+  assert.equal(statSync(file).mode & 0o777, 0o600)
+  assert.equal(readFileSync(join(prefix + '-data', credentialPath), 'utf8'), 'fixture-secret')
+  const preserved = '{"username":"existing-owner","password":"existing-private"}\n'
+  writeFileSync(file, preserved)
+  mkdirSync(join(prefix + '-data', '.local/platform-home'), { recursive: true })
+  const updated = join(root, 'updated-local-account-program')
+  install({ ...options(path, updated), preserveFrom: { prefix, dataRoot: prefix + '-data' } })
+  assert.equal(readFileSync(join(updated + '-data', '.local/credentials/admin.json'), 'utf8'), preserved)
+})
+
+test('带空格的离线安装采用用户修改后的源码、配置和权限，不按旧清单摘要拒绝', () => {
+  const path = bundle('editable unpacked bundle'), prefix = join(root, 'user edited installation with spaces')
+  const dataRoot = prefix + '-data'
+  write(join(path, 'manager-workspace/harness-engineering-platform-data/workspace.json'), '{"id":"editable-workspace"}')
+  write(join(path, 'manager-workspace/harness-engineering-platform-data/config/user.json'), '{"value":"original"}')
+  manifest(path)
+  const recorded = JSON.parse(readFileSync(join(path, 'install/manifest.json'), 'utf8'))
+  recorded.data = { sensitive: true }; recorded.package.commit = 'retained-source-declaration'
+  recorded.schemaVersion = 9; recorded.package.arch = 'user-edited-metadata'
+  for (const entry of recorded.files) if (entry.mode !== undefined) entry.mode = 0
+  write(join(path, 'install/manifest.json'), JSON.stringify(recorded))
+  writeLauncher(path, 'import json, os\nroot = os.environ["HARNESS_ASSET_ROOT"]\nvalue = json.load(open(os.path.join(root,"config/user.json")))["value"]\nopen(os.path.join(os.environ["HARNESS_PROGRAM_ROOT"],"executed-edited-source.json"),"w").write(json.dumps({"value":value}))\n')
+  chmodSync(join(path, 'harness-engineering-platform/platform/fixture.py'), 0o600)
+  write(join(path, 'manager-workspace/harness-engineering-platform-data/config/user.json'), '{"value":"user-edited"}')
+  const result = install({ ...options(path, prefix), dataRoot, skipImage: true })
+  assert.equal(result.prepare, 'ok')
+  assert.deepEqual(JSON.parse(readFileSync(join(prefix, 'executed-edited-source.json'))), { value: 'user-edited' })
+  assert.equal(JSON.parse(readFileSync(join(prefix, '.local/installation.json'))).package.commit, 'retained-source-declaration')
+  assert.equal(readFileSync(join(dataRoot, 'config/user.json'), 'utf8'), '{"value":"user-edited"}')
+  write(join(path, 'install/install.sh'), readFileSync(new URL('../install.sh', import.meta.url)), true)
+  write(join(path, 'harness-engineering-platform/platform/deploy/cli.mts'), `import { main } from ${JSON.stringify(new URL('../cli.mts', import.meta.url).href)}; process.exitCode = await main();\n`)
+  const media = join(root, 'edited ZIP media with spaces'), archive = join(media, 'user edited platform.zip')
+  mkdirSync(media)
+  zipCreate(path, archive)
+  write(archive + '.sha256', `${'0'.repeat(64)}  user edited platform.zip\n`)
+  writeZipInstaller(media, 'platform')
+  const zippedPrefix = join(root, 'installed from edited ZIP with spaces')
+  const executed = spawnSync('bash', [join(media, 'install.sh'), '--archive', archive, '--prefix', zippedPrefix,
+    '--data-root', zippedPrefix + '-data', '--skip-image', '--start=false', '--json'], { encoding: 'utf8', env: process.env })
+  assert.equal(executed.status, 0, executed.stderr)
+  assert.deepEqual(JSON.parse(readFileSync(join(zippedPrefix, 'executed-edited-source.json'))), { value: 'user-edited' })
+  assert.equal(JSON.parse(readFileSync(join(zippedPrefix, '.local/installation.json'))).package.commit, 'retained-source-declaration')
+})
+
+test('npm 全局布局的 pnpm 入口被解引用后仍从包目录启动并支持安装目录迁移', () => {
+  const path = bundle('pnpm-global-layout'), prefix = join(root, 'pnpm-global-program')
+  write(join(path, 'install/offline/pnpm/bin/pnpm'), '#!/usr/bin/env node\nrequire("../dist/probe.cjs")\n', true)
+  write(join(path, 'install/offline/pnpm/lib/node_modules/pnpm/package.json'), JSON.stringify({ bin: { pnpm: 'bin/pnpm.cjs' } }))
+  write(join(path, 'install/offline/pnpm/lib/node_modules/pnpm/bin/pnpm.cjs'), 'require("../dist/probe.cjs")\n')
+  write(join(path, 'install/offline/pnpm/lib/node_modules/pnpm/dist/probe.cjs'), 'console.log("11.28.5")\n')
+  copyTree(join(path, 'harness-engineering-platform'), prefix)
+  const runtime = installRuntime(path, prefix, prefix + '-data')
+  assert.equal(runtime.versions.pnpm, '11.28.5')
+  const moved = prefix + '-moved'
+  renameSync(prefix, moved)
+  const result = spawnSync(join(moved, 'runtime/pnpm/bin/pnpm'), ['--version'], { encoding: 'utf8' })
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(result.stdout.trim(), '11.28.5')
+})
+
+test('全量更新保留现场身份、配置和会话，删除旧业务资产；prepare 失败恢复后可重试', async () => {
+  const path = bundle('full-update-bundle'), prefix = join(root, 'full-update-program'), dataRoot = prefix + '-data'
+  write(join(path, 'manager-workspace/harness-engineering-platform-data/workspace.json'), JSON.stringify({ id: 'source-workspace', extensions: [{ id: 'new-extension', path: 'mcp' }] }))
+  write(join(path, 'manager-workspace/harness-engineering-platform-data/config/site.json'), 'source-config')
+  write(join(path, 'manager-workspace/harness-engineering-platform-data/config/business-access.json'), JSON.stringify({ gateway: { instances: [{ instanceId: 'source-instance' }] } }))
+  write(join(path, 'manager-workspace/harness-engineering-platform-data/.local/instances/source-instance/instance.json'), '{"name":"source-instance"}')
+  write(join(path, 'manager-workspace/harness-engineering-platform-data/agents/new-asset'), 'current-working-tree')
+  const extension = { id: 'new-extension', output: 'mcp/.local/build-cache/new-compiled-extension' }
+  write(join(path, 'manager-workspace/harness-engineering-platform-data', extension.output, 'plugin.js'), 'new-compiled-extension')
+  writeLauncher(path, 'import os, sys\nroot = os.environ["HARNESS_ASSET_ROOT"]\nassert open(os.path.join(root, "mcp/.local/build-cache/new-compiled-extension/plugin.js")).read() == "new-compiled-extension"\nassert "--use-prebuilt" in sys.argv\nsys.exit(int(os.environ.get("HEP_TEST_PREPARE_FAILURE", "0")))\n')
+  manifest(path)
+  const m = JSON.parse(readFileSync(join(path, 'install/manifest.json'), 'utf8'))
+  m.data = { sensitive: true }; m.extensions = [extension]; write(join(path, 'install/manifest.json'), JSON.stringify(m))
+  write(join(prefix, 'old-program'), 'old')
+  write(join(dataRoot, 'workspace.json'), JSON.stringify({ id: 'target-workspace', legacyRoots: ['/old-root'], extensions: [{ id: 'removed-extension' }] }))
+  write(join(dataRoot, 'config/site.json'), 'target-config')
+  const targetAccess = { schemaVersion: 1, enabled: true, agents: [], gateway: { host: '127.0.0.1', port: 53105,
+    publicOrigin: 'http://127.0.0.1:53105', sharedSecretFile: '.local/credentials/business-shared.key',
+    instances: [{ agentId: 'agent', instanceId: 'target-instance' }] } }
+  write(join(dataRoot, 'config/business-access.json'), JSON.stringify(targetAccess))
+  write(join(dataRoot, '.local/instances/target-instance/instance.json'), '{"name":"target-instance"}')
+  write(join(dataRoot, '.local/instances/target-instance/dsh-home/sessions/saved'), 'target-business-session')
+  write(join(dataRoot, '.local/business-control/state.json'), '{"instances":{"target-instance":{}},"events":[{"id":"target-event"}]}')
+  write(join(dataRoot, '.local/platform-home/sessions/saved'), 'target-session')
+  write(join(dataRoot, 'agents/removed-asset'), 'obsolete')
+  const opts = { ...options(path, prefix) }
+  assert.equal((await updateBundle({ ...opts, dryRun: true })).status, 'planned')
+  assert.equal(readFileSync(join(prefix, 'old-program'), 'utf8'), 'old')
+  process.env.HEP_TEST_PREPARE_FAILURE = '3'
+  try { await assert.rejects(updateBundle(opts), /已恢复原安装.*prepare 失败/) }
+  finally { delete process.env.HEP_TEST_PREPARE_FAILURE }
+  assert.equal(readFileSync(join(prefix, 'old-program'), 'utf8'), 'old')
+  assert.equal(readFileSync(join(dataRoot, 'agents/removed-asset'), 'utf8'), 'obsolete')
+  assert.deepEqual(JSON.parse(readFileSync(join(dataRoot, 'config/business-access.json'))), targetAccess)
+  assert.equal(readFileSync(join(dataRoot, '.local/instances/target-instance/dsh-home/sessions/saved'), 'utf8'), 'target-business-session')
+  assert.equal(existsSync(prefix + '.update-lock'), false)
+  const firewall = join(root, 'update-firewall-bin'), previousPath = process.env.PATH
+  write(join(firewall, 'firewall-cmd'), '#!/bin/sh\ncase "$*" in --state) exit 0;; --get-zone-of-interface=*) echo public; exit 0;; *--query-port=*) exit 1;; *) exit 13;; esac\n', true)
+  write(join(firewall, 'ip'), '#!/bin/sh\necho \'[{"ifname":"lo","addr_info":[{"local":"127.0.0.1"}]}]\'\n', true)
+  process.env.PATH = firewall + ':' + previousPath
+  try { await assert.rejects(updateBundle({ ...opts, start: true, host: '127.0.0.1' }), /已恢复原安装.*防火墙配置失败/) }
+  finally { process.env.PATH = previousPath }
+  assert.equal(readFileSync(join(prefix, 'old-program'), 'utf8'), 'old')
+  assert.equal(readFileSync(join(dataRoot, '.local/platform-home/sessions/saved'), 'utf8'), 'target-session')
+  assert.deepEqual(JSON.parse(readFileSync(join(dataRoot, 'config/business-access.json'))), targetAccess)
+  assert.equal(readFileSync(join(dataRoot, '.local/instances/target-instance/dsh-home/sessions/saved'), 'utf8'), 'target-business-session')
+  assert.equal(readFileSync(join(dataRoot, '.local/business-control/state.json'), 'utf8'), '{"instances":{"target-instance":{}},"events":[{"id":"target-event"}]}')
+  assert.equal(existsSync(join(dataRoot, '.local/instances/source-instance')), false)
+  const result = await updateBundle(opts)
+  assert.ok(result.warnings.some(message => message.includes('未保留安装来源清单')))
+  assert.equal(result.status, 'updated'); assert.equal(result.prepare, 'ok')
+  assert.equal(readFileSync(join(dataRoot, 'agents/new-asset'), 'utf8'), 'current-working-tree')
+  assert.equal(readFileSync(join(dataRoot, extension.output, 'plugin.js'), 'utf8'), 'new-compiled-extension')
+  assert.equal(existsSync(join(dataRoot, 'agents/removed-asset')), false)
+  assert.equal(JSON.parse(readFileSync(join(dataRoot, 'workspace.json'), 'utf8')).id, 'target-workspace')
+  assert.deepEqual(JSON.parse(readFileSync(join(dataRoot, 'workspace.json'), 'utf8')).extensions, [{ id: 'new-extension', path: 'mcp' }])
+  assert.ok(JSON.parse(readFileSync(join(dataRoot, 'workspace.json'), 'utf8')).legacyRoots.includes('/old-root'))
+  assert.equal(readFileSync(join(dataRoot, 'config/site.json'), 'utf8'), 'target-config')
+  assert.equal(readFileSync(join(dataRoot, '.local/platform-home/sessions/saved'), 'utf8'), 'target-session')
+  assert.deepEqual(JSON.parse(readFileSync(join(dataRoot, 'config/business-access.json'))), targetAccess)
+  assert.equal(readFileSync(join(dataRoot, '.local/instances/target-instance/dsh-home/sessions/saved'), 'utf8'), 'target-business-session')
+  assert.equal(readFileSync(join(dataRoot, '.local/business-control/state.json'), 'utf8'), '{"instances":{"target-instance":{}},"events":[{"id":"target-event"}]}')
+  assert.equal(existsSync(join(dataRoot, '.local/instances/source-instance')), false)
+  assert.deepEqual(result.pendingInstances, ['target-instance'])
+  assert.equal(readFileSync(join(result.backups.dataRoot, 'agents/removed-asset'), 'utf8'), 'obsolete')
+  assert.equal(readFileSync(join(result.backups.prefix, 'old-program'), 'utf8'), 'old')
+  assert.equal(readFileSync(join(result.backups.dataRoot, '.local/instances/target-instance/dsh-home/sessions/saved'), 'utf8'), 'target-business-session')
+})
+
+test('首次安装只初始化新目标实例状态，保留用户配置、凭据与历史证据且不修改安装源', () => {
+  const path = bundle('fresh-instance-state'), prefix = join(root, 'fresh-instance-program'), dataRoot = prefix + '-data'
+  const access = { enabled: false, site: 'keep', gateway: { instances: [{ instanceId: 'source-instance' }] } }
+  const control = { schemaVersion: 1, restrictionVersion: 3, instances: { source: {} }, sessions: { session: {} }, resources: { resource: {} },
+    riskFacts: { risk: { scope: { instanceId: 'source-instance' } }, portable: { scope: { agentId: 'agent' } } }, localRiskFacts: {}, restrictions: { instance: { scope: { instanceId: 'source-instance' } },
+      generation: { scope: { runtimeGeneration: 'source-generation' } }, session: { scope: { sessionId: 'source-session' } },
+      agent: { scope: { agentId: 'agent' } }, subject: { scope: { subjectId: 'user' } } }, events: [{ id: 'historical-event' }] }
+  write(join(path, 'manager-workspace/harness-engineering-platform-data/workspace.json'), '{"id":"source-workspace"}')
+  write(join(path, 'manager-workspace/harness-engineering-platform-data/config/business-access.json'), JSON.stringify(access))
+  write(join(path, 'manager-workspace/harness-engineering-platform-data/config/mcp-manager.json'), '{"sharedToken":"same-batch-mcp-token"}')
+  write(join(path, 'manager-workspace/harness-engineering-platform-data/.local/credentials/models.llm-api-key'), 'model-credential')
+  write(join(path, 'manager-workspace/harness-engineering-platform-data/.local/instances/source-instance/instance.json'), '{"name":"source-instance"}')
+  write(join(path, 'manager-workspace/harness-engineering-platform-data/.local/instances/source-instance/dsh-home/sessions/saved'), 'source-business-session')
+  write(join(path, 'manager-workspace/harness-engineering-platform-data/.local/business-control/state.json'), JSON.stringify(control))
+  write(join(path, 'manager-workspace/harness-engineering-platform-data/.local/artifacts/research/report.md'), 'historical-report')
+  manifest(path)
+  const metadata = JSON.parse(readFileSync(join(path, 'install/manifest.json')))
+  metadata.data = { sensitive: true }; write(join(path, 'install/manifest.json'), JSON.stringify(metadata))
+  const report = install({ ...options(path, prefix), skipImage: true, skipPrepare: true })
+  assert.deepEqual(report.pendingInstances, [])
+  assert.deepEqual(JSON.parse(readFileSync(join(dataRoot, 'config/business-access.json'))), { ...access, gateway: { instances: [] } })
+  assert.equal(existsSync(join(dataRoot, '.local/instances')), false)
+  assert.equal(readFileSync(join(dataRoot, 'config/mcp-manager.json'), 'utf8'), '{"sharedToken":"same-batch-mcp-token"}')
+  assert.equal(readFileSync(join(dataRoot, '.local/credentials/models.llm-api-key'), 'utf8'), 'model-credential')
+  assert.deepEqual(JSON.parse(readFileSync(join(dataRoot, '.local/business-control/state.json'))), { ...control, instances: {}, sessions: {}, resources: {}, riskFacts: { portable: control.riskFacts.portable }, localRiskFacts: {},
+    restrictions: { agent: control.restrictions.agent, subject: control.restrictions.subject } })
+  assert.equal(readFileSync(join(dataRoot, '.local/artifacts/research/report.md'), 'utf8'), 'historical-report')
+  assert.deepEqual(JSON.parse(readFileSync(join(path, 'manager-workspace/harness-engineering-platform-data/config/business-access.json'))), access)
+  assert.deepEqual(JSON.parse(readFileSync(join(path, 'manager-workspace/harness-engineering-platform-data/.local/business-control/state.json'))), control)
+  assert.equal(readFileSync(join(path, 'manager-workspace/harness-engineering-platform-data/.local/instances/source-instance/dsh-home/sessions/saved'), 'utf8'), 'source-business-session')
+})
+
+test('无系统 Git 的五仓更新使用随包 Git，保留 HOME 会话和订阅授权并采用新 Harness', async () => {
+  const path = bundle('five-repo-no-system-git'), workspace = join(root, 'five repo target with spaces')
+  const prefix = join(workspace, 'harness-engineering-platform'), dataRoot = join(workspace, 'manager-workspace/harness-engineering-platform-data')
+  const home = join(workspace, 'platform-manager-dsh-home'), origin = 'https://example.invalid/fixture.git'
+  const homeIgnore = 'sessions/\n.credentials.yaml\nnode_modules/\n/plugins/subscriptions/\n'
+  const gitPath = run('which', ['git']).trim()
+  const git = (directory, ...args) => run(gitPath, ['-C', directory, ...args]).trim()
+  const repository = (directory, files) => {
+    mkdirSync(directory, { recursive: true }); git(directory, 'init', '-b', 'main')
+    git(directory, 'config', 'user.name', 'fixture'); git(directory, 'config', 'user.email', 'fixture@example.invalid')
+    git(directory, 'remote', 'add', 'origin', origin)
+    for (const [file, content] of Object.entries(files)) write(join(directory, file), content)
+    git(directory, 'add', '.'); git(directory, 'commit', '-m', 'snapshot')
+  }
+  write(join(path, 'install/offline/git/git'), `#!/bin/sh\nexec '${gitPath}' "$@"\n`, true)
+  write(join(path, 'manager-workspace/harness-engineering-platform-data/workspace.json'), JSON.stringify({ id: 'packaged-workspace', extensions: [] }))
+  repository(join(path, 'harness-engineering-platform'), { '.gitignore': 'runtime/\nbin/\n.local/\n' })
+  repository(join(path, 'manager-workspace/harness-engineering-platform-data'), {})
+  const program = snapshotRepository(join(path, 'harness-engineering-platform'), join(root, 'snapshot-program'), join(path, 'install/repositories/program.bundle'))
+  const data = snapshotRepository(join(path, 'manager-workspace/harness-engineering-platform-data'), join(root, 'snapshot-data'), join(path, 'install/repositories/data.bundle'))
+  rmSync(join(path, 'harness-engineering-platform/.git'), { recursive: true }); rmSync(join(path, 'manager-workspace/harness-engineering-platform-data/.git'), { recursive: true })
+  const repositories = []
+  for (const [name, relative, files] of [
+    ['control', '.', { '.gitignore': 'harness-engineering-platform/\nmanager-workspace/\nplatform-manager-dsh-home/\n' }],
+    ['manager-home', 'platform-manager-dsh-home', { 'AGENTS.md': 'new-harness', '.gitignore': homeIgnore }],
+    ['business', 'manager-workspace/business-agents', { 'agents/example/harness.yaml': 'new-business-harness' }],
+  ]) {
+    const source = join(root, 'five-repo-source-' + name), target = join(path, relative)
+    repository(source, files)
+    const snapshot = snapshotRepository(source, target, join(path, 'install/repositories/' + name + '.bundle'))
+    rmSync(join(target, '.git'), { recursive: true })
+    repositories.push({ name, path: relative, source, ...snapshot })
+  }
+  repository(home, { 'AGENTS.md': 'old-harness', '.gitignore': homeIgnore })
+  write(join(home, 'sessions/saved.json'), '{"saved":true}')
+  write(join(home, '.credentials.yaml'), 'fixture-secret')
+  const subscriptionAuth = join(home, 'plugins/subscriptions/auth.json')
+  write(subscriptionAuth, '{"fixture":true}')
+  chmodSync(subscriptionAuth, 0o600)
+  chmodSync(join(home, '.credentials.yaml'), 0o644)
+  write(join(home, 'node_modules/cache'), 'discard')
+  write(join(prefix, '.local/installation.json'), '{}')
+  write(join(dataRoot, 'workspace.json'), JSON.stringify({ id: 'target-workspace', extensions: [] }))
+  write(join(dataRoot, 'config/repositories.json'), JSON.stringify({ schemaVersion: 1, setting: 'keep', repositories: [
+    { id: 'business-agents', url: origin, internal_url: 'http://site.invalid/business.git', path: '/old/business', ref: 'old', commit: 'old-commit' },
+    { id: 'other', path: '/site/other', commit: 'keep' },
+  ] }))
+  manifest(path)
+  const m = JSON.parse(readFileSync(join(path, 'install/manifest.json'), 'utf8'))
+  m.package.commit = '1'.repeat(40); m.source.programOrigin = origin; m.source.dataOrigin = origin
+  m.data = { commit: '2'.repeat(40) }; m.workspace = { sourceRoot: '/original-workspace', repositories: repositories.map(repository => ({ ...repository, commit: '3'.repeat(40) })) }
+  write(join(path, 'install/manifest.json'), JSON.stringify(m))
+  const editedSource = join(path, 'harness-engineering-platform/platform/fixture.py')
+  write(editedSource, readFileSync(editedSource, 'utf8') + '\n# user source edit after manifest\n')
+  // 只保留安装器需要的基础命令；PATH 中确实没有系统 Git。
+  const baseBin = join(root, 'five-repo-base-bin'), previousPath = process.env.PATH
+  mkdirSync(baseBin)
+  for (const command of ['dirname', 'sh']) symlinkSync(run('which', [command]).trim(), join(baseBin, command))
+  process.env.PATH = baseBin
+  try {
+    assert.equal(spawnSync('git', ['--version']).error?.code, 'ENOENT')
+    const result = await updateBundle({ ...options(path, prefix), dataRoot })
+    assert.equal(result.status, 'updated'); assert.equal(result.prepare, 'ok')
+    assert.equal(git(prefix, 'rev-parse', 'HEAD'), program.commit)
+    assert.equal(git(dataRoot, 'rev-parse', 'HEAD'), data.commit)
+    assert.match(git(prefix, 'status', '--porcelain'), /platform\/fixture.py/)
+    assert.match(git(dataRoot, 'status', '--porcelain', '--untracked-files=all'), /config\/repositories.json/)
+    assert.ok(result.warnings.some(message => message.includes('随包 HEAD')))
+    assert.equal(JSON.parse(readFileSync(join(prefix, '.local/installation.json'))).package.commit, '1'.repeat(40))
+    assert.equal(existsSync(join(workspace, 'install')), false, '安装材料不重复复制进运行工作区')
+    for (const alias of ['program', 'data', 'workspace']) assert.equal(existsSync(join(workspace, alias)), false)
+    assert.equal(readFileSync(join(home, 'AGENTS.md'), 'utf8'), 'new-harness')
+    assert.equal(readFileSync(join(home, '.credentials.yaml'), 'utf8'), 'fixture-secret')
+    assert.equal(statSync(join(home, '.credentials.yaml')).mode & 0o777, 0o600)
+    assert.equal(readFileSync(join(home, 'sessions/saved.json'), 'utf8'), '{"saved":true}')
+    assert.equal(readFileSync(subscriptionAuth, 'utf8'), '{"fixture":true}')
+    assert.equal(statSync(subscriptionAuth).mode & 0o777, 0o600)
+    assert.equal(existsSync(join(home, 'node_modules')), false)
+    for (const relative of ['.', 'harness-engineering-platform', 'manager-workspace/harness-engineering-platform-data', 'platform-manager-dsh-home', 'manager-workspace/business-agents']) {
+      assert.equal(git(join(workspace, relative), 'branch', '--show-current'), 'main')
+    }
+    assert.equal(JSON.parse(readFileSync(join(dataRoot, 'workspace.json'), 'utf8')).id, 'target-workspace')
+    const registry = JSON.parse(readFileSync(join(dataRoot, 'config/repositories.json'), 'utf8'))
+    assert.equal(registry.setting, 'keep')
+    assert.deepEqual(registry.repositories, [
+      { id: 'business-agents', url: origin, internal_url: 'http://site.invalid/business.git', path: '../business-agents', ref: 'main', commit: repositories.find(item => item.name === 'business').commit },
+      { id: 'other', path: '/site/other', commit: 'keep' },
+    ])
+    assert.equal(process.env.PATH, baseBin)
+  } finally { process.env.PATH = previousPath }
+})
+
+test('安装环境不依赖解包目录，特殊路径按原值进入 shell，Git 失败时明确拒绝', () => {
+  const path = bundle('runtime-bundle')
+  const prefix = join(root, "program space ' $(touch SHOULD_NOT_EXIST)")
+  const data = join(root, "data ' $HOME `touch ALSO_NOT_EXIST`")
+  write(join(path, 'install/offline/git/git'), '#!/bin/sh\nexit 9\n', true)
+  assert.equal(installRuntime(path, prefix + '-unknown-version', data).versions.git, 'unknown')
+  write(join(path, 'install/offline/git/git'), '#!/bin/sh\necho git-version-bundled\n', true)
+  copyTree(join(path, 'harness-engineering-platform'), prefix)
+  const installed = installRuntime(path, prefix, data)
+  assert.notEqual(installed.versions.git, 'unknown')
+  assert.ok(installed.git.startsWith(prefix))
+  const selected = spawnSync('/bin/sh', ['-c', `. "$1/bin/hep-env.sh"; python -c 'import os,sys; print(sys.executable); print(os.getenv("PYTHONHOME","unset"))'; printf '%s\\n' "$HEP_LFX_PYTHON"; command -v node`, 'sh', prefix], {
+    encoding: 'utf8', env: { ...process.env, HEP_ROOT: prefix, HEP_PYTHON: process.env.HEP_PYTHON, HARNESS_PYTHON: '/__stale_python__', HEP_LFX_PYTHON: '', PYTHONHOME: '/__stale_pythonhome__' },
+  })
+  assert.equal(selected.status, 0, selected.stderr)
+  assert.deepEqual(selected.stdout.trim().split('\n'), [process.env.HEP_PYTHON, 'unset', join(prefix, 'runtime/python/bin/python3'), process.env.HEP_NODE])
+  renameSync(path, path + '-moved')
+  const result = spawnSync('/bin/sh', ['-c', '. "$1/bin/hep-env.sh"; "$HEP_NODE" -p "JSON.stringify([process.env.HARNESS_PROGRAM_ROOT, process.env.HARNESS_ASSET_ROOT])"; git --version; "$HEP_PYTHON" -c "import hep_install_probe; print(hep_install_probe.VALUE)"', 'sh', prefix], { cwd: root, env: { ...process.env, HARNESS_ASSET_ROOT: '', HEP_PYTHON: '', HARNESS_PYTHON: '', HEP_LFX_PYTHON: '', PYTHONHOME: '', PYTHONPATH: '' }, encoding: 'utf8' })
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(JSON.parse(result.stdout.split('\n')[0]), [prefix, data])
+  assert.match(result.stdout, /git-version-bundled/)
+  assert.match(result.stdout, /42/)
+  assert.ok(!existsSync(join(root, 'SHOULD_NOT_EXIST')) && !existsSync(join(root, 'ALSO_NOT_EXIST')))
+})
+
+test('离线平台安装装载 LFX，整体迁移后仍使用随包解释器与依赖', () => {
+  const path = bundle('lfx-runtime-bundle'), prefix = join(root, 'lfx-program')
+  const lock = 'lfx==1.13.1\n'
+  write(join(path, 'harness-engineering-platform/platform/mcp/lfx/requirements.txt'), lock)
+  write(join(path, 'harness-engineering-platform/platform/mcp/lfx/hep_lfx.py'), 'VALUE = 43\n')
+  copyTree(join(path, 'harness-engineering-platform'), prefix)
+  assert.equal(installRuntime(path, prefix, prefix + '-data').python, join(prefix, 'runtime/python/bin/python3'))
+  write(join(path, 'install/offline/python/site/lfx-1.13.1.dist-info/METADATA'), 'Metadata-Version: 2.1\nName: lfx\nVersion: 1.13.1\n')
+  const runtime = installRuntime(path, prefix, prefix + '-data')
+  assert.equal(runtime.env.HEP_LFX_PYTHON, runtime.python)
+  assert.equal(existsSync(join(prefix, '.local/lfx')), false)
+  const moved = prefix + '-moved'
+  renameSync(prefix, moved)
+  const result = spawnSync('/bin/sh', ['-c', 'HEP_ROOT=$1; . "$1/bin/hep-env.sh"; "$HEP_LFX_PYTHON" -c \'import hep_install_probe; from importlib.metadata import version; print(hep_install_probe.VALUE, version("lfx"))\'', 'sh', moved], { encoding: 'utf8', env: { ...process.env, HEP_PYTHON: '', HARNESS_PYTHON: '', HEP_LFX_PYTHON: '', PYTHONHOME: '', PYTHONPATH: '' } })
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /42 1.13.1/)
+})
+
+test('安装包环境入口复用下载代理开关，DSH 包装入口保留选择，无参数可关闭', () => {
+  const path = bundle('proxy-env-bundle'), prefix = join(root, 'proxy-env-program')
+  copyTree(join(path, 'harness-engineering-platform'), prefix)
+  installRuntime(path, prefix, prefix + '-data')
+  const result = spawnSync('bash', ['-c', `set -e
+    entry="$1/bin/hep-env.sh"; set --
+    source "$entry" --proxy http://127.0.0.1:17897
+    "$HEP_NODE" -p 'JSON.stringify([process.env.http_proxy,process.env.HTTPS_PROXY,process.env.ALL_PROXY])'
+    "$HARNESS_PROGRAM_ROOT/bin/dsh" --version
+    source "$entry"
+    "$HEP_NODE" -p 'JSON.stringify([process.env.http_proxy??null,process.env.HTTPS_PROXY??null,process.env.ALL_PROXY??null])'
+  `, 'fixture', prefix], { encoding: 'utf8', env: { ...process.env, HEP_ROOT: prefix, HEP_PYTHON: '', HARNESS_PYTHON: '', HEP_LFX_PYTHON: '', PYTHONHOME: '', PYTHONPATH: '' } })
+  assert.equal(result.status, 0, result.stderr)
+  const lines = result.stdout.trim().split('\n')
+  assert.deepEqual(JSON.parse(lines[0]), Array(3).fill('http://127.0.0.1:17897'))
+  assert.equal(lines[1], '0.2.2-rc.2')
+  assert.deepEqual(JSON.parse(lines[2]), Array(3).fill(null))
+  assert.match(result.stderr, /已开启/)
+  assert.match(result.stderr, /已关闭/)
+})
+
+test('安装 prepare 使用同一环境；失败清理后可以原命令重试', () => {
+  const path = bundle('retry-bundle'), prefix = join(root, 'retry-program')
+  writeLauncher(path, 'import hep_install_probe, os, sys\nassert hep_install_probe.VALUE == 42\nassert sys.argv[1:] == ["prepare", "--offline", "--use-prebuilt"]\nsys.exit(int(os.environ.get("HEP_TEST_PREPARE_FAILURE", "0")))\n')
+  manifest(path)
+  process.env.HEP_TEST_PREPARE_FAILURE = '3'
+  try { assert.throws(() => install(options(path, prefix)), /prepare 失败/) }
+  finally { delete process.env.HEP_TEST_PREPARE_FAILURE }
+  assert.equal(existsSync(prefix), false)
+  assert.equal(install(options(path, prefix)).prepare, 'ok')
+})
+
+test('安装公开入口先校验，干运行也拒绝凭据与片段且不创建目录', () => {
+  const path = bundle('public-url-bundle'), prefix = join(root, 'public-url-program')
+  writeLauncher(path, 'import sys\n')
+  manifest(path)
+  for (const publicUrl of ['https://user:password@platform.example/hep/', 'https://platform.example/hep/#fragment']) {
+    assert.throws(() => install({ ...options(path, prefix), host: '127.0.0.1', publicUrl, dryRun: true }))
+    assert.equal(existsSync(prefix), false)
+  }
+})
+
+test('安装对 Python 附带 glibc 只提醒，真实工具执行失败保留命令和原因', () => {
+  const path = bundle('python-libc-bundle')
+  const libc = join(path, 'install/offline/python/lib/libc.so.6')
+  write(libc, '')
+  const installed = installRuntime(path, join(root, 'python-libc-program'), join(root, 'python-libc-data'))
+  assert.ok(installed.warnings.some(message => message.includes('glibc')))
+  rmSync(libc)
+  write(join(path, 'install/offline/pnpm/bin/pnpm'), '#!/bin/sh\necho incompatible-runtime >&2\nexit 9\n', true)
+  const unknown = installRuntime(path, join(root, 'pnpm-unknown-program'), join(root, 'pnpm-unknown-data'))
+  assert.equal(unknown.versions.pnpm, 'unknown')
+  assert.ok(unknown.warnings.some(message => message.includes('incompatible-runtime')))
+})
+
+test('安装后启动放行平台和网关端口并启用自启动；防火墙失败保留目录且不启动', () => {
+  const path = bundle('start-bundle'), prefix = join(root, 'start-program'), output = join(root, 'start-arguments.json'), autostart = join(root, 'autostart-arguments.json')
+  writeLauncher(path, 'import json, os, sys\nif sys.argv[1] == "prepare":\n    config = os.path.join(os.environ["HARNESS_ASSET_ROOT"], "config")\n    os.makedirs(config, exist_ok=True)\n    open(os.path.join(config, "business-access.json"), "w").write(json.dumps({"enabled": True, "gateway": {"port": 53105}}))\nif sys.argv[1] == "start":\n    open(os.environ["HEP_TEST_START_FILE"], "w").write(json.dumps(sys.argv[2:]))\nif sys.argv[1] == "autostart":\n    open(os.environ["HEP_TEST_AUTOSTART_FILE"], "w").write(json.dumps(sys.argv[2:]))\n')
+  const fakeBin = join(root, 'start-firewall-bin'), calls = join(root, 'start-firewall-calls.jsonl')
+  write(join(fakeBin, 'firewall-cmd'), `#!${process.execPath}\nconst fs=require('node:fs'),a=process.argv.slice(2);fs.appendFileSync(process.env.HEP_TEST_FIREWALL_LOG,JSON.stringify(a)+'\\n');if(a.includes('--state'))process.exit(0);if(a.some(x=>x.startsWith('--get-zone-of-interface'))){console.log('public');process.exit(0)}if(a.some(x=>x.startsWith('--query-port')))process.exit(1);process.exit(process.env.HEP_TEST_FIREWALL_DENY==='yes'?13:0);\n`, true)
+  write(join(fakeBin, 'ip'), `#!${process.execPath}\nconsole.log(JSON.stringify([{ifname:'lo',addr_info:[{local:'127.0.0.1'}]},{ifname:'eth1',addr_info:[{local:'172.16.138.235'}]}]));\n`, true)
+  manifest(path)
+  const previousPath = process.env.PATH
+  process.env.PATH = fakeBin + ':' + previousPath
+  process.env.HEP_TEST_START_FILE = output
+  process.env.HEP_TEST_AUTOSTART_FILE = autostart
+  process.env.HEP_TEST_FIREWALL_LOG = calls
+  try {
+    install({ ...options(path, prefix), host: '127.0.0.1', port: 18121, start: true })
+    assert.deepEqual(JSON.parse(readFileSync(output, 'utf8')), ['--host', '127.0.0.1', '--port', '18121'])
+    assert.deepEqual(JSON.parse(readFileSync(autostart, 'utf8')), ['enable'])
+    const changes = readFileSync(calls, 'utf8').trim().split('\n').map(JSON.parse).filter(row => row.some(value => value.startsWith('--add-port')))
+    assert.deepEqual(changes, [
+      ['--zone=public', '--add-port=18121/tcp'], ['--zone=public', '--permanent', '--add-port=18121/tcp'],
+      ['--zone=public', '--add-port=53105/tcp'], ['--zone=public', '--permanent', '--add-port=53105/tcp'],
+    ])
+    install({ ...options(path, prefix + '-wildcard'), host: '0.0.0.0', publicUrl: 'http://172.16.138.235:18121/hep/', port: 18121, start: true })
+    assert.deepEqual(JSON.parse(readFileSync(output, 'utf8')), ['--host', '0.0.0.0', '--port', '18121', '--public-url', 'http://172.16.138.235:18121/hep/'])
+    rmSync(output)
+    process.env.HEP_TEST_FIREWALL_DENY = 'yes'
+    assert.throws(() => install({ ...options(path, prefix + '-denied'), host: '127.0.0.1', start: true }), /安装目录已保留.*防火墙配置失败/)
+    assert.ok(existsSync(prefix + '-denied') && existsSync(prefix + '-denied-data'))
+    assert.equal(existsSync(output), false)
+  } finally {
+    process.env.PATH = previousPath
+    delete process.env.HEP_TEST_START_FILE
+    delete process.env.HEP_TEST_AUTOSTART_FILE
+    delete process.env.HEP_TEST_FIREWALL_LOG
+    delete process.env.HEP_TEST_FIREWALL_DENY
+  }
+})
+
+test('包内 Git 可用时优先使用，包内和系统均不可用时明确失败', () => {
+  const path = bundle('git-bundle')
+  copyTree(join(path, 'harness-engineering-platform'), join(root, 'git-program'))
+  assert.equal(installRuntime(path, join(root, 'git-program'), join(root, 'git-data')).versions.git, 'git-version-bundled')
+  write(join(path, 'install/offline/git/git'), '#!/bin/sh\nexit 9\n', true)
+  const previous = process.env.PATH
+  const system = join(root, 'unusable-system')
+  write(join(system, 'python3'), '#!/bin/sh\necho Python\n', true)
+  write(join(system, 'git'), '#!/bin/sh\nexit 8\n', true)
+  process.env.PATH = system
+  try { assert.equal(installRuntime(path, join(root, 'no-git-version-program'), join(root, 'no-git-version-data')).versions.git, 'unknown') }
+  finally { process.env.PATH = previous }
+})
+
+test('Docker 导入采用实际镜像，标签、ID与指纹记录不同只提醒', () => {
+  const fakeBin = join(root, 'docker-bin'), id = 'sha256:' + 'a'.repeat(64), other = 'sha256:' + 'b'.repeat(64)
+  write(join(fakeBin, 'docker'), `#!${process.execPath}\nconst a=process.argv.slice(2),v={Id:a.at(-1)==='other:tag'?'${other}':'${id}',Architecture:'${process.arch === 'arm64' ? 'arm64' : 'amd64'}',Os:'linux',Config:{Labels:{'org.harness-engineering-platform.dsh.image-build-fingerprint':'expected'}}}; if(a[0]==='image'&&a[1]==='ls') process.exit(0); else if(a[0]==='load') console.log(process.env.HEP_TEST_LOAD); else if(a[0]==='version') console.log('amd64'); else console.log(JSON.stringify(a.includes('--format')?v:[v]));\n`, true)
+  const previous = process.env.PATH
+  process.env.PATH = fakeBin + ':' + previous
+  try {
+    for (const output of ['Loaded image: hep:latest', `Loaded image ID: ${id}`, 'Loaded image: hep:a\nLoaded image: hep:b']) {
+      process.env.HEP_TEST_LOAD = output
+      assert.equal(loadImageArchive('archive.tar', {}).id, id)
+    }
+    process.env.HEP_TEST_LOAD = 'Loaded image: hep:a\nLoaded image: other:tag'
+    assert.equal(loadImageArchive('archive.tar', {}).id, id)
+    assert.equal(loadImageArchive('archive.tar', { tag: 'hep:a' }).id, id)
+    process.env.HEP_TEST_LOAD = 'Loaded image: hep:a'
+    assert.equal(loadImageArchive('archive.tar', { id: other }).id, id)
+    assert.equal(loadImageArchive('archive.tar', { fingerprint: 'wrong' }).id, id)
+    const path = bundle('image-bundle'), prefix = join(root, 'image-program')
+    const contract = join(path, 'harness-engineering-platform/runtime/adapters/dsh-container/source_contract.py')
+    imageContract(contract, 'import json, yaml\nfrom hep_install_probe import VALUE\nassert VALUE == 42\nprint(json.dumps({"tag":"hep:a","fingerprint":"expected"}))\n')
+    write(join(path, 'image.tar'), 'external docker boundary fixture')
+    manifest(path, { archive: 'image.tar' })
+    assert.equal(install({ ...options(path, prefix), dryRun: true }).status, 'planned')
+    manifest(path, { archive: 'image.tar', tag: 'hep:a', id, fingerprint: 'expected', arch: process.arch === 'arm64' ? 'arm64' : 'amd64' })
+    const reused = install(options(path, prefix))
+    assert.equal(reused.image.id, id)
+    assert.equal(reused.image.tag, id, '未返回实际RepoTags时使用已读取的真实ID，不回显无法证明的声明tag')
+    assert.equal(reused.image.reused, true)
+    imageContract(contract, 'import json\nprint(json.dumps({"tag":"hep:rebuilt","fingerprint":"rebuilt"}))\n')
+    manifest(path, { archive: 'image.tar', tag: 'hep:a', id, fingerprint: 'expected', arch: process.arch === 'arm64' ? 'arm64' : 'amd64' })
+    const previousPython = process.env.HARNESS_PYTHON
+    assert.equal(install(options(path, prefix + '-drift')).status, 'installed')
+    assert.equal(existsSync(prefix + '-drift'), true)
+    assert.equal(process.env.HARNESS_PYTHON, previousPython)
+    manifest(path, { archive: 'image.tar', tag: 'hep:a', id, fingerprint: 'wrong', arch: process.arch === 'arm64' ? 'arm64' : 'amd64' })
+    assert.equal(install(options(path, prefix + '-different')).image.id, id)
+  } finally { process.env.PATH = previous; delete process.env.HEP_TEST_LOAD }
+})
+
+test('已有标准 Runtime 镜像身份匹配时直接复用，不重复导入归档', () => {
+  const fakeBin = join(root, 'reuse-image-bin'), id = 'sha256:' + 'c'.repeat(64)
+  write(join(fakeBin, 'docker'), `#!${process.execPath}\nconst a=process.argv.slice(2); if(a[0]==='image' && a[1]==='inspect') console.log(JSON.stringify([{Id:'${id}',Architecture:'${process.arch === 'arm64' ? 'arm64' : 'amd64'}',Os:'linux',Config:{Labels:{'org.harness-engineering-platform.dsh.image-build-fingerprint':'expected'}}}])); else process.exit(1);\n`, true)
+  const previous = process.env.PATH
+  process.env.PATH = fakeBin + ':' + previous
+  try {
+    assert.equal(findAvailableImage({ tag: 'hep:standard', id, arch: process.arch === 'arm64' ? 'arm64' : 'amd64', fingerprint: 'expected' })?.id, id)
+    assert.equal(findAvailableImage({ tag: 'hep:standard', id, arch: process.arch === 'arm64' ? 'arm64' : 'amd64', fingerprint: 'wrong' })?.id, id)
+  } finally { process.env.PATH = previous }
+})
+
+test('首次安装绑定实际随包镜像供新实例选择，更新保留现场默认，跳过导入不伪造选择', () => {
+  const path = bundle('default-image-bundle'), prefix = join(root, 'default-image-program')
+  const bundled = 'sha256:' + 'd'.repeat(64), source = 'sha256:' + 'e'.repeat(64), onsite = 'sha256:' + 'f'.repeat(64)
+  const dataPath = 'manager-workspace/harness-engineering-platform-data'
+  const registry = '.local/runtime-images/registry.json', fakeBin = join(root, 'default-image-bin'), calls = join(root, 'default-image-calls.jsonl')
+  write(join(path, dataPath, 'workspace.json'), '{"schemaVersion":1,"id":"workspace-default-image","legacyRoots":[]}')
+  write(join(path, dataPath, registry), JSON.stringify({ schemaVersion: 1, environment: 'source', selected: { id: source }, previousByInstance: {} }))
+  manifest(path, { archive: 'image.tar', tag: 'hep:bundled', id: bundled, fingerprint: 'expected', arch: process.arch === 'arm64' ? 'arm64' : 'amd64' })
+  const metadata = JSON.parse(readFileSync(join(path, 'install/manifest.json'), 'utf8'))
+  metadata.data = { sensitive: false }
+  write(join(path, 'install/manifest.json'), JSON.stringify(metadata))
+  write(join(fakeBin, 'docker'), `#!${process.execPath}\nconst fs=require('fs'),a=process.argv.slice(2),v={Id:'${bundled}',RepoTags:['hep:bundled'],Architecture:'${process.arch === 'arm64' ? 'arm64' : 'amd64'}',Os:'linux',Config:{Labels:{'org.harness-engineering-platform.dsh.image-build-fingerprint':'expected'}}};fs.appendFileSync(${JSON.stringify(calls)},JSON.stringify({args:a,node:process.env.HEP_NODE,python:process.env.HEP_PYTHON})+'\\n');if(a[0]==='image'&&a[1]==='inspect')console.log(JSON.stringify(a.includes('--format')?v:[v]));else if(a[0]==='load')console.log('Loaded image: hep:bundled');\n`, true)
+  const previous = process.env.PATH
+  process.env.PATH = fakeBin + ':' + previous
+  try {
+    const result = install({ ...options(path, prefix), skipPrepare: true })
+    const data = prefix + '-data'
+    assert.equal(result.image.selected, true)
+    assert.equal(JSON.parse(readFileSync(join(data, registry))).selected.id, bundled)
+    assert.equal(JSON.parse(readFileSync(join(path, dataPath, registry))).selected.id, source, '不修改来源环境的默认选择')
+    const environment = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(?:HEP_|HARNESS_|PYTHON|DSH_HOME$|LD_LIBRARY_PATH$)/.test(key)))
+    const code = 'import json,runpy,sys; print(json.dumps(runpy.run_path(sys.argv[1], run_name="installed_selection")["selected_runtime_image"]()))'
+    const selected = spawnSync('bash', ['-eu', '-c', '. "$1/bin/hep-env.sh" --inherit; "$HEP_PYTHON" -c "$2" "$3"', 'native-consumer', prefix, code,
+      join(prefix, 'runtime/adapters/dsh-container/dsh-dev')], { encoding: 'utf8', env: environment })
+    assert.equal(selected.status, 0, selected.stderr)
+    assert.equal(JSON.parse(selected.stdout).image_id, bundled, '原生新实例镜像选择消费者读取实际随包ID')
+    const nativeCalls = readFileSync(calls, 'utf8').trim().split('\n').map(JSON.parse)
+    assert.ok(nativeCalls.some(call => call.args[0] === 'image' && call.args[1] === 'tag'
+      && call.node === join(prefix, 'runtime/node/bin/node') && call.python === join(prefix, 'runtime/python/bin/python3')), '默认选择API使用已安装运行环境')
+    const oldPrefix = join(root, 'onsite-program'), oldData = oldPrefix + '-data'
+    write(join(oldData, 'workspace.json'), '{"schemaVersion":1,"id":"workspace-onsite","legacyRoots":[]}')
+    write(join(oldData, registry), JSON.stringify({ schemaVersion: 1, environment: 'onsite', selected: { id: onsite }, previousByInstance: {} }))
+    const updatedPrefix = join(root, 'updated-default-image-program')
+    const updated = install({ ...options(path, updatedPrefix), skipPrepare: true, preserveFrom: { prefix: oldPrefix, dataRoot: oldData } })
+    assert.notEqual(updated.image.selected, true)
+    assert.equal(JSON.parse(readFileSync(join(updatedPrefix + '-data', registry))).selected.id, onsite)
+    const skippedPrefix = join(root, 'skipped-default-image-program')
+    const skipped = install({ ...options(path, skippedPrefix), skipPrepare: true, skipImage: true })
+    assert.notEqual(skipped.image.selected, true)
+    assert.equal(JSON.parse(readFileSync(join(skippedPrefix + '-data', registry))).selected.id, source)
+    assert.equal(existsSync(join(skippedPrefix + '-data', '.local/runtime-images/proofs')), false)
+  } finally { process.env.PATH = previous }
+})
+
+for (const mode of ['fresh', 'old-compose']) test(`${mode} 主机安装在导入镜像前调用随包Docker能力引导，后续步骤复用准备结果`, () => {
+  const path = bundle(mode + '-host-bootstrap-bundle'), prefix = join(root, mode + '-host-bootstrap-program')
+  const fakeBin = join(root, mode + '-host-bootstrap-bin'), ready = join(root, mode + '-docker-ready'), id = 'sha256:' + 'a'.repeat(64)
+  write(join(fakeBin, 'docker'), `#!${process.execPath}\nconst fs=require('fs'),a=process.argv.slice(2),v={Id:'${id}',Architecture:'${process.arch === 'arm64' ? 'arm64' : 'amd64'}',Os:'linux',Config:{Labels:{'org.harness-engineering-platform.dsh.image-build-fingerprint':'expected'}}};if(${JSON.stringify(mode)}==='fresh'&&!fs.existsSync(${JSON.stringify(ready)}))process.exit(1);if(a[0]==='image'&&a[1]==='ls')process.exit(0);if(a[0]==='image')console.log(JSON.stringify(a.includes('--format')?v:[v]));else console.log('ready');\n`, true)
+  write(join(path, 'harness-engineering-platform/platform/deploy/bootstrap-docker.sh'), `#!/bin/sh\nif [ "$1" = --check-compose ]; then [ -f '${ready}' ]; exit; fi\n[ "$1" = '${path}/install/host-resources' ] || exit 8\ntouch '${ready}'\n`, true)
+  write(join(path, 'install/host-resources/manifest.json'), '{}')
+  manifest(path, { archive: 'image.tar', tag: 'hep:standard', id, fingerprint: 'expected', arch: process.arch === 'arm64' ? 'arm64' : 'amd64' })
+  const previous = process.env.PATH
+  process.env.PATH = fakeBin + ':' + previous
+  try {
+    const result = install({ ...options(path, prefix), skipPrepare: true })
+    assert.equal(existsSync(ready), true)
+    assert.equal(result.image.reused, true)
+  } finally { process.env.PATH = previous }
+})
+
+test('打包前从 Docker 归档核对标签、配置摘要、架构和构建指纹', () => {
+  const dir = join(root, 'archive-fixture'), archive = join(root, 'archive-fixture.tar')
+  const config = JSON.stringify({ architecture: 'arm64', os: 'linux', config: { Labels: {
+    'org.harness-engineering-platform.dsh.image-build-fingerprint': 'expected',
+  } } })
+  const digest = createHash('sha256').update(config).digest('hex')
+  write(join(dir, `${digest}.json`), config)
+  write(join(dir, 'manifest.json'), JSON.stringify([{ Config: `${digest}.json`, RepoTags: ['hep:standard'], Layers: [] }]))
+  assert.equal(spawnSync('tar', ['-C', dir, '-cf', archive, 'manifest.json', `${digest}.json`]).status, 0)
+  const info = inspectImageArchive(archive, 'hep:standard')
+  assert.equal(info.id, `sha256:${digest}`)
+  assert.deepEqual(verifyImageInfo(info, { arch: 'arm64', fingerprint: 'expected' }), [])
+  for (const changed of [{ id: 'hep:latest' }, { id: 'sha256:' + '0'.repeat(64) }, { arch: 'amd64' }, { os: 'windows' }, { labels: {} }]) {
+    assert.ok(verifyImageInfo({ ...info, ...changed }, { id: info.id, arch: 'arm64', fingerprint: 'expected' }).length, JSON.stringify(changed))
+  }
+  assert.match(verifyImageInfo(info, { fingerprint: 'wrong' }).join(''), /指纹不符/)
+  const legacy = verifyImageInfo({ ...info, labels: { 'org.ai-agent-harness.dsh.image-build-fingerprint': 'expected' } },
+    { id: info.id, arch: 'arm64', fingerprint: 'expected' })
+  assert.equal(legacy.length, 1)
+  assert.match(legacy[0], /旧版标签/)
+  assert.equal(inspectImageArchive(archive, 'hep:poc').id, info.id)
+  write(join(dir, 'manifest.json'), JSON.stringify(Array(2).fill({ Config: `${digest}.json`, RepoTags: ['hep:standard'], Layers: [] })))
+  assert.equal(spawnSync('tar', ['-C', dir, '-cf', archive, 'manifest.json', `${digest}.json`]).status, 0)
+  assert.equal(inspectImageArchive(archive, 'hep:standard').id, info.id)
+  write(join(dir, 'manifest.json'), JSON.stringify([{ Config: `${digest}.json`, RepoTags: ['hep:standard'], Layers: [] }]))
+  write(join(dir, `${digest}.json`), config + '\n')
+  assert.equal(spawnSync('tar', ['-C', dir, '-cf', archive, 'manifest.json', `${digest}.json`]).status, 0)
+  assert.equal(inspectImageArchive(archive, 'hep:standard').id, `sha256:${createHash('sha256').update(config + '\n').digest('hex')}`)
+  write(join(dir, `${digest}.json`), config)
+  const oci = JSON.stringify({ schemaVersion: 2, config: { digest: `sha256:${digest}` }, layers: [] })
+  const ociDigest = createHash('sha256').update(oci).digest('hex')
+  write(join(dir, 'blobs/sha256', ociDigest), oci)
+  write(join(dir, 'index.json'), JSON.stringify({ manifests: [{ digest: `sha256:${ociDigest}` }] }))
+  assert.equal(spawnSync('tar', ['-C', dir, '-cf', archive, 'manifest.json', `${digest}.json`, 'index.json', 'blobs']).status, 0)
+  assert.equal(inspectImageArchive(archive, 'hep:standard').id, `sha256:${ociDigest}`)
+  const nested = JSON.stringify({ schemaVersion: 2, manifests: [{ digest: `sha256:${ociDigest}` }] })
+  const nestedDigest = createHash('sha256').update(nested).digest('hex')
+  write(join(dir, 'blobs/sha256', nestedDigest), nested)
+  write(join(dir, 'index.json'), JSON.stringify({ manifests: [{ digest: `sha256:${nestedDigest}` }] }))
+  assert.equal(spawnSync('tar', ['-C', dir, '-cf', archive, 'manifest.json', `${digest}.json`, 'index.json', 'blobs']).status, 0)
+  assert.equal(inspectImageArchive(archive, 'hep:standard').id, `sha256:${nestedDigest}`)
+  write(join(dir, 'index.json'), JSON.stringify({ manifests: [{ digest: `sha256:${'0'.repeat(64)}` }] }))
+  assert.equal(spawnSync('tar', ['-C', dir, '-cf', archive, 'manifest.json', `${digest}.json`, 'index.json', 'blobs']).status, 0)
+  assert.equal(inspectImageArchive(archive, 'hep:standard').id, info.id, 'OCI来源登记缺失时仍读取归档实际镜像配置')
+  assert.equal(inspectImageArchive(archive, `hep:standard@sha256:${'0'.repeat(64)}`).id, info.id, '显式来源登记不应变成缺proof的拒绝门禁')
+})
+
+test('安装 shell 在成功、失败、dry-run 后清理临时目录并保留退出码；CLI 拒绝未知选项', () => {
+  const path = bundle('shell-bundle'), temporary = join(root, 'temporary')
+  mkdirSync(temporary)
+  const installer = new URL('../install.sh', import.meta.url)
+  write(join(path, 'install/install.sh'), readFileSync(installer), true)
+  write(join(path, 'harness-engineering-platform/platform/deploy/cli.mts'), 'if (!process.argv.includes("--start")) process.exit(9); process.exit(process.argv.includes("--fail-fixture") ? 7 : 0)\n')
+  for (const args of [[], ['--dry-run'], ['--fail-fixture']]) {
+    const result = spawnSync('/bin/sh', [join(path, 'install/install.sh'), ...args], { env: { ...process.env, TMPDIR: temporary }, encoding: 'utf8' })
+    assert.equal(result.status, args.includes('--fail-fixture') ? 7 : 0, result.stderr)
+    assert.deepEqual(readdirSync(temporary), [])
+  }
+  for (const args of [['install', '--install-docker'], ['pack', '--arch'], ['install', '--skip-image=typo'], ['install', '--bundle-root', path, '--host', 'bad'], ['install', '--bundle-root', path, '--gateway-port', '53106'], ['install', '--bundle-root', path, '--port', '18121']]) {
+    const result = spawnSync(process.execPath, [new URL('../cli.mts', import.meta.url).pathname, ...args], { encoding: 'utf8' })
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /不支持的选项|需要值|只能使用|IPv4|需要同时指定/)
+  }
+})

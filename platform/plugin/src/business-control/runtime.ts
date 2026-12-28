@@ -1,0 +1,645 @@
+import { randomBytes } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { Readable } from 'node:stream'
+import type { Context } from '@deepseek-ai/cordis'
+import type { ConnectionAdmission, ConnectionIndexRequest, ConnectionIndexResponse, ConnectionTrustRequest, PeerAdmission, PeerScope } from '@deepseek-ai/dsh-client-connection'
+import { runtimeModule } from '../../../../runtime/adapters/dsh-web/src/resolve-runtime.ts'
+import type { ApprovalRequest, ApprovalOutcome } from '@deepseek-ai/dsh-user-approval'
+import { getBusinessControl, configureBusinessControlStateRoot, currentBusinessContext, withBusinessContext, type BusinessControl } from './core.ts'
+import type { BusinessContext, BusinessOperation, InstanceBinding } from './contracts.ts'
+import { BUSINESS_TRANSPORT_HEADER, BUSINESS_TRANSPORT_VERSION } from './contracts.ts'
+import { readBusinessReport } from './reports.ts'
+import { HttpIdentityTrustProvider } from './providers.ts'
+import { businessAssertionHeaders, readBusinessAssertion, readBusinessAssertionValue, businessRpcDigest, readBusinessSecret, signBusinessAssertion, verifyBusinessAssertion, signBusinessControlAssertion, verifyBusinessControlAssertion, type RuntimeAssertion } from './gateway.ts'
+import { replicaBatches } from './replica.ts'
+import { readMcpSharedToken } from '../mcp/store.ts'
+import { platformGroupUrl, platformSourceUrl } from './group-link.ts'
+
+const containerConnectionManifest = '/opt/dsh/packages/client/connection/package.json'
+const NativeConnection: typeof import('@deepseek-ai/dsh-client-connection') = await runtimeModule('@deepseek-ai/dsh-client-connection', existsSync(containerConnectionManifest) ? containerConnectionManifest : undefined)
+const PRINCIPAL = 'harness-business'
+import type { BusinessRuntimeConfig } from './patch.ts'
+export { createBusinessRuntimePatch } from './patch.ts'
+export type { BusinessRuntimeConfig } from './patch.ts'
+interface BusinessPrincipal { kind: 'harness-business'; context: BusinessContext }
+declare module '@deepseek-ai/dsh-typert-protocol' { interface PrincipalMap { 'harness-business': BusinessPrincipal } }
+const generalReads = ['session/list', 'session/search', 'session/modelCatalog', 'session/control', 'remoteAccess/follow',
+  'settings/describe', 'credentials/describe', 'permissionPresets/catalog', 'llm/listProviders',
+  'dynamicCordisRunner/inventory', 'dynamicCordisRunner/syncInspectManifest', 'commands/list', 'skills/list', 'voiceMode/follow',
+  'pluginInventory/list', 'pluginManager/listBundles', 'pluginManager/listPlugins']
+/** 自动化任务当前按实例开放；任务目录尚未按访问者过滤，跨用户可见性作为已知缺陷记录。 */
+const scheduleActions = ['schedule/list', 'schedule/catalog', 'schedule/history', 'schedule/delete', 'schedule/update', 'event:schedule/changed']
+const sessionActions = ['session/page', 'session/follow', 'session/projections', 'session/attachment', 'session/prompt', 'session/cancel', 'session/updateQueue', 'session/rename', 'session/fork', 'session/selectModel']
+const sessionEvents = ['event:api-session/activity', 'event:api-session/added', 'event:api-session/error', 'event:api-session/removed', 'event:api-session/status']
+type BusinessAdmission = { peer: PeerScope; context: BusinessContext; release(): Promise<void> } | Extract<PeerAdmission, { rejection: number }>
+function headersOf(request: ConnectionTrustRequest): IncomingMessage['headers'] {
+  return request.headers instanceof Headers ? Object.fromEntries(request.headers) : request.headers as IncomingMessage['headers']
+}
+function requestAddress(request: ConnectionTrustRequest): { method: string; path: string } {
+  const node = request as ConnectionIndexRequest
+  return { method: node.method || 'GET', path: node.url || '/' }
+}
+
+/** 保留原生 Connection 注册表与 Gateway/mux，仅替换公开的接入认证方法。 */
+export class BusinessConnection extends NativeConnection.HostConnectionService {
+  private nonces = new Map<string, number>()
+  private businessPeers = new Map<PeerScope, BusinessContext>()
+  private requestContext = new WeakMap<object, BusinessAdmission>()
+  private sharedPeer?: PeerScope
+  private disposedBusiness = false
+  private businessLifetime = new AbortController()
+  private refreshing?: Promise<void>
+  private peerTrustChecks = new Map<string, Promise<void>>()
+  private latestSnapshot?: RuntimeAssertion['snapshot']
+  constructor(ctx: Context, readonly businessConfig: BusinessRuntimeConfig, readonly control: BusinessControl) {
+    // 保留实例路由上下文；无需登录时共享原生 owner Peer。
+    super(ctx, [], { isAuthenticated: () => false, authenticateApi: () => undefined } as never)
+    control.registerInstance(businessConfig.binding)
+    control.requireSnapshot(businessConfig.binding.instanceId)
+    let nextSync = Date.now() + (control.isUnrestrictedInstance(businessConfig.binding) ? 5000 : 500)
+    const timer = setInterval(() => {
+      this.refreshPeerTrust()
+      try {
+        const unrestricted = control.isUnrestrictedInstance(businessConfig.binding)
+        if (unrestricted && Date.now() < nextSync) return
+        nextSync = Date.now() + (unrestricted ? 5000 : 500)
+      } catch { return }
+      void this.refresh().catch(() => { /* 发布租约由授权检查拒绝；开发同步失败不影响交互。 */ })
+    }, 500)
+    const monitor = setInterval(() => { for (const [peer, context] of this.businessPeers) {
+      try {
+        if (!control.isAnonymousInstance(businessConfig.binding) && !control.enabled()) throw new Error('业务控制已关闭')
+        if (peer === this.sharedPeer && !control.isSharedContext(context)) throw new Error('无需登录的共享访问已关闭')
+        control.assert(context, 'agent:access', [{ kind: 'agent', id: context.scope.agentId }])
+      }
+      catch { void peer.dispose(); this.businessPeers.delete(peer) }
+    } }, 100)
+    timer.unref(); monitor.unref()
+    void this.refresh().catch(() => { /* 发布模式等待许可，开发模式仅在后台重试记录同步。 */ })
+    ctx.effect(() => async () => { this.disposedBusiness = true; this.businessLifetime.abort(); clearInterval(timer); clearInterval(monitor); await Promise.all([...this.businessPeers.keys()].map(peer => peer.dispose())); this.businessPeers.clear() }, 'business connection: Peer and lease lifecycle')
+  }
+  /** 仅向当前平台分组发送请求；上下文来自 Runtime 当前 Session。 */
+  groupFetch(groupId: string, sessionId?: string): typeof fetch {
+    return BusinessConnection.mcpFetch(this, groupId, 'group', sessionId)
+  }
+  sourceFetch(serverId: string, sessionId?: string): typeof fetch {
+    return BusinessConnection.mcpFetch(this, serverId, 'source', sessionId)
+  }
+  private static mcpFetch(connection: BusinessConnection, id: string, kind: 'group' | 'source', sessionId?: string): typeof fetch {
+    return async (input, init) => {
+      const actual = new URL(input instanceof Request ? input.url : String(input))
+      const expected = (kind === 'group' ? platformGroupUrl : platformSourceUrl)(connection.businessConfig.assetRoot, id)
+      if (actual.href !== expected) throw new Error('平台 MCP 请求目标已变化')
+      const unrestricted = connection.control.isUnrestrictedInstance(connection.businessConfig.binding)
+      let context: BusinessContext | undefined
+      try { context = sessionId ? connection.control.contextForSession(sessionId) : currentBusinessContext() }
+      catch (error) { if (!unrestricted) throw error }
+      if (!unrestricted && sessionId && !context) throw new Error('业务 MCP 请求缺少当前 Session')
+      if (!unrestricted && context) connection.control.assert(context, 'agent:access', [{ kind: 'agent', id: context.scope.agentId }])
+      const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase()
+      const headers = new Headers(input instanceof Request ? input.headers : undefined)
+      new Headers(init?.headers).forEach((value, key) => headers.set(key, value))
+      for (const key of [...headers.keys()]) if (key.startsWith('x-harness-')) headers.delete(key)
+      headers.delete('authorization')
+      if (unrestricted) headers.set('authorization', `Bearer ${readMcpSharedToken(connection.businessConfig.assetRoot)}`)
+      const outgoing = new Request(input, { ...init, method, headers, redirect: 'error' })
+      let requestDigest: string | undefined
+      if (method === 'POST') {
+        const body = await outgoing.clone().text()
+        if (Buffer.byteLength(body) > 64 * 1024) throw new Error('业务 MCP 请求体超过 64 KiB')
+        if (!unrestricted) requestDigest = businessRpcDigest(JSON.parse(body))
+      }
+      const assertion: RuntimeAssertion = { binding: connection.businessConfig.binding,
+        ...(context ? { context } : {}), ...(requestDigest ? { requestDigest } : {}),
+        ...(!unrestricted ? { issuedAt: Date.now(), nonce: randomBytes(24).toString('base64url') } : {}) }
+      if (unrestricted) {
+        headers.set('x-harness-business-context', Buffer.from(JSON.stringify({ routing: {
+          agentId: connection.businessConfig.binding.agentId, instanceId: connection.businessConfig.binding.instanceId,
+          ...(context?.scope.sessionId ? { sessionId: context.scope.sessionId } : {}),
+          ...(context?.invocationId ? { invocationId: context.invocationId } : {}),
+        } })).toString('base64url'))
+      } else for (const [key, value] of Object.entries(signBusinessAssertion(readBusinessSecret(connection.businessConfig.sharedSecretFile), assertion, method,
+        actual.pathname + actual.search))) headers.set(key, value)
+      return fetch(outgoing, { headers, redirect: 'error' })
+    }
+  }
+  invalidateSubject(ctx: Context, context: BusinessContext): void {
+    for (const [peer, current] of this.businessPeers) {
+      if (current.subject.id === context.subject.id && current.subject.identitySource === context.subject.identitySource
+        && current.scope.workspaceId === context.scope.workspaceId && current.scope.agentId === context.scope.agentId
+        && current.scope.instanceId === context.scope.instanceId) (ctx as any).remoteAccess.invalidate(peer.principal)
+    }
+  }
+  private assertion(request: ConnectionTrustRequest): RuntimeAssertion {
+    const { method, path: logicalPath } = requestAddress(request)
+    const prefix = this.businessConfig.basePath?.replace(/\/$/, '') || ''
+    const path = prefix && !logicalPath.startsWith(prefix + '/') ? prefix + logicalPath : logicalPath
+    if (this.control.isUnrestrictedInstance(this.businessConfig.binding)) return readBusinessAssertion(headersOf(request), this.businessConfig.binding)
+    const assertion = verifyBusinessAssertion(readBusinessSecret(this.businessConfig.sharedSecretFile), headersOf(request), method, path, this.businessConfig.binding, this.nonces)
+    if (assertion.snapshot) {
+      if (!this.control.acceptSnapshot(assertion.snapshot)) throw new Error('业务许可快照无效')
+      this.latestSnapshot = assertion.snapshot
+    } else if (assertion.snapshotVersion === undefined || !this.control.hasCurrentSnapshot(this.businessConfig.binding.instanceId, assertion.snapshotVersion)) throw new Error('业务许可尚未同步')
+    return assertion
+  }
+  override admit(request: ConnectionTrustRequest): BusinessAdmission {
+    if (this.disposedBusiness) return { rejection: 401 }
+    const cached = this.requestContext.get(request)
+    if (cached) return 'peer' in cached && cached.peer.signal.aborted ? { rejection: 403 } : cached
+    try {
+      const assertion = this.assertion(request)
+      if (!assertion.context) return { rejection: 401 }
+      const context = this.control.acceptContext(assertion.context)
+      this.control.assert(context, 'agent:access', [{ kind: 'agent', id: context.scope.agentId }])
+      // 无需登录的实例共享整个原生界面，不以发布状态增加访问限制。
+      const sharedAccess = this.control.isSharedContext(context)
+      // 原生问答按 Peer 对象关联事件流与回答，生命周期与实例连接服务一致。
+      const peer = sharedAccess && this.sharedPeer || this.createPeer({ principal: sharedAccess ? { kind: 'owner' } : { kind: PRINCIPAL, context }, interactions: 'answer' })
+      if (!this.businessPeers.has(peer)) {
+        if (sharedAccess) this.sharedPeer = peer
+        peer.signal.addEventListener('abort', () => {
+          this.businessPeers.delete(peer)
+          if (this.sharedPeer === peer) this.sharedPeer = undefined
+        }, { once: true })
+      }
+      this.businessPeers.set(peer, context)
+      const admitted = { peer, context, release: sharedAccess ? async () => {} : () => peer.dispose() }
+      this.requestContext.set(request, admitted)
+      return admitted
+    } catch { return { rejection: 403 } }
+  }
+  override admitConnection(request: ConnectionTrustRequest): ConnectionAdmission {
+    const admitted = this.admit(request)
+    if ('rejection' in admitted) return admitted
+    return { peer: admitted.peer, release: admitted.release }
+  }
+  override authorizeIndex(request: ConnectionIndexRequest, response: ConnectionIndexResponse): boolean {
+    const admitted = this.admit(request)
+    if ('rejection' in admitted) {
+      // 原生 Fetch 响应只有 writeHead/end；保持拒绝，仅报告当前进程装载的协议版本。
+      response.writeHead(admitted.rejection, { [BUSINESS_TRANSPORT_HEADER]: BUSINESS_TRANSPORT_VERSION })
+      response.end('业务访问被拒绝')
+      return false
+    }
+    const actualResponse = response as ServerResponse
+    actualResponse.setHeader?.(BUSINESS_TRANSPORT_HEADER, BUSINESS_TRANSPORT_VERSION)
+    if (actualResponse.once) actualResponse.once('finish', () => { void admitted.release() })
+    else void admitted.release()
+    return true
+  }
+  override authorizeConnect(_request: ConnectionIndexRequest, response: ConnectionIndexResponse): void { response.writeHead(403); response.end('业务入口不提供 owner 接入') }
+  override authenticatedUrl(base: string): string { return base }
+  refresh(): Promise<void> {
+    if (this.refreshing) return this.refreshing
+    const task = this.refreshOnce().then(() => this.control.recordSynchronization(this.businessConfig.binding), error => {
+      this.control.recordSynchronization(this.businessConfig.binding, '控制同步失败；等待下次重试')
+      throw error
+    }).finally(() => { if (this.refreshing === task) this.refreshing = undefined })
+    this.refreshing = task
+    return task
+  }
+  /** 确认前先完成旧心跳，再发送含本次检测事实的新观察；调用取消不打断共享心跳。 */
+  async refreshLatest(signal?: AbortSignal): Promise<void> {
+    if (this.control.isUnrestrictedInstance(this.businessConfig.binding)) return
+    const wait = async (task: Promise<void>): Promise<void> => {
+      if (!signal) return task
+      signal.throwIfAborted()
+      let abort!: () => void
+      const cancelled = new Promise<never>((_resolve, reject) => { abort = () => reject(signal.reason); signal.addEventListener('abort', abort, { once: true }) })
+      try { await Promise.race([task, cancelled]) } finally { signal.removeEventListener('abort', abort) }
+    }
+    const previous = this.refreshing
+    if (previous) await wait(previous)
+    signal?.throwIfAborted()
+    const facts = this.control.exportReplicaState(this.businessConfig.binding).riskFacts
+    await wait(this.refresh())
+    if (facts.some(fact => !this.latestSnapshot?.riskFacts.some(known => known.id === fact.id && known.version >= fact.version))) throw new Error('控制快照未确认本次风险事实')
+  }
+  private async refreshOnce(): Promise<void> {
+    if (this.disposedBusiness) return
+    const url = new URL(`/control/${this.businessConfig.binding.instanceId}`, this.businessConfig.coordinatorOrigin)
+    const unrestricted = this.control.isUnrestrictedInstance(this.businessConfig.binding)
+    const batches = replicaBatches(this.control.exportReplicaState(this.businessConfig.binding))
+    for (const batch of batches) {
+      const assertion: RuntimeAssertion = { binding: this.businessConfig.binding, ...(!unrestricted ? { ...(this.latestSnapshot ? { acknowledgement: { leaseId: this.latestSnapshot.leaseId, restrictionVersion: this.latestSnapshot.restrictionVersion } } : {}), issuedAt: Date.now(), nonce: randomBytes(24).toString('base64url') } : {}), batch }
+      const response = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', ...(unrestricted ? { authorization: `Bearer ${readMcpSharedToken(this.businessConfig.assetRoot)}` } : {}) }, body: JSON.stringify(unrestricted ? assertion : signBusinessControlAssertion(readBusinessSecret(this.businessConfig.sharedSecretFile), assertion, 'POST', url.pathname)), signal: AbortSignal.any([this.businessLifetime.signal, AbortSignal.timeout(1000)]) })
+      if (this.disposedBusiness) return
+      if (!response.ok) throw new Error('控制服务未确认同步')
+      const signed = await response.json() as Record<string, any>
+      const updated = unrestricted ? readBusinessAssertionValue(signed, this.businessConfig.binding)
+        : verifyBusinessControlAssertion(readBusinessSecret(this.businessConfig.sharedSecretFile), signed, 'RESPONSE', url.pathname, this.businessConfig.binding, this.nonces)
+      if (updated.synchronization?.id !== batch.id || updated.synchronization.index !== batch.index
+        || typeof updated.synchronization.complete !== 'boolean'
+        || batch.index === batch.count - 1 && !updated.synchronization.complete) throw new Error('控制同步回执无效')
+      if (!updated.synchronization.complete) continue
+      if (unrestricted) {
+        if (signed.synchronized !== true) throw new Error('控制同步回执无效')
+        return
+      }
+      if (!updated.snapshot || !this.control.acceptSnapshot(updated.snapshot)) throw new Error('控制服务快照无效')
+      this.latestSnapshot = updated.snapshot
+      this.refreshPeerTrust()
+      return
+    }
+  }
+  private peerTrustKey(context: BusinessContext): string {
+    const evidence = context.identity?.evidence
+    return JSON.stringify([context.subject, evidence && { issuer: evidence.issuer, externalSubject: evidence.externalSubject, method: evidence.method, credentialRef: evidence.credentialRef, expiresAt: evidence.expiresAt }])
+  }
+  /** 用户信任复核独立于Agent续租；同一凭据只保留一项请求，慢用户不拖住其他连接。 */
+  private refreshPeerTrust(): void {
+    const trustConfig = this.control.config().identityTrust
+    if (!trustConfig || this.disposedBusiness) return
+    for (const context of this.businessPeers.values()) {
+      if (this.control.isSharedContext(context)) continue
+      const key = this.peerTrustKey(context)
+      if (this.peerTrustChecks.has(key)) continue
+      const task = (async () => {
+        const result = context.identity ? await new HttpIdentityTrustProvider(trustConfig).resolve(context.identity.evidence, AbortSignal.any([this.businessLifetime.signal, AbortSignal.timeout(1000)])) : undefined
+        if (this.disposedBusiness || (result?.kind === 'trusted' && result.subject.id === context.subject.id && result.subject.identitySource === context.subject.identitySource)) return
+        await Promise.all([...this.businessPeers].filter(([, current]) => this.peerTrustKey(current) === key).map(async ([peer]) => { this.businessPeers.delete(peer); await peer.dispose() }))
+      })().finally(() => { if (this.peerTrustChecks.get(key) === task) this.peerTrustChecks.delete(key) })
+      this.peerTrustChecks.set(key, task)
+      void task.catch(() => { /* Peer释放失败不影响独立的Agent控制通道。 */ })
+    }
+  }
+}
+
+function addressedSession(args: unknown, verifyChild?: (parentId: string, childId: string) => void): string | undefined {
+  if (!args || typeof args !== 'object') return undefined
+  const value = args as { request?: { sessionId?: unknown; address?: { kind?: unknown; sessionId?: unknown; parentSessionId?: unknown; childSessionId?: unknown; mode?: unknown } }; sessionId?: unknown; address?: { kind?: unknown; sessionId?: unknown; parentSessionId?: unknown; childSessionId?: unknown; mode?: unknown } }
+  const request = value.request ?? value
+  if (request.address !== undefined) {
+    if (request.address?.kind === 'session' && typeof request.address.sessionId === 'string' && request.address.sessionId) return request.address.sessionId
+    if (request.address?.kind !== 'subagent' || typeof request.address.parentSessionId !== 'string' || !request.address.parentSessionId
+      || typeof request.address.childSessionId !== 'string' || !request.address.childSessionId
+      || !['one-shot', 'continuable', 'unknown'].includes(String(request.address.mode)) || !verifyChild) throw new Error('业务 Session 地址无效')
+    verifyChild(request.address.parentSessionId, request.address.childSessionId)
+    return request.address.childSessionId
+  }
+  const session = request.sessionId
+  return typeof session === 'string' && session ? session : undefined
+}
+function assertChildAddress(control: BusinessControl, context: BusinessContext, binding: InstanceBinding, parentId: string, childId: string): void {
+  const parent = control.sessionContext(context, parentId), child = control.sessionContext(context, childId)
+  if (!matchesInstance(parent, binding) || !matchesInstance(child, binding)
+    || control.parentSessionId(context, childId) !== parentId
+    || parent.subject.id !== child.subject.id || parent.subject.identitySource !== child.subject.identitySource) throw new Error('子 Session 归属与地址不一致')
+}
+function actionFor(endpoint: string): string { return endpoint === 'session/create' || endpoint === 'session/fork' || endpoint === 'workspace/create' ? 'session:create' : endpoint === 'session/prompt' || endpoint === 'session/updateQueue' ? 'session:prompt' : 'session:read' }
+function fixedWorkspaceRequest(args: unknown, path?: string): boolean {
+  const request = (args as { request?: { path?: unknown } } | undefined)?.request
+  return !!path && !!request && typeof request === 'object' && !Array.isArray(request) && Object.keys(request).every(key => key === 'path') && request.path === path
+}
+function nativeFixedWorkspace(ctx: Context, path?: string): { id: string; path: string } | undefined {
+  return path ? (ctx.get('workspaceRegistry') as { list(): { id: string; path: string }[] } | undefined)?.list().find(item => item.path === path) : undefined
+}
+
+export function registerBusinessRemotePolicy(ctx: Context, control: BusinessControl, instanceBinding: InstanceBinding, workspacePath?: string): void {
+  const remoteAccess = (ctx as any).remoteAccess
+  remoteAccess.registerPolicy(PRINCIPAL, {
+    bindings(principal: BusinessPrincipal) {
+      const context = principal.context
+      const binding = (kind: string, id: string | undefined, actions: string[]) => ({
+        resource: id === undefined ? { kind } : { kind, id }, role: { name: '业务归属', resource: kind, actions },
+        condition(request: { action: string; args?: unknown }) {
+          try {
+            if (request.action === 'workspace/create' && !fixedWorkspaceRequest(request.args, workspacePath)) throw new Error('业务工作区使用服务端固定路径')
+            const session = addressedSession(request.args, (parentId, childId) => assertChildAddress(control, context, instanceBinding, parentId, childId))
+            const scoped = session ? control.sessionContext(context, session) : context
+            if (sessionActions.includes(request.action) && !session && request.args) throw new Error('Session 缺失')
+            control.assert(scoped, actionFor(request.action), kind === 'session' ? [{ kind, id: id! }] : [])
+            return { kind: 'allow' }
+          } catch { return { kind: 'deny', reason: 'business-access-denied' } }
+        },
+      })
+      const owned = control.listSessions(context)
+      const workspace = nativeFixedWorkspace(ctx, workspacePath)
+      const workspaceActions = workspacePath ? ['workspace/create', 'workspace/follow'] : []
+      return [binding('global', undefined, [...generalReads, ...scheduleActions, 'session/create', ...sessionActions, ...workspaceActions]),
+        ...owned.map(id => binding('session', id, [...generalReads, ...scheduleActions, ...sessionActions, ...sessionEvents, ...(workspacePath ? ['workspace/follow'] : [])])),
+        ...(workspace ? [binding('workspace', workspace.id, ['workspace/follow', 'session/create'])] : [])]
+    },
+    explain: () => 'business-access-denied',
+  })
+  // HTML首帧永远不带owner baseline；原生follow会立刻取得该主体的实际快照。
+  ctx.on('webserver/index-inject', table => {
+    table.push({ kind: 'html', placement: 'head', html: `<meta name="${BUSINESS_TRANSPORT_HEADER}" content="${BUSINESS_TRANSPORT_VERSION}">` })
+    table.push({ kind: 'global', name: '__DSH_REMOTE_ACCESS__', value: { type: 'baseline', owner: false, grants: [] } })
+    // 仅业务 Runtime 装载此样式；只隐藏原生工作区按钮，保留同一行的模型等选项。
+    table.push({ kind: 'style', text: '[data-conversation-content] button[aria-haspopup="menu"][aria-label="选择工作区"], [data-conversation-content] button[aria-haspopup="menu"][aria-label="Choose workspace"] { display: none !important; }' })
+  })
+}
+
+async function readBody(req: IncomingMessage): Promise<Buffer> {
+  const parts: Buffer[] = []; let length = 0
+  for await (const raw of req) { const bytes = Buffer.from(raw); length += bytes.length; if (length > 1_048_576) throw new Error('业务请求过大'); parts.push(bytes) }
+  return Buffer.concat(parts)
+}
+async function sendFetch(res: ServerResponse, response: Response): Promise<void> {
+  res.writeHead(response.status, Object.fromEntries(response.headers))
+  if (!response.body) { res.end(); return }
+  for await (const bytes of Readable.fromWeb(response.body as never)) {
+    if (!res.write(bytes)) await new Promise<void>(resolve => res.once('drain', resolve))
+  }
+  res.end()
+}
+
+/** 所有公开消息写入口都先解析“新增入箱内容”，不依赖端点名称直接放行。 */
+export function businessInboxContent(endpoint: string, args: unknown): readonly unknown[] | undefined {
+  const request = (args as { request?: { content?: unknown; action?: { kind?: unknown; content?: unknown } } } | undefined)?.request
+  const candidate = endpoint === 'session/prompt' ? request?.content
+    : endpoint === 'session/updateQueue' && request?.action?.kind === 'edit' ? request.action.content : undefined
+  if (candidate === undefined && endpoint !== 'session/prompt' && !(endpoint === 'session/updateQueue' && request?.action?.kind === 'edit')) return undefined
+  if (!Array.isArray(candidate) || !candidate.length) throw new Error('业务输入必须有有效内容')
+  return candidate
+}
+
+/** 原生串行创建接缝在释放恢复队列前等待检测；失败不修改旧队列。 */
+interface BusinessAgent {
+  session: { id: string; header?: { id?: string; origin?: string; parentSession?: string; delegationDepth?: number } }
+  inbox: { nextTurn: readonly { content: readonly unknown[] }[]; nextStep: readonly { content: readonly unknown[] }[] }
+}
+function matchesInstance(context: BusinessContext, binding: InstanceBinding): boolean {
+  return context.scope.workspaceId === binding.workspaceId && context.scope.agentId === binding.agentId
+    && context.scope.instanceId === binding.instanceId && context.scope.runtimeGeneration === binding.runtimeGeneration
+    && context.sourceDigest === binding.sourceDigest
+}
+function parentForNativeChild(ctx: Context, control: BusinessControl, binding: InstanceBinding, child: BusinessAgent): BusinessContext | undefined {
+  const header = child.session.header, parentId = header?.parentSession
+  if (header?.origin !== 'subagent' || typeof parentId !== 'string' || !parentId || header.delegationDepth !== 1
+    || header.id !== child.session.id || parentId === child.session.id) return undefined
+  const parent = (ctx as any).get('agents')?.get(parentId) as BusinessAgent | undefined
+  if (!parent || parent.session.id !== parentId || parent.session.header?.id !== parentId) return undefined
+  const context = control.contextForSession(parentId)
+  return context && matchesInstance(context, binding) ? context : undefined
+}
+function trustedNativeChild(ctx: Context, control: BusinessControl, binding: InstanceBinding, parentId: string, childId: string): boolean {
+  const child = (ctx as any).get('agents')?.get(childId) as BusinessAgent | undefined
+  if (!child || child.session.header?.parentSession !== parentId || !parentForNativeChild(ctx, control, binding, child)) return false
+  const parent = control.contextForSession(parentId), own = control.contextForSession(childId)
+  return !!parent && !!own && matchesInstance(own, binding)
+    && control.parentSessionId(parent, childId) === parentId
+    && parent.subject.id === own.subject.id && parent.subject.identitySource === own.subject.identitySource
+}
+
+export function registerBusinessInboxChecks(ctx: Context, control: BusinessControl, binding: InstanceBinding): void {
+  ;(ctx as any).on('agent/created', async ({ agent, signal }: { agent: BusinessAgent; signal?: AbortSignal }) => {
+    const messages = [...agent.inbox.nextTurn, ...agent.inbox.nextStep]
+    let context = control.contextForSession(agent.session.id)
+    const header = agent.session.header
+    if (header?.origin === 'subagent') {
+      const parent = parentForNativeChild(ctx, control, binding, agent)
+      if (!parent) throw new Error('子 Session 缺少受信原生父归属')
+      context = control.bindSession(parent, agent.session.id, header!.parentSession)
+    } else {
+      if (header?.origin !== undefined || (header?.delegationDepth !== undefined && header.delegationDepth !== 0)) throw new Error('Session 来源元数据无效')
+      const creator = currentBusinessContext()
+      // 新Agent在原生串行创建边界先绑定归属，初始队列才可进入执行。
+      if (!context && creator && !control.isManagement(creator)) context = control.bindSession(creator, agent.session.id)
+    }
+    if (!messages.length) return
+    if (!context) throw new Error('历史待执行输入缺少可信业务归属，拒绝自动恢复')
+    const lifetime = signal || new AbortController().signal
+    await control.revalidateIdentity(context, lifetime)
+    for (const message of messages) await control.inspect(context, 'input', message.content, lifetime, 'session:prompt')
+    control.assert(context, 'session:prompt', [{ kind: 'session', id: agent.session.id }])
+  })
+}
+
+export const name = 'harness-business-runtime'
+export const inject = ['webServer', 'remoteAccess', 'tools', 'approval', 'workspaceRegistry']
+const scheduleTools = new Set(['schedule_create', 'schedule_list', 'schedule_update', 'schedule_delete'])
+
+export function businessToolDeniedReason(exec: { agent?: { session: { id: string } }; name: string; arguments?: unknown },
+  sessionContext: (id: string) => BusinessContext | undefined, managedTools: ReadonlySet<string>,
+  localTools: ReadonlySet<string>, resourceServers: ReadonlySet<string>, useNativeTools = false): string | undefined {
+  try {
+    const id = exec.agent?.session.id
+    if (!id || !sessionContext(id)) return '业务 Session 未登记'
+    if (useNativeTools) return
+    if (scheduleTools.has(exec.name)) return
+    const resourceServer = exec.arguments && typeof exec.arguments === 'object'
+      ? (exec.arguments as { server?: unknown }).server : undefined
+    if (!managedTools.has(exec.name) && !localTools.has(exec.name) && !(typeof resourceServer === 'string' && resourceServers.has(resourceServer) &&
+      ['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource'].includes(exec.name))) {
+      return '业务入口只开放受管 MCP 工具与资源或来源声明的本地工具'
+    }
+  } catch { return '业务任务上下文或许可无效' }
+}
+
+export async function apply(ctx: Context, config: BusinessRuntimeConfig): Promise<void> {
+  // 原生文件锁会读取诊断报告；离线环境不得因此同步等待反向 DNS。
+  Object.assign(process.report, { excludeNetwork: true })
+  if (!config?.binding || !config.assetRoot || !config.stateRoot || !config.coordinatorOrigin || !config.workspacePath) throw new Error('业务 Runtime 配置缺失')
+  if (config.localTools !== undefined && (!Array.isArray(config.localTools) || config.localTools.some(name => typeof name !== 'string' || !name)
+    || new Set(config.localTools).size !== config.localTools.length)) throw new Error('业务本地工具声明无效')
+  if (ctx.get('connection')) throw new Error('业务 Profile 必须停用默认 owner Connection')
+  const control = configureBusinessControlStateRoot(config.assetRoot, config.stateRoot)
+  if (!control.isAnonymousInstance(config.binding) && !control.enabled()) throw new Error('业务 Runtime 控制未启用')
+  try {
+    await (ctx.get('workspaceRegistry') as { create(path: string): Promise<unknown> }).create(config.workspacePath)
+  } catch (error) {
+    throw new Error(`业务固定工作区登记失败：${config.workspacePath}：${error instanceof Error ? error.message : String(error)}`, { cause: error })
+  }
+  control.setAvailable(true)
+  ctx.effect(() => () => control.setAvailable(false), 'business Runtime: authorization lifecycle')
+  const managedTools = new Set<string>(), resourceServers = new Set<string>(), localTools = new Set(config.localTools ?? [])
+  const connection = new BusinessConnection(ctx, config, control)
+  type BusinessApiHandler = (req: IncomingMessage, res: ServerResponse, context: BusinessContext) => void | Promise<void>
+  const apiRoutes = new Map<string, BusinessApiHandler>()
+  const registerApiRoute = (path: string, handler: BusinessApiHandler) => {
+    if (!/^\/api\/[A-Za-z0-9._~!$&'()*+,;=:@%/-]+$/.test(path) || typeof handler !== 'function') throw new Error('业务 API 路由无效')
+    if (apiRoutes.has(path)) throw new Error(`业务 API 路由重复：${path}`)
+    apiRoutes.set(path, handler)
+    return () => { if (apiRoutes.get(path) === handler) apiRoutes.delete(path) }
+  }
+  ctx.provide('businessRuntime', Object.freeze({ binding: Object.freeze({ ...config.binding }),
+    requiresAuthentication: () => !control.isAnonymousInstance(config.binding),
+    basePath: config.basePath ?? `/agents/${config.binding.agentId}/instances/${config.binding.instanceId}/`, managedTools, resourceServers,
+    currentIdentity: () => {
+      const current = currentBusinessContext()
+      return current ? { ...current.subject, expiresAt: current.identity?.expiresAt, shared: control.isSharedContext(current) } : undefined
+    },
+    registerApiRoute,
+    isTrustedChildSession: (parentId: string, childId: string) => trustedNativeChild(ctx, control, config.binding, parentId, childId),
+    groupUrl: (id: string) => platformGroupUrl(config.assetRoot, id),
+    groupFetch: (id: string, sessionId?: string) => connection.groupFetch(id, sessionId),
+    sourceUrl: (id: string) => platformSourceUrl(config.assetRoot, id),
+    sourceFetch: (id: string, sessionId?: string) => connection.sourceFetch(id, sessionId) }))
+  registerBusinessRemotePolicy(ctx, control, config.binding, config.workspacePath)
+  registerBusinessInboxChecks(ctx, control, config.binding)
+  ;(ctx as any).on('subagent/start', (info: { id: string; provider: string; local: boolean }) => {
+    if (!info.local || info.provider !== 'spawn') return
+    const child = (ctx as any).get('agents')?.get(info.id) as BusinessAgent | undefined
+    const parentId = child?.session.header?.parentSession
+    if (!parentId || !trustedNativeChild(ctx, control, config.binding, parentId, info.id)) return
+    connection.invalidateSubject(ctx, control.contextForSession(info.id)!)
+  })
+  // 所有模型工具先恢复Session真实归属；来源声明仅增加精确本地工具，受管MCP仍走平台授权。
+  ;(ctx as any).tools.guard((exec: { agent?: { session: { id: string } }; name: string; arguments?: unknown }) => {
+    if (control.isAnonymousInstance(config.binding)) return
+    const context = exec.agent?.session.id ? control.contextForSession(exec.agent.session.id) : undefined
+    if (context) {
+      try { control.assert(context, 'agent:access', [{ kind: 'agent', id: context.scope.agentId }]) }
+      catch { return '业务任务上下文或许可无效' }
+    }
+    return businessToolDeniedReason(exec, id => control.contextForSession(id), managedTools, localTools, resourceServers,
+      Boolean(context && control.isUnrestrictedContext(context)))
+  })
+  const approvals = createBusinessApprovalAdapter(ctx, control)
+  const fetchHandler = connection.createSharedFetchHandler('/api')
+  ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: '/api', handler: async (req, res) => {
+    const admission = connection.admit(req)
+    if ('rejection' in admission) { res.writeHead(admission.rejection); res.end('业务访问被拒绝'); return }
+    const lifetime = new AbortController()
+    res.once('close', () => lifetime.abort())
+    try {
+      const base = admission.context
+      const requestPath = new URL(req.url || '/', 'http://runtime').pathname
+      const customRoute = apiRoutes.get(requestPath)
+      if (customRoute) {
+        await withBusinessContext(base, () => customRoute(req, res, base))
+        return
+      }
+      const report = /^\/api\/business-control\/reports\/([a-f0-9-]{36})$/.exec(requestPath)
+      if (report) {
+        if (req.method !== 'GET') throw new Error('报告只允许读取')
+        const result = await readBusinessReport(config.assetRoot, base, report[1], lifetime.signal)
+        res.writeHead(200, { 'content-type': result.contentType, 'cache-control': 'no-store', 'content-disposition': `attachment; filename="${result.filename}"`, 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data:" }); res.end(result.body); return
+      }
+      if (new URL(req.url || '/', 'http://runtime').pathname === '/api/business-control/confirmations') { await approvals.handle(req, res, base); return }
+      const url = new URL(req.url || '/', 'http://runtime')
+      const endpoint = url.pathname.slice('/api/'.length)
+      const streaming = fetchHandler.requestBodyMode({ method: req.method || 'GET', url }) === 'streaming'
+      const upload = streaming && endpoint === 'session/uploadFileBinary'
+      let body = !streaming && ['POST', 'PUT', 'PATCH'].includes(req.method || '') ? await readBody(req) : undefined
+      const envelope = body ? JSON.parse(body.toString()) : undefined
+      const session = upload ? url.searchParams.get('sessionId') || undefined : endpoint === 'session/create' ? undefined : addressedSession(envelope?.payload?.args,
+        (parentId, childId) => assertChildAddress(control, base, config.binding, parentId, childId))
+      const context = session ? control.sessionContext(base, session) : base
+      if (upload && session) control.assert(context, 'session:read', [{ kind: 'session', id: session }])
+      if (endpoint === 'workspace/create') {
+        if (!fixedWorkspaceRequest(envelope?.payload?.args, config.workspacePath)) throw new Error('业务工作区使用服务端固定路径')
+        envelope.payload.args.request = { path: config.workspacePath }
+        body = Buffer.from(JSON.stringify(envelope))
+      }
+      if (endpoint === 'session/create') {
+        const request = envelope?.payload?.args?.request
+        if (!request || typeof request !== 'object' || Array.isArray(request) || Object.keys(request).some(key => !['sessionId', 'workspaceId', 'cwd', 'agentPreset'].includes(key))) throw new Error('业务 Session 使用固定工作区与Preset，不接受初始消息')
+        // 开发与匿名实例保留原生 Preset 选择；工作区及实例来源仍由服务端固定。
+        const workspace = nativeFixedWorkspace(ctx, config.workspacePath)
+        const preset = control.isUnrestrictedContext(context) ? request.agentPreset ?? config.presetId : config.presetId
+        envelope.payload.args.request = { ...(workspace ? { workspaceId: workspace.id } : config.workspacePath ? { cwd: config.workspacePath } : {}), ...(preset === undefined ? {} : { agentPreset: preset }) }
+        body = Buffer.from(JSON.stringify(envelope))
+      }
+      const content = businessInboxContent(endpoint, envelope?.payload?.args)
+      if (content) { await control.inspect(context, 'input', content, lifetime.signal, 'session:prompt'); control.assert(context, 'session:prompt', session ? [{ kind: 'session', id: session }] : []) }
+      // 原生流式路由保留二进制和背压，不套用 JSON RPC 的解析与大小限制。
+      const request = new Request(url, { method: req.method, headers: req.headers as Record<string, string>,
+        body: streaming ? Readable.toWeb(req) as ReadableStream<Uint8Array> : body?.toString('utf8'),
+        ...(streaming ? { duplex: 'half' } : {}), signal: lifetime.signal })
+      // 原生二进制入口仅接受 owner；仅在会话归属核对后为本次上传使用临时 Peer。
+      const uploadPeer = upload && admission.peer.principal.kind !== 'owner' ? connection.createPeer({ principal: { kind: 'owner' } }) : undefined
+      let response: Response
+      try { response = await withBusinessContext(context, () => fetchHandler.fetch(request, uploadPeer ?? admission.peer)) }
+      finally { await uploadPeer?.dispose() }
+      if (endpoint === 'workspace/create') {
+        const result = await response.clone().json() as { result?: { ok?: boolean; value?: { workspace?: { sessionIds?: string[] } } } }
+        const workspace = result.result?.ok ? result.result.value?.workspace : undefined
+        if (workspace?.sessionIds) { const owned = new Set(control.listSessions(base)); workspace.sessionIds = workspace.sessionIds.filter(id => owned.has(id)); const headers = new Headers(response.headers); headers.delete('content-length'); response = new Response(JSON.stringify(result), { status: response.status, headers }) }
+      }
+      if (endpoint === 'session/create' || endpoint === 'session/fork') {
+        const result = await response.clone().json() as { result?: { ok?: boolean; value?: { sessionId?: string } } }
+        if (result.result?.ok && result.result.value?.sessionId) { control.bindSession(base, result.result.value.sessionId); (ctx as any).remoteAccess.invalidate(admission.peer.principal) }
+      }
+      await sendFetch(res, response)
+    } catch { if (!res.headersSent) { res.writeHead(403, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: '业务请求被拒绝' })) } else res.destroy() }
+    finally { await admission.release() }
+  } }), 'business Runtime: native API bridge')
+}
+
+
+interface PendingBusinessApproval {
+  id: string; context: BusinessContext; operation: BusinessOperation; version: number; expiresAt: number
+  reason: string
+  finish(outcome: ApprovalOutcome): void
+}
+/** 工具回合复用原生批准与日志，独立下载复用同一业务待答复队列；均只裁决当前调用。 */
+export function createBusinessApprovalAdapter(ctx: Context, control: BusinessControl) {
+  const pending = new Map<string, PendingBusinessApproval>()
+  const bindings = new WeakMap<object, { context: BusinessContext; operation: BusinessOperation }>()
+  const liveAgents = new Map<string, ApprovalRequest['agent']>()
+  ;(ctx as any).on('tools/pre-execute', (exec: { agent?: ApprovalRequest['agent'] }, next: () => Promise<unknown>) => {
+    if (exec.agent) liveAgents.set(exec.agent.session.id, exec.agent)
+    return next()
+  })
+  ;(ctx as any).on('agent/disposed', ({ agent }: { agent: ApprovalRequest['agent'] }) => {
+    if (liveAgents.get(agent.session.id) === agent) liveAgents.delete(agent.session.id)
+  })
+  const waitForApproval = (context: BusinessContext, operation: BusinessOperation, signal?: AbortSignal, reason?: string): Promise<ApprovalOutcome> => {
+    if (signal?.aborted) return Promise.resolve<ApprovalOutcome>('cancelled')
+    return new Promise<ApprovalOutcome>(resolve => {
+      const id = randomBytes(24).toString('base64url')
+      const finish = (outcome: ApprovalOutcome) => { pending.delete(id); clearTimeout(timer); signal?.removeEventListener('abort', cancel); resolve(outcome) }
+      const cancel = () => finish('cancelled')
+      const timer = setTimeout(() => finish('cancelled'), 120_000); timer.unref()
+      pending.set(id, { id, context: structuredClone(context), operation: structuredClone(operation), reason: reason ?? '此业务操作需要确认，请核对本次目标与参数', version: control.status().restrictionVersion, expiresAt: Date.now() + 120_000, finish })
+      signal?.addEventListener('abort', cancel, { once: true })
+    })
+  }
+  ;(ctx as any).on('approval/request', (request: object, next: () => Promise<ApprovalOutcome>) => {
+    const saved = bindings.get(request)
+    if (!saved) return next()
+    const typed = request as ApprovalRequest
+    return waitForApproval(saved.context, saved.operation, typed.signal, typed.reason)
+  }, { prepend: true })
+  control.setConfirmationHandler(async (context, operation, signal, reason) => {
+    const sessionId = context.scope.sessionId
+    if (!sessionId) throw new Error('业务确认缺少 Session')
+    const assertOwner = () => control.assert(control.sessionContext(context, sessionId), 'session:read', [{ kind: 'session', id: sessionId }])
+    assertOwner(); signal.throwIfAborted()
+    // 独立报告下载没有模型执行回合；使用同一业务确认栏，不恢复 Agent 或伪造原生回合审计。
+    if (operation.kind === 'publish' && operation.method.toUpperCase() === 'GET' && operation.resources?.some(resource => resource.kind === 'report')) {
+      const outcome = await waitForApproval(context, operation, signal, reason)
+      signal.throwIfAborted(); assertOwner()
+      if (outcome !== 'allowed-once') throw new Error('业务操作未获确认')
+      return
+    }
+    let agent = (ctx as any).get('agents')?.get(sessionId) as ApprovalRequest['agent'] | undefined
+    agent ??= liveAgents.get(sessionId)
+    if (!agent || agent.session.id !== sessionId) throw new Error('业务确认没有当前 Session 的真实 Agent')
+    liveAgents.set(sessionId, agent)
+    const request: ApprovalRequest = { agent, toolName: operation.operationId, reason: reason ?? '此业务操作需要确认，请在业务确认栏核对目标与参数。', signal }
+    bindings.set(request, { context: structuredClone(context), operation: structuredClone(operation) })
+    try {
+      const outcome = await (ctx as any).approval.request(request)
+      if (outcome !== 'allowed-once') throw new Error('业务操作未获确认')
+    } finally { bindings.delete(request) }
+  }, signal => (ctx.get('connection') as BusinessConnection).refreshLatest(signal))
+  ctx.effect(() => () => { control.setConfirmationHandler(undefined); for (const request of pending.values()) request.finish('cancelled'); liveAgents.clear() }, 'business confirmations')
+  const authorized = (context: BusinessContext, request: PendingBusinessApproval) => {
+    try {
+      const owned = control.sessionContext(context, request.context.scope.sessionId!)
+      if (owned.subject.id !== request.context.subject.id || owned.subject.identitySource !== request.context.subject.identitySource) return false
+      control.assert(owned, request.operation.kind, request.operation.resources, request.operation.args, request.operation); return true
+    } catch { return false }
+  }
+  const send = (res: ServerResponse, status: number, value: unknown) => { res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(value)) }
+  // 与原生UI共页；只使用自有受归属检查的接口，不能回答owner瀑布。
+  ctx.on('webserver/index-inject', table => { table.push({ kind: 'script', placement: 'body', text: `(function(){const base=${JSON.stringify((ctx.get('businessRuntime') as any).basePath)};const panel=document.createElement('aside');panel.setAttribute('aria-label','业务操作确认');panel.style.cssText='position:fixed;bottom:16px;right:16px;max-width:420px;background:Canvas;color:CanvasText;padding:16px;border:1px solid #888;z-index:9999;display:none';document.body.append(panel);let busy=false;async function poll(){if(busy)return;busy=true;try{const r=await fetch(base+'api/business-control/confirmations');if(!r.ok)return;const list=await r.json();panel.replaceChildren();panel.style.display=list.items.length?'block':'none';for(const item of list.items){const title=document.createElement('p');title.textContent='确认操作：'+item.operationId;const reason=document.createElement('p');reason.textContent=item.reason||'请核对本次操作目标与参数';const detail=document.createElement('pre');detail.style.cssText='white-space:pre-wrap;max-height:240px;overflow:auto';detail.textContent=item.target+'\\n'+JSON.stringify(item.args,null,2);panel.append(title,reason,detail);for(const allow of [true,false]){const b=document.createElement('button');b.textContent=allow?'确认执行':'拒绝';b.onclick=async()=>{await fetch(base+'api/business-control/confirmations',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({id:item.id,allow})});poll()};panel.append(b)}}}finally{busy=false}}setInterval(()=>poll().catch(()=>{}),750);poll().catch(()=>{})})();` }) })
+  return {
+    async handle(req: IncomingMessage, res: ServerResponse, context: BusinessContext): Promise<void> {
+      control.assert(context, 'session:read')
+      if (req.method === 'GET') return send(res, 200, { items: [...pending.values()].filter(item => authorized(context, item)).map(item => ({ id: item.id, sessionId: item.context.scope.sessionId, operationId: item.operation.operationId, reason: item.reason, target: item.operation.target, args: item.operation.args, expiresAt: new Date(item.expiresAt).toISOString() })) })
+      if (req.method !== 'POST') return send(res, 405, { error: '操作不支持' })
+      const body = JSON.parse((await readBody(req)).toString()) as { id?: string; allow?: boolean }
+      const item = typeof body.id === 'string' ? pending.get(body.id) : undefined
+      if (!item || typeof body.allow !== 'boolean' || !authorized(context, item)) return send(res, 403, { error: '业务确认不可用' })
+      if (item.version !== control.status().restrictionVersion || item.expiresAt <= Date.now()) { item.finish('cancelled'); return send(res, 409, { error: '业务确认已失效' }) }
+      item.finish(body.allow ? 'allowed-once' : 'rejected')
+      send(res, 200, { accepted: true })
+    },
+  }
+}
