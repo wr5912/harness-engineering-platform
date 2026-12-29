@@ -89,7 +89,8 @@ test('平台登录保护原生 API、三个写入域与 MCP，旧 Token/Cookie �
   mkdirSync(join(assetRoot, '.hep/state/credentials'), { recursive: true })
   mkdirSync(join(assetRoot, 'config'), { recursive: true })
   writeFileSync(join(assetRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-auth-test' }))
-  copyFileSync(new URL('../../support/fixtures/mcp-compositions.json', import.meta.url), join(assetRoot, 'config/mcp-compositions.json'))
+  mkdirSync(join(assetRoot, 'mcp'), { recursive: true })
+  copyFileSync(new URL('../../support/fixtures/mcp-compositions.json', import.meta.url), join(assetRoot, 'mcp/compositions.json'))
   const accounts = newPlatformAccountFile()
   accounts.legacyHistory = true
   accounts.accounts = [

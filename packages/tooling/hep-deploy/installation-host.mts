@@ -36,12 +36,13 @@ export function platformCommand(location: InstallationLocation, ...args: string[
 
 function discoverUnit(location: InstallationLocation): UnitState | undefined {
   const userUnits = join(homedir(), '.config/systemd/user')
-  const candidates = [`hep-platform-${location.workspaceId}.service`, 'harness-engineering-platform.service']
-  if (!candidates.some(service => existsSync(join(userUnits, service)))) return undefined
+  const service = `hep-platform-${location.workspaceId}.service`
+  const path = join(userUnits, service)
+  if (!existsSync(path)) return
   const status = JSON.parse(platformCommand(location, 'autostart', 'status', '--json'))
-  if (status.unitOwned && candidates.includes(status.service) && status.unitPath === join(userUnits, status.service)) {
-    return { service: status.service, path: status.unitPath, active: status.active === 'active', enabled: status.enabled === 'enabled',
-      content: readFileSync(status.unitPath, 'utf8') }
+  if (status.unitOwned && status.service === service && status.unitPath === path) {
+    return { service, path, active: status.active === 'active', enabled: status.enabled === 'enabled',
+      content: readFileSync(path, 'utf8') }
   }
 }
 
@@ -116,7 +117,7 @@ export function detachInstallationHostPaths(location: InstallationLocation, host
 
 function restoreUnit(location: InstallationLocation, unit: UnitState) {
   const directory = join(homedir(), '.config/systemd/user')
-  if (unit.path !== join(directory, unit.service) || ![`hep-platform-${location.workspaceId}.service`, 'harness-engineering-platform.service'].includes(unit.service)) {
+  if (unit.path !== join(directory, unit.service) || unit.service !== `hep-platform-${location.workspaceId}.service`) {
     throw new Error('备份 systemd 单元不属于当前用户及工作区')
   }
   if (existsSync(unit.path) && readFileSync(unit.path, 'utf8') !== unit.content) throw new Error('存在另一个 systemd 单元，恢复未覆盖')

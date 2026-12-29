@@ -88,7 +88,7 @@ test('新工作区预览无写入，初始化保持空业务并可复用账号�
   assert.equal(readFileSync(accountFile, 'utf8'), duplicate)
 })
 
-test('迁移后的 MCP 根扩展可直接启动，旧组合目录仍能读取且不生成第二份', async t => {
+test('当前 MCP 根扩展可直接启动，旧组合目录在初始化写入前被拒绝', async t => {
   const f = fixture(t)
   await initializeWorkspace({ action: 'new', root: f.root })
   const workspace = JSON.parse(readFileSync(join(f.root, 'workspace.json')))
@@ -99,10 +99,13 @@ test('迁移后的 MCP 根扩展可直接启动，旧组合目录仍能读取且
   writeFileSync(join(f.root, 'workspace.json'), JSON.stringify(workspace))
   assert.equal((await inspectWorkspace(f.root)).ready, true)
   rmSync(join(f.root, 'mcp/compositions.json'))
-  writeFileSync(join(f.root, 'config/mcp-compositions.json'), JSON.stringify({ schema_version: '1.0', compositions: [] }))
-  assert.equal((await inspectWorkspace(f.root)).ready, true)
-  await initializeWorkspace({ action: 'existing', root: f.root })
+  const previous = join(f.root, 'config/mcp-compositions.json')
+  const history = JSON.stringify({ schema_version: '1.0', compositions: [] })
+  writeFileSync(previous, history)
+  assert.equal((await inspectWorkspace(f.root)).ready, false)
+  await assert.rejects(initializeWorkspace({ action: 'existing', root: f.root }), /已有文件无效|已退役/)
   assert.equal(existsSync(join(f.root, 'mcp/compositions.json')), false)
+  assert.equal(readFileSync(previous, 'utf8'), history)
 })
 
 test('已有非Git数据预览git init且保留文件，损坏身份不得静默覆盖', async t => {

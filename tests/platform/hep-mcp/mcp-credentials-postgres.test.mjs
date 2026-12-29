@@ -169,11 +169,10 @@ test('MCP 旧暂存须核对凭据后采用，旧激活仍可直接刷新', { sk
   assert.deepEqual((await reconcileMcpRegistry(data, urlFile)).issues, [])
 })
 
-test('PG 显式导入复用 v1 迁移来源摘要，凭据变更使旧计划失效', { skip: !urlFile }, async t => {
-  const { data, env, program: installed } = isolatedWorkspace(t, 'hep-mcp-v1-import-')
-  await seedMcpPredecessors(data, installed, urlFile)
-  const backup = await mcpCutoverBackup(data, urlFile)
+test('MCP 导入拒绝已退役的 v1 及 sidecar，并保全原文件', async t => {
+  const { data, env } = isolatedWorkspace(t, 'hep-mcp-v1-import-')
   const path = join(data, 'mcp/manager.json'), sidecar = join(data, '.hep/state/mcp/credentials/credentials.json')
+  await mkdir(join(data, 'mcp'), { recursive: true, mode: 0o700 })
   await mkdir(join(data, '.hep/state/mcp/credentials'), { recursive: true, mode: 0o700 })
   const document = JSON.stringify({ schemaVersion: 1, servers: [
     { id: service.id, specUrl: service.url, authType: 'credential', tools: { mode: 'all', names: [] } },
@@ -181,25 +180,14 @@ test('PG 显式导入复用 v1 迁移来源摘要，凭据变更使旧计划失�
   await writeFile(path, document, { mode: 0o600 })
   const credentials = token => JSON.stringify({ schemaVersion: 1, sharedToken: fixtureToken, servers: { weather: { apiKey: token } } })
   await writeFile(sidecar, credentials(fixtureKey), { mode: 0o600 })
-  assert.throws(() => new McpConfigStore(platformMcpConfigurationScope(data), () => {}).view(), /hep mcp migrate/)
-  const first = call(data, env, '--dry-run')
-  assert.equal(first.status, 0, first.stderr)
-  await writeFile(sidecar, credentials('fixture-rotated-before-import'))
-  const stale = call(data, env, '--apply', '--source-digest', JSON.parse(first.stdout).source_digest, '--url-file', urlFile, '--backup-file', backup.archive)
-  assert.notEqual(stale.status, 0)
-  assert.match(stale.stderr + stale.stdout, /来源已变化/)
-  const current = call(data, env, '--dry-run')
-  assert.equal(current.status, 0, current.stderr)
-  const digest = JSON.parse(current.stdout).source_digest
-  assert.notEqual(digest, JSON.parse(first.stdout).source_digest)
-  for (const action of ['--apply', '--activate']) {
-    const result = call(data, env, action, '--source-digest', digest, '--url-file', urlFile, '--backup-file', backup.archive)
-    assert.equal(result.status, 0, result.stderr)
-    assert.doesNotMatch(result.stdout, /fixture-rotated-before-import/)
-  }
+  assert.throws(() => new McpConfigStore(platformMcpConfigurationScope(data), () => {}).view(), /MCP 配置须为 v2/)
+  const result = call(data, env, '--dry-run')
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr + result.stdout, /MCP 导入只接受当前 v2 配置/)
   assert.equal(await readFile(path, 'utf8'), document)
-  assert.equal(await readFile(sidecar, 'utf8'), credentials('fixture-rotated-before-import'))
+  assert.equal(await readFile(sidecar, 'utf8'), credentials(fixtureKey))
 })
+
 test('隔离 PG 导入服务、凭据和 LKG，激活后不读取旧凭据且拒绝跨工作区投影', { skip: !urlFile }, async t => {
   const { data, env, program: installed } = isolatedWorkspace(t, 'hep-mcp-registry-pg-')
   const path = await configure(data)

@@ -28,6 +28,11 @@ const repositories = [
   ['control', '.'], ['manager-home', layout.repositories.managerHome], ['business', layout.repositories.business],
 ] as const
 
+/** 同一冻结程序提交用于离线包和签名更新的版本号。 */
+export function platformBuildVersion(value: unknown) {
+  return `0.0.0-dev.${typeof value === 'string' && commit.test(value) ? 'g' + value.slice(0, 12) : 'unknown'}`
+}
+
 function hasWorkspaceSources(manifest: InstallationManifest | null) {
   const declared = manifest?.workspace?.repositories
   return manifest?.schemaVersion === 1 && commit.test(manifest.package?.commit ?? '') && Boolean(manifest.data)

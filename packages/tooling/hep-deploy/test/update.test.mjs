@@ -11,7 +11,8 @@ import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
 import { sha256File } from '../manifest.mts'
 import { activeMcpUpdateEntry, readUpdateActivity, updatePlatform } from '../update.mts'
-import { managedState, processBirth, restoreManagedProcess, waitForPlatformModuleReadiness } from '../platform-lifecycle.mts'
+import { managedState, processBirth, renderAutostartUnit, restoreManagedProcess,
+  waitForPlatformModuleReadiness, workspaceAutostartService } from '../platform-lifecycle.mts'
 import { createCompositionExecutionStore } from '@harness-engineering-platform/hep-mcp/execution-receipts'
 import { workspaceIdentity } from '../../../host/hep-context/contracts/workspace.ts'
 import { workspaceScratchDirectory } from '../../../host/hep-context/contracts/paths.ts'
@@ -23,6 +24,38 @@ import { linkProfile } from '../profile/program-links.mts'
 import { pluginCatalogSourcePath, readProgramPluginCatalog } from '../../../host/hep-context/contracts/plugin-catalog.ts'
 
 const sourceProgram = fileURLToPath(new URL('../../../../', import.meta.url))
+
+test('持有更新锁时通过共用生命周期停服，沿用原自启动单元', t => {
+  const { options } = fixture(t)
+  const home = join(options.programRoot, 'isolated-home')
+  const userUnits = join(home, '.config/systemd/user')
+  const unit = join(userUnits, workspaceAutostartService(options.dataRoot))
+  mkdirSync(userUnits, { recursive: true })
+  const before = renderAutostartUnit(options.programRoot, options.dataRoot)
+  writeFileSync(unit, before)
+  const launcher = join(options.programRoot, 'packages/tooling/hep-deploy/platform-support/dsh-platform')
+  const calls = join(home, 'calls.txt')
+  mkdirSync(dirname(launcher), { recursive: true })
+  writeFileSync(launcher, `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(calls)}\ntest "$1" = stop\n`, { mode: 0o755 })
+  chmodSync(launcher, 0o755)
+  const lock = acquireUpdateLock(options.programRoot)
+  try {
+    const script = `
+      import assert from 'node:assert/strict'
+      import { platformUpdateServices } from ${JSON.stringify(new URL('../update.mts', import.meta.url).href)}
+      import { serviceOwner } from ${JSON.stringify(new URL('../platform-lifecycle.mts', import.meta.url).href)}
+      const [programRoot, dataRoot] = process.argv.slice(1)
+      assert.equal(serviceOwner(dataRoot), true)
+      await platformUpdateServices.lifecycle('stop', { programRoot, dataRoot }, { environment: process.env })
+    `
+    const result = spawnSync(process.execPath, ['--experimental-transform-types', '--input-type=module', '--eval', script,
+      options.programRoot, options.dataRoot], { encoding: 'utf8', timeout: 10000,
+      env: { ...process.env, HOME: home, HARNESS_PROGRAM_ROOT: options.programRoot, HEP_PROGRAM_ROOT: options.programRoot, HEP_ROOT: options.programRoot } })
+    assert.equal(result.status, 0, result.stderr || result.error?.message)
+  } finally { lock.release() }
+  assert.equal(readFileSync(calls, 'utf8'), 'stop\n')
+  assert.equal(readFileSync(unit, 'utf8'), before)
+})
 
 test('MCP 热更新从实际 Profile 解析 H03 的公开包入口并拒绝错误的目标或重复装载', t => {
   const profile = mkdtempSync(join(workspaceScratchDirectory(sourceProgram, 'work'), 'test-mcp-update-'))
@@ -740,6 +773,17 @@ test('构建期间并行制品修改保留原样，不被更新覆盖', async t 
   const f = fixture(t, { conflict: true })
   await assert.rejects(updatePlatform(f.options, f.services), /构建期间变化/)
   assert.equal(readFileSync(f.live, 'utf8'), 'parallel-code'); assert.deepEqual(f.events, ['build'])
+})
+
+test('应用后验证失败时保留并行写入的第三份客户端制品', async t => {
+  const f = fixture(t, { target: nativeClient })
+  f.services.verify = async () => {
+    writeFileSync(f.live, 'another-writer')
+    throw new Error('本次更新读回失败')
+  }
+  await assert.rejects(updatePlatform({ ...f.options, clientOnly: true }, f.services), /恢复未确认/)
+  assert.equal(readFileSync(f.live, 'utf8'), 'another-writer')
+  assert.deepEqual(f.events, ['build'])
 })
 
 test('独立运行适配源码在受管构建期间变化会阻止更新启停', async t => {

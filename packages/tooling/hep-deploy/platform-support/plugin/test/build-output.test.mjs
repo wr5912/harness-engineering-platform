@@ -335,7 +335,7 @@ test('管理平台更新保留完整的服务端共享构建图，仅暂存管�
     'packages/host/hep-business-control/src/mcp-access.ts']) {
     assert.ok(index.files.some(file => file.path === path), path)
   }
-  for (const path of ['packages/tooling/hep-deploy/package.json', 'packages/tooling/hep-deploy/mcp-schema-migration.mts',
+  for (const path of ['packages/tooling/hep-deploy/package.json', 'packages/tooling/hep-deploy/native-mcp-profile.mts',
     'packages/tooling/hep-deploy/mcp-migration-layout.json', nativeMcpManifest]) {
     const hash = createHash('sha256').update(readFileSync(join(root, path))).digest('hex')
     assert.deepEqual(index.files.find(file => file.path === path), { path, sha256: hash })

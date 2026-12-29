@@ -79,7 +79,7 @@ function verifyPackagedControlWorkspace(target: string) {
 
 function workspacePackagingRoots(root: string, data: string) {
   const binding = workspaceDirectoryLayout(root)
-  if (binding.version !== 3) return { business: join(dirname(data), 'business-agents') }
+  if (binding.version !== 3) throw new Error('当前平台打包需要七仓分离布局')
   if (data !== join(root, binding.repositories.data)) throw new Error('数据快照来源与工作区目录合同不一致')
   return { business: join(root, binding.repositories.business), directoryLayoutVersion: 3 as const }
 }
@@ -90,19 +90,14 @@ const businessAssetPath = new RegExp(`^agents/${contract.segments['agent-id']}/(
 
 function businessRuntimeFile(file: string) {
   const asset = businessAssetPath.exec(file)?.[1] ?? ''
-  return /^dsh\/(?:managed|presets|workspace)\//u.test(asset)
-    || /^dsh-home\/(?:AGENTS\.md$|skills\/|references\/|profiles\/(?:web|sdk)\/(?:harness-bundle\/|(?:cordis(?:\.patch)?\.yml|package\.json)$))/u.test(asset)
+  return /^dsh-home\/(?:AGENTS\.md$|skills\/|references\/|profiles\/(?:web|sdk)\/(?:harness-bundle\/|(?:cordis(?:\.patch)?\.yml|package\.json)$))/u.test(asset)
 }
 
-function workspaceSnapshotOptions(name: WorkspaceRepository['name'], root: string) {
+function workspaceSnapshotOptions(name: WorkspaceRepository['name']) {
   if (name === 'business') return { runtimeFile: businessRuntimeFile }
   if (name === 'manager-home') return { includeWorkingFile: (file: string) =>
     !managerRuntimeState.some(path => file === path || file.startsWith(path + '/')) }
-  if (name === 'control') {
-    const legacy = !existsSync(join(root, '.hep/sources.json'))
-    return { includeWorkingFile: (file: string) => isControlWorkingFile(file) && (!isHepLabLocalFile(file)
-      || legacy && /^\.hep-lab\/(?:sources\.json|workspace\.lock\.yaml|(?:PLAN|VALIDATION|history)\.md|plans\/[^/].+)$/.test(file)) }
-  }
+  if (name === 'control') return { includeWorkingFile: (file: string) => isControlWorkingFile(file) && !isHepLabLocalFile(file) }
   return {}
 }
 
@@ -128,7 +123,7 @@ export function packWorkspace(program: string, data: string, staging: string, wo
     const target = join(staging, path)
     const selection = name === 'business' ? businessSnapshotSelection(source, run('git', ['-C', source, 'rev-parse', 'HEAD']).trim()) : undefined
     const repository = snapshotRepository(source, target, join(staging, bundlePaths.repositories, `${name}.bundle`),
-      { workingTree, ...selection, ...workspaceSnapshotOptions(name, root) })
+      { workingTree, ...selection, ...workspaceSnapshotOptions(name) })
     if (name === 'control') verifyPackagedControlWorkspace(target)
     rmSync(join(target, '.git'), { recursive: true, force: true })
     if (name === 'manager-home') {
@@ -137,13 +132,13 @@ export function packWorkspace(program: string, data: string, staging: string, wo
       restrictManagerCredentialPermissions(target)
     }
     if (name === 'business') {
-      if (directoryLayoutVersion === 3) verifyPackagedBusinessLayout(target)
+      verifyPackagedBusinessLayout(target)
       copyWorkspaceBusinessOutputs(target, data, repository.commit, source, staging)
     }
     repositories.push({ name, source, path, ...repository })
   }
   packWorkspaceBusinessArtifacts(staging, data, businessRoot)
-  return { sourceRoot: root, repositories, ...(directoryLayoutVersion && { directoryLayoutVersion }) }
+  return { sourceRoot: root, repositories, directoryLayoutVersion }
 }
 
 export function workspaceTargets(manifest: Manifest, prefix: string, dataRoot: string): { root: string; managerHome: string; business: string } | undefined {

@@ -36,7 +36,7 @@ test('匿名 Runtime 保留 Bearer，并将实际调用模型连同工具请求�
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const token = 'a'.repeat(64)
   mkdirSync(join(root, 'config'))
-  writeMcpFixture(join(root, 'config/mcp-manager.json'), { servers: [], groups: [], sharedToken: token })
+  writeMcpFixture(join(root, 'mcp/manager.json'), { servers: [], groups: [], sharedToken: token })
   const secret = randomBytes(48), sharedSecretFile = join(root, 'business.secret')
   writeFileSync(sharedSecretFile, secret)
   const binding = { workspaceId: 'workspace', agentId: 'soc', instanceId: 'soc-instance',
@@ -131,7 +131,7 @@ test('v2 分组保留实例与 Session 校验，匿名页面可读取资源', as
     tools: { mode: 'all', names: [] } }]
   const groups = [{ id: 'soc-tools', members: [{ serverId: 'source', names: ['echo'],
     resourceUris: [`${sourceOrigin}/echo`] }, { serverId: 'unreachable', names: ['offline_tool'] }] }], token = 'a'.repeat(64)
-  writeMcpFixture(join(root, 'config/mcp-manager.json'), { servers, groups, sharedToken: token })
+  writeMcpFixture(join(root, 'mcp/manager.json'), { servers, groups, sharedToken: token })
   apply(context, { servers: { get: () => servers }, groups: { get: () => groups }, sharedToken: { get: () => token } })
   const server = createServer((request, response) => {
     const url = new URL(request.url, 'http://localhost')

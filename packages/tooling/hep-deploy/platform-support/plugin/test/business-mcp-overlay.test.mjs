@@ -444,7 +444,7 @@ test('显式组引用仅投影所选成员，缺组/成员/取消/未知Session�
   const group = { id: 'declared-reference', members: [{ serverId: 'member', names, resourceUris: [], resourceTemplates: [uri] }] }
   const platform = { schemaVersion: 1, servers: [{ id: 'member', enabled: true, authType: 'credential', specUrl: `${upstreamOrigin}/openapi`, tools: { mode: 'all', names: [] } }],
     groups: [group, { id: 'not-declared', members: [{ serverId: 'member', names: ['extra'] }] }] }
-  const file = join(root, 'config/mcp-manager.json')
+  const file = join(root, 'mcp/manager.json')
   const save = () => {
     const servers = platform.servers.length ? { member: { apiKey: 'fixture-private' } } : {}
     writeConvertedMcpFixture(file, platform, { schemaVersion: 1, sharedToken: 'a'.repeat(64), servers })
@@ -570,7 +570,7 @@ test('托管分组装载禁止混合组的资源注册，普通组保留原生�
     { id: 'mixed', members: [leaf, { serverId: 'platform-compositions', names: ['read_composed_sample'] }] },
     { id: 'ordinary', members: [leaf] },
   ]
-  writeConvertedMcpFixture(join(root, 'config/mcp-manager.json'), { schemaVersion: 1,
+  writeConvertedMcpFixture(join(root, 'mcp/manager.json'), { schemaVersion: 1,
     groups, servers: [{ id: leaf.serverId, enabled: true, url: base, tools: { mode: 'all', names: [] } }],
   }, { schemaVersion: 1, sharedToken: 'a'.repeat(64), servers: {} })
   new McpConfigStore(platformMcpConfigurationScope(root), () => {}).prepareRuntimeCatalog()

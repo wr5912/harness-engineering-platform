@@ -22,7 +22,8 @@ async function fixture(t, { delay = 150, failPrepareOnce = false, existingWorksp
     await writeFile(join(root, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-fixture', legacyRoots: [], extensions: [] }))
     await writeFile(join(root, 'config/sites.json'), JSON.stringify({ assistant: '/assistant/', platform: '/hep/' }))
     await writeFile(join(root, 'config/sources.json'), JSON.stringify({ schema_version: '1.1', sources: {} }))
-    await writeFile(join(root, 'config/mcp-compositions.json'), JSON.stringify({ schema_version: '1.0', compositions: [] }))
+    await mkdir(join(root, 'mcp'), { recursive: true })
+    await writeFile(join(root, 'mcp/compositions.json'), JSON.stringify({ schema_version: '2.0', compositions: [] }))
     execFileSync('git', ['-c', 'core.hooksPath=/dev/null', 'init', '-q', root])
   }
   const launcher = join(directory, 'serve.mjs')

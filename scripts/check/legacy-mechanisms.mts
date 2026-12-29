@@ -2,12 +2,9 @@ import type { Check, Context, Finding } from './types.mts'
 
 const source = /^(?:apps|packages|platform|runtime|plugins)\/.*(?:\.(?:[cm]?[tj]sx?|py|sh|json|ya?ml)|\/dsh-(?:dev|eval|deploy|platform))$/
 const fixtures = /(?:^|\/)(?:node_modules|lib|dist|test|tests|fixtures|evidence)(?:\/|$)|(?:^|\/)test_[^/]+\.(?:py|[cm]?[tj]sx?)$|\.test\.[cm]?[tj]sx?$/
-const mcpMigration = /^(?:platform\/deploy|packages\/tooling\/hep-deploy)\/mcp-(?:(?:schema-)?migration\.mts|migration-layout\.json|migrate\.mts)$/
-// 两个固定提交读取入口按已封存身份读取历史资产。
-const historicalAssets = new Set([
-  'packages/host/hep-assets/contracts/version-source.ts',
-  'packages/host/hep-assets/src/fixed-asset.ts',
-])
+const mcpRetirementPaths = 'packages/tooling/hep-deploy/mcp-migration-layout.json'
+const retiredMcpEntries = new Set(['mcp-migrate.mts', 'mcp-schema-migration.mts', 'native-mcp-home.mts']
+  .map(name => `packages/tooling/hep-deploy/${name}`))
 const oldRegistry = /registry\/agents(?:[/"'`]|$)|["'`]registry["'`]\s*,\s*["'`]agents["'`]/
 const registryPathContract = 'packages/host/hep-context/contracts/paths.ts'
 const experiment = /evolution(?:\/|["',\s]+)experiments/
@@ -17,19 +14,23 @@ const mcpStoreSources = new Set(['configuration-store.ts', 'configuration-codec.
   .map(name => `packages/host/hep-mcp/contracts/${name}`))
 
 const legacyRules = [
-  { matches: experiment, applies: (path: string) => !historicalAssets.has(path), metric: 'experiment-path',
+  { matches: experiment, applies: () => true, metric: 'experiment-path',
     message: '将旧 Experiment 路径退出当前程序和配置' },
-  { matches: credentials, applies: (path: string) => !mcpMigration.test(path), metric: 'mcp-credential-path',
-    message: '通过显式迁移退出 MCP 旧凭据文件入口' },
+  { matches: credentials, applies: (path: string) => path !== mcpRetirementPaths, metric: 'mcp-credential-path',
+    message: 'MCP 使用当前配置和 PostgreSQL 凭据登记，移除旧凭据文件入口' },
   { matches: oldRegistry, applies: (path: string) => path !== registryPathContract, metric: 'agent-registry',
     message: '业务来源按所属业务仓及固定提交解析，移除旧登记入口' },
   { matches: legacyStore, applies: (path: string) => mcpStoreSources.has(path), metric: 'mcp-v1-store',
-    message: '将 MCP v1 读取或分拆限制在显式迁移' },
+    message: 'MCP 运行存储仅接受当前 v2 配置' },
 ]
 
 export function legacyReferences({ files, read }: Pick<Context, 'files' | 'read'>): Finding[] {
   const findings: Finding[] = []
   for (const path of files.filter(path => source.test(path) && !fixtures.test(path))) {
+    if (retiredMcpEntries.has(path)) {
+      findings.push({ path, line: 1, metric: 'mcp-credential-path', message: 'MCP 旧站点转换工具已退役' })
+      continue
+    }
     const rules = legacyRules.filter(rule => rule.applies(path))
     const lines = (read(path)?.toString('utf8') ?? '').split('\n')
     lines.forEach((line, index) => {

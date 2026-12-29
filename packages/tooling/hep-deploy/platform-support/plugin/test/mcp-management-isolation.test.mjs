@@ -59,7 +59,7 @@ test('平台管理 Session 不等待失联 MCP 来源，仍可调用平台工具
   const source = `http://127.0.0.1:${external.address().port}/mcp`
   const offlineServer = { id: 'offline', serverName: 'Offline', enabled: true, url: source,
     tools: { mode: 'all', names: [] } }
-  writeMcpFixture(join(root, 'config/mcp-manager.json'), { sharedToken: 'a'.repeat(64), servers: [offlineServer], groups: [] })
+  writeMcpFixture(join(root, 'mcp/manager.json'), { sharedToken: 'a'.repeat(64), servers: [offlineServer], groups: [] })
 
   const ctx = new Context(), agents = new Map(), scopes = [], platformCalls = [], preset = {}
   const services = ctx.plugin({ name: 'mcp-management-test-services', apply(inner) {

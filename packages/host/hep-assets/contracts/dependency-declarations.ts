@@ -53,25 +53,35 @@ function declarations(candidate: string, rootExclusions: string[]): Declaration[
   for (const path of files) if (/\/(?:package\.json|requirements(?:[-_.][A-Za-z0-9_-]+)?\.txt|pyproject\.toml)$/.test(path)) {
     const directory = dirname(path), names = folders.get(directory) ?? []; names.push(path); folders.set(directory, names)
   }
-  const result: Declaration[] = []
-  for (const [directory, names] of folders) {
-    const node = names.find(path => path.endsWith('/package.json'))
-    if (node) {
-      const manifest = readNodeManifest(dataPath(candidate, node))
-      if (runtimeNodeDependencyNames(manifest).length) {
-        const lock = ['pnpm-lock.yaml', 'package-lock.json', 'npm-shrinkwrap.json'].map(name => `${directory}/${name}`)
-          .find(path => existsSync(dataPath(candidate, path)))
-        result.push({ kind: 'node', path: node, directory, files: [node, ...(lock ? [lock] : [])].map(path => ({ path, sha256: hash(readFileSync(dataPath(candidate, path))) })) })
-      }
-    }
-    const pythonNames = names.filter(path => !path.endsWith('/package.json'))
-    const python = pythonNames.find(path => path.endsWith('/pyproject.toml')) ?? pythonNames.find(path => path.endsWith('/requirements.txt')) ?? pythonNames.filter(path => !path.endsWith('/requirements.lock.txt')).sort()[0] ?? pythonNames.find(path => path.endsWith('/requirements.lock.txt'))
-    if (python && !python.endsWith('/package.json')) {
-      const lock = `${directory}/requirements.lock.txt`
-      result.push({ kind: 'python', path: python, directory, files: [python, ...(python !== lock && existsSync(dataPath(candidate, lock)) ? [lock] : [])].map(path => ({ path, sha256: hash(readFileSync(dataPath(candidate, path))) })) })
-    }
-  }
+  const result = [...folders].flatMap(([directory, names]) => [
+    nodeDeclaration(candidate, directory, names),
+    pythonDeclaration(candidate, directory, names),
+  ].filter(item => item !== undefined))
   return result.sort((a, b) => a.path.localeCompare(b.path))
+}
+
+function lockDeclaration(candidate: string, kind: Declaration['kind'], directory: string, path: string, lock?: string): Declaration {
+  const files = [path, ...(lock && lock !== path ? [lock] : [])]
+    .map(path => ({ path, sha256: hash(readFileSync(dataPath(candidate, path))) }))
+  return { kind, path, directory, files }
+}
+
+function nodeDeclaration(candidate: string, directory: string, files: string[]) {
+  const path = files.find(path => path.endsWith('/package.json'))
+  if (!path || !runtimeNodeDependencyNames(readNodeManifest(dataPath(candidate, path))).length) return
+  const lock = ['pnpm-lock.yaml', 'package-lock.json', 'npm-shrinkwrap.json'].map(name => `${directory}/${name}`)
+    .find(path => existsSync(dataPath(candidate, path)))
+  return lockDeclaration(candidate, 'node', directory, path, lock)
+}
+
+function pythonDeclaration(candidate: string, directory: string, files: string[]) {
+  const python = files.filter(path => !path.endsWith('/package.json')).sort()
+  const lock = `${directory}/requirements.lock.txt`
+  const project = python.find(path => path.endsWith('/pyproject.toml'))
+  const requirements = python.find(path => path.endsWith('/requirements.txt'))
+  const path = project ?? requirements ?? python.find(path => path !== lock) ?? python[0]
+  if (!path) return
+  return lockDeclaration(candidate, 'python', directory, path, existsSync(dataPath(candidate, lock)) ? lock : undefined)
 }
 function declarationHash(items: Declaration[]) { return hash(JSON.stringify(items)) }
 

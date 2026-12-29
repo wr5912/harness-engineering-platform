@@ -195,7 +195,8 @@ test('已发布组合保留真实业务上下文，在真实叶子授权；撤�
   const catalog = { schema_version: '1.0', compositions: [{ id: 'asset-alerts', published: {
     toolName: 'asset_alerts', title: '基础只读查询', description: '', connectionId: 'soc',
   } }] }
-  const compositionsFile = join(f.root, 'config/mcp-compositions.json')
+  await mkdir(join(f.root, 'mcp'), { recursive: true })
+  const compositionsFile = join(f.root, 'mcp/compositions.json')
   await writeFile(compositionsFile, JSON.stringify(catalog))
   const handler = f.module.createMcpHandler(f.root, { servers: () => [f.service], compositionsFile })
   const platformClient = f.module.createPublishedCompositionClient(f.root, handler)
@@ -232,7 +233,8 @@ test('真实发布冻结两个读叶子，原生与普通派发同证，缺失�
     catalogs: async () => new Map([['soc', accepted]]),
   }
   const servers = () => [f.service]
-  const path = join(f.root, 'config/mcp-compositions.json')
+  await mkdir(join(f.root, 'mcp'), { recursive: true })
+  const path = join(f.root, 'mcp/compositions.json')
   const draft = toolName => ({ toolName, title: '示例目录读取', description: '', connectionId: 'soc' })
   await writeFile(path, JSON.stringify({ schema_version: '1.0', compositions: [
     { id: 'read-sample', draft: draft('read_sample') }, { id: 'read-incomplete', draft: draft('read_incomplete') },
@@ -295,7 +297,8 @@ test('两个原生 MCP Session 只调用本实例选组内有逐叶证明的已�
   assert.ok(observed.catalog)
   const contracts = { status: async () => new Map([['soc', { state: 'ready', at: observed.at, drift: [], lkgDigest: contractDigest(observed.catalog) }]]),
     catalogs: async () => new Map([['soc', observed.catalog]]), retainedCatalog: async () => observed.catalog, recordToolCall: async () => {} }
-  const path = join(root, 'config/mcp-compositions.json')
+  await mkdir(join(root, 'mcp'), { recursive: true })
+  const path = join(root, 'mcp/compositions.json')
   await writeFile(path, JSON.stringify({ schema_version: '1.0', compositions: ['selected', 'other'].map(id => ({
     id, draft: { toolName: `sample_${id}`, title: '合成目录', description: '', connectionId: 'soc' },
   })) }))
@@ -322,7 +325,7 @@ test('两个原生 MCP Session 只调用本实例选组内有逐叶证明的已�
     assert.equal(result.ok, true, JSON.stringify(result))
   }
   const groups = ['selected', 'other'].map(id => ({ id, members: [{ serverId: 'platform-compositions', names: [`sample_${id}`] }] }))
-  writeMcpFixture(join(root, 'config/mcp-manager.json'), { servers: [f.service], groups, sharedToken: 'a'.repeat(64) })
+  writeMcpFixture(join(root, 'mcp/manager.json'), { servers: [f.service], groups, sharedToken: 'a'.repeat(64) })
   const routes = new Set(), disposers = []
   const unloadMcp = () => { for (const dispose of disposers.splice(0).reverse()) dispose() }
   t.after(unloadMcp)

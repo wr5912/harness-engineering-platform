@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process'
 import { existsSync, readdirSync, rmdirSync, renameSync } from 'node:fs'
 import { promisify } from 'node:util'
 import { developerBranch, developerRepositoryIds, platformDeveloper,
-  type DeveloperBinding, type DeveloperRepositoryId } from '../../hep-context/contracts/platform-account-store.ts'
+  type DeveloperBinding, type DeveloperBranchPlan, type DeveloperRepositoryId, type ReserveDeveloperBranches } from '../../hep-context/contracts/platform-account-store.ts'
 import { ensurePublicationParent } from '../../hep-context/contracts/migration-file.ts'
 import { resolveWorkspaceLocation, userHome } from '../../hep-context/contracts/paths.ts'
 import { requireDeclaredBusinessRepository, verifyBusinessPluginRevision, withBusinessCheckoutScratch } from './business-repository.ts'
@@ -12,6 +12,8 @@ const commitPattern = /^[a-f0-9]{40}$/u
 const personalRef = (branch: string) => 'refs/heads/' + branch
 type GitHubIdentity = { id: number; login: string }
 type GitHubRepository = { id: number; full_name: string; default_branch: string; archived: boolean; permissions?: { push: boolean } }
+type ClassicProtection = { requiresApprovingReviews: boolean; isAdminEnforced: boolean; bypassPullRequestAllowances?: { totalCount: number } }
+type GitHubRuleset = { enforcement: string; bypass_actors?: { bypass_mode: string }[] }
 type Location = ReturnType<typeof requireDeclaredBusinessRepository>
 type Remote = Location & { slug: string }
 
@@ -77,6 +79,23 @@ async function githubProject(repo: Remote, signal: AbortSignal) {
     throw new Error(`${repo.id} 须允许当前 GitHub 用户推送开发分支，并以 main 为默认分支`)
   }
   return project.id
+}
+
+async function requireMainPullRequest(repo: Remote, signal: AbortSignal) {
+  const [owner, name] = repo.slug.split('/')
+  const classic = await github<{ data: { repository?: { ref?: { branchProtectionRule?: ClassicProtection } } } }>([
+    'graphql', '-f', 'query=query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ref(qualifiedName: "refs/heads/main") { branchProtectionRule { requiresApprovingReviews isAdminEnforced bypassPullRequestAllowances(first: 1) { totalCount } } } } }',
+    '-f', 'owner=' + owner, '-f', 'name=' + name,
+  ], signal)
+  const protection = classic.data.repository?.ref?.branchProtectionRule
+  if (protection?.requiresApprovingReviews && protection.isAdminEnforced && protection.bypassPullRequestAllowances?.totalCount === 0) return
+  const rules = await github<{ type: string; ruleset_id: number }[][]>(['--paginate', '--slurp', 'repos/' + repo.slug + '/rules/branches/main'], signal)
+  const ids = [...new Set(rules.flat().filter(rule => rule.type === 'pull_request').map(rule => rule.ruleset_id))]
+    .filter(id => Number.isSafeInteger(id) && id > 0)
+  const effective = await Promise.all(ids.map(id => github<GitHubRuleset>(['repos/' + repo.slug + '/rulesets/' + id], signal)))
+  if (effective.some(rule => rule.enforcement === 'active' && Array.isArray(rule.bypass_actors)
+    && rule.bypass_actors.every(actor => actor.bypass_mode === 'pull_request'))) return
+  throw new Error(`${repo.id} 的 main 须启用适用于管理员的 Pull Request 合入规则，禁止直接推送例外。无法读取规则集例外时可使用分支保护规则。`)
 }
 
 async function remoteCommit(repo: Remote, branch: string, signal: AbortSignal) {
@@ -160,7 +179,7 @@ async function enrollCheckout(dataRoot: string, repo: Remote, branch: string, us
 }
 
 export async function provisionDeveloperRepositories(root: string, username: string,
-  invitation: { githubLogin: string; adoptExisting?: true }, reserve: (binding: DeveloperBinding, hasExisting: boolean) => void,
+  invitation: { githubLogin: string; adoptExisting?: true }, reserve: ReserveDeveloperBranches,
   signal: AbortSignal) {
   const branch = developerBranch(username)
   const user = await githubIdentity(signal)
@@ -170,9 +189,9 @@ export async function provisionDeveloperRepositories(root: string, username: str
   const plans = await Promise.all(developerRepositoryIds.map(async id => {
     const repo = location(root, id)
     const [project, base, existing] = await Promise.all([githubProject(repo, signal),
-      github<{ protected: boolean; commit: { sha: string } }>(['repos/' + repo.slug + '/branches/main'], signal),
-      remoteCommit(repo, branch, signal)])
-    if (!base.protected || !commitPattern.test(base.commit.sha)) throw new Error(`${id} 的 main 尚未受保护`)
+      github<{ commit: { sha: string } }>(['repos/' + repo.slug + '/branches/main'], signal),
+      remoteCommit(repo, branch, signal), requireMainPullRequest(repo, signal)])
+    if (!commitPattern.test(base.commit.sha)) throw new Error(`${id} 的 main 未返回有效提交`)
     if (existsSync(repo.target) && readdirSync(repo.target).length) {
       await configuredOrigin(repo, signal)
       const current = await git(['branch', '--show-current'], signal, repo.target)
@@ -182,17 +201,28 @@ export async function provisionDeveloperRepositories(root: string, username: str
   }))
   const binding: DeveloperBinding = { githubUserId: user.id,
     repositoryIds: Object.fromEntries(plans.map(({ repo, project }) => [repo.id, project])) as DeveloperBinding['repositoryIds'] }
-  reserve(binding, plans.some(plan => Boolean(plan.existing)))
-  for (const { repo, base, existing } of plans) {
-    if (!existing) await github(['--method', 'POST', 'repos/' + repo.slug + '/git/refs',
-      '-f', 'ref=' + personalRef(branch), '-f', 'sha=' + base], signal)
+  const { heads, confirm } = reserve(binding, Object.fromEntries(plans.map(({ repo, base, existing }) =>
+    [repo.id, { base, existing }])) as DeveloperBranchPlan)
+  for (const { repo, existing } of plans) {
+    if (!existing) await createPersonalBranch(repo, branch, heads[repo.id], confirm, signal)
     await enrollCheckout(root, repo, branch, user, signal)
   }
   for (const { repo } of plans) {
     await requireTracking(repo, branch, signal)
-    if (!await remoteCommit(repo, branch, signal)) throw new Error(`${repo.id} 的个人分支未通过远端回读`)
+    if (await remoteCommit(repo, branch, signal) !== heads[repo.id]) throw new Error(`${repo.id} 的个人分支未通过远端回读`)
   }
   return binding
+}
+
+async function createPersonalBranch(repo: Remote, branch: string, commit: string,
+  confirm: ReturnType<ReserveDeveloperBranches>['confirm'], signal: AbortSignal) {
+  const ref = personalRef(branch)
+  const created = await github<{ ref: string; object: { sha: string } }>(['--method', 'POST', 'repos/' + repo.slug + '/git/refs',
+    '-f', 'ref=' + ref, '-f', 'sha=' + commit], signal)
+  if (created.ref !== ref || created.object?.sha !== commit || await remoteCommit(repo, branch, signal) !== commit) {
+    throw new Error(`${repo.id} 的个人分支未通过创建回读`)
+  }
+  confirm(repo.id, commit)
 }
 
 export async function developerRepositoryCommand(root: string, subject: string, id: DeveloperRepositoryId, action: string,
@@ -229,6 +259,7 @@ export async function developerRepositoryCommand(root: string, subject: string, 
       await inRepo(['push', '--porcelain', '--', repo.url, `${personalRef(branch)}:${personalRef(branch)}`])
       return { commit: await remoteCommit(repo, branch, signal) }
     case 'pr': {
+      await requireMainPullRequest(repo, signal)
       const url = await run('gh', ['pr', 'create', '--repo', repo.slug, '--base', 'main', '--head', branch, '--fill'], signal, repo.target)
       const expected = new RegExp('^https://github\\.com/' + repo.slug.replaceAll('.', '\\.') + '/pull/[0-9]+$', 'iu')
       if (!expected.test(url)) throw new Error('未取得当前项目的 PR 地址，请在 GitHub 查看')

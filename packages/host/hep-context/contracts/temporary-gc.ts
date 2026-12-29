@@ -127,11 +127,10 @@ function dockerMountSources(docker: DockerCommand) {
   return { mounts: paths.concat(devices), fixed: fixed.concat(devices) }
 }
 
-function recordProcessPaths(processRoot: string, occupied: string[], includeExecutable: boolean) {
+function recordProcessPaths(processRoot: string, occupied: string[]) {
   const status = readFileSync(join(processRoot, 'status'), 'utf8')
   if (/^State:\s+[ZXx]\b/mu.test(status)) return
-  const handles = ['cwd', ...readdirSync(join(processRoot, 'fd')).map(fd => 'fd/' + fd)]
-  if (includeExecutable) handles.push('exe')
+  const handles = ['cwd', ...readdirSync(join(processRoot, 'fd')).map(fd => 'fd/' + fd), 'exe']
   for (const handle of handles) {
     try {
       const path = readlinkSync(join(processRoot, handle))
@@ -144,7 +143,7 @@ function recordProcessPaths(processRoot: string, occupied: string[], includeExec
   if (temporary && isAbsolute(temporary.slice(7))) occupied.push(temporary.slice(7))
 }
 
-function occupiedProcessPaths(root: string, platformPid: number | undefined, omittedExecutablePid: string | undefined) {
+function occupiedProcessPaths(root: string, platformPid: number | undefined) {
   const occupied: string[] = []
   const uid = process.getuid?.()
   for (const pid of readdirSync('/proc').filter(name => /^\d+$/u.test(name))) {
@@ -152,7 +151,7 @@ function occupiedProcessPaths(root: string, platformPid: number | undefined, omi
     const info = stat(processRoot)
     if (!info || (uid !== 0 && info.uid !== uid)) continue
     try {
-      recordProcessPaths(processRoot, occupied, pid !== omittedExecutablePid)
+      recordProcessPaths(processRoot, occupied)
     } catch (error) {
       if (['EACCES', 'EPERM'].includes(errorCode(error)) && isExternalProtectedProcess(processRoot, root, uid, platformPid)) continue
       if (!['ENOENT', 'ESRCH'].includes(errorCode(error))) throw error
@@ -167,11 +166,10 @@ function inspectDocker(args: string[]) {
   })
 }
 
-function checkedDockerMounts(allowMissingDocker: boolean, docker: (args: string[]) => string) {
+function checkedDockerMounts(docker: (args: string[]) => string) {
   for (let attempt = 1; ; attempt++) {
     try { return dockerMountSources((...args) => docker(args).trim()) }
     catch (error) {
-      if (allowMissingDocker && errorCode(error) === 'ENOENT') return { mounts: [], fixed: [] }
       const diagnostic = (error as { stderr?: string | Buffer }).stderr?.toString() ?? ''
       // 容器和卷可能在枚举与检查之间被其他事务正常回收，重新检查完整清单。
       if (attempt === 3 || !/no such (?:container|object|volume)\b/iu.test(diagnostic)) {
@@ -182,15 +180,15 @@ function checkedDockerMounts(allowMissingDocker: boolean, docker: (args: string[
 }
 
 export function inspectStorageReferences(root: string, layout: string, {
-  skipOwnExecutable = false, allowMissingDocker = false, docker = inspectDocker,
+  docker = inspectDocker,
 } = {}) {
   const mounted = readFileSync('/proc/self/mountinfo', 'utf8').trim().split('\n')
     .map(line => line.split(' ')[4].replace(/\\([0-7]{3})/g, (_, octal) => String.fromCharCode(parseInt(octal, 8))))
   const platform = layout === 'workspace'
     ? readJson<{ pid?: number }>(join(root, workspaceDirectoryLayout(root).repositories.data, '.hep/state/platform-service/state.json')) : undefined
-  const occupied = occupiedProcessPaths(root, platform?.pid, skipOwnExecutable ? String(process.pid) : undefined)
+  const occupied = occupiedProcessPaths(root, platform?.pid)
   // 已停止容器的挂载声明也可能用于重启。数据磁盘本身可挂载在候选上层。
-  const { mounts, fixed } = checkedDockerMounts(allowMissingDocker, docker)
+  const { mounts, fixed } = checkedDockerMounts(docker)
   const contains = (sources: string[], path: string) => sources.some(source => inside(source, path) || inside(path, source))
   return {
     host: (path: string) => mounted.some(source => inside(source, path)) || occupied.some(handle => inside(handle, path)),

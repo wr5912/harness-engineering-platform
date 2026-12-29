@@ -39,7 +39,7 @@ function seedToken(assetRoot: string, separate: boolean, groups: number, needsSo
   const configuration = workspaceConfigPath(assetRoot, 'mcp-manager.json')
   if (!existsSync(configuration)) return ''
   if (mcpConfigurationSchemaVersion(configuration) !== 2) {
-    notices.push('平台 MCP 配置待迁移，未复制旧凭据。已保留公开连接，可在运行 hep mcp migrate 后重新导出授权。')
+    notices.push('已保留公开连接。请使用当前 MCP v2 配置重新导出授权。')
     return ''
   }
   try { return readMcpSharedToken(assetRoot) }

@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join, resolve } from 'node:path'
+import { platformBuildVersion } from '../../packages/host/hep-context/contracts/installed-workspace-identity.ts'
 import { refuseRetiredInstanceCommand } from './retired-instance.mts'
 
 const CLI_ROOT = dirname(fileURLToPath(import.meta.url))
@@ -24,7 +25,7 @@ const domains: Record<Domain, { description: string; command?: string[] }> = {
   eval: { description: '确定性评测与 DSH 评测执行器', command: [effectiveNode, join(PROJECT_ROOT, 'packages/runtime/hep-business-runtime/adapter/dsh-eval.mts')] },
   instance: { description: 'DSH 实例创建、启停、重载和状态' },
   image: { description: '构建共享 Runtime 和浏览器工具镜像', command: [effectiveNode, join(PROJECT_ROOT, 'packages/runtime/hep-business-runtime/adapter/browser-tools.mts')] },
-  mcp: { description: 'MCP 清单校验、组合读取与迁移；配置保存使用平台 GUI/RPC', command: [effectiveNode, join(CLI_ROOT, 'mcp.mts')] },
+  mcp: { description: 'MCP 清单校验、组合读取与探测。配置通过平台 GUI/RPC 保存', command: [effectiveNode, join(CLI_ROOT, 'mcp.mts')] },
   data: { description: '诊断数据仓一致性，预演和对账迁移域', command: [effectiveNode, join(CLI_ROOT, 'mcp.mts')] },
   db: { description: '检查、迁移、备份和恢复 PostgreSQL 存储', command: [effectiveNode, join(CLI_ROOT, 'db.mts')] },
   gc: { description: '预览或回收本工作区临时目录或过期 Docker 资源', command: [effectiveNode, join(CLI_ROOT, 'gc.mts'), 'gc'] },
@@ -57,9 +58,13 @@ function usage(jsonOutput = false) {
 }
 
 function version(jsonOutput = false) {
-  let value = 'unknown'
-  try { value = readFileSync(join(PROJECT_ROOT, 'VERSION.md'), 'utf8').match(/当前版本：`([^`]+)`/)?.[1] ?? value } catch { /* source archive may omit VERSION.md */ }
-  const result = { schema_version: 1, name: 'hep', version: value }
+  let installed
+  try { installed = JSON.parse(readFileSync(join(PROJECT_ROOT, '.hep/state/installation.json'), 'utf8'))?.package }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
+  const head = installed ? undefined : spawnSync('git', ['-C', PROJECT_ROOT, 'rev-parse', '--verify', 'HEAD'], { encoding: 'utf8', timeout: 5000 })
+  const commit = installed?.actual_commit ?? installed?.commit ?? (head?.status === 0 ? head.stdout.trim() : undefined)
+  const value = platformBuildVersion(commit)
+  const result = { schema_version: 1, name: 'hep', version: value, ...(commit && { commit }) }
   if (jsonOutput) json(result)
   else process.stdout.write(`hep ${value}\n`)
 }
@@ -197,10 +202,6 @@ try {
   if (command === 'eval' && (args[0] === 'record-decision' || args[0] === 'export-decision')) {
     spec.command = [effectiveNode, join(CLI_ROOT, 'evaluation-import.mts')]
     args[0] = '--' + args[0]
-  }
-  if (command === 'mcp' && args[0] === 'migrate') {
-    spec.command = [DEPLOY, 'mcp-migrate']
-    args.shift()
   }
   const invocation = command === 'instance' ? instanceInvocation(args) : spec.command
   if (!invocation) throw new Error(`命令缺少执行入口：${command}`)

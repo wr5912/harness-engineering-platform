@@ -23,11 +23,11 @@ const execute = promisify(execFile)
 export type Check = { id: string; label: string; status: 'ok' | 'missing' | 'invalid'; detail: string }
 export type SetupRequest = BootstrapRepositories & { action: 'existing' | 'clone' | 'new'; root: string; previewRevision?: string;
   account?: { username: string; password: string } }
-function configurations(root: string): Record<string, { label: string; value: () => unknown; valid: (value: any) => boolean }> { return {
+const configurations: Record<string, { label: string; value: () => unknown; valid: (value: any) => boolean }> = {
   'workspace.json': { label: '工作区身份', value: () => ({ schemaVersion: 1, id: `workspace-${randomUUID()}`, legacyRoots: [], extensions: [] }), valid: v => v?.schemaVersion === 1 && typeof v.id === 'string' && /^workspace-[a-zA-Z0-9-]+$/.test(v.id) && Array.isArray(v.legacyRoots ?? []) && (v.legacyRoots ?? []).every((p: unknown) => typeof p === 'string' && isAbsolute(p)) },
   'config/sites.json': { label: '站点配置', value: () => ({ assistant: '/assistant/', platform: '/hep/' }), valid: v => ['assistant', 'platform'].every(k => typeof v?.[k] === 'string' && /^\/[a-z][a-z0-9-]*\/$/.test(v[k])) },
-  [existsSync(join(root, 'config/mcp-compositions.json')) && !existsSync(join(root, 'mcp/compositions.json')) ? 'config/mcp-compositions.json' : 'mcp/compositions.json']: { label: '组合目录', value: () => ({ schema_version: '2.0', compositions: [] }), valid: v => ['1.0', '2.0'].includes(v?.schema_version) && Array.isArray(v.compositions) },
-} }
+  'mcp/compositions.json': { label: '组合目录', value: () => ({ schema_version: '2.0', compositions: [] }), valid: v => v?.schema_version === '2.0' && Array.isArray(v.compositions) },
+}
 const accountFile = workspaceLocalRelativePath('credentials', 'admin.json')
 const mcpManagerFile = 'mcp/manager.json'
 
@@ -43,7 +43,7 @@ function inspectAccountStatus(root: string): Check['status'] {
 }
 
 function inspectConfigurations(root: string): Check[] {
-  return Object.entries(configurations(root)).map(([relative, spec]) => {
+  const checks = Object.entries(configurations).map(([relative, spec]): Check => {
     const path = join(root, relative)
     let status: Check['status'] = 'missing'
     if (existsSync(path)) {
@@ -54,6 +54,12 @@ function inspectConfigurations(root: string): Check[] {
     }
     return { id: relative, label: spec.label, status, detail: status === 'invalid' ? `${relative} 无效；保留原文件，请先修复` : relative }
   })
+  for (const path of ['config/mcp-manager.json', 'config/mcp-compositions.json']) {
+    if (lstatSync(join(root, path), { throwIfNoEntry: false })) {
+      checks.push({ id: path, label: 'MCP 配置来源', status: 'invalid', detail: `${path} 已退役。请独立归档原文件。` })
+    }
+  }
+  return checks
 }
 
 export function selectedRoot(value: string) {
@@ -165,7 +171,7 @@ function plannedWorkspaceChanges(action: SetupRequest['action'], state: Awaited<
   const { root } = state
   const plannedChanges = action === 'clone' ? ['克隆完整 Git 历史到临时目录，检查结构后移动到目标位置'] : []
   if (state.checks.find(c => c.id === 'repository')?.status !== 'ok' && action !== 'clone') plannedChanges.push('在目标数据目录执行 git init，不添加或提交已有文件')
-  for (const c of state.checks) if (c.status === 'missing' && c.id in configurations(root)) plannedChanges.push(`仅在不存在时创建 ${c.id}`)
+  for (const c of state.checks) if (c.status === 'missing' && c.id in configurations) plannedChanges.push(`仅在不存在时创建 ${c.id}`)
   if (action === 'new') plannedChanges.push(`创建 ${mcpManagerFile}`)
   if (ignore.missing.length) plannedChanges.push(`保留已有 .gitignore，追加必要忽略规则：${ignore.missing.join('、')}`)
   if (state.needsAccount) plannedChanges.push(`仅在不存在时创建本地账号文件 ${accountFile}（权限 0600）`)
@@ -310,7 +316,7 @@ async function initializeDataFiles(root: string, action: SetupRequest['action'],
     mkdirSync(root, { recursive: true })
     if (!hasRepository) await git(['init', '--', root])
   }
-  for (const [relative, spec] of Object.entries(configurations(root))) writeMissing(root, relative, spec.value())
+  for (const [relative, spec] of Object.entries(configurations)) writeMissing(root, relative, spec.value())
   writeMissing(root, 'config/business-access.json', defaultBusinessAccess())
   if (action === 'new') writeMissing(root, mcpManagerFile, {
     schemaVersion: 2, servers: [], groups: [], publicationAuth: { bearerToken: '' },

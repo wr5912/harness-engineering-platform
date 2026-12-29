@@ -52,7 +52,8 @@ test('独立工作区版本声明和组合变更均通知，忽略原生HOME内�
   writeFileSync(join(root, 'config/repositories.json'), JSON.stringify({ schemaVersion: 1, repositories: [{ id: 'business-agents', path: join(root, 'business-agents') }] }))
   writeFileSync(join(root, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-events', legacyRoots: [] }))
   writeFileSync(join(root, 'business-agents/agents/demo/harness.yaml'), '{}')
-  writeFileSync(join(root, 'config/mcp-compositions.json'), '{}')
+  mkdirSync(join(root, 'mcp'), { recursive: true })
+  writeFileSync(join(root, 'mcp/compositions.json'), '{}')
   const events = createPlatformEvents(root, { docker: false, stateRoot: join(root, '.hep/state/instances') })
   events.start()
   t.after(() => { events.dispose(); rmSync(root, { recursive: true, force: true }) })
@@ -66,7 +67,7 @@ test('独立工作区版本声明和组合变更均通知，忽略原生HOME内�
     const data = await Promise.race([reader.read(), delay(3000).then(() => { throw new Error('工作区配置变更通知超时') })])
     return JSON.parse(new TextDecoder().decode(data.value).match(/^data: (.*)$/m)[1])
   }
-  assert.ok((await readChange('config/mcp-compositions.json')).domains.includes('mcp'))
+  assert.ok((await readChange('mcp/compositions.json')).domains.includes('mcp'))
   assert.ok((await readChange('business-agents/agents/demo/harness.yaml')).domains.includes('catalog'))
   writeFileSync(join(root, '.hep/state/instances/basic/dsh-home/session.json'), '{}')
   let notified = false

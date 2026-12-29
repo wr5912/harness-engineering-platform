@@ -15,7 +15,7 @@ test('宿主上下文锁定真实工作区身份，并在目录身份改变后�
   assert.equal(context.describe().workspace.id, 'workspace-context-test')
   assert.equal(context.dataRoot, path)
   assert.equal(context.workspaceId, 'workspace-context-test')
-  assert.equal(context.mcpCompositionsConfigPath(), join(path, 'config/mcp-compositions.json'))
+  assert.equal(context.mcpCompositionsConfigPath(), join(path, 'mcp/compositions.json'))
   assert.throws(() => createPlatformContext('./relative-workspace'), /绝对路径/)
   await identity('workspace-replacement')
   assert.throws(() => context.describe(), /启动绑定不一致/)
@@ -23,19 +23,19 @@ test('宿主上下文锁定真实工作区身份，并在目录身份改变后�
   assert.throws(() => context.mcpCompositionsConfigPath(), /启动绑定不一致/)
 })
 
-test('宿主上下文沿用现行、过渡和历史 MCP 组合配置的选择顺序', async t => {
+test('宿主上下文只解析当前 MCP 组合目录，旧路径没有选择权', async t => {
   const root = await mkdtemp(join(tmpdir(), 'hep-context-layout-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   const context = createPlatformContext(root)
   const initialId = context.workspaceId
   assert.match(initialId, /^workspace-[a-f0-9]{24}$/)
-  assert.equal(context.mcpCompositionsConfigPath(), join(root, 'platform/mcp-compositions.json'))
+  assert.equal(context.mcpCompositionsConfigPath(), join(root, 'mcp/compositions.json'))
   await mkdir(join(root, 'config'))
   await writeFile(join(root, 'config/mcp-compositions.json'), '{}')
-  assert.equal(context.mcpCompositionsConfigPath(), join(root, 'config/mcp-compositions.json'))
+  assert.equal(context.mcpCompositionsConfigPath(), join(root, 'mcp/compositions.json'))
   await mkdir(join(root, 'mcp'))
   await writeFile(join(root, 'mcp/compositions.json'), '{}')
-  assert.equal(context.mcpCompositionsConfigPath(), join(root, 'config/mcp-compositions.json'))
+  assert.equal(context.mcpCompositionsConfigPath(), join(root, 'mcp/compositions.json'))
   await writeFile(join(root, 'mcp/manager.json'), '{}')
   assert.equal(context.mcpCompositionsConfigPath(), join(root, 'mcp/compositions.json'))
   assert.equal(context.workspaceId, initialId)

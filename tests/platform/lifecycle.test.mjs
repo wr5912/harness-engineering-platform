@@ -333,7 +333,7 @@ export async function runtimeImageReadiness(programRoot, dataRoot, signal) {
   env.HARNESS_INSTANCE_STATE_ROOT = join(data, '.hep/state/instances')
   const launcher = join(repo, 'packages/tooling/hep-deploy/platform-support/dsh-platform'), platform = join(repo, 'apps/cli/platform.mts')
   const lifecycle = join(repo, 'packages/tooling/hep-deploy/platform-lifecycle.mts')
-  const unit = join(toolHome, '.config/systemd/user/harness-engineering-platform.service')
+  const unit = join(toolHome, '.config/systemd/user/hep-platform-workspace-lifecycle-probe.service')
   const serviceEnv = { ...env, PATH: `${serviceBin}:${env.PATH}` }
   const cliWithEnv = (overrides, ...args) => spawnSync(launcher, args, { env: { ...env, ...overrides }, encoding: 'utf8', timeout: 15_000 })
   const cli = (...args) => cliWithEnv({}, ...args)
@@ -549,7 +549,7 @@ async function startBrowserInitialization(f) {
   } catch (error) { await stop(); throw error }
 }
 
-test('浏览器初始化提交后真实启动器沿用 PID、端口和同一五仓数据根', { timeout: 45_000 }, async t => {
+test('浏览器初始化提交后真实启动器沿用 PID、端口和同一分离数据根', { timeout: 45_000 }, async t => {
   const f = browserInitializationFixture(t), service = await startBrowserInitialization(f)
   const { child, origin, port, accessFile } = service
   const selected = f.data, stateName = '.hep/state/platform-service/state.json'
@@ -593,7 +593,8 @@ test('浏览器初始化提交后真实启动器沿用 PID、端口和同一五�
     assert.equal(preview.canApply, true)
     const applied = await submit('apply', { ...selection, previewRevision: preview.revision })
     assert.deepEqual([applied.ok, applied.root], [true, selected])
-    for (let i = 0; i < 200 && !ownsPort(child.pid, '127.0.0.1', port); i++) await delay(30)
+    const readyBy = performance.now() + 15_000
+    while (child.exitCode === null && performance.now() < readyBy && !ownsPort(child.pid, '127.0.0.1', port)) await delay(30)
     assert.ok(ownsPort(child.pid, '127.0.0.1', port), service.log())
     const ready = await http('/hep/')
     assert.equal(ready.status, 200)
@@ -927,13 +928,29 @@ test('实际启动预检识别旧管理制品动态调用的研究入口', async
   assert.equal(existsSync(f.statePath), false)
 
   for (const path of [inspection, training]) writeFileSync(join(f.repo, path), 'export {}\n')
-  const available = preview()
-  assert.equal(available.status, 0, available.stderr)
+  const legacyRestored = preview()
+  assert.equal(legacyRestored.status, 78, legacyRestored.stderr)
+  for (const path of [inspection, training]) assert.ok(legacyRestored.stderr.includes(`${path} (RETIRED_RESEARCH_SOURCE)`), legacyRestored.stderr)
 
   for (const path of [inspection, training]) rmSync(join(f.repo, path))
   writeFileSync(f.route, `export const metadata = { historical: '${training}', note: '${inspection}' };\n`)
   const modern = preview()
   assert.equal(modern.status, 0, modern.stderr)
+  assert.equal(existsSync(f.trace), false)
+})
+
+test('同一程序和数据根还有旧 systemd 单元时拒绝启动和停用', t => {
+  const f = nativeLifecycleFixture(t)
+  const path = join(f.env.HOME, '.config/systemd/user/harness-engineering-platform.service')
+  const contents = renderAutostartUnit(f.repo, f.data)
+  mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(path, contents)
+  for (const command of [['start', '--dry-run'], ['stop'], ['autostart', 'disable']]) {
+    const result = f.cli(...command)
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, /旧站点流程退役该单元/)
+    assert.equal(readFileSync(path, 'utf8'), contents)
+  }
   assert.equal(existsSync(f.trace), false)
 })
 

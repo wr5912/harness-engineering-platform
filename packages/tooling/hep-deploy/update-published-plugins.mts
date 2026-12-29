@@ -90,18 +90,19 @@ async function verifyActivatedProfiles(options: UpdateOptions, services: UpdateS
   return current.state.pid
 }
 
-function sourceBackup(plan: HostPlan, record: string): UpdateBackup {
+function sourceBackup(plan: HostPlan, record: string, prepared: Awaited<ReturnType<typeof stageHostPluginUpdate>>): UpdateBackup {
   verifyUpdateScratch(plan.data, plan.path)
   const path = join(record, 'previous-profile.json')
   verifyHostPluginSource(plan)
   writeFileSync(path, plan.source, { mode: 0o600, flag: 'wx' })
-  return { target: plan.path, path, mode: lstatSync(plan.path).mode & 0o777, existed: true, workspaceRoot: plan.data }
+  const candidateDigest = createHash('sha256').update(readFileSync(prepared.entries[0].source)).digest('hex')
+  return { target: plan.path, path, mode: lstatSync(plan.path).mode & 0o777, existed: true, workspaceRoot: plan.data, candidateDigest }
 }
 
 async function restoreHostProfile(options: UpdateOptions, services: UpdateServices, before: UpdateInspection,
   plan: HostPlan, prepared: Awaited<ReturnType<typeof stageHostPluginUpdate>>, backup: UpdateBackup, wrote: boolean) {
   if (wrote) {
-    await restoreUpdateArtifacts({ profileEntries: prepared.entries, backups: [backup], retiredBackups: [],
+    await restoreUpdateArtifacts({ backups: [backup], retiredBackups: [],
       stop: () => services.lifecycle('stop', options, before) })
   } else {
     try {
@@ -122,6 +123,7 @@ async function activateHostPluginUpdate(options: UpdateOptions, services: Update
     report.activation = 'managed-restart'
     await services.lifecycle('stop', options, before)
     verifyHostPluginSource(plan)
+    assert.equal(createHash('sha256').update(bytes).digest('hex'), backup.candidateDigest, '应用前宿主插件候选摘要已变化')
     assert.deepEqual(readFileSync(prepared.entries[0].source), bytes, '停机期间宿主插件候选装载记录发生变化')
     wrote = true
     writeUpdateArtifact(backup, bytes)
@@ -171,7 +173,7 @@ export async function updatePublishedHostPlugins(input: UpdateOptions, services:
     report.busy = current.busy
     if (current.busy.length) { report.status = 'busy'; return report }
     await verifyHostPluginUpdate(plan, current, plan.previous)
-    await activateHostPluginUpdate(options, services, current, plan, staged, report, sourceBackup(plan, record))
+    await activateHostPluginUpdate(options, services, current, plan, staged, report, sourceBackup(plan, record, staged))
     return report
   } catch (error) {
     report.status = 'failed'

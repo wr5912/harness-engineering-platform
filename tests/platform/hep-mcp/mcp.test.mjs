@@ -1028,7 +1028,7 @@ test('目录冲突、重复工具名及非法配置不覆盖草稿和已发布�
 test('空目录可新建草稿，损坏目录拒绝保存，未登记依赖发布失败保留草稿', async () => {
   const module = await loadMcpModule()
   const root = await mkdtemp(join(tmpdir(), 'composition-empty-'))
-  const compositionsFile = join(root, 'platform/mcp-compositions.json')
+  const compositionsFile = join(root, 'mcp/compositions.json')
   const rpc = module.createMcpHandler(root, { stateFile: join(root, 'connections.json') })
   const initial = (await rpc('list', {})).value
   assert.deepEqual(initial.compositions, [])

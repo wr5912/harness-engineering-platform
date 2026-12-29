@@ -5,36 +5,34 @@ import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import { ownsLocalAddress, platformAddressArgs, platformBasePath, platformEntryProjectionPath, processBirth, publishPlatformEntry, validatePlatformEntryUrl, writePlatformServiceRecord } from '../../host/hep-context/contracts/platform-entry.ts'
-import { appliedPlatform, businessAgentsRoot, workspaceIdentity } from '../../host/hep-context/contracts/workspace.ts'
+import { appliedPlatform, businessAgentsRoot } from '../../host/hep-context/contracts/workspace.ts'
 import { managerHome } from '../../host/hep-context/contracts/manager-home.ts'
-import { EnvironmentError, ensurePlatformEnvironment, loadEnvironment, platformEnvPath, setEnvironment } from '../../host/hep-context/contracts/environment.ts'
+import { EnvironmentError, loadEnvironment, setEnvironment } from '../../host/hep-context/contracts/environment.ts'
 import { DEFAULT_HEAP_MB, DEFAULT_PLATFORM_PORT } from '../../host/hep-context/contracts/environment-schema.ts'
 import { nativeModelEnvironment, withoutPlatformInjectedModelCredential } from '../../host/hep-context/contracts/model-credential.ts'
 import { isListenIPv4, routeSourceIPv4 } from '../../host/hep-context/contracts/listen-address.ts'
-import { defaultAssetRoot, defaultProgramRoot, userHome, workspaceLocalPath, workspaceScratchDirectory } from '../../host/hep-context/contracts/paths.ts'
-import { writeMigrationFile } from '../../host/hep-context/contracts/migration-file.ts'
-import { systemdUserEnvironment } from '../../host/hep-context/contracts/runtime-environment.ts'
+import { defaultAssetRoot, defaultProgramRoot, workspaceLocalPath, workspaceScratchDirectory } from '../../host/hep-context/contracts/paths.ts'
 import { checkSourceWorkspaceDataRoot, lockSourceWorkspaceLayout, sourceWorkspaceRoot } from './workspace-layout-lock.mts'
 import { managedSourcePlatformState, pendingSourceBootstrap, platformReadyState, sourceBootstrapHandoff, sourceBootstrapServicePath,
   sourceDataRoot, sourcePlatformServiceDataRoot } from './bootstrap/source-layout.mts'
 
 import { assertPlatformLaunchReady } from './platform-update-receipt.mts'
-import { buildPlatformUpdateExecutable } from './platform-update-executable.mts'
-import { acquireUpdateLock } from './platform-update-lock.mts'
 import { hasPlatformInstallation, requireInstalledPlatformGeneration } from '../../host/hep-context/contracts/installed-workspace-identity.ts'
-import { existingHttpPhase, foregroundReadyTimeoutMs, formatPlatformStatus, httpPhase, preflightSummary, printReady, ReadyTimeoutError, remainingReadyTime, startupDiagnostic,
+import { existingHttpPhase, formatPlatformStatus, httpPhase, preflightSummary, printReady, ReadyTimeoutError, remainingReadyTime, startupDiagnostic,
   stripLauncherPrefix, waitForDirectHttp, waitForPlatformHttp, waitForPlatformModules } from './platform-readiness.mts'
 
 import { managedState, ownsPort, stopPlatformProcess, type PlatformServiceState as State } from './platform-service-state.mts'
 
+import { assertNoRetiredAutostart, insidePlatformAutostartService, insideService, manageAutostart, probe, serviceOwner,
+  systemctl, workspaceAutostartService } from './platform-autostart.mts'
+
+export { insidePlatformAutostartService, insideService, renderAutostartUnit, serviceOwner, workspaceAutostartService } from './platform-autostart.mts'
 export { managedState, ownsPort, waitForPlatformModuleReadiness } from './platform-service-state.mts'
 export { platformHealthEndpointsMissing, waitForPlatformModules } from './platform-readiness.mts'
 export { systemdUserEnvironment } from '../../host/hep-context/contracts/runtime-environment.ts'
 
 const programRoot = defaultProgramRoot()
 const execute = promisify(execFile)
-const legacyAutostartService = 'harness-engineering-platform.service'
-const autostartMarker = '# Managed by harness-engineering-platform dsh-platform autostart.'
 const defaultReadyTimeoutMs = 60_000
 const json = (path: string) => JSON.parse(readFileSync(path, 'utf8'))
 const layoutCommands = new Set(['prepare', 'start', 'restart', 'stop', 'autostart'])
@@ -175,35 +173,6 @@ export function platformAddressFromEnvironment(dataRoot: string, configuration: 
 }
 
 function managerStartArgs(args: string[]) { return [join(programRoot, 'apps/cli/manager-start.mts'), ...args.slice(1)] }
-function systemdQuote(value: string) {
-  return `"${value.replaceAll('\\', '\\\\').replaceAll('"', '\\"').replaceAll('%', '%%').replaceAll('\n', '\\n')}"`
-}
-function systemdPath(value: string) {
-  return value.replaceAll('\\', '\\\\').replaceAll('%', '%%').replaceAll(/\s/g, character => `\\x${character.charCodeAt(0).toString(16).padStart(2, '0')}`)
-}
-export function renderAutostartUnit(root = programRoot, dataRoot = defaultAssetRoot(), runtimePath = [dirname(process.execPath), process.env.PATH].filter(Boolean).join(':'), installedBoot?: string) {
-  const start = installedBoot
-    ? [process.execPath, installedBoot, root, dataRoot].map(systemdQuote).join(' ')
-    : systemdQuote(join(root, 'packages/tooling/hep-deploy/platform-support/dsh-platform')) + ' start --foreground --recover'
-  return [autostartMarker, '[Unit]', 'Description=Harness Engineering Platform', '', '[Service]', 'Type=simple',
-    `WorkingDirectory=${systemdPath(root)}`, `Environment=${systemdQuote(`HARNESS_PROGRAM_ROOT=${root}`)}`,
-    `Environment=${systemdQuote(`HARNESS_ASSET_ROOT=${dataRoot}`)}`, `Environment=${systemdQuote(`PATH=${runtimePath}`)}`,
-    `Environment=${systemdQuote(`HARNESS_MANAGER_DSH_HOME=${managerHome(dataRoot)}`)}`,
-    `EnvironmentFile=-${systemdPath(platformEnvPath(root))}`,
-    `ExecStart=${start}`, 'Restart=always', 'RestartPreventExitStatus=78', 'RestartSec=500ms',
-    `TimeoutStartSec=${foregroundReadyTimeoutMs / 60_000}min`, 'TimeoutStopSec=45s', 'KillMode=control-group', '', '[Install]', 'WantedBy=default.target', ''].join('\n')
-}
-function commandEnvironment(command: string, args: string[]) {
-  return command === 'systemctl' && args.includes('--user') ? systemdUserEnvironment() : process.env
-}
-function commandResult(command: string, args: string[]) {
-  const result = spawnSync(command, args, { encoding: 'utf8', env: commandEnvironment(command, args) })
-  if (result.error) throw new Error(`无法执行 ${command}：${result.error.message}`)
-  const output = `${result.stdout ?? ''}${result.stderr ?? ''}`.trim()
-  if (result.status !== 0) throw new Error(output || `${command} 退出码 ${result.status ?? '未知'}`)
-  return output
-}
-function systemctl(args: string[]) { return commandResult('systemctl', ['--user', ...args]) }
 class ConfigurationError extends Error { exitCode = 78 }
 async function runStartPreflight(args: string[]): Promise<string> {
   try {
@@ -229,104 +198,6 @@ async function checkStart(args: string[]) {
   if (environment.status === 'rejected') throw environment.reason
   return { checked: application.value.checked, environment: environment.value }
 }
-function probe(command: string, args: string[], timeout?: number) {
-  const result = spawnSync(command, args, { encoding: 'utf8', env: commandEnvironment(command, args), timeout })
-  if (result.error) return { available: false, status: undefined, output: result.error.message, timedOut: (result.error as NodeJS.ErrnoException).code === 'ETIMEDOUT' }
-  return { available: true, status: result.status, output: `${result.stdout ?? ''}${result.stderr ?? ''}`.trim(), timedOut: false }
-}
-export function workspaceAutostartService(dataRoot: string) {
-  return `hep-platform-${workspaceIdentity(dataRoot).id}.service`
-}
-function autostartUnitPath(service: string) { return join(userHome(), '.config/systemd/user', service) }
-function ownsAutostartUnit(service: string, dataRoot: string, root = programRoot) {
-  const path = autostartUnitPath(service)
-  if (!existsSync(path)) return false
-  const unit = readFileSync(path, 'utf8')
-  return unit.includes(autostartMarker)
-    && unit.includes(`Environment=${systemdQuote(`HARNESS_PROGRAM_ROOT=${root}`)}`)
-    && unit.includes(`Environment=${systemdQuote(`HARNESS_ASSET_ROOT=${resolve(dataRoot)}`)}`)
-}
-function selectedAutostartService(dataRoot: string, root = programRoot) {
-  const scoped = workspaceAutostartService(dataRoot)
-  if (!existsSync(autostartUnitPath(scoped)) && ownsAutostartUnit(legacyAutostartService, dataRoot, root)) return legacyAutostartService
-  return scoped
-}
-
-export function autostartRelocation(root: string, from: string, to: string) {
-  const service = selectedAutostartService(from, root)
-  if (!ownsAutostartUnit(service, from, root)) return
-  const path = autostartUnitPath(service)
-  const setting = (key: string, value: string) => `Environment=${systemdQuote(`${key}=${value}`)}`
-  const home = managerHome(from)
-  const destination = home === from || home.startsWith(from + '/') ? to + home.slice(from.length) : home
-  const next = readFileSync(path, 'utf8')
-    .replace(setting('HARNESS_ASSET_ROOT', from), setting('HARNESS_ASSET_ROOT', to))
-    .replace(setting('HARNESS_MANAGER_DSH_HOME', home), setting('HARNESS_MANAGER_DSH_HOME', destination))
-  const reload = () => systemctl(['daemon-reload'])
-  return { path, reload, update() {
-    writeMigrationFile(userHome(), path, next)
-    reload()
-  } }
-}
-function ensureLinger() {
-  if (typeof process.getuid !== 'function') throw new Error('当前系统不支持 Linux 用户自启动')
-  const uid = String(process.getuid())
-  const state = probe('loginctl', ['show-user', uid, '-p', 'Linger'])
-  if (state.available && state.status === 0 && state.output === 'Linger=yes') return
-  commandResult('loginctl', ['enable-linger', uid])
-}
-function autostartStatus(dataRoot: string, asJson: boolean) {
-  const autostartService = selectedAutostartService(dataRoot)
-  const unitPath = autostartUnitPath(autostartService)
-  const unit = existsSync(unitPath) ? readFileSync(unitPath, 'utf8') : undefined
-  const enabled = probe('systemctl', ['--user', 'is-enabled', autostartService])
-  const active = probe('systemctl', ['--user', 'is-active', autostartService])
-  const linger = typeof process.getuid === 'function' ? probe('loginctl', ['show-user', String(process.getuid()), '-p', 'Linger']) : undefined
-  const result = { service: autostartService, unitPath, unitOwned: ownsAutostartUnit(autostartService, dataRoot),
-    enabled: enabled.status === 0 ? enabled.output.split('\n')[0] || 'enabled' : unit ? 'disabled' : 'not-installed',
-    active: active.status === 0 ? active.output.split('\n')[0] || 'active' : 'inactive',
-    linger: linger?.status === 0 ? linger.output : 'unknown', programRoot, dataRoot: resolve(dataRoot) }
-  console.log(asJson ? JSON.stringify(result, null, 2) : `自启动：${result.enabled}\n服务：${result.active}\n用户驻留：${result.linger}\n单元：${result.unitPath}`)
-  return 0
-}
-
-function restoreAutostartUnit(path: string, previous: string | undefined) {
-  if (previous === undefined) rmSync(path, { force: true })
-  else writeFileSync(path, previous, { mode: 0o600 })
-  try { systemctl(['daemon-reload']) } catch { /* 保留原始失败。 */ }
-}
-
-function manageAutostart(subcommand: string, dataRoot: string, asJson: boolean) {
-  if (process.platform !== 'linux') throw new Error('自启动当前只支持 Linux systemd；AMD64 与 ARM64 使用同一套入口')
-  const autostartService = selectedAutostartService(dataRoot)
-  const unitPath = autostartUnitPath(autostartService), directory = dirname(unitPath)
-  const existing = existsSync(unitPath) ? readFileSync(unitPath, 'utf8') : undefined
-  if (subcommand === 'status') return autostartStatus(dataRoot, asJson)
-  if (subcommand !== 'enable' && subcommand !== 'disable') throw new Error(`未知自启动操作：${subcommand}`)
-  if (existing && !ownsAutostartUnit(autostartService, dataRoot)) throw new Error(`systemd 单元归属与当前安装不匹配：${unitPath}`)
-  if (subcommand === 'disable') {
-    if (!existing) return 0
-    systemctl(['disable', autostartService])
-    console.log('平台自启动已停用（未停止当前平台进程）'); return 0
-  }
-  const installed = hasPlatformInstallation(programRoot)
-  if (installed) requireInstalledPlatformGeneration(programRoot, dataRoot)
-  const guard = installed ? acquireUpdateLock(programRoot) : undefined
-  try {
-    const boot = installed ? workspaceLocalPath(programRoot, 'platform-update-boot.mjs') : undefined
-    if (boot) writeMigrationFile(programRoot, boot, buildPlatformUpdateExecutable('platform-update-boot'), 0o600)
-    ensurePlatformEnvironment(programRoot)
-    ensureLinger(); systemctl(['show-environment']); mkdirSync(directory, { recursive: true, mode: 0o700 })
-    writeMigrationFile(userHome(), unitPath, renderAutostartUnit(programRoot, dataRoot, undefined, boot))
-    try { systemctl(['daemon-reload']); systemctl(['enable', autostartService]) }
-    catch (error) {
-      restoreAutostartUnit(unitPath, existing)
-      throw error
-    }
-  } finally { guard?.release() }
-  console.log(`平台自启动已启用：${unitPath}\n数据根：${resolve(dataRoot)}\n当前进程不会被重启`); return 0
-}
-
 function releaseStaleLock(directory: string): boolean {
   const ownerPath = join(directory, 'owner.json')
   try {
@@ -380,16 +251,6 @@ async function lockForLaunch(dataRoot: string, recover: boolean) {
   return { unlock: guard.value, environment: recovery.value }
 }
 
-export function serviceOwner(dataRoot: string): boolean {
-  return ownsAutostartUnit(selectedAutostartService(dataRoot), dataRoot)
-}
-export function insideService(autostartService: string, pid: number | 'self' = 'self'): boolean {
-  try { return readFileSync(`/proc/${pid}/cgroup`, 'utf8').split('\n').some(line => line.endsWith('/' + autostartService)) }
-  catch { return false }
-}
-export function insidePlatformAutostartService(dataRoot: string, root: string) {
-  return insideService(selectedAutostartService(dataRoot, root))
-}
 function acceptsHttpPhase(phase: Awaited<ReturnType<typeof httpPhase>>, full: boolean): phase is 'running' | 'initializing' {
   return phase === 'running' || !full && phase === 'initializing'
 }
@@ -414,7 +275,7 @@ async function readyManagedService(state: State | undefined, deadline: number, f
 }
 
 async function waitForService(dataRoot: string, timeoutMs = defaultReadyTimeoutMs, full = false): Promise<State> {
-  const autostartService = selectedAutostartService(dataRoot)
+  const autostartService = workspaceAutostartService(dataRoot)
   const systemdLogs = `journalctl --user -u ${autostartService}`
   const deadline = performance.now() + timeoutMs
   while (remainingReadyTime(deadline)) {
@@ -452,7 +313,7 @@ export async function restoreManagedProcess(original: State, command: string[], 
     || command[command.indexOf('--patch') + 1] !== join(managerHome(original.dataRoot, environment), 'profiles/harness-platform/harness-platform.patch.yml')
     || environment.HARNESS_PROGRAM_ROOT !== original.programRoot || environment.HARNESS_ASSET_ROOT !== original.dataRoot
     || environment.DSH_HOME !== managerHome(original.dataRoot, environment) || !isAbsolute(environment.HOME ?? '')) throw new Error('原平台启动身份不完整，未执行恢复')
-  const autostartService = selectedAutostartService(original.dataRoot)
+  const autostartService = workspaceAutostartService(original.dataRoot)
   if (serviceOwner(original.dataRoot) && !insideService(autostartService)) {
     writePlatformServiceRecord(original.dataRoot, workspaceLocalPath(original.dataRoot, 'platform-service', 'state.json'), original)
     systemctl(['reset-failed', autostartService]); systemctl(['start', autostartService])
@@ -864,7 +725,7 @@ function checkInstalledLaunch(command: string, dataRoot: string, recover: boolea
   if (!['start', 'restart', 'prepare'].includes(command) || !hasPlatformInstallation(programRoot)) return
   requireInstalledPlatformGeneration(programRoot, dataRoot)
   if (command === 'start' || command === 'restart') {
-    const authorized = command === 'start' ? { systemd: recover && insidePlatformAutostartService(dataRoot, programRoot), parent: process.ppid } : undefined
+    const authorized = command === 'start' ? { systemd: recover && insidePlatformAutostartService(dataRoot), parent: process.ppid } : undefined
     assertPlatformLaunchReady({ programRoot, dataRoot }, authorized)
   }
 }
@@ -883,8 +744,9 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
   const { requested, dataRoot } = selectCommandRoot(initial, command, flags)
   const recover = flags.has('--recover')
   checkInstalledLaunch(command, dataRoot, recover)
+  if (['start', 'restart', 'stop', 'autostart'].includes(command)) assertNoRetiredAutostart(dataRoot, programRoot)
   if (unusedBootstrapStop(command, requested, dataRoot)) { console.log('平台已停止'); return 0 }
-  const autostartService = selectedAutostartService(dataRoot)
+  const autostartService = workspaceAutostartService(dataRoot)
   const service = workspaceLocalPath(dataRoot, 'platform-service')
   const requestPath = join(dataRoot, '.tmp/work/operation-platform-start/next-start-env.json')
   const configuration = recover ? recoveryConfiguration(autostartService, requestPath, flags.has('--foreground')) ?? initial : initial

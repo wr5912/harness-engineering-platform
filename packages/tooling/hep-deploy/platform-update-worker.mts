@@ -6,9 +6,10 @@ import { readAppliedPlatform } from '../../host/hep-context/contracts/applied-pl
 import { requireLayout } from '../../host/hep-context/contracts/directory-layout.ts'
 import { platformAddressArgs } from '../../host/hep-context/contracts/platform-entry.ts'
 import { allocateCommandScratch } from './layout/temporary-gc.mts'
-import { lockPlatformServiceOperation, serviceOwner } from './platform-lifecycle.mts'
+import { assertNoRetiredAutostart, serviceOwner, systemctl, workspaceAutostartService } from './platform-autostart.mts'
+import { lockPlatformServiceOperation } from './platform-lifecycle.mts'
 import { foregroundReadyTimeoutMs } from './platform-readiness.mts'
-import { ownsPort, type PlatformServiceState } from './platform-service-state.mts'
+import { ownsPort, stopPlatformProcess, type PlatformServiceState } from './platform-service-state.mts'
 import { activationError, activationService, activationWorkerIdentity, developmentBinding, finalizePlatformActivation,
   loadPlatformActivation, readActivationSessions, recordActivationPhase, sameActivationProcess, verifyActivationService,
   withPlatformActivationLock, type ActivationOutcome, type ActivationPhase, type OriginalActivation } from './platform-update-activation.mts'
@@ -41,8 +42,13 @@ function invokeLifecycle(location: Location, args: string[], guard: number, time
   }
 }
 
-function stop(location: Location, guard: number) {
-  invokeLifecycle(location, ['stop'], guard, lifecycleMarginMs)
+async function stop(location: Location) {
+  const { programRoot, dataRoot } = location.binding
+  assertNoRetiredAutostart(dataRoot, programRoot)
+  // 恢复时程序树可能只写了一半。停止单元和受管进程由自包含执行器直接完成。
+  if (serviceOwner(dataRoot, programRoot)) systemctl(['stop', workspaceAutostartService(dataRoot)], lifecycleMarginMs)
+  const running = activationService(location)
+  if (running) await stopPlatformProcess(running)
   if (activationService(location)) throw new Error('平台仍在运行，暂停文件切换')
 }
 
@@ -60,6 +66,7 @@ type Receipt = NonNullable<ReturnType<typeof readUpdateReceipt>>
 
 async function inspectActivation(location: Location, release: Receipt['release'], transaction: PlatformSwitch): Promise<Inspection> {
   const { programRoot, dataRoot, workspaceId } = location.binding
+  assertNoRetiredAutostart(dataRoot, programRoot)
   const { target } = platformUpdateTarget(programRoot, dataRoot)
   if (!platformUpdateTargetMatches(target, release)) throw new Error('切换前安装兼容边界已变化')
   const service = activationService(location)
@@ -86,7 +93,7 @@ function publishSwitch(location: Location, candidate: string, transaction: Platf
 
 async function activateFiles(location: Location, candidate: string, transaction: PlatformSwitch, original: OriginalActivation, guard: number, phase: ActivationPhase) {
   const service = original.service ?? undefined
-  if (service) stop(location, guard)
+  if (service) await stop(location)
   phase('switching')
   if (!lstatSync(candidate).isDirectory() || realpathSync(candidate) !== candidate) throw new Error('签名制品暂存位置已变化')
   publishSwitch(location, candidate, transaction, 'after')
@@ -94,14 +101,16 @@ async function activateFiles(location: Location, candidate: string, transaction:
   const running = start(location, service, guard)
   phase('verifying')
   const checked = await verifyActivationService(location, running, original)
-  if (!service) stop(location, guard)
+  if (!service) await stop(location)
   return { checked, commit: transaction.after, wasStopped: !service }
 }
 
 async function restoreFiles(location: Location, candidate: string, transaction: PlatformSwitch, original: OriginalActivation, guard: number, phase: ActivationPhase, waitingAtBoot: boolean) {
   // systemd 可能已派发进程而尚未登记，必须先停止使用候选文件的所属单元。
   // 从停服状态开始的事务在开机恢复时，所属单元正在等待回执即可继续原版启动。
-  if (activationService(location) || (!waitingAtBoot || original.service) && serviceOwner(location.binding.dataRoot)) stop(location, guard)
+  const { dataRoot, programRoot } = location.binding
+  assertNoRetiredAutostart(dataRoot, programRoot)
+  if (activationService(location) || (!waitingAtBoot || original.service) && serviceOwner(dataRoot, programRoot)) await stop(location)
   publishSwitch(location, candidate, transaction, 'before')
   requireLayout(location.root)
   const before = original.service

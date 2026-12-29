@@ -42,7 +42,7 @@ async function artifactFile(workspace: Workspace, relative: string, create = fal
   const local = workspaceLocalPath(workspace.root)
   const artifacts = join(local, 'artifacts')
   const target = join(artifacts, relative)
-  const directories = new Set([local, artifacts, join(artifacts, 'mcp-contracts'), dirname(target)])
+  const directories = new Set([dirname(local), local, artifacts, join(artifacts, 'mcp-contracts'), dirname(target)])
   for (const directory of directories) {
     if (create) await createCatalogDirectory(directory)
     if (!(await lstat(directory)).isDirectory()) throw new Error('MCP 目录制品路径含非目录或符号链接')

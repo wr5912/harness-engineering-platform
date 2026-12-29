@@ -121,7 +121,7 @@ async function setup(t, { localTools = [], emptyWorkspace = false, registrationF
   writeFileSync(join(assetRoot, 'config/business-access.json'), JSON.stringify({ schemaVersion: 1, enabled: true, authentication: { endpoint: `http://127.0.0.1:${provider.address().port}/auth` }, identityTrust: { endpoint: `http://127.0.0.1:${provider.address().port}/trust` }, riskAssessment: { endpoint: `http://127.0.0.1:${provider.address().port}/risk` }, operations: [{ serverId: 'writes', operationId: 'update', kind: 'write', method: 'POST', target: 'https://business.test/item', confirmation: true }], agents: [{ agentId: 'soc', enabled: true, sourceDigest: binding.sourceDigest, subjects: ['A', 'B'], actions: ['*'] }] }))
   const secret = randomBytes(48); const secretPath = join(fixtureRoot, 'business.secret'); writeFileSync(secretPath, secret)
   if (noSecret) rmSync(secretPath)
-  const mcpFile = join(assetRoot, 'config/mcp-manager.json')
+  const mcpFile = join(assetRoot, 'mcp/manager.json')
   writeMcpFixture(mcpFile, { sharedToken: 'fixture-token', servers: [], groups: [] })
   const setupConfigPath = join(assetRoot, 'config/business-access.json'), setupConfig = JSON.parse(readFileSync(setupConfigPath, 'utf8'))
   setupConfig.gateway = { host: '127.0.0.1', port: 0, publicOrigin: 'http://business.localhost:0', sharedSecretFile: secretPath, instances: [{ agentId: binding.agentId, instanceId: binding.instanceId }] }
@@ -204,7 +204,8 @@ async function setup(t, { localTools = [], emptyWorkspace = false, registrationF
   const gateway = await startBusinessGateway(centerRoot, { ...setupConfig.gateway, sharedSecretFile: secretPath }, undefined,
     () => center?.get('platformFeedback')?.receive, coordinator, () => compositionResults)
   t.after(() => gateway.close())
-  writeFileSync(join(centerRoot, 'config/mcp-manager.json'), readFileSync(mcpFile), { mode: 0o600 })
+  mkdirSync(join(centerRoot, 'mcp'), { recursive: true })
+  writeFileSync(join(centerRoot, 'mcp/manager.json'), readFileSync(mcpFile), { mode: 0o600 })
   const loaded = ctx.plugin(Runtime, { assetRoot, stateRoot: join(fixtureRoot, 'runtime-state'), ...(!noSecret ? { sharedSecretFile: secretPath } : {}), coordinatorOrigin: `http://127.0.0.1:${gateway.server.address().port}`, basePath: gatewayPath, workspacePath, binding, localTools, presetId, feedbackMode,
     ...(compositionResults ? { compositionResultGroupIds: ['inventory', 'unrelated'] } : {}) })
   if (registrationFailure) {
@@ -495,8 +496,9 @@ test('仅配置与 MCP 专用目录可装载真实 Runtime 和 manager，分组�
   origin = `http://127.0.0.1:${upstream.address().port}`
   bindPlatformEntry(root, `${origin}/hep/`)
   writeFileSync(join(root, 'config/sites.json'), JSON.stringify({ platform: '/hep/' }))
-  writeFileSync(join(root, 'config/mcp-compositions.json'), JSON.stringify({ schema_version: '1.0', compositions: [] }))
-  writeMcpFixture(join(root, 'config/mcp-manager.json'), { sharedToken: 'a'.repeat(64), servers: [
+  mkdirSync(join(root, 'mcp'), { recursive: true })
+  writeFileSync(join(root, 'mcp/compositions.json'), JSON.stringify({ schema_version: '1.0', compositions: [] }))
+  writeMcpFixture(join(root, 'mcp/manager.json'), { sharedToken: 'a'.repeat(64), servers: [
     { id: 'source', enabled: true, specUrl: `${origin}/a/spec`, authType: 'credential', apiKey: 'fixture-old-key', tools: { mode: 'all', names: [] } },
   ], groups: [] })
   const previousRoot = process.env.HARNESS_ASSET_ROOT
@@ -1537,7 +1539,7 @@ test('匿名实例发布后仍无签名密钥经网关聊天，切回需要登�
   mkdirSync(join(assetRoot, '.hep/state/instances/soc-business'), { recursive: true })
   writeFileSync(join(assetRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: binding.workspaceId }))
   const devBinding = { ...binding, sourceDigest: 'sha256:' + 'd'.repeat(64) }
-  writeMcpFixture(join(assetRoot, 'config/mcp-manager.json'), { sharedToken: 'fixture-token', servers: [], groups: [] })
+  writeMcpFixture(join(assetRoot, 'mcp/manager.json'), { sharedToken: 'fixture-token', servers: [], groups: [] })
   const config = { schemaVersion: 1, enabled: false, agents: [], gateway: { host: '127.0.0.1', port: 0,
     publicOrigin: 'http://business.localhost:0',
     instances: [{ agentId: 'soc', instanceId: 'soc-business', sourceDigest: devBinding.sourceDigest,

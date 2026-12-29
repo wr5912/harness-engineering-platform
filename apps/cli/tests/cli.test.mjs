@@ -29,7 +29,11 @@ test('hep help and version provide a stable JSON surface', () => {
   assert.equal(value.contract.json, '--json')
   const version = run(hep, ['--version', '--json'])
   assert.equal(version.status, 0, version.stderr)
-  assert.match(JSON.parse(version.stdout).version, /\d+\.\d+/)
+  const actual = JSON.parse(version.stdout)
+  const source = run('git', ['rev-parse', 'HEAD'])
+  assert.equal(source.status, 0, source.stderr)
+  assert.equal(actual.commit, source.stdout.trim())
+  assert.equal(actual.version, '0.0.0-dev.g' + actual.commit.slice(0, 12))
 })
 
 test('产品 CLI 和旧命令在任意调用目录共享参数、回执与退出码', () => {
@@ -204,11 +208,14 @@ test('部署启动器和产品命令在调用目录之外提供同一维护帮�
   const direct = run(deploy, ['--help'], tmpdir())
   assert.equal(direct.status, 0, direct.stderr)
   assert.match(direct.stdout, /dsh-deploy/)
-  for (const args of [['deploy'], ['backup'], ['restore'], ['uninstall'], ['mcp', 'migrate']]) {
+  for (const args of [['deploy'], ['backup'], ['restore'], ['uninstall']]) {
     const result = run(hep, [...args, '--help'], tmpdir())
     assert.equal(result.status, 0, result.stderr)
     assert.equal(result.stdout, direct.stdout)
   }
+  const retired = run(hep, ['mcp', 'migrate'], tmpdir())
+  assert.equal(retired.status, 1, retired.stderr)
+  assert.match(retired.stderr + retired.stdout, /未知 MCP 命令：migrate/)
 })
 
 test('产品源码检查无需初始化 Python 解释器', () => {

@@ -10,6 +10,7 @@ const codePattern = /^[A-Za-z0-9_-]{43}$/u
 const usernamePattern = /^[a-z][a-z0-9-]{2,63}$/u
 const reservedMemberNames = new Set(['admin', 'superadmin', operatorUser])
 const verifierPattern = /^scrypt:[A-Za-z0-9_-]{22}:[A-Za-z0-9_-]{43}$/u
+const githubCommitPattern = /^[a-f0-9]{40}$/u
 const passwordCost = { N: 32_768, r: 8, p: 3, maxmem: 48 * 1024 * 1024 }
 const roles = new Set<PlatformAccountRole>(['superadmin', 'admin', 'member', 'developer'])
 const codeAges = { invite: 86_400_000, reset: 900_000 } as const
@@ -19,13 +20,21 @@ type Purpose = keyof typeof codeAges
 export const developerRepositoryIds = ['business-agents', 'dsh-business-plugins'] as const
 export type DeveloperRepositoryId = typeof developerRepositoryIds[number]
 export type DeveloperBinding = { githubUserId: number; repositoryIds: Record<DeveloperRepositoryId, number> }
+type DeveloperHeads = Record<DeveloperRepositoryId, string>
+export type DeveloperBranchPlan = Record<DeveloperRepositoryId, { base: string; existing?: string }>
+type ConfirmedBranches = Partial<Record<DeveloperRepositoryId, true>>
+type DeveloperReservation = DeveloperBinding & { heads?: DeveloperHeads; confirmed?: ConfirmedBranches }
+export type ReserveDeveloperBranches = (binding: DeveloperBinding, plans: DeveloperBranchPlan) => {
+  heads: DeveloperHeads
+  confirm(id: DeveloperRepositoryId, commit: string): void
+}
 type DeveloperInvitation = { githubLogin: string; adoptExisting?: true }
 export type StoredPlatformAccount = {
   username: string; role: PlatformAccountRole; verifier?: string; legacyPassword?: string; developer?: DeveloperBinding
 }
 export class PlatformAccountPermissionError extends Error {}
 type Redeemable = { username: string; purpose: Purpose; sha256: string; expires: number;
-  invitation?: DeveloperInvitation; reservation?: DeveloperBinding }
+  invitation?: DeveloperInvitation; reservation?: DeveloperReservation }
 type ManagedAccounts = {
   schemaVersion: 2
   username: typeof operatorUser
@@ -52,6 +61,12 @@ function validBinding(value?: DeveloperBinding) {
 function validInvitation(value: DeveloperInvitation) {
   return typeof value?.githubLogin === 'string' && /^[a-z0-9][a-z0-9-]{0,38}$/iu.test(value.githubLogin)
     && (value.adoptExisting === undefined || value.adoptExisting === true)
+}
+
+function validReservation(value: DeveloperReservation) {
+  return validBinding(value) && (value.heads === undefined || developerRepositoryIds.every(id => githubCommitPattern.test(value.heads?.[id] ?? '')))
+    && (value.confirmed === undefined || value.heads !== undefined && value.confirmed
+      && Object.entries(value.confirmed).every(([id, flag]) => developerRepositoryIds.includes(id as DeveloperRepositoryId) && flag === true))
 }
 
 function administrator(account?: StoredPlatformAccount) {
@@ -91,7 +106,7 @@ function parseManagedAccounts(value: ManagedAccounts) {
     || !Array.isArray(value.codes) || !value.codes.every(code => code && usernamePattern.test(code.username)
       && Object.hasOwn(codeAges, code.purpose) && /^[a-f0-9]{64}$/u.test(code.sha256) && Number.isSafeInteger(code.expires)
       && (code.invitation === undefined || code.purpose === 'invite' && validInvitation(code.invitation))
-      && (code.reservation === undefined || code.invitation && validBinding(code.reservation)))) {
+      && (code.reservation === undefined || code.invitation && validReservation(code.reservation)))) {
     throw new Error('平台账号登记无效')
   }
   return value
@@ -236,7 +251,7 @@ export function issuePlatformAccountCode(root: string, issuer: string, username:
     const expires = Date.now() + codeAges[purpose]
     state.codes = state.codes.filter(code => code.username !== username)
     state.codes.push({ username, purpose, sha256: sha256(secret), expires,
-      ...(purpose === 'invite' && { invitation, reservation: prior?.reservation }) })
+      ...(purpose === 'invite' && { invitation, reservation: invitation?.adoptExisting ? undefined : prior?.reservation }) })
     return { secret, expires }
   })
 }
@@ -263,8 +278,35 @@ export function redeemPlatformAccountCode(root: string, username: string, secret
   })
 }
 
+function reserveDeveloperBranches(code: Redeemable, binding: DeveloperBinding, plans: DeveloperBranchPlan) {
+  if (!validBinding(binding)) throw new Error('无法核对开发者的 GitHub 身份与仓库')
+  const reservation = code.reservation
+  if (reservation && !sameDeveloperBinding(reservation, binding)) throw new Error('本次邀请已保留给另一 GitHub 身份或项目')
+  const confirmed: ConfirmedBranches = { ...reservation?.confirmed }
+  for (const id of developerRepositoryIds) {
+    const existing = plans[id].existing
+    checkReservedBranch(code, reservation, id, existing)
+    if (existing && code.invitation?.adoptExisting) confirmed[id] = true
+  }
+  const heads = reservation?.heads ?? Object.fromEntries(developerRepositoryIds.map(id =>
+    [id, plans[id].existing ?? plans[id].base])) as DeveloperHeads
+  code.reservation = { ...binding, heads, confirmed }
+  return { heads, confirmed }
+}
+
+function checkReservedBranch(code: Redeemable, reservation: DeveloperReservation | undefined, id: DeveloperRepositoryId, existing?: string) {
+  const confirmed = reservation?.confirmed?.[id] === true
+  if (confirmed ? existing !== reservation?.heads?.[id] : existing && (reservation || !code.invitation?.adoptExisting)) {
+    throw new Error(`${id} 的同名分支缺少本次绑定证据或已变化，请管理员核对归属后签发接回邀请`)
+  }
+}
+
+function confirmedDeveloperBinding(reservation: DeveloperReservation | undefined, binding: DeveloperBinding) {
+  return reservation && sameDeveloperBinding(reservation, binding) && developerRepositoryIds.every(id => reservation.confirmed?.[id] === true)
+}
+
 export async function activatePlatformDeveloper(root: string, username: string, secret: string, password: string,
-  provision: (invitation: DeveloperInvitation, reserve: (binding: DeveloperBinding, hasExisting: boolean) => void) => Promise<DeveloperBinding>) {
+  provision: (invitation: DeveloperInvitation, reserve: ReserveDeveloperBranches) => Promise<DeveloperBinding>) {
   developerBranch(username)
   if (!codePattern.test(secret)) throw new Error('邀请或重置凭据无效')
   const unlock = lockAccounts(root)
@@ -279,17 +321,16 @@ export async function activatePlatformDeveloper(root: string, username: string, 
       throw new Error('个人开发安装只能绑定一名开发者')
     }
     const verifier = securePassword(password)
-    const developer = await provision(code.invitation, (binding, hasExisting) => {
-      if (!validBinding(binding)) throw new Error('无法核对开发者的 GitHub 身份与仓库')
-      if (code.reservation) {
-        if (!sameDeveloperBinding(code.reservation, binding)) throw new Error('本次邀请已保留给另一 GitHub 身份或项目')
-        return
-      }
-      if (hasExisting && !code.invitation?.adoptExisting) throw new Error('远端已有同名分支，请管理员核对归属后签发接回邀请')
-      code.reservation = binding
+    const developer = await provision(code.invitation, (binding, plans) => {
+      const { heads, confirmed } = reserveDeveloperBranches(code, binding, plans)
       saveAccounts(root, state)
+      return { heads, confirm(id, commit) {
+        if (heads[id] !== commit) throw new Error(`${id} 的远端提交与本次绑定计划不一致`)
+        confirmed[id] = true
+        saveAccounts(root, state)
+      } }
     })
-    if (!code.reservation || !sameDeveloperBinding(code.reservation, developer)) throw new Error('两仓分支绑定未获得有效回执')
+    if (!confirmedDeveloperBinding(code.reservation, developer)) throw new Error('两仓分支绑定未获得有效回执')
     state.accounts = state.accounts.filter(item => item !== existing)
     state.accounts.push({ username, role: 'developer', verifier, developer })
     state.codes = state.codes.filter(item => item !== code)

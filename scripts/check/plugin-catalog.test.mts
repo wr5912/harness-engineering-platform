@@ -31,7 +31,6 @@ test('产品 CLI 门禁只允许一个执行入口及原样转发', () => {
     ['apps/cli/hep.mts', read('apps/cli/hep.mts').toString().replace("join(CLI_ROOT, 'config.mts')", "join(PLATFORM_ROOT, 'env/cli.mts')")],
     ['apps/cli/hep.mts', read('apps/cli/hep.mts').toString().replace("join(CLI_ROOT, 'mcp-registry.mts')", "join(PLATFORM_ROOT, 'store/mcp-credentials-cli.mts')")],
     ['packages/tooling/hep-deploy/profile/prepare.mts', read('packages/tooling/hep-deploy/profile/prepare.mts').toString().replace('packages/tooling/hep-deploy/mcp-store-prepare.mts', 'platform/mcp-store-prepare.mts')],
-    ['packages/tooling/hep-deploy/native-mcp-home.mts', read('packages/tooling/hep-deploy/native-mcp-home.mts').toString().replace("new URL('./mcp-store-prepare.mts'", "new URL('../../../platform/mcp-store-prepare.mts'")],
     ['platform/env/manager-start.mts', 'export {}'],
     ['platform/env/manager-process.mts', 'export {}'],
     ['platform/bootstrap/start.mts', 'export {}'],

@@ -24,9 +24,12 @@ export function compiledModuleReferences(parser: JavaScriptParser, tree: JavaScr
 }
 
 const legacyStoreDirectory = 'packages/tooling/hep-deploy/platform-support/store'
-const legacyResearchSources = ['packages/host/hep-compute-variants/tools/kev-training-provider.mts']
+const retiredResearchSources = new Set([
+  'packages/host/hep-compute-variants/tools/inspect-source.mts',
+  'packages/host/hep-compute-variants/tools/kev-training-provider.mts',
+])
 
-function legacyResearchReferences(parser: JavaScriptParser, tree: JavaScriptSource, missing: Set<string>) {
+function retiredResearchReferences(parser: JavaScriptParser, tree: JavaScriptSource) {
   const pathJoin = new Set<string>()
   for (const statement of tree.statements) {
     if (!parser.isImportDeclaration(statement) || !parser.isStringLiteralLike(statement.moduleSpecifier)
@@ -42,7 +45,7 @@ function legacyResearchReferences(parser: JavaScriptParser, tree: JavaScriptSour
     if (parser.isCallExpression(node) && parser.isIdentifier(node.expression) && pathJoin.has(node.expression.text)
       && node.arguments.length === 2) {
       const path = node.arguments[1]
-      if (parser.isStringLiteralLike(path) && missing.has(path.text)) references.add(path.text)
+      if (parser.isStringLiteralLike(path) && retiredResearchSources.has(path.text)) references.add(path.text)
     }
     parser.forEachChild(node, visit)
   }
@@ -149,8 +152,6 @@ export function unresolvedManagementArtifactReferences(programRoot: string, stag
   const compatibility = candidateCompatibility ?? new Set<string>()
   const retired = retiredAggregateSpecifiers(programRoot)
   const storeSources = retiredStoreSources(programRoot)
-  const missingResearch = new Set(legacyResearchSources.filter(path => !statSync(join(programRoot, path), { throwIfNoEntry: false })?.isFile()))
-  if (!compatibility.size && !retired.size && !storeSources.size && !missingResearch.size) return []
   const native = candidateCompatibility ? nativePlugins(programRoot) : nativeManagementPackages(programRoot)
   const persistenceOutput = native.find(node => node.id === 'H14')?.nodeOutput
   const unresolved: string[] = []
@@ -160,15 +161,18 @@ export function unresolvedManagementArtifactReferences(programRoot: string, stag
     const path = relative(programRoot, file)
     const source = readFileSync(artifact, 'utf8')
     const checkStore = storeSources.size > 0 && path === persistenceOutput && source.includes(legacyStoreDirectory)
-    const checkResearch = [...missingResearch].some(target => source.includes(target))
+    const checkResearch = [...retiredResearchSources].some(target => source.includes(target))
     if (!compatibility.size && !checkStore && !checkResearch && ![...retired].some(specifier => source.includes(specifier))) continue
     parser ??= createRequire(new URL('../platform-support/plugin/package.json', import.meta.url))('typescript') as JavaScriptParser
     const tree = parser.createSourceFile(file, source, parser.ScriptTarget.Latest, true, parser.ScriptKind.JS)
     const missing = unresolvedAggregateReferences(parser, tree, file, retired, compatibility, staged)
     const storeImports = checkStore ? legacyStoreReferences(parser, tree) : []
     missing.push(...unresolvedStoreReferences(programRoot, storeImports, storeSources, staged))
-    const missingSources = checkResearch ? legacyResearchReferences(parser, tree, missingResearch) : []
-    missing.push(...missingSources.map(target => `${target} (ERR_MODULE_NOT_FOUND)`))
+    const research = checkResearch ? retiredResearchReferences(parser, tree) : []
+    missing.push(...research.map(target => {
+      const reason = statSync(join(programRoot, target), { throwIfNoEntry: false })?.isFile() ? 'RETIRED_RESEARCH_SOURCE' : 'ERR_MODULE_NOT_FOUND'
+      return `${target} (${reason})`
+    }))
     unresolved.push(...missing.map(target => `${path} → ${target}`))
   }
   return unresolved

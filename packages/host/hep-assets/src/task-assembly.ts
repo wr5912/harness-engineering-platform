@@ -19,6 +19,10 @@ export interface TaskAssemblyInput {
   configuration_edits?: { path: string; content: string; expected_target_sha256: string | null }[]
 }
 
+type AssemblyContext = { stage: string; path: string }
+type RejectAssembly = (message: string, details?: Record<string, any>) => never
+type AssemblySource = { source: string; agent_id: string; candidate: string; entry: Record<string, any> }
+
 async function prepare(root: string, input: TaskAssemblyInput) {
   const context = { stage: 'target', path: '' }
   try { return await prepareAssets(root, input, context) }
@@ -30,7 +34,7 @@ async function prepare(root: string, input: TaskAssemblyInput) {
   }
 }
 
-async function prepareAssets(root: string, input: TaskAssemblyInput, context: { stage: string; path: string }) {
+async function prepareAssets(root: string, input: TaskAssemblyInput, context: AssemblyContext) {
   const reject = (message: string, details: Record<string, any> = {}): never => { throw new AssetOperationError('assembly_validation_failed', message, { ...context, ...details, next_action: 'tasks/assembly-preview' }) }
   const assetPath = (path: string) => {
     if (path === 'dsh' || path.startsWith('dsh/')) reject('装配资产须使用当前 dsh-home 布局', { path })
@@ -48,7 +52,15 @@ async function prepareAssets(root: string, input: TaskAssemblyInput, context: { 
   if (actual !== input.expected_candidate_sha256) reject('目标 Candidate 已变化，请重新预览', { expected_sha256: input.expected_candidate_sha256, actual_sha256: actual })
   if (!Array.isArray(input.files) || !input.files.length) reject('请选择需要复用的资产文件')
   const seen = new Set<string>()
-  const files = input.files.map(item => {
+  const files = [...requestedAssetCopies(input.files, target, selected, seen, context, assetPath, reject),
+    ...requestedConfigurationEdits(input.configuration_edits ?? [], target, seen, context, assetPath, reject)]
+  await validateAssetSyntax(files.map(file => ({ rel: file.path, content: file.content })))
+  return { target, files, references: prepareAssemblyReferences(target, files, context, assetPath, reject) }
+}
+
+function requestedAssetCopies(requested: TaskAssemblyInput['files'], target: AssemblySource, selected: (source: string) => AssemblySource,
+  seen: Set<string>, context: AssemblyContext, assetPath: (path: string) => void, reject: RejectAssembly) {
+  return requested.map(item => {
     context.stage = 'source'; context.path = item.path
     const source = selected(item.source)
     const targetPath = item.target_path ?? item.path
@@ -69,7 +81,11 @@ async function prepareAssets(root: string, input: TaskAssemblyInput, context: { 
       previousMode: before ? lstatSync(to).mode & 0o777 : null, source: source.source, source_path: item.path,
       sha256: sha256(content), operation: before === null ? 'create' : 'replace' }
   })
-  for (const edit of input.configuration_edits ?? []) {
+}
+
+function requestedConfigurationEdits(requested: NonNullable<TaskAssemblyInput['configuration_edits']>, target: AssemblySource,
+  seen: Set<string>, context: AssemblyContext, assetPath: (path: string) => void, reject: RejectAssembly) {
+  return requested.map(edit => {
     context.stage = 'configuration'; context.path = edit.path
     assetPath(edit.path)
     const to = dataPath(target.candidate, edit.path)
@@ -82,12 +98,15 @@ async function prepareAssets(root: string, input: TaskAssemblyInput, context: { 
     if ((before === null ? null : sha256(before)) !== edit.expected_target_sha256) reject('装配配置已变化，请重新预览', { expected_sha256: edit.expected_target_sha256, actual_sha256: before === null ? null : sha256(before) })
     if (/\.ya?ml$/.test(edit.path)) yaml(edit.content)
     if (/\.json$/.test(edit.path)) JSON.parse(edit.content)
-    files.push({ from: '', to, path: edit.path, content: Buffer.from(edit.content), before,
+    return { from: '', to, path: edit.path, content: Buffer.from(edit.content), before,
       mode: before && lstatSync(to).mode & 0o111 ? 0o755 : 0o644,
       previousMode: before ? lstatSync(to).mode & 0o777 : null, source: target.source, source_path: edit.path,
-      sha256: sha256(edit.content), operation: before === null ? 'create' : 'replace' })
-  }
-  await validateAssetSyntax(files.map(file => ({ rel: file.path, content: file.content })))
+      sha256: sha256(edit.content), operation: before === null ? 'create' : 'replace' }
+  })
+}
+
+function prepareAssemblyReferences(target: AssemblySource, files: { path: string; content: Buffer }[],
+  context: AssemblyContext, assetPath: (path: string) => void, reject: RejectAssembly) {
   const read = (path: string, optional = false) => {
     context.stage = 'configuration-references'; context.path = path
     const draft = files.find(file => file.path === path)?.content.toString('utf8')
@@ -127,7 +146,7 @@ async function prepareAssets(root: string, input: TaskAssemblyInput, context: { 
     if (/\.ya?ml$/.test(path)) inspect(yaml(body))
     if (path.endsWith('.json')) JSON.parse(body)
   }
-  return { target, files, references: [...references] }
+  return [...references]
 }
 
 function assertAssemblyActive(signal?: AbortSignal) {

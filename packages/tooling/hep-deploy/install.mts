@@ -107,15 +107,8 @@ export function prepareInstalledFirewall(prefix: string, dataRoot: string): stri
   return warnings
 }
 
-export function inspectBundle(options: InstallOptions, updating = false) {
-  const bundleRoot = resolve(options.bundleRoot)
-  const prefix = resolve(options.prefix)
-  const dataRoot = resolve(options.dataRoot)
-  const manifest = readManifest(join(bundleRoot, bundlePaths.manifest))
-  if (manifest.workspace) assertPlatformInstallationGeneration(manifest.installationGeneration)
-  verifyPluginReleaseMedia(join(bundleRoot, bundlePaths.offline), manifest.pluginMedia)
+function bundledDeployDirectory(bundleRoot: string, manifest: Manifest) {
   const deployLayout = programDeployLayout(join(bundleRoot, bundlePaths.program), true)
-  const deployDirectory = deployLayout ? deployToolDirectory : legacyDeployToolDirectory
   if (manifest.package.deployLayout !== deployLayout
     || deployLayout && manifest.files.some(file => file.path.startsWith(`${bundlePaths.program}/${legacyDeployToolDirectory}/`))) {
     throw new Error('安装清单的部署工具布局与程序文件不一致')
@@ -123,14 +116,10 @@ export function inspectBundle(options: InstallOptions, updating = false) {
   if (manifest.package.cliLayout !== programCliLayout(join(bundleRoot, bundlePaths.program))) {
     throw new Error('安装清单的 CLI 布局与程序文件不一致')
   }
-  const workspace = workspaceTargets(manifest, prefix, dataRoot)
-  const repositories = inspectInstallationRepositories(bundleRoot, manifest, { prefix, dataRoot, workspaceRoot: workspace?.root })
-  if (workspace) assertRealInstallationDirectory(workspace.root, !updating)
-  if (workspace && (bundleRoot === workspace.root || bundleRoot.startsWith(workspace.root + sep))) throw new Error('安装包解包目录须在平台安装目录之外')
-  if (workspace) {
-    assertBundledManagerWorkspace(bundleRoot)
-    verifyPackagedBusinessLayout(join(bundleRoot, bundlePaths.business))
-  }
+  return deployLayout ? deployToolDirectory : legacyDeployToolDirectory
+}
+
+function checkInstallTarget(bundleRoot: string, prefix: string, dataRoot: string, options: InstallOptions, manifest: Manifest, updating: boolean) {
   if (options.publicUrl && !options.host) throw new Error('--public-url 需要同时指定 --host')
   if (options.publicUrl) {
     if (new URL(options.publicUrl).hash) throw new Error('--public-url 不能包含片段')
@@ -140,7 +129,25 @@ export function inspectBundle(options: InstallOptions, updating = false) {
   if (!updating && existsSync(dataRoot) && readdirSync(dataRoot).length > 0) throw new Error(`目标数据根已存在且非空：${dataRoot}`)
   if (prefix === dataRoot || prefix.startsWith(dataRoot + sep) || dataRoot.startsWith(prefix + sep)) throw new Error('程序目录和数据根必须相互独立')
   if ([prefix, dataRoot].some(root => bundleRoot === root || bundleRoot.startsWith(root + sep))) throw new Error('安装包解包目录必须位于程序和数据根之外')
+}
 
+export function inspectBundle(options: InstallOptions, updating = false) {
+  const bundleRoot = resolve(options.bundleRoot)
+  const prefix = resolve(options.prefix)
+  const dataRoot = resolve(options.dataRoot)
+  const manifest = readManifest(join(bundleRoot, bundlePaths.manifest))
+  if (manifest.workspace) assertPlatformInstallationGeneration(manifest.installationGeneration)
+  verifyPluginReleaseMedia(join(bundleRoot, bundlePaths.offline), manifest.pluginMedia)
+  const deployDirectory = bundledDeployDirectory(bundleRoot, manifest)
+  const workspace = workspaceTargets(manifest, prefix, dataRoot)
+  const repositories = inspectInstallationRepositories(bundleRoot, manifest, { prefix, dataRoot, workspaceRoot: workspace?.root })
+  if (workspace) {
+    assertRealInstallationDirectory(workspace.root, !updating)
+    if (bundleRoot === workspace.root || bundleRoot.startsWith(workspace.root + sep)) throw new Error('安装包解包目录须在平台安装目录之外')
+    assertBundledManagerWorkspace(bundleRoot)
+    verifyPackagedBusinessLayout(join(bundleRoot, bundlePaths.business))
+  }
+  checkInstallTarget(bundleRoot, prefix, dataRoot, options, manifest, updating)
   const warnings: string[] = []
   if (manifest.package.arch !== (process.arch === 'arm64' ? 'arm64' : 'amd64')) warnings.push(`安装清单架构为 ${manifest.package.arch}，当前主机为 ${process.arch}；使用包内实际运行时执行`)
   const report: InstallReport = {

@@ -2,6 +2,7 @@ import { chmodSync, closeSync, constants, copyFileSync, fsyncSync, lstatSync, mk
   rmdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, relative } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
+import { platformBuildVersion } from '../../host/hep-context/contracts/installed-workspace-identity.ts'
 import { isCoveredByLayout, isDeclaredDirectory, withPhysicalDirectory } from '../../host/hep-context/contracts/directory-layout.ts'
 import { ensurePublicationParent, publishStagedFile } from '../../host/hep-context/contracts/migration-file.ts'
 import { bundlePaths } from './bundle-layout.mts'
@@ -89,7 +90,7 @@ function stageInstallationManifest(stage: string, location: Location, payload: S
   files.push(...changedProgram.map(entry => ({ ...entry, path: join(bundlePaths.program, entry.path) })),
     ...payload.inventories.managerHome.map(entry => ({ ...entry, path: join(bundlePaths.managerHome, entry.path) })))
   writeFileSync(join(stage, 'installation.json'), JSON.stringify({ ...installed, files, package: { ...installed.package, commit,
-    actual_commit: commit, branch: ref === 'HEAD' ? null : ref.slice('refs/heads/'.length) } }) + '\n', { mode: before.mode, flag: 'wx' })
+    actual_commit: commit, version: platformBuildVersion(commit), branch: ref === 'HEAD' ? null : ref.slice('refs/heads/'.length) } }) + '\n', { mode: before.mode, flag: 'wx' })
   chmodSync(join(stage, 'installation.json'), before.mode!)
   const after = observed(stage, 'installation.json')
   if (!after || after === 'occupied') throw new Error('升级安装清单尚未就位')

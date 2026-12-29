@@ -41,7 +41,7 @@ export function projectMcpRegistry(rows: McpRegistryRow[], bearerToken: string):
   return { servers, sharedToken, revision, ...(digests ? { sourceTokenDigests: digests } : {}) }
 }
 
-export function verifyLegacyMcpRegistry(config: McpRegistryConfiguration, projected: McpCredentialProjection) {
+export function verifyMcpRegistrySource(config: McpRegistryConfiguration, projected: McpCredentialProjection) {
   const normalized = decode(config)
   if (!isDeepStrictEqual(stable(normalized.servers), stable(projected.servers)) || normalized.sharedToken !== projected.sharedToken
     || projected.sourceTokenDigests !== undefined) throw new Error('PostgreSQL MCP 服务登记或凭据与旧配置不一致')

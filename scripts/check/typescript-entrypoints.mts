@@ -453,7 +453,6 @@ function checkMaintenanceEntrypoints(read: Context['read']): Finding[] {
     .filter(path => read(path)).map(path => ({ path, message: '数据导入维护入口由产品 CLI 提供' }))
   const callers = [
     ['packages/tooling/hep-deploy/profile/prepare.mts', prepare, "'platform/mcp-store-prepare.mts'"],
-    ['packages/tooling/hep-deploy/native-mcp-home.mts', "new URL('./mcp-store-prepare.mts', import.meta.url)", 'platform/mcp-store-prepare.mts'],
     ['apps/cli/hep.mts', "join(CLI_ROOT, 'mcp-registry.mts')", 'store/mcp-credentials-cli.mts'],
     ...imports.map(name => ['apps/cli/hep.mts', `join(CLI_ROOT, '${name}-import.mts')`, `store/${name}-import-cli.mts`]),
   ]

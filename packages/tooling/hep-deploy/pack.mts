@@ -1,4 +1,4 @@
-import { platformInstallationGeneration } from '../../host/hep-context/contracts/installed-workspace-identity.ts'
+import { platformBuildVersion, platformInstallationGeneration } from '../../host/hep-context/contracts/installed-workspace-identity.ts'
 import { retiredAgentRegistryPath, userHome, workspaceLocalPath } from '../../host/hep-context/contracts/paths.ts'
 import { requireLayout, requirePlatformLayout } from '../../host/hep-context/contracts/directory-layout.ts'
 import { assertPackagedNativePnpm } from './build/build-env.mts'
@@ -69,13 +69,6 @@ export function loadPackFrozenCompositions(program: string, directory = deployTo
   linkNativeManagementPackagePeers(program)
   const require = createRequire(join(program, 'package.json'))
   return require(join(program, directory, 'frozen-compositions.mts')) as typeof import('./frozen-compositions.mts')
-}
-
-function versionOf(programRoot: string): string {
-  const path = join(programRoot, 'VERSION.md')
-  if (!existsSync(path)) return 'unknown'
-  const match = readFileSync(path, 'utf8').match(/`(\d+\.\d+\.\d+)`/)
-  return match ? match[1] : 'unknown'
 }
 
 function commitOf(programRoot: string): { commit: string; dirty: boolean } {
@@ -349,7 +342,7 @@ function stagePackageSources(options: PackOptions, staging: string, programRoot:
   const deployDirectory = deployToolDirectoryForManifest({ schemaVersion: 1, package: { deployLayout } })
   assertPackagedNativePnpm(stagedProgram, join(staging, bundlePaths.offline, 'pnpm'))
   const browserTools = options.includeImage ? copyBrowserTools(staging, options.arch) : undefined
-  const version = versionOf(stagedProgram)
+  const version = platformBuildVersion(programRepository.commit)
   copyTree(join(stagedProgram, deployDirectory, 'install.sh'), join(staging, bundlePaths.install, 'install.sh'))
   const workspace = dataRoot ? packWorkspace(programRoot, dataRoot, staging, options.includeWorkingTree) : undefined
   const pluginMedia = stagePluginReleaseMedia(staging, options.pluginPublicationSnapshot)

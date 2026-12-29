@@ -10,7 +10,6 @@ import { writeMcpAuthorityProjection } from '@harness-engineering-platform/hep-m
 import { agentSeed } from '../agent/seed.mts'
 import { inspectAgentSnapshot } from '../agent/snapshot.mts'
 import migrationLayout from '../mcp-migration-layout.json' with { type: 'json' }
-import { applyMcpSchemaMigration, planMcpSchemaMigration } from '../mcp-schema-migration.mts'
 
 const { dump } = createRequire(new URL('../platform-support/plugin/package.json', import.meta.url))('js-yaml')
 const signal = () => new AbortController().signal
@@ -55,16 +54,9 @@ test('独立种子只导出 Harness 原生连接与工具选择，不读取平�
   for (const key of ['compositions', 'extensions', 'fixedBindings']) assert.equal(key in seed, false)
 })
 
-for (const version of [1, 2]) test(`原生分组从准备后的 v${version} 来源绑定当前平台，只向平台入口补充凭据`, async t => {
+test('原生分组从当前 v2 来源绑定平台，只向平台入口补充凭据', async t => {
   const f = fixture(t), token = 'a'.repeat(64)
-  if (version === 1) {
-    write(join(f.data, 'mcp/manager.json'), JSON.stringify({ schemaVersion: 1, servers: [], groups: [] }))
-    write(join(f.data, migrationLayout.sidecars.previous), JSON.stringify({ schemaVersion: 1, sharedToken: token, servers: {} }))
-    applyMcpSchemaMigration(planMcpSchemaMigration(f.data))
-    assert.equal(JSON.parse(readFileSync(join(f.data, 'mcp/manager.json'))).publicationAuth?.bearerToken, token)
-  } else {
-    write(join(f.data, 'mcp/manager.json'), JSON.stringify({ schemaVersion: 2, servers: [], groups: [], publicationAuth: { bearerToken: token } }))
-  }
+  write(join(f.data, 'mcp/manager.json'), JSON.stringify({ schemaVersion: 2, servers: [], groups: [], publicationAuth: { bearerToken: token } }))
   writeMcpAuthorityProjection(f.data, { revision: 'b'.repeat(64), servers: [], sharedToken: token })
   native(f, [
     { id: 'current', url: '/mcp/groups/current/v2' },
@@ -128,7 +120,7 @@ test('未迁移的公开 MCP 配置仍可导出连接，普通导出不读取旧
   const result = await invoke(f, project, id => `http://platform.test/hep/mcp/groups/${id}/v2`)
   assert.equal(result.seed.mcp.servers[0].url, 'http://platform.test/hep/mcp/groups/current/v2')
   assert.equal(result.seed.mcp.servers[0].headers, undefined)
-  assert.ok(result.notices.some(notice => notice.includes('配置待迁移')))
+  assert.ok(result.notices.some(notice => notice.includes('当前 MCP v2 配置')))
 })
 
 test('业务代码和 Profile 中的 JS 表达式只作为资产数据读取，不执行', async t => {
