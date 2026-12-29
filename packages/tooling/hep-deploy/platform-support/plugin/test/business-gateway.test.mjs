@@ -95,11 +95,11 @@ class Fixture extends Service {
   create(request) { this.seen.push(this.ctx.invocation.peer.principal.kind); this.createdRequests.push(request); const sessionId = `session-${this.rows.size + 1}`; this.rows.set(sessionId, { sessionId }); return { sessionId } }
   rename(request) { this.rows.get(request.sessionId).title = request.title; return { title: request.title, seq: 1 } }
   list(request) { return { items: [...this.rows.values()].filter(item => this.ctx.remoteAccess.allows({ kind: 'session', id: item.sessionId })) } }
-  page(request) { return this.rows.get(request.address?.sessionId ?? request.address?.childSessionId ?? request.sessionId) }
+  events(request) { return this.rows.get(request.address.sessionId ?? request.address.childSessionId) }
   updateQueue(request) { this.queued.push(request); return { accepted: true } }
   async *follow(request, signal) { yield { sessionId: request.address?.sessionId ?? request.sessionId, kind: this.ctx.invocation.peer.principal.kind }; await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true })) }
 }
-mark('create'); mark('list'); mark('updateQueue'); mark('rename', { resources: { session: request => request.sessionId } }); mark('page', { resources: { session: request => request.address?.sessionId ?? request.address?.childSessionId ?? request.sessionId } }); mark('follow', { mode: 'stream', resources: { session: request => request.address?.sessionId ?? request.address?.childSessionId ?? request.sessionId } })
+mark('create'); mark('list'); mark('updateQueue'); mark('rename', { resources: { session: request => request.sessionId } }); mark('events', { resources: { session: request => request.address.sessionId ?? request.address.childSessionId } }); mark('follow', { mode: 'stream', resources: { session: request => request.address?.sessionId ?? request.address?.childSessionId ?? request.sessionId } })
 async function setup(t, { localTools = [], emptyWorkspace = false, registrationFailure = false, sharedDevelopment = false, sharedPublished = false, development = sharedDevelopment, noSecret = false, disabled = false, proxyOrigin, nativeSessions = false, runtimeInputsOnly = false, presetId, feedbackMode = false, feedbackStore, nativeFilesystem = feedbackMode, compositionResults } = {}) {
   const sharedAnonymous = sharedDevelopment || sharedPublished
   const fixtureRoot = mkdtempSync(join(tmpdir(), 'business-native-'))
@@ -582,7 +582,7 @@ for (const sharedDevelopment of [true, false]) test(`原生二进制上传保留
   assert.equal((await upload('A', { sessionId: 'foreign-session', name }, Buffer.alloc(0))).status, 403)
   if (!sharedDevelopment) assert.equal((await upload('B', { sessionId, name }, Buffer.alloc(0))).status, 403)
   assert.equal(stored.length, 1)
-  assert.equal((await rpc('A', 'session/page', { sessionId })).status, 200)
+  assert.equal((await rpc('A', 'session/events', { address: { kind: 'session', sessionId } })).status, 200)
 })
 
 test('门户代理保留路径并使用 HTTPS 来源连接原生 API 与 WebSocket，直连入口仍可用', { timeout: 5000 }, async t => {
@@ -689,13 +689,13 @@ test('原生子 Session 继承已登记父归属，归档后仍按双重归属�
   assert.equal(ctx.get('businessRuntime').isTrustedChildSession(parentId, childId), true)
   assert.equal(toolGuards.at(-1)({ name: 'analyze_threat_incident', agent: { session: { id: childId } } }), undefined)
   const address = { kind: 'subagent', parentSessionId: parentId, childSessionId: childId, mode: 'one-shot' }
-  const active = await (await rpc('A', 'session/page', { address })).json()
+  const active = await (await rpc('A', 'session/events', { address })).json()
   assert.equal(active.result.value.sessionId, childId)
   agents.delete(childId)
-  const archived = await (await rpc('A', 'session/page', { address })).json()
+  const archived = await (await rpc('A', 'session/events', { address })).json()
   assert.equal(archived.result.value.sessionId, childId)
-  assert.equal((await rpc('B', 'session/page', { address })).status, 403)
-  assert.equal((await rpc('A', 'session/page', { address: { ...address, parentSessionId: 'forged-parent' } })).status, 403)
+  assert.equal((await rpc('B', 'session/events', { address })).status, 403)
+  assert.equal((await rpc('A', 'session/events', { address: { ...address, parentSessionId: 'forged-parent' } })).status, 403)
 })
 test('普通 Session 的持久化零层深度可恢复，非零层深度必须有原生子归属', async t => {
   const { ctx, control, context } = await setup(t, { sharedDevelopment: true })
@@ -728,11 +728,9 @@ test('原生 Connection/Remote/Gateway 非 owner 创建持久归属并隔离列�
   assert.equal(a.result.ok, true, JSON.stringify(a)); assert.equal(b.result.ok, true, JSON.stringify(b)); assert.deepEqual(fixture.seen, ['harness-business', 'harness-business'])
   assert.deepEqual(fixture.createdRequests[0], { workspaceId: 'native-fixed-workspace' }); assert.equal(ctx.get('remoteAccess').decide({ principal: { kind: 'harness-business', context: context('A') }, action: 'session/create', resources: [{ kind: 'workspace', id: 'native-hidden-workspace' }], args: { request: { workspaceId: 'native-hidden-workspace' } } }).kind, 'deny')
   const mine = await (await rpc('A', 'session/list', {})).json(); assert.equal(mine.result.ok, true, JSON.stringify(mine)); assert.deepEqual(mine.result.value.items.map(item => item.sessionId), [a.result.value.sessionId])
-  assert.equal((await rpc('A', 'session/page', { sessionId: b.result.value.sessionId })).status, 403)
-  const own = await (await rpc('A', 'session/page', { sessionId: a.result.value.sessionId })).json(); assert.equal(own.result.value.sessionId, a.result.value.sessionId)
-  const ownAddress = await (await rpc('A', 'session/page', { address: { kind: 'session', sessionId: a.result.value.sessionId } })).json(); assert.equal(ownAddress.result.value.sessionId, a.result.value.sessionId)
-  assert.equal((await rpc('A', 'session/page', { address: { kind: 'session', sessionId: b.result.value.sessionId } })).status, 403)
-  assert.equal((await rpc('A', 'session/page', { address: { kind: 'subagent', sessionId: a.result.value.sessionId, subagentId: 'unopened' } })).status, 403)
+  const ownAddress = await (await rpc('A', 'session/events', { address: { kind: 'session', sessionId: a.result.value.sessionId } })).json(); assert.equal(ownAddress.result.value.sessionId, a.result.value.sessionId)
+  assert.equal((await rpc('A', 'session/events', { address: { kind: 'session', sessionId: b.result.value.sessionId } })).status, 403)
+  assert.equal((await rpc('A', 'session/events', { address: { kind: 'subagent', sessionId: a.result.value.sessionId, subagentId: 'unopened' } })).status, 403)
 })
 for (const identityMode of ['development', 'published']) test(`原则：无需登录的 ${identityMode} 实例无签名密钥仍可共享原生会话`, async t => {
   const { ctx, control, context, rpc, fixture, trustCalls, riskCalls } = await setup(t, { sharedDevelopment: identityMode === 'development', sharedPublished: identityMode === 'published', noSecret: true, disabled: true })
@@ -749,7 +747,7 @@ for (const identityMode of ['development', 'published']) test(`原则：无需�
   assert.deepEqual(connection.admit({ method: 'GET', url: '/api', headers: {} }), { rejection: 403 }, '共享 owner 仍须实例上下文')
   const list = await (await rpc('B', 'session/list', {})).json()
   assert.deepEqual(list.result.value.items.map(item => item.sessionId), [created.result.value.sessionId])
-  assert.equal((await rpc('B', 'session/page', { sessionId: created.result.value.sessionId })).status, 200)
+  assert.equal((await rpc('B', 'session/events', { address: { kind: 'session', sessionId: created.result.value.sessionId } })).status, 200)
   assert.equal(trustCalls.size, 0)
   assert.deepEqual(riskCalls, [])
 })
@@ -879,7 +877,7 @@ test('开发实例无需密钥或许可租约，记录同步失败不打断共�
   assert.equal(syncStatus().lastAttemptAt, failed.lastAttemptAt, '开发同步不沿用 500ms 心跳')
   assert.equal(connection.admit({ ...request }).peer, admitted.peer, '旧两秒窗口过后仍可沿用上下文')
   assert.equal(admitted.peer.signal.aborted, false)
-  const page = await (await rpc('B', 'session/page', { sessionId })).json()
+  const page = await (await rpc('B', 'session/events', { address: { kind: 'session', sessionId } })).json()
   assert.equal(page.result.value.sessionId, sessionId)
 })
 test('已认证开发实例无签名仍隔离用户 Session，异实例上下文不得借用本实例绑定', async t => {
@@ -887,7 +885,7 @@ test('已认证开发实例无签名仍隔离用户 Session，异实例上下文
   const a = await (await rpc('A', 'session/create', {})).json(), b = await (await rpc('B', 'session/create', {})).json()
   const list = await (await rpc('A', 'session/list', {})).json()
   assert.deepEqual(list.result.value.items.map(item => item.sessionId), [a.result.value.sessionId])
-  assert.equal((await rpc('A', 'session/page', { sessionId: b.result.value.sessionId })).status, 403)
+  assert.equal((await rpc('A', 'session/events', { address: { kind: 'session', sessionId: b.result.value.sessionId } })).status, 403)
   const valid = readBusinessAssertion(headers('A', '/api'), binding)
   valid.context.scope.instanceId = 'another-instance'
   assert.deepEqual(ctx.get('connection').admit({ method: 'GET', url: '/api', headers: businessAssertionHeaders(valid) }), { rejection: 403 })
@@ -1121,7 +1119,7 @@ test('受控 Runtime 的活 Peer 随身份提供方、实例行及网关配置�
 test('签名绑定方法、路径、实例代次与有效期，拒绝重放', () => {
   const secret = randomBytes(48), issuedAt = Date.now(), assertion = { binding, snapshot: {}, issuedAt, nonce: randomBytes(24).toString('base64url') }, headers = signBusinessAssertion(secret, assertion, 'POST', '/api/session/create')
   assert.equal(verifyBusinessAssertion(secret, headers, 'POST', '/api/session/create', binding, new Map()).nonce, assertion.nonce)
-  for (const [method, path, receiver, now] of [['GET', '/api/session/create', binding, issuedAt], ['POST', '/api/session/page', binding, issuedAt], ['POST', '/api/session/create', { ...binding, runtimeGeneration: 'other' }, issuedAt], ['POST', '/api/session/create', binding, issuedAt + 2001]]) assert.throws(() => verifyBusinessAssertion(secret, headers, method, path, receiver, new Map(), now))
+  for (const [method, path, receiver, now] of [['GET', '/api/session/create', binding, issuedAt], ['POST', '/api/session/events', binding, issuedAt], ['POST', '/api/session/create', { ...binding, runtimeGeneration: 'other' }, issuedAt], ['POST', '/api/session/create', binding, issuedAt + 2001]]) assert.throws(() => verifyBusinessAssertion(secret, headers, method, path, receiver, new Map(), now))
   const seen = new Map(); verifyBusinessAssertion(secret, headers, 'POST', '/api/session/create', binding, seen); assert.throws(() => verifyBusinessAssertion(secret, headers, 'POST', '/api/session/create', binding, seen))
 })
 test('业务 Profile 替换连接，保留来源对原生工具和自动化任务的控制', () => {
@@ -1325,7 +1323,7 @@ for (const mode of ['allow', 'queued', 'deny-after', 'reject', 'cancel', 'versio
 
 test('网关默认转发业务智能体请求，实例内业务 Runtime 继续做身份与动作校验', () => {
   for (const path of ['/api/files/download', '/api/schedule/list', '/api/remoteEvents/result', '/api/$events/result', '/connect', '/download', '/api/mcp-manager']) assert.equal(allowedBusinessPath(path, 'POST', 'http'), true)
-  assert.equal(allowedBusinessPath('/api/remote.mux', 'GET', 'websocket'), true); assert.equal(allowedBusinessPath('/api/session/page', 'POST', 'http'), true)
+  assert.equal(allowedBusinessPath('/api/remote.mux', 'GET', 'websocket'), true); assert.equal(allowedBusinessPath('/api/session/events', 'POST', 'http'), true)
 })
 
 

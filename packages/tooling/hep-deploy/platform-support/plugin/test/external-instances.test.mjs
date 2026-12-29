@@ -50,7 +50,7 @@ async function fixture(t) {
     if (req.url === '/api/agentPresets/list') return res.end(JSON.stringify({ result: { ok: true, value: { presets: [{ id: 'standard', name: '标准助手' }] } } }))
     if (req.url === '/api/session/create') return res.end(JSON.stringify({ result: { ok: true, value: { sessionId: 'session-dsh-native' } } }))
     if (req.url === '/api/session/projections') return res.end(JSON.stringify({ result: { ok: true, value: { kind: 'sequenced', asOfSeq: 2, values: {} } } }))
-    if (req.url === '/api/session/page') {
+    if (req.url === '/api/session/events') {
       const request = JSON.parse(input).payload.args.request
       if (request.address?.kind !== 'session' || request.throughSeq !== 2) { res.writeHead(422); return res.end('{}') }
       return res.end(JSON.stringify({ result: { ok: true, value: { records: [], hasMore: false } } }))

@@ -13,7 +13,7 @@ const generalReads = ['session/list', 'session/searchStream', 'models/catalog', 
 const scheduleActions = ['schedule/list', 'schedule/catalog', 'schedule/view', 'schedule/history', 'schedule/create', 'schedule/edit', 'event:schedule/changed']
 export const scheduleWrites = new Set(['schedule/create', 'schedule/edit'])
 export const checkedScheduleRequest = new AsyncLocalStorage<string>()
-const sessionActions = ['session/page', 'session/follow', 'session/projections', 'session/attachment', 'session/prompt', 'session/cancel', 'session/updateQueue', 'session/rename', 'session/fork', 'session/selectModel']
+const sessionActions = ['session/events', 'session/follow', 'session/projections', 'session/attachment', 'session/prompt', 'session/cancel', 'session/updateQueue', 'session/rename', 'session/fork', 'session/selectModel']
 const nativeFeedbackActions = ['messageFeedback/list', 'messageFeedback/put', 'messageFeedback/delete']
 const sessionEvents = ['event:api-session/activity', 'event:api-session/added', 'event:api-session/error', 'event:api-session/removed', 'event:api-session/status']
 

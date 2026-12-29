@@ -30,7 +30,7 @@ async function fixture(t, framework = 'opencode') {
     if (url.pathname === '/api/info') return res.end(JSON.stringify({ version: '2.2.5', pid: 1 }))
     if (url.pathname === '/api/session/create') { sessions.set('session-1', []); return res.end(JSON.stringify({ result: { ok: true, value: { sessionId: 'session-1' } } })) }
     if (url.pathname === '/api/session/projections') { onRead?.(url.pathname); return res.end(JSON.stringify({ result: { ok: true, value: { kind: 'sequenced', asOfSeq: 4 } } })) }
-    if (url.pathname === '/api/session/page') return res.end(JSON.stringify({ result: { ok: true, value: { records: [], hasMore: false } } }))
+    if (url.pathname === '/api/session/events') return res.end(JSON.stringify({ result: { ok: true, value: { records: [], hasMore: false } } }))
     if (url.pathname === '/api/session' && req.method === 'GET') return res.end(JSON.stringify({ data: [...sessions.keys()].map(id => ({ id })) }))
     if (url.pathname === '/openapi.json') return res.end(JSON.stringify({ info: { version: '2.0.8' }, paths: { '/chat/': {}, '/sessions/{session_id}/stream': {} } }))
     if (url.pathname === '/agent/') return res.end(JSON.stringify({ agents: [{ id: 'native-agent' }] }))
@@ -176,7 +176,7 @@ test('保留低层DSH invoke的同步授权复核，投影await后提供方变�
   f.onRead(pathname => { if (pathname.endsWith('/projections')) { config.riskAssessment.endpoint += '/changed'; writeFileSync(path, JSON.stringify(config)) } })
   const read = await access.invokeExternal(f.root, caller(), { id: 'remote-one', operation: 'session:read', sessionId: created.sessionId, requestId: 'native-read' }, signal())
   assert.equal(read.stage, 'unknown'); assert.equal(read.value, undefined)
-  assert.equal(f.calls.filter(c => c.path === '/api/session/page').length, 0)
+  assert.equal(f.calls.filter(c => c.path === '/api/session/events').length, 0)
   const state = JSON.parse(readFileSync(join(f.root, '.hep/state/external-instances/sessions.json')))
   assert.equal(state.requests.some(r => r.id === 'native-read'), false)
 })
