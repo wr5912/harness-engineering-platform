@@ -7,6 +7,8 @@ import { standaloneRuntimeAdapterPath } from '../standalone-runtime-adapter.mts'
 import { standaloneSdkAdapterPath } from '../standalone-sdk-adapter.mts'
 import updateProtocol from './runtime-update-protocol.json' with { type: 'json' }
 
+export { updateProtocol as standaloneRuntimeUpdateProtocol }
+
 const updates = 'state/runtime-updates'
 const pending = updates + '/pending.json'
 export const standaloneRuntimeProgram = 'runtime/dsh-dev.mjs'

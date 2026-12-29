@@ -49,11 +49,12 @@ export function inspectImage(target: string): ImageInfo {
   }
 }
 
-export function expectedImage(programRoot: string, arch: Arch, env: NodeJS.ProcessEnv = process.env): { tag: string; fingerprint: string } {
+export function expectedImage(programRoot: string, arch: Arch, env: NodeJS.ProcessEnv = process.env, sourceLock?: string): { tag: string; fingerprint: string } {
   const script = join(programRoot, 'packages/runtime/hep-business-runtime/adapter', 'image-identity.mts')
   const node = env.HEP_NODE || env.HARNESS_NODE || process.execPath
   const args = [script, '--image-identity-for', `linux/${arch}`]
-  return JSON.parse(run(node, args, { env }))
+  if (sourceLock !== undefined) args.push('--lock-stdin')
+  return JSON.parse(run(node, args, { env, input: sourceLock }))
 }
 
 export function imageSourceWarnings(programRoot: string, arch: Arch, image: { tag?: string; fingerprint?: string; arch?: Arch }, env: NodeJS.ProcessEnv = process.env): string[] {

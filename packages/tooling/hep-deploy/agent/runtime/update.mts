@@ -1,11 +1,13 @@
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { isDeepStrictEqual, parseEnv } from 'node:util'
 import { contract, ensureDirectory } from '../../../../host/hep-context/contracts/directory-layout.ts'
+import { readDshSourceLock, type DshSourceLock } from '../../../../host/hep-context/contracts/source-lock.ts'
 import { assertCandidateFile } from '../../../../host/hep-assets/contracts/candidate-path.ts'
 import { expectedImage, findAvailableImage, verifySharedRuntimeImage } from '../../image.mts'
 import { collectEntries, sha256File, writeChecksums } from '../../manifest.mts'
+import { run } from '../../fsutil.mts'
 import type { AgentPackageManifest } from '../types.mts'
 import { writeRuntimeEntrypoint } from './compact.mts'
 import { standaloneSdkAdapterPath } from '../../../../runtime/hep-business-runtime/adapter/standalone-sdk-adapter.mts'
@@ -28,29 +30,36 @@ function assertRuntimeUpdateSource(programRoot: string) {
   if (!isDeepStrictEqual(declared, updateProtocol)) throw new Error(error)
 }
 
-function assertBuiltRuntimeProtocol(prepared: string) {
+function assertBuiltRuntimeProtocol(prepared: string, lockedSource: DshSourceLock) {
   const root = mkdtempSync(join(prepared, '.recovery-probe-'))
   const identity = { kind: 'standalone-agent', schemaVersion: 3,
     source: { agentId: 'zz-test-runtime-recovery', profile: 'web', harnessSha256: '0'.repeat(64) } }
   const original = JSON.stringify(identity)
   const manifest = join(root, 'manifest.json')
+  const adapter = join(root, standaloneRuntimeAdapterPath)
   try {
     for (const directory of contract.standaloneRequired) mkdirSync(join(root, directory), { recursive: true })
-    mkdirSync(join(root, 'runtime'))
+    mkdirSync(adapter, { recursive: true })
+    const previousAdapter = statSync(adapter).ino
     writeFileSync(join(root, 'harness/harness.yaml'), "schema_version: '3.0'\n")
     writeFileSync(join(root, standaloneRuntimeProgram), 'export {}\n')
     writeFileSync(manifest, original)
     const staged = mkdtempSync(join(ensureDirectory(root, 'state/.tmp/work', 'standalone'), 'operation-agent-runtime-'))
-    beginRuntimeReplacement(root, staged, [standaloneRuntimeProgram, 'manifest.json'])
+    beginRuntimeReplacement(root, staged, [standaloneRuntimeProgram, standaloneRuntimeAdapterPath, 'manifest.json'])
     startRuntimeReplacement(root)
     writeFileSync(manifest, JSON.stringify({ ...identity, interrupted: true }))
-    const result = spawnSync(process.execPath, [join(prepared, standaloneRuntimeProgram), '--standalone-root', root, 'ps'],
+    const runner = join(prepared, standaloneRuntimeProgram)
+    const result = spawnSync(process.execPath, [runner, '--standalone-root', root, 'ps'],
       { timeout: 10_000, stdio: ['ignore', 'pipe', 'pipe'] })
     if (result.error) throw result.error
     assertRuntimeReplacementSettled(root)
     if (result.status !== 1 || readFileSync(manifest, 'utf8') !== original) throw new Error('中断后的独立包清单未恢复')
+    if (statSync(adapter).ino !== previousAdapter) throw new Error('中断后原运行适配目录未保留')
+    const embedded = JSON.parse(run(process.execPath, [runner, '--standalone-runtime-identity'], { timeout: 10_000 }))
+    if (!isDeepStrictEqual(embedded.protocol, updateProtocol)) throw new Error('待安装运行器的恢复协议不匹配')
+    if (!isDeepStrictEqual(embedded.sourceLock, lockedSource)) throw new Error('待安装运行器中的 DSH 来源锁已变化')
   } catch (cause) {
-    throw new Error('待安装的独立运行入口未通过当前更新恢复验证', { cause })
+    throw new Error('待安装的独立运行入口未通过当前更新恢复验证：' + (cause as Error).message, { cause })
   } finally { rmSync(root, { recursive: true, force: true }) }
 }
 
@@ -111,7 +120,8 @@ function replaceInstalledRuntime(root: string, programRoot: string, manifest: Ag
   if (image && (image.id !== manifest.image.id || image.fingerprint !== manifest.image.fingerprint)) {
     throw new Error('更新运行入口须保留已安装实例登记的平台标准 Runtime 镜像')
   }
-  if (expectedImage(programRoot, manifest.package.arch).fingerprint !== manifest.image.fingerprint) {
+  const lockedSource = readDshSourceLock(programRoot, { requireIdentity: true })
+  if (expectedImage(programRoot, manifest.package.arch, undefined, JSON.stringify(lockedSource)).fingerprint !== manifest.image.fingerprint) {
     throw new Error('所选程序来源与独立包登记的标准 Runtime 构建指纹不符，请使用匹配的程序')
   }
   verifyRetainedRuntimeArchive(root, manifest)
@@ -120,7 +130,6 @@ function replaceInstalledRuntime(root: string, programRoot: string, manifest: Ag
   const paths = ['dsh-dev', 'runtime/runtime-environment.mts', 'runtime/node/bin/node', 'config/README.md']
   try {
     const sdkAdapter = writeRuntimeEntrypoint(prepared, programRoot, manifest.package.arch, manifest.source?.profile)
-    assertBuiltRuntimeProtocol(prepared)
     if (sdkAdapter) paths.push(standaloneSdkAdapterPath)
     if (image || manifest.runtimeAdapterSha256) {
       const adapter = join(prepared, standaloneRuntimeAdapterPath)
@@ -130,6 +139,7 @@ function replaceInstalledRuntime(root: string, programRoot: string, manifest: Ag
     }
     mkdirSync(join(prepared, 'config'))
     copyFileSync(join(programRoot, 'packages/tooling/hep-deploy/agent/runtime/config.README.md'), join(prepared, 'config/README.md'))
+    assertBuiltRuntimeProtocol(prepared, lockedSource)
     const backup = beginRuntimeReplacement(root, prepared, [standaloneRuntimeProgram, ...paths, 'manifest.json', 'SHA256SUMS'])
     publishRuntimeReplacement(root, prepared, standaloneRuntimeProgram)
     startRuntimeReplacement(root)
