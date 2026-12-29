@@ -54,7 +54,7 @@ COPY --from=build --chown=node:node /opt/dsh /opt/dsh
 COPY --chmod=0755 dsh-cli.sh /usr/local/bin/dsh
 ARG TARGETARCH
 COPY apt-snapshot.sources /etc/apt/sources.list.d/debian.sources
-COPY standalone-deps/package.json standalone-deps/package-lock.json standalone-deps/requirements.txt /opt/dsh-standalone/dependencies/
+COPY --chmod=0644 standalone-deps/package.json standalone-deps/package-lock.json standalone-deps/requirements.txt /opt/dsh-standalone/dependencies/
 
 # Chromium 供有浏览器能力的业务使用。托管和独立以相同依赖闭包运行。
 RUN --mount=type=bind,source=apt-snapshot.sha256,target=/tmp/debian.sha256,ro \
@@ -91,4 +91,5 @@ RUN mkdir -p /opt/dsh-adapter /opt/harness-model-runtime /opt/dsh-standalone/ada
 ENV HOME=/var/lib/dsh DSH_HOME=/var/lib/dsh XDG_CACHE_HOME=/var/lib/dsh/.cache
 WORKDIR /work/harness/workspace
 USER node
+RUN test -r /opt/dsh-standalone/dependencies/package.json
 ENTRYPOINT ["node", "/opt/dsh/apps/cli/lib/bin.js"]

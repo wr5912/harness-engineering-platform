@@ -55,7 +55,8 @@ for (const [name, failure, exitCode] of builds) {
   test(`镜像构建前置核对与 Docker 参数（${name}）`, t => {
     const { root, env } = fixture(t)
     const source = readFileSync(new URL('./build-image.sh', import.meta.url), 'utf8')
-    const start = source.indexOf('docker buildx build'), end = source.indexOf('\n"$task_node" "$task_repo_dir/packages/tooling/hep-deploy/standard-runtime-cli.mts"', start)
+    const start = source.indexOf('\ndocker buildx build ')
+    const end = source.indexOf('\n\n', start)
     assert.ok(start >= 0 && end > start)
     writeFileSync(join(root, 'docker'), '#!/bin/sh\nexec "$HEP_NODE" "$0.mjs" "$@"\n', { mode: 0o700 })
     writeFileSync(join(root, 'docker.mjs'), `
