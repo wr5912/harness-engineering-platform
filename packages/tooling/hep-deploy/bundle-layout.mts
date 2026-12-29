@@ -21,6 +21,8 @@ export const deployToolDirectory = 'packages/tooling/hep-deploy'
 export const legacyDeployToolDirectory = 'platform/deploy'
 export const deployToolLayout = 'tooling-deploy-v1'
 export const installedToolBin = '.hep/toolchain/installed/bin'
+export const installedDshRoot = '.hep/toolchain/installed/dsh'
+export const installedDshCli = installedDshRoot + '/apps/cli/lib/bin.js'
 export const platformKnowledgeDirectory = '.hep/state/artifacts/knowledge/offline'
 
 export function deployToolDirectoryForManifest(manifest: { schemaVersion: number; package: { deployLayout?: unknown } }): string {

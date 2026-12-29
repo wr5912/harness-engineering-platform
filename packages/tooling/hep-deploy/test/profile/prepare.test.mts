@@ -3,6 +3,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -11,7 +12,8 @@ import { workspaceScratchDirectory } from '../../../../host/hep-context/contract
 import { readDshSourceLock } from '../../../../host/hep-context/contracts/source-lock.ts'
 import { lfxRuntimeDirectory } from '../../../../host/hep-mcp/contracts/lfx-runtime-layout.ts'
 import { resolveWorkspaceExtensionEntry } from '../../extensions/entries.mts'
-import { initializeTestWorkspace, prepareResilienceProgram, useInstallationFixtureIdentity } from '../../../../../tests/support/resilience-program.mts'
+import { initializeTestWorkspace, prepareResilienceProgram, useInstallationFixtureIdentity, writeFixtureDshExecutionPackages } from '../../../../../tests/support/resilience-program.mts'
+import { installedDshCli, installedDshRoot } from '../../bundle-layout.mts'
 import { dshExecutable } from '../../profile/manager-context.mts'
 import { legacyManagementHostBundle, managementHostBundle } from '../../profile/management-host-bundle.mts'
 import { readManagementProjection } from '../../profile/management-projection.mts'
@@ -364,6 +366,24 @@ test('待应用 Profile 按候选模板和目标路径生成一致的清单及 O
   assert.ok(candidate.overlay.includes(join(output, 'plugin.js')))
   assert.equal(existsSync(output), false)
   assert.equal(existsSync(f.sources), false)
+})
+
+test('原址更新的执行依赖不得从已装 DSH 以外解析', t => {
+  const root = mkdtempSync(join(tmpdir(), 'hep-projection-dependencies-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { program, data } = initializeTestWorkspace(root, { split: true })
+  write(join(program, installedDshCli), 'export {}\n')
+  writeFixtureDshExecutionPackages(program, version)
+  const render = (target: string) => renderPreparedProfileProjection(programSource, data, version, [], [], target, undefined,
+    { ...process.env, HEP_DSH: join(target, installedDshCli) })
+  assert.throws(() => render(program), /管理执行依赖须位于目标已装 DSH/)
+  const complete = join(root, 'complete-program')
+  const installed = join(complete, installedDshRoot)
+  write(join(complete, installedDshCli), 'export {}\n')
+  writeFixtureDshExecutionPackages(installed, version)
+  const { overlay } = render(complete)
+  assert.ok(overlay.includes(join(installed, 'node_modules/@deepseek-ai/dsh-exec-host/index.cjs')))
+  assert.ok(overlay.includes(join(installed, 'node_modules/@deepseek-ai/dsh-exec-host-policy/index.cjs')))
 })
 
 test('原生管理 Profile 保留默认 Preset 和用户模型覆盖的优先级', t => {

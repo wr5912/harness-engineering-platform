@@ -1,6 +1,6 @@
 import { spawnSync, type SpawnSyncOptionsWithStringEncoding } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { delimiter, join, relative } from 'node:path'
 import { parseArgs } from 'node:util'
@@ -20,7 +20,8 @@ import { authoredManagerRoots, dshExecutable, inspectManagementArtifacts, manage
 import { overlayName, preparedHostPluginPins, profileSourcesName } from './management-projection.mts'
 import { managementHostBundleInputs } from './management-host-bundle.mts'
 import { linkProfile, linkProgramAsset } from './program-links.mts'
-import { platformKnowledgeDirectory } from '../bundle-layout.mts'
+import { installedDshCli, installedDshRoot, platformKnowledgeDirectory } from '../bundle-layout.mts'
+import { isSubpath } from '../fsutil.mts'
 import { renderProfile } from './rendered-profile.mts'
 import { runtimeDsh } from './runtime-dsh.mts'
 import type { HostPluginPins } from './published-plugin-profile.mts'
@@ -89,9 +90,14 @@ function loadTemplate(programRoot: string, name: typeof profileTemplates[number]
   catch { throw new Error(`缺少平台 Profile 模板：${file}`) }
 }
 
-function managementExecutionPlugins(environment: NodeJS.ProcessEnv) {
+function managementExecutionPlugins(programRoot: string, environment: NodeJS.ProcessEnv) {
   const executable = dshExecutable(environment)
-  const resolve = (name: string) => runtimeRequire(name, executable).resolve(name)
+  const installed = executable === join(programRoot, installedDshCli) ? realpathSync(join(programRoot, installedDshRoot)) : undefined
+  const resolve = (name: string) => {
+    const file = runtimeRequire(name, executable).resolve(name)
+    if (installed && !isSubpath(installed, realpathSync(file))) throw new Error(`管理执行依赖须位于目标已装 DSH：${name}`)
+    return file
+  }
   const host = resolve('@deepseek-ai/dsh-exec-host')
   const policy = resolve('@deepseek-ai/dsh-exec-host-policy')
   const store = '@deepseek-ai/dsh-session-store'
@@ -107,7 +113,7 @@ function rendered(programRoot: string, dataRoot: string, extensions: ProfileExte
   const knowledge = join(dataRoot, platformKnowledgeDirectory, 'index.json')
   return renderProfile({ templates,
     webserverPath: join(targetProgramRoot, 'apps/web/dsh-adapter/lib/platform-webserver.mjs'),
-    managementExecutionPlugins: splitWorkspaceForData(dataRoot) && managementExecutionPlugins(environment),
+    managementExecutionPlugins: splitWorkspaceForData(dataRoot) && managementExecutionPlugins(targetProgramRoot, environment),
     extensions: extensions.map(({ id, output }) => ({ id, path: join(output, 'plugin.js') })),
     knowledgeIndex: isFile(knowledge) ? knowledge : null,
     manifestSource: manifestPath === undefined ? undefined : existsSync(manifestPath) ? readFileSync(manifestPath, 'utf8') : null,

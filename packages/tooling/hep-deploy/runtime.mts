@@ -2,7 +2,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSyn
 import { dirname, join } from 'node:path'
 import { bundledGlibcWarnings, copyTree, run } from './fsutil.mts'
 import { managerHome } from '../../host/hep-context/contracts/manager-home.ts'
-import { bundlePaths, installedToolBin } from './bundle-layout.mts'
+import { bundlePaths, installedDshCli, installedDshRoot, installedToolBin } from './bundle-layout.mts'
 
 export interface InstalledRuntime {
   node: string
@@ -89,9 +89,10 @@ export function installRuntime(bundle: string, prefix: string, dataRoot: string)
 
   let dsh: string | undefined
   if (existsSync(join(offline, 'dsh'))) {
-    copyTree(join(offline, 'dsh'), join(runtime, 'dsh'))
-    ensureDshScopeLink(join(runtime, 'dsh'))
-    const candidate = join(runtime, 'dsh', 'apps', 'cli', 'lib', 'bin.js')
+    const destination = join(prefix, installedDshRoot)
+    copyTree(join(offline, 'dsh'), destination)
+    ensureDshScopeLink(destination)
+    const candidate = join(prefix, installedDshCli)
     if (existsSync(candidate)) dsh = candidate
   }
   if (!dsh) throw new Error('安装包缺少已构建的 DSH CLI')
@@ -155,7 +156,7 @@ export function installRuntime(bundle: string, prefix: string, dataRoot: string)
     'export HEP_PNPM=${HEP_PNPM:-"$HARNESS_PROGRAM_ROOT/.hep/toolchain/installed/pnpm/bin/pnpm"}',
     'export HEP_ENV_ACTIVE=1',
     'export HEP_ENV_VERSION=1',
-    'export HEP_DSH="$HARNESS_PROGRAM_ROOT/.hep/toolchain/installed/dsh/apps/cli/lib/bin.js"',
+    `export HEP_DSH="$HARNESS_PROGRAM_ROOT/${installedDshCli}"`,
     'export HEP_OFFLINE=1',
     'if [ "${hep_installed_tool_scope:-all}" != --node-only ]; then',
     'export HEP_PYTHON=${HEP_PYTHON:-${HARNESS_PYTHON:-"$HARNESS_PROGRAM_ROOT/.hep/toolchain/installed/python/bin/python3"}}',

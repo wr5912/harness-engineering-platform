@@ -22,7 +22,7 @@ import { copyTree, run, tarCreate, tarExtract, tarList, writeZipInstaller, zipCr
 import { snapshotRepository } from '../repository.mts'
 import { collectEntries, readManifest, sha256File, verifyEntries, writeChecksums } from '../manifest.mts'
 import { findAvailableImage, inspectImageArchive, loadImageArchive, verifyImageInfo } from '../image.mts'
-import { bundlePaths, deployToolDirectory, deployToolLayout, legacyDeployToolDirectory } from '../bundle-layout.mts'
+import { bundlePaths, deployToolDirectory, deployToolLayout, installedDshRoot, legacyDeployToolDirectory } from '../bundle-layout.mts'
 import { pack } from '../pack.mts'
 import { packPlatformUpdate } from '../platform-update-pack.mts'
 import { verifyPlatformUpdateMedia } from '../platform-update-media.mts'
@@ -48,6 +48,7 @@ import { pluginArchiveName } from '../../../host/hep-context/contracts/plugin-re
 import { setEnvironment } from '../../../host/hep-context/contracts/environment.ts'
 import { createStore, readDatabaseUrl, sql } from '../../../host/hep-persistence-postgres/contracts/postgres-store.ts'
 import { installRegistryPackages } from '../../../../tests/support/postgres-program-contracts.mjs'
+import { writeFixtureDshExecutionPackages } from '../../../../tests/support/resilience-program.mts'
 import { corePostgresPaths, initializeCorePostgres, purgeCorePostgres } from '../postgres-core.mts'
 import { scopedManagedProject } from '../../../runtime/hep-business-runtime/adapter/managed-instance-target.mts'
 
@@ -1126,13 +1127,14 @@ test('无系统 Git 的当前代际更新使用随包 Git 并保留原生会话�
   } finally { process.env.PATH = previousPath }
 })
 
-function fiveRepoArtifactSource() {
-  const source = bundle('five-repo-artifact-source', true), program = join(source, bundlePaths.program)
+function platformArtifactSource() {
+  const source = bundle('platform-artifact-source', true), program = join(source, bundlePaths.program)
   const business = join(source, bundlePaths.business), data = join(source, basename(bundlePaths.data)), home = join(source, bundlePaths.managerHome)
-  const assetsDir = join(root, 'five-repo-offline-assets')
+  const assetsDir = join(root, 'platform-offline-assets')
   renameSync(join(source, bundlePaths.offline), assetsDir)
   rmSync(join(source, 'install'), { recursive: true })
   const pathsCli = readFileSync(join(program, 'platform/paths-cli.mts'))
+  writeFixtureDshExecutionPackages(join(assetsDir, 'dsh'), bundledDshVersion)
   rmSync(join(program, 'platform'), { recursive: true })
   write(join(program, 'apps/cli/paths.mts'), pathsCli)
   write(join(program, 'apps/cli/package.json'), '{"name":"@harness-engineering-platform/hep-cli","exports":{"./paths":"./paths.mts"}}')
@@ -1389,8 +1391,10 @@ async function checkPlatformActivation(t, roots, archive, key, signingKey, git) 
   const service = workspaceLocalPath(dataRoot, 'platform-service')
   const accountPath = workspaceLocalPath(dataRoot, 'credentials/admin.json')
   const controls = allocateCommandScratch(dirname(programRoot), dataRoot)
+  const externalDsh = join(controls.path, 'unrelated-dsh')
   const env = { ...process.env, HARNESS_PROGRAM_ROOT: programRoot, HARNESS_ASSET_ROOT: dataRoot,
-    HARNESS_MANAGER_DSH_HOME: join(dirname(programRoot), bundlePaths.managerHome), HEP_TEST_UPDATE_CONTROL: controls.path }
+    HARNESS_MANAGER_DSH_HOME: join(dirname(programRoot), bundlePaths.managerHome), HEP_TEST_UPDATE_CONTROL: controls.path,
+    HEP_DSH: externalDsh, HARNESS_DSH_ENTRY: externalDsh }
   const launcher = join(programRoot, deployToolDirectory, 'platform-support/dsh-platform')
   const statePath = join(service, 'state.json')
   const programSource = 'packages/host/hep-context/src/index.ts'
@@ -1463,6 +1467,8 @@ async function checkPlatformActivation(t, roots, archive, key, signingKey, git) 
     if (newer) {
       const text = readFileSync(overlay, 'utf8')
       assert.match(text, /候选托管 Profile/u)
+      assert.ok(text.includes(join(programRoot, installedDshRoot, 'node_modules/@deepseek-ai/dsh-exec-host/index.cjs')))
+      assert.ok(text.includes(join(programRoot, installedDshRoot, 'node_modules/@deepseek-ai/dsh-exec-host-policy/index.cjs')))
       assert.equal(JSON.parse(readFileSync(projection, 'utf8')).overlaySha256, digest(text))
     } else {
       assert.equal(readFileSync(overlay, 'utf8'), oldOverlay)
@@ -1592,7 +1598,7 @@ async function checkPlatformActivation(t, roots, archive, key, signingKey, git) 
 }
 
 test('完整平台 ZIP 交付选定业务来源与固定制品，准备失败时恢复原目录', async t => {
-  const fixture = fiveRepoArtifactSource()
+  const fixture = platformArtifactSource()
   const { program, business, data, assetsDir, arch, git, repository } = fixture
   const candidate = 'agents/fixture', assets = 'dsh-home/profiles/web/harness-bundle/plugins/voice/assets'
   const declaration = 'dsh-home/profiles/web/harness-bundle/plugins/artifacts.json', legacyChecksums = assets + '/SHA256SUMS'
