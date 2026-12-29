@@ -170,14 +170,21 @@ export async function startManager(programRoot: string, options: StartOptions) {
   const roots = binding ? { managerRoot: binding.managerWorkspaceRoot, businessRoot: binding.businessRoot } : authoredManagerRoots(dataRoot)
   const python = process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || ''
   const request = { programRoot, dataRoot, home, python, ...roots, applied: Boolean(binding) }
-  const { plan, extensions, selections, released, overlays } = startPlan(request, options, workspace, binding)
-  await validateHostPluginComposition(home, plan.profile, overlays, plan.dsh, selections, released)
-  if (options.dryRun) return plan
-  if (initialized) {
-    const { nativePlatformRuntimeEnvironment } = await import('./platform-lifecycle.mts')
-    const prepared = await nativePlatformRuntimeEnvironment(programRoot)
-    Object.assign(process.env, { HEP_PNPM: prepared.HEP_PNPM, PATH: prepared.PATH })
+  let runtime: Promise<NodeJS.ProcessEnv> | undefined
+  if (!options.dryRun && (initialized || options.applied)) {
+    const [{ nativePlatformRuntimeEnvironment }, tools] = await Promise.all([
+      import('./platform-lifecycle.mts'), import('./build/build-env.mts'),
+    ])
+    runtime = nativePlatformRuntimeEnvironment(programRoot, process.env, false, tools)
   }
+  const preflight = Promise.resolve().then(async () => {
+    const { plan, extensions, selections, released, overlays } = startPlan(request, options, workspace, binding)
+    await validateHostPluginComposition(home, plan.profile, overlays, plan.dsh, selections, released)
+    return { plan, extensions }
+  })
+  const [{ plan, extensions }, prepared] = await Promise.all([preflight, runtime])
+  if (options.dryRun) return plan
+  if (prepared) Object.assign(process.env, { HEP_PNPM: prepared.HEP_PNPM, PATH: prepared.PATH })
   await checkListenPort(plan.host, plan.port)
   initializeLocalAccount(dataRoot)
   protectManagerCredentials(home)

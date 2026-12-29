@@ -213,7 +213,6 @@
         ".hep/state/mcp/executions",
         ".hep/state/platform-service",
         ".hep/state/platform-service/public",
-        ".hep/state/platform-service/operation.lock",
         ".hep/state/platform-service/tls-control",
         ".hep/state/gateway-tls"
       ],
@@ -241,7 +240,6 @@
         ".hep/state/mcp/executions",
         ".hep/state/platform-service",
         ".hep/state/platform-service/public",
-        ".hep/state/platform-service/operation.lock",
         ".hep/state/platform-service/tls-control",
         ".hep/state/gateway-tls"
       ],
@@ -275,7 +273,6 @@
         ".hep/state/platform-service/business-control.observations.json",
         ".hep/state/platform-service/business-control.reports.json",
         ".hep/state/platform-service/public/entry.json",
-        ".hep/state/platform-service/operation.lock/owner.json",
         ".hep/state/gateway-tls/internal-ca.json",
         ".hep/state/gateway-tls/ca.crt",
         ".hep/state/gateway-tls/certificate.json",

@@ -1,5 +1,5 @@
 import { execFile, spawn, spawnSync, type ExecFileException } from 'node:child_process'
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { networkInterfaces } from 'node:os'
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -12,7 +12,8 @@ import { DEFAULT_HEAP_MB, DEFAULT_PLATFORM_PORT } from '../../host/hep-context/c
 import { nativeModelEnvironment, withoutPlatformInjectedModelCredential } from '../../host/hep-context/contracts/model-credential.ts'
 import { isListenIPv4, routeSourceIPv4 } from '../../host/hep-context/contracts/listen-address.ts'
 import { defaultAssetRoot, defaultProgramRoot, userHome, workspaceLocalPath, workspaceScratchDirectory } from '../../host/hep-context/contracts/paths.ts'
-import { writeMigrationFile } from '../../host/hep-context/contracts/migration-file.ts'
+import { tryConfigLock } from '../../host/hep-context/contracts/config-lock.ts'
+import { ensurePublicationParent, writeMigrationFile } from '../../host/hep-context/contracts/migration-file.ts'
 import { systemdUserEnvironment } from '../../host/hep-context/contracts/runtime-environment.ts'
 import { checkSourceWorkspaceDataRoot, lockSourceWorkspaceLayout, sourceWorkspaceRoot } from './workspace-layout-lock.mts'
 import { managedSourcePlatformState, pendingSourceBootstrap, platformReadyState, sourceBootstrapHandoff, sourceBootstrapServicePath,
@@ -313,53 +314,25 @@ function manageAutostart(subcommand: string, dataRoot: string, asJson: boolean) 
   console.log(`平台自启动已启用：${unitPath}\n数据根：${resolve(dataRoot)}\n当前进程不会被重启`); return 0
 }
 
-function releaseStaleLock(directory: string): boolean {
-  const ownerPath = join(directory, 'owner.json')
-  try {
-    const owner = json(ownerPath)
-    if (processBirth(owner.pid) === owner.birth) return false
-    rmSync(directory, { recursive: true, force: true })
-    return true
-  } catch {
-    if (existsSync(directory) && Date.now() - statSync(directory).mtimeMs > 5000 && !existsSync(ownerPath)) {
-      rmSync(directory, { recursive: true, force: true })
-    }
-    return false
-  }
-}
-
 async function lock(dataRoot: string, directory: string): Promise<() => void> {
-  mkdirSync(dirname(directory), { recursive: true })
-  for (let attempt = 0; attempt < 600; attempt++) {
-    try {
-      mkdirSync(directory)
-      writePlatformServiceRecord(dataRoot, join(directory, 'owner.json'), { pid: process.pid, birth: processBirth(process.pid) })
-      let released = false
-      return () => {
-        if (released) return
-        released = true
-        rmSync(directory, { recursive: true, force: true })
-      }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-      if (releaseStaleLock(directory)) continue
+  if (!existsSync(directory)) ensurePublicationParent(join(directory, 'state.json'), dataRoot, 0o700)
+  const fd = openSync(directory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
+  try {
+    for (let attempt = 1; !tryConfigLock(fd); attempt++) {
+      if (attempt === 600) throw new Error('另一个启停操作仍在执行，请稍后重试')
+      await delay(100)
     }
-    await delay(100)
+    if (realpathSync(`/proc/self/fd/${fd}`) !== directory) throw new Error('平台服务目录已变化')
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      closeSync(fd)
+    }
+  } catch (error) {
+    closeSync(fd)
+    throw error
   }
-  throw new Error('另一个启停操作仍在执行，请稍后重试')
-}
-
-async function lockForLaunch(dataRoot: string, directory: string, recover: boolean) {
-  if (!recover) return { unlock: await lock(dataRoot, directory), environment: undefined }
-  const tools = await import('./build/build-env.mts')
-  const runtime = nativePlatformRuntimeEnvironment(programRoot, process.env, false, tools)
-  const [guard, recovery] = await Promise.allSettled([lock(dataRoot, directory), runtime])
-  if (guard.status === 'rejected') throw guard.reason
-  if (recovery.status === 'rejected') {
-    guard.value()
-    throw recovery.reason
-  }
-  return { unlock: guard.value, environment: recovery.value }
 }
 
 export function serviceOwner(dataRoot: string): boolean {
@@ -440,7 +413,7 @@ export async function restoreManagedProcess(original: State, command: string[], 
     systemctl(['reset-failed', autostartService]); systemctl(['start', autostartService])
     return waitForService(original.dataRoot, timeout, timeoutMs !== undefined)
   }
-  const service = workspaceLocalPath(original.dataRoot, 'platform-service'), unlock = await lock(original.dataRoot, join(service, 'operation.lock'))
+  const service = workspaceLocalPath(original.dataRoot, 'platform-service'), unlock = await lock(original.dataRoot, service)
   try {
     if (managedState(original.dataRoot, original.programRoot)) throw new Error('平台已有受管进程，未覆盖恢复')
     const fd = openSync(original.log, 'a', 0o600)
@@ -717,7 +690,7 @@ async function prepareRestart(input: Launch) {
 
 async function launchDirect(input: Launch) {
   const { command, dataRoot, service, recover } = input
-  const { unlock, environment: recoveryEnvironment } = await lockForLaunch(dataRoot, join(service, 'operation.lock'), recover)
+  const unlock = await lock(dataRoot, service)
   try {
     const startup = command === 'restart' ? await prepareRestart(input) : undefined
     if (command === 'restart') await stop(dataRoot)
@@ -728,8 +701,8 @@ async function launchDirect(input: Launch) {
     }
     const existing = managedSourcePlatformState(programRoot, dataRoot)
     if (existing) return await reportRunningDirect(existing, input)
-    // systemd 恢复直接执行已应用制品的启动校验。
-    const launch = startup ?? (recoveryEnvironment ? { environment: recoveryEnvironment, checked: undefined } : await checkStart(input.startArgs))
+    // systemd 恢复由管理进程并行校验已应用制品和锁定工具。
+    const launch = startup ?? (recover ? { environment: platformRuntimeEnvironment() } : await checkStart(input.startArgs))
     return await startDirectProcess(input, launch, unlock)
   } finally { unlock() }
 }
