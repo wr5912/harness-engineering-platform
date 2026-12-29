@@ -41,11 +41,11 @@ test('原生独立包刷新运行器保留标准 Runtime 归档摘要及会话',
   await writeCompactRuntime(root, { programRoot, arch, agentId: 'alpha', imageTag: previous.tag,
     imageId: previous.id, imageFingerprint: previous.fingerprint, experimentId: 'business:alpha', presetId: 'alpha', profilePatch: 'alpha.yml' })
   mkdirSync(join(root, 'images'))
-  const archive = '上一个标准镜像归档'
+  const archive = Buffer.alloc(2 * 1024 * 1024 + 1, 0x52)
   writeFileSync(join(root, previous.archive), archive)
   previous.archiveSha256 = createHash('sha256').update(archive).digest('hex')
   const manifest = join(root, 'manifest.json')
-  writeFileSync(manifest, JSON.stringify({ kind: 'standalone-agent', schemaVersion: 3, package: { arch }, image: previous,
+  writeFileSync(manifest, JSON.stringify({ kind: 'standalone-agent', schemaVersion: 3, package: { arch, mode: 'offline' }, image: previous,
     source: nativeSource(root) }))
   const configuration = join(root, 'config/deployment.env')
   writeFileSync(configuration, readFileSync(configuration, 'utf8') + '\nAGENT_PORT=18506\n')
@@ -55,7 +55,7 @@ test('原生独立包刷新运行器保留标准 Runtime 归档摘要及会话',
   assert.throws(() => updateAgentRuntime(root, programRoot, { ...image, id: previous.id }), /保留已安装.*平台标准 Runtime/)
   assert.equal(readFileSync(configuration, 'utf8'), savedConfiguration)
   assert.equal(readFileSync(manifest, 'utf8'), savedManifest)
-  assert.equal(readFileSync(join(root, previous.archive), 'utf8'), '上一个标准镜像归档')
+  assert.deepEqual(readFileSync(join(root, previous.archive)), archive)
   const observed = { tag: image.tag, id: previous.id, fingerprint: previous.fingerprint }
   const instance = openConfigLock(join(root, 'state/instance.lock'))
   try {
@@ -107,7 +107,7 @@ if (target === ${JSON.stringify(previous.id)} && !process.env.FIXTURE_RUNTIME_MI
   assert.equal(config.IMAGE_TAG, observed.tag)
   assert.equal(config.AGENT_PORT, '18506')
   assert.equal(result.restartRequired, true)
-  assert.equal(readFileSync(join(root, previous.archive), 'utf8'), '上一个标准镜像归档')
+  assert.deepEqual(readFileSync(join(root, previous.archive)), archive)
   assert.equal(existsSync(join(result.backup, previous.archive)), false)
   assert.equal(readFileSync(join(root, 'harness/dsh-home/sessions/session'), 'utf8'), '原始会话')
   assert.deepEqual(JSON.parse(readFileSync(manifest, 'utf8')).image, { ...previous, tag: observed.tag, arch })

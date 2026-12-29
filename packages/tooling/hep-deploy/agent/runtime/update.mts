@@ -3,7 +3,7 @@ import { dirname, join, resolve } from 'node:path'
 import { isDeepStrictEqual, parseEnv } from 'node:util'
 import { openConfigLock, tryConfigLock } from '../../../../host/hep-context/contracts/config-lock.ts'
 import { ensureDirectory } from '../../../../host/hep-context/contracts/directory-layout.ts'
-import { assertCandidatePath } from '../../../../host/hep-assets/contracts/candidate-path.ts'
+import { assertCandidateFile } from '../../../../host/hep-assets/contracts/candidate-path.ts'
 import { collectEntries, sha256File, writeChecksums } from '../../manifest.mts'
 import type { AgentPackageManifest } from '../types.mts'
 import { writeRuntimeEntrypoint } from './compact.mts'
@@ -71,7 +71,7 @@ function verifyRetainedRuntimeArchive(root: string, manifest: AgentPackageManife
   const error = '独立包的 Runtime 原始归档缺失或摘要不符，请从原介质恢复'
   if (archive !== 'images/dsh-runtime.tar' || !expected) throw new Error(error)
   let file: string
-  try { file = assertCandidatePath(root, archive) }
+  try { file = assertCandidateFile(root, archive) }
   catch (cause) { throw new Error(error, { cause }) }
   if (sha256File(file) !== expected) throw new Error(error)
 }
