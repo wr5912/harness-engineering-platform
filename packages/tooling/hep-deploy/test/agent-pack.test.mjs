@@ -313,12 +313,12 @@ test('独立包拒绝复制期间新增文件或暂存副本被替换', t => {
   assert.throws(() => copyAgentSnapshot(source, target), /快照变化/)
 })
 
-test('Web 独立包单独判断角色投影支持范围', () => {
-  assert.doesNotThrow(() => assertStandaloneVersionSupported({ profile: 'web' }))
+test('Web 和 SDK 的角色投影使用当前原生 Harness 合同', () => {
+  assert.doesNotThrow(() => assertStandaloneVersionSupported({ profile: 'web', harness_schema_version: '3.0' }))
   for (const harness_runtime of [{ model_bindings: { primary: 'llm' } }, { role_instructions: { main: 'hello' } }]) {
-    assert.throws(() => assertStandaloneVersionSupported({ profile: 'web', harness_runtime }), /需要原生 dsh-home Profile/)
+    assert.throws(() => assertStandaloneVersionSupported({ profile: 'web', harness_schema_version: '2.0', harness_runtime }), /使用 dsh-home 的 Harness v3/)
     assert.doesNotThrow(() => assertStandaloneVersionSupported({ profile: 'web', harness_schema_version: '3.0', harness_runtime }))
-    assert.doesNotThrow(() => assertStandaloneVersionSupported({ profile: 'sdk', harness_runtime }))
+    assert.doesNotThrow(() => assertStandaloneVersionSupported({ profile: 'sdk', harness_schema_version: '3.0', harness_runtime }))
   }
 })
 
@@ -501,8 +501,8 @@ test('命令行独立包种子只保留原生和显式业务凭据，跳过未�
 
 test('旧 Harness 在独立程序检出的预览和出包入口均被拒绝', async t => {
   const f = fixture(t, 'amd64', 'business:alpha', { legacy: true })
-  assert.throws(() => previewAgentPackage(f.input), /只交付使用 dsh-home 的 Harness v3/)
-  await assert.rejects(packAgent(f.input), /只交付使用 dsh-home 的 Harness v3/)
+  assert.throws(() => previewAgentPackage(f.input), /使用 dsh-home 的 Harness v3/)
+  await assert.rejects(packAgent(f.input), /使用 dsh-home 的 Harness v3/)
   assert.equal(existsSync(f.out), false)
 })
 

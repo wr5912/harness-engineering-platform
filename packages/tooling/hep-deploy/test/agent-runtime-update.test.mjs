@@ -17,7 +17,8 @@ import { expectedImage } from '../image.mts'
 
 const programRoot = fileURLToPath(new URL('../../../../', import.meta.url))
 const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
-const image = { tag: 'dsh:current', id: 'sha256:' + 'a'.repeat(64), fingerprint: 'sha256:' + 'b'.repeat(64) }
+const platform = expectedImage(programRoot, arch)
+const image = { tag: 'dsh:current', id: 'sha256:' + 'a'.repeat(64), fingerprint: platform.fingerprint }
 
 function fixture(t) {
   const parent = mkdtempSync(join(tmpdir(), 'agent-runtime-update-'))
@@ -38,7 +39,7 @@ function nativeSource(root, profile = 'web') {
 
 test('原生独立包刷新运行器保留标准 Runtime 归档摘要及会话', async t => {
   const root = fixture(t)
-  const previous = { tag: 'dsh:previous', id: 'sha256:' + 'c'.repeat(64), fingerprint: 'sha256:' + 'd'.repeat(64), archive: 'images/dsh-runtime.tar' }
+  const previous = { ...image, tag: 'dsh:previous', id: 'sha256:' + 'c'.repeat(64), archive: 'images/dsh-runtime.tar' }
   await writeCompactRuntime(root, { programRoot, arch, agentId: 'alpha', imageTag: previous.tag,
     imageId: previous.id, imageFingerprint: previous.fingerprint, experimentId: 'business:alpha', presetId: 'alpha', profilePatch: 'alpha.yml' })
   mkdirSync(join(root, 'images'))
@@ -53,7 +54,8 @@ test('原生独立包刷新运行器保留标准 Runtime 归档摘要及会话',
   const savedConfiguration = readFileSync(configuration, 'utf8')
   const savedManifest = readFileSync(manifest, 'utf8')
   assert.throws(() => updateAgentRuntime(root, programRoot, image), /保留已安装.*平台标准 Runtime/)
-  assert.throws(() => updateAgentRuntime(root, programRoot, { ...image, id: previous.id }), /保留已安装.*平台标准 Runtime/)
+  const otherFingerprint = 'sha256:' + 'd'.repeat(64)
+  assert.throws(() => updateAgentRuntime(root, programRoot, { ...image, id: previous.id, fingerprint: otherFingerprint }), /保留已安装.*平台标准 Runtime/)
   assert.equal(readFileSync(configuration, 'utf8'), savedConfiguration)
   assert.equal(readFileSync(manifest, 'utf8'), savedManifest)
   assert.deepEqual(readFileSync(join(root, previous.archive)), archive)
@@ -73,8 +75,6 @@ test('原生独立包刷新运行器保留标准 Runtime 归档摘要及会话',
   assert.equal(readFileSync(configuration, 'utf8'), savedConfiguration)
   assert.equal(existsSync(join(root, 'state/runtime-updates')), false)
   writeFileSync(retained, archive)
-  const platform = expectedImage(programRoot, arch)
-  assert.notEqual(platform.fingerprint, previous.fingerprint)
   const docker = join(dirname(root), 'bin/docker')
   const trace = join(dirname(root), 'image-requests.jsonl')
   const probe = ({ id, tag, fingerprint }) => ({ Id: id, Architecture: arch, Os: 'linux', RepoTags: [tag],
@@ -103,16 +103,18 @@ if (target === ${JSON.stringify(previous.id)} && !process.env.FIXTURE_RUNTIME_MI
   assert.equal(refreshed.status, 0, refreshed.stderr || refreshed.stdout)
   assert.deepEqual(readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line)), [previous.id])
   const result = JSON.parse(refreshed.stdout)
-  const config = parseEnv(readFileSync(configuration, 'utf8'))
+  assert.equal(readFileSync(configuration, 'utf8'), savedConfiguration)
+  const config = parseEnv(savedConfiguration)
   assert.equal(config.IMAGE_ID, previous.id)
-  assert.equal(config.IMAGE_TAG, observed.tag)
+  assert.equal(config.IMAGE_TAG, previous.tag)
+  assert.equal(result.image, observed.tag)
   assert.equal(config.AGENT_PORT, '18506')
   assert.equal(result.restartRequired, true)
   assert.deepEqual(readFileSync(join(root, previous.archive)), archive)
   assert.equal(existsSync(join(result.backup, previous.archive)), false)
   assert.equal(readFileSync(join(root, 'harness/dsh-home/sessions/session'), 'utf8'), '原始会话')
-  assert.deepEqual(JSON.parse(readFileSync(manifest, 'utf8')).image, { ...previous, tag: observed.tag, arch })
-  assert.equal(parseEnv(readFileSync(join(result.backup, 'config/deployment.env'), 'utf8')).IMAGE_ID, previous.id)
+  assert.deepEqual(JSON.parse(readFileSync(manifest, 'utf8')).image, previous)
+  assert.equal(existsSync(join(result.backup, 'config/deployment.env')), false)
   execFileSync(join(root, 'dsh-dev'), ['help'])
 })
 
@@ -125,16 +127,46 @@ test('旧独立包继续使用原安装介质，刷新入口明确要求重新�
   assert.equal(existsSync(join(root, 'dsh-dev')), false)
 })
 
+test('独立运行器拒绝由没有恢复协议的程序来源刷新', t => {
+  const root = fixture(t)
+  const manifest = join(root, 'manifest.json')
+  const before = JSON.stringify({ kind: 'standalone-agent', schemaVersion: 3, package: { arch }, image, source: nativeSource(root) })
+  writeFileSync(manifest, before)
+  const oldProgram = join(dirname(root), 'previous-program')
+  mkdirSync(oldProgram)
+  const cli = new URL('../cli.mts', import.meta.url)
+  const result = spawnSync(process.execPath, [fileURLToPath(cli), 'agent-runtime-update', '--prefix', root, '--program-root', oldProgram],
+    { encoding: 'utf8' })
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /所选程序来源不支持当前独立运行器的更新恢复/)
+  assert.equal(readFileSync(manifest, 'utf8'), before)
+  assert.equal(existsSync(join(root, 'state')), false)
+})
+
+test('独立运行器拒绝与现场 Runtime 构建指纹不同的程序', t => {
+  const root = fixture(t)
+  const manifest = join(root, 'manifest.json')
+  const previous = { ...image, fingerprint: 'sha256:' + 'd'.repeat(64) }
+  const before = JSON.stringify({ kind: 'standalone-agent', schemaVersion: 3, package: { arch }, image: previous, source: nativeSource(root) })
+  writeFileSync(manifest, before)
+  mkdirSync(join(root, 'config'))
+  writeFileSync(join(root, 'config/deployment.env'), 'AGENT_PORT=18506\n')
+  assert.throws(() => updateAgentRuntime(root, programRoot, previous), /程序来源与独立包登记的标准 Runtime 构建指纹不符/)
+  assert.equal(existsSync(join(root, 'state/runtime-updates')), false)
+  assert.equal(readFileSync(manifest, 'utf8'), before)
+})
+
 test('原生 SDK 更新备份完整适配目录和清单，写入失败恢复原件', async t => {
   const root = fixture(t)
-  const previous = { tag: 'dsh:previous', id: 'sha256:' + 'c'.repeat(64), archive: 'images/dsh-runtime.tar' }
+  const previous = { ...image, tag: 'dsh:previous', id: 'sha256:' + 'c'.repeat(64), archive: 'images/dsh-runtime.tar' }
   await writeCompactRuntime(root, { programRoot, arch, agentId: 'alpha', imageTag: previous.tag, imageId: previous.id,
+    imageFingerprint: previous.fingerprint,
     experimentId: 'business:alpha', presetId: 'alpha', profilePatch: 'alpha.yml', profile: 'sdk' })
   const path = join(root, 'manifest.json'), adapter = join(root, 'runtime/sdk-adapter')
   rmSync(adapter, { recursive: true, force: true })
   writeFileSync(path, JSON.stringify({ kind: 'standalone-agent', schemaVersion: 3, package: { arch }, image: previous,
     source: nativeSource(root, 'sdk') }))
-  const installedImage = { tag: image.tag, id: previous.id }
+  const installedImage = { ...image, id: previous.id }
   updateAgentRuntime(root, programRoot, installedImage)
   const deployed = JSON.parse(readFileSync(path, 'utf8'))
   assert.equal(deployed.sdkAdapter?.schemaVersion, 7)
@@ -160,7 +192,7 @@ test('原生 SDK 更新备份完整适配目录和清单，写入失败恢复原
   const installedDirectory = statSync(adapter).ino
   const oldManifest = readFileSync(path), write = fs.writeFileSync
   const failure = t.mock.method(fs, 'writeFileSync', (name, ...args) => {
-    if (typeof name === 'string' && name.startsWith(join(root, 'state/.tmp/work/operation-agent-runtime-'))
+    if (typeof name === 'string' && dirname(dirname(name)) === join(root, 'state/.tmp/work')
       && name.endsWith('/manifest.json')) throw new Error('模拟新运行器就位后的清单落盘异常')
     return write(name, ...args)
   })
@@ -177,6 +209,32 @@ test('原生 SDK 更新备份完整适配目录和清单，写入失败恢复原
   assert.deepEqual(readFileSync(deployment), before)
   assert.equal(statSync(adapter).ino, installedDirectory)
 })
+
+function assertStaleOperationBlocked(root, pending, launcher) {
+  const delayed = join(dirname(root), 'delayed-runtime-update.json')
+  renameSync(pending, delayed)
+  const name = 'isolated-standalone-recovery-test'
+  const owner = createHash('sha256').update(root).digest('hex')
+  writeFileSync(join(root, 'state/instance.json'), JSON.stringify({ root, project: name, owner }))
+  const concurrent = join(dirname(root), 'concurrent-runtime-update.mjs')
+  writeFileSync(concurrent, `
+import fs from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
+const open = fs.openSync
+fs.openSync = (path, ...args) => {
+  if (path === ${JSON.stringify(join(root, 'state/instance.lock'))}) {
+    fs.renameSync(${JSON.stringify(delayed)}, ${JSON.stringify(pending)})
+  }
+  return open(path, ...args)
+}
+syncBuiltinESMExports()
+`)
+  const blocked = spawnSync(launcher, ['stop'], { encoding: 'utf8',
+    env: { ...process.env, NODE_OPTIONS: '--import=' + concurrent } })
+  assert.equal(blocked.status, 1, blocked.stderr)
+  assert.match(blocked.stderr, /独立运行器有待恢复的刷新/)
+  assert.equal(existsSync(pending), true)
+}
 
 test('刷新及首次恢复都被强制终止后，独立入口仍能恢复原清单、配置和会话', async t => {
   const root = fixture(t)
@@ -205,32 +263,14 @@ updateAgentRuntime(root, program, JSON.parse(config))
 `, root, programRoot, JSON.stringify({ ...image, tag: 'dsh:interrupted' })], { encoding: 'utf8' })
   assert.equal(interrupted.signal, 'SIGKILL', interrupted.stderr)
   const pending = join(root, 'state/runtime-updates/pending.json')
-  assert.equal(existsSync(pending), true)
+  assert.equal(JSON.parse(readFileSync(pending, 'utf8')).phase, 'applying')
   assert.notDeepEqual(readFileSync(manifest), before[0])
+  const deployment = join(root, 'config/deployment.env')
+  const duringUpdate = before[1].toString() + '\nAGENT_PORT=18516\n'
+  writeFileSync(deployment, duringUpdate)
+  before[1] = Buffer.from(duringUpdate)
   const launcher = join(root, 'dsh-dev')
-  const delayed = join(dirname(root), 'delayed-runtime-update.json')
-  renameSync(pending, delayed)
-  const name = 'isolated-standalone-recovery-test'
-  const owner = createHash('sha256').update(root).digest('hex')
-  writeFileSync(join(root, 'state/instance.json'), JSON.stringify({ root, project: name, owner }))
-  const concurrent = join(dirname(root), 'concurrent-runtime-update.mjs')
-  writeFileSync(concurrent, `
-import fs from 'node:fs'
-import { syncBuiltinESMExports } from 'node:module'
-const open = fs.openSync
-fs.openSync = (path, ...args) => {
-  if (path === ${JSON.stringify(join(root, 'state/instance.lock'))}) {
-    fs.renameSync(${JSON.stringify(delayed)}, ${JSON.stringify(pending)})
-  }
-  return open(path, ...args)
-}
-syncBuiltinESMExports()
-`)
-  const blocked = spawnSync(launcher, ['stop'], { encoding: 'utf8',
-    env: { ...process.env, NODE_OPTIONS: '--import=' + concurrent } })
-  assert.equal(blocked.status, 1, blocked.stderr)
-  assert.match(blocked.stderr, /独立运行器有待恢复的刷新/)
-  assert.equal(existsSync(pending), true)
+  assertStaleOperationBlocked(root, pending, launcher)
   const hook = join(dirname(root), 'interrupt-recovery.mjs')
   writeFileSync(hook, `
 import fs from 'node:fs'
@@ -253,8 +293,7 @@ syncBuiltinESMExports()
   assert.equal(JSON.parse(readFileSync(pending, 'utf8')).phase, 'restored')
   assert.deepEqual(paths.map(path => readFileSync(join(root, path))), before)
   assert.equal(execFileSync(launcher, ['ps'], { encoding: 'utf8' }).trim(), '[]')
-  const deployment = join(root, 'config/deployment.env')
-  const edited = before[1].toString() + '\nAGENT_PORT=18517\n'
+  const edited = duringUpdate.replace('AGENT_PORT=18516', 'AGENT_PORT=18517')
   writeFileSync(deployment, edited)
   assert.deepEqual(readCurrentAgentPackage(root).image, image)
   assert.equal(existsSync(pending), false)
@@ -272,7 +311,7 @@ test('刷新准备阶段中断，重入保留前代运行器仍可修改的部�
   writeFileSync(join(root, 'manifest.json'), JSON.stringify({ kind: 'standalone-agent', schemaVersion: 3, package: { arch }, image,
     source: nativeSource(root) }))
   const prepared = mkdtempSync(join(work, 'operation-agent-runtime-'))
-  beginRuntimeReplacement(root, prepared, [entrypoint, deployment, 'manifest.json'])
+  beginRuntimeReplacement(root, prepared, [entrypoint, 'manifest.json'])
   writeFileSync(join(root, deployment), 'AGENT_PORT=18517\n')
   assert.deepEqual(readCurrentAgentPackage(root).image, image)
   assert.equal(readFileSync(join(root, deployment), 'utf8'), 'AGENT_PORT=18517\n')

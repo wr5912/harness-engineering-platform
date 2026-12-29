@@ -1,18 +1,19 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createRequire, syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
-import { join, relative } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { authoredHarnessFiles, harnessDigest } from '../../../host/hep-assets/contracts/installed-harness-digest.ts'
 import { collectEntries, verifyEntries } from '../manifest.mts'
+import { expectedImage } from '../image.mts'
 
 const programRoot = fileURLToPath(new URL('../../../../', import.meta.url))
 const { build } = createRequire(join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'))('esbuild')
-const image = { tag: 'fixture/runtime', id: 'sha256:' + 'a'.repeat(64), fingerprint: 'sha256:' + 'b'.repeat(64) }
 const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
+const image = { tag: 'fixture/runtime', id: 'sha256:' + 'a'.repeat(64), fingerprint: expectedImage(programRoot, arch).fingerprint }
 
 test('复制到其他目录的 compiled worker 仍从显式程序根装载运行器，刷新保留现场状态', async t => {
   const root = mkdtempSync(join(tmpdir(), 'agent-runtime-compiled-'))
@@ -44,6 +45,21 @@ test('复制到其他目录的 compiled worker 仍从显式程序根装载运行
   execFileSync(process.execPath, ['--check', loader])
   writeFileSync(loader, "console.log('更新前的环境加载脚本')\n")
   writeFileSync(priorRunner, "console.log('更新前的运行器')\n")
+  const before = readFileSync(join(staging, 'manifest.json'))
+  const write = fs.writeFileSync
+  const patch = t.mock.method(fs, 'writeFileSync', (path, ...args) => {
+    if (typeof path === 'string' && path.startsWith(join(staging, 'state/.tmp/work/operation-agent-runtime-')) && path.endsWith('/dsh-dev')) {
+      write(join(dirname(path), 'runtime/dsh-dev.mjs'), "console.log(process.argv[2] === '--standalone-runtime-update-protocol' ? '1' : '[]')\n")
+    }
+    return write(path, ...args)
+  })
+  syncBuiltinESMExports()
+  try {
+    assert.throws(() => refreshAgentPreview(staging, programRoot, preview), /运行入口未通过当前更新恢复验证/)
+  } finally { patch.mock.restore(); syncBuiltinESMExports() }
+  assert.equal(existsSync(join(staging, 'state/runtime-updates')), false)
+  assert.deepEqual(readFileSync(join(staging, 'manifest.json')), before)
+  assert.equal(readFileSync(priorRunner, 'utf8'), "console.log('更新前的运行器')\n")
   const refreshed = await refreshAgentPreview(staging, programRoot, preview)
   execFileSync(process.execPath, ['--check', loader])
   assert.equal(execFileSync(process.execPath, [join(refreshed.backup, 'runtime/runtime-environment.mts')], { encoding: 'utf8' }).trim(), '更新前的环境加载脚本')

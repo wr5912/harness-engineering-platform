@@ -2,14 +2,18 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { closeSync, existsSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { refreshAgentAssets } from '../agent/runtime/assets.mts'
-import { readCurrentAgentPackage, refreshInstalledRuntime } from '../agent/runtime/update.mts'
+import { refreshAgentPreview } from '../agent/runtime/index.mts'
+import { readCurrentAgentPackage } from '../agent/runtime/update.mts'
 import { write } from './agent-fixture.mjs'
 import { agentCandidateDigest } from '../agent/snapshot.mts'
 import { harnessDigest, standaloneManifestPaths } from '../agent/layout.mts'
 import { authoredHarnessFiles } from '../../../host/hep-assets/contracts/installed-harness-digest.ts'
 import { temporaryDirectory } from '../../../../tests/support/testkit.mts'
 import { openConfigLock, tryConfigLock } from '../../../host/hep-context/contracts/config-lock.ts'
+
+const program = fileURLToPath(new URL('../../../../', import.meta.url))
 
 test('旧 v3 独立包在修改运行器、资产和更新锁前拒绝', t => {
   const root = temporaryDirectory(t, 'hep-retired-standalone-assets-')
@@ -20,7 +24,7 @@ test('旧 v3 独立包在修改运行器、资产和更新锁前拒绝', t => {
   write(session, '旧现场会话')
   assert.throws(() => readCurrentAgentPackage(root), /重新导出安装原生 dsh-home/)
   assert.throws(() => refreshAgentAssets(root, root, {}, 'amd64', 'test-runtime'), /重新导出安装原生 dsh-home/)
-  assert.throws(() => refreshInstalledRuntime(root, root, {}), /重新导出安装原生 dsh-home/)
+  assert.throws(() => refreshAgentPreview(root, program, {}), /重新导出安装原生 dsh-home/)
   assert.equal(readFileSync(join(root, 'manifest.json'), 'utf8'), manifest)
   assert.equal(readFileSync(session, 'utf8'), '旧现场会话')
   assert.equal(existsSync(join(root, 'state/package-update.lock')), false)
@@ -65,7 +69,7 @@ test('原生 dsh-home 更新只替换随包资产，保留现场会话和已有�
   try {
     assert.ok(tryConfigLock(lock))
     assert.throws(update, /独立包正在更新/)
-    assert.throws(() => refreshInstalledRuntime(root, work, manifest), /独立包正在更新/)
+    assert.throws(() => refreshAgentPreview(root, program, manifest.source), /独立包正在更新/)
   } finally { closeSync(lock) }
   write(join(root, 'config/deployment.env'), 'AGENT_HARNESS_ROOT=/external/harness\n')
   assert.throws(update, /外部 Harness/)

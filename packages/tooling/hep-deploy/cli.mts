@@ -203,14 +203,8 @@ async function agentRuntimeUpdateCommand(options: Options, _command: string) {
   const prefix = text(options, 'prefix'), program = resolve(text(options, 'program-root', REPO)!)
   if (!prefix) throw new Error('agent-runtime-update 需要 --prefix')
   const installed = resolve(prefix)
-  const { readCurrentAgentPackage, updateAgentRuntime } = await import('./agent/runtime/update.mts')
-  const manifest = readCurrentAgentPackage(installed)
-  const { findAvailableImage, verifySharedRuntimeImage } = await import('./image.mts')
-  const image = findAvailableImage(manifest.image)
-  if (!image) throw new Error('当前主机缺少该独立包登记的平台标准 Runtime 镜像，请先导入原始归档')
-  const problems = verifySharedRuntimeImage(image, { ...manifest.image, arch: manifest.package.arch })
-  if (problems.length) throw new Error('当前镜像与独立包登记的标准 Runtime 不符：' + problems.join('；'))
-  console.log(JSON.stringify(await updateAgentRuntime(installed, program, { tag: image.repoTags?.[0] ?? image.id, id: image.id, fingerprint: image.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'] ?? '' }), null, 2))
+  const { updateAgentRuntime } = await import('./agent/runtime/update.mts')
+  console.log(JSON.stringify(updateAgentRuntime(installed, program), null, 2))
   return 0
 }
 

@@ -5,16 +5,17 @@ import { openConfigLock, tryConfigLock } from '../../../../host/hep-context/cont
 import { ensureDirectory } from '../../../../host/hep-context/contracts/directory-layout.ts'
 import { standaloneRuntimeAdapterPath } from '../standalone-runtime-adapter.mts'
 import { standaloneSdkAdapterPath } from '../standalone-sdk-adapter.mts'
+import updateProtocol from './runtime-update-protocol.json' with { type: 'json' }
 
 const updates = 'state/runtime-updates'
 const pending = updates + '/pending.json'
 export const standaloneRuntimeProgram = 'runtime/dsh-dev.mjs'
 const runtimePaths = new Set(['dsh-dev', 'runtime/node/bin/node', standaloneRuntimeProgram,
   'runtime/runtime-environment.mts', standaloneRuntimeAdapterPath, standaloneSdkAdapterPath,
-  'config/README.md', 'config/deployment.env', 'manifest.json', 'SHA256SUMS'])
+  'config/README.md', 'manifest.json', 'SHA256SUMS'])
 
 type ReplacementPhase = 'prepared' | 'applying' | 'restored'
-type Replacement = { phase: ReplacementPhase; backup: string; staged: string;
+type Replacement = { version: number; phase: ReplacementPhase; backup: string; staged: string;
   paths: string[]; original: string[]; directories: string[] }
 
 function syncPath(path: string) {
@@ -40,7 +41,8 @@ function preserve(source: string, target: string, link: boolean) {
 }
 
 function validate(value: Replacement) {
-  if (!value || !['prepared', 'applying', 'restored'].includes(value.phase) || !/^update-[a-zA-Z0-9]+$/.test(value.backup)
+  if (!value || value.version !== updateProtocol.version || !['prepared', 'applying', 'restored'].includes(value.phase)
+    || !/^update-[a-zA-Z0-9]+$/.test(value.backup)
     || !/^operation-agent-runtime-[a-zA-Z0-9]+$/.test(value.staged) || !Array.isArray(value.paths)
     || new Set(value.paths).size !== value.paths.length || !value.paths.includes('manifest.json')
     || !value.paths.every(path => runtimePaths.has(path)) || !Array.isArray(value.original)
@@ -99,7 +101,7 @@ export function beginRuntimeReplacement(root: string, staged: string, paths: str
     const directories = paths.filter(path => lstatSync(join(root, path), { throwIfNoEntry: false })?.isDirectory())
     const files = paths.filter(path => !directories.includes(path)
       && preserve(join(root, path), join(backup, path), path === 'runtime/node/bin/node'))
-    const record = validate({ phase: 'prepared', backup: basename(backup), staged: basename(staged),
+    const record = validate({ version: updateProtocol.version, phase: 'prepared', backup: basename(backup), staged: basename(staged),
       paths, original: [...files, ...directories], directories })
     syncTree(backup)
     writeReplacement(root, record)
@@ -174,7 +176,7 @@ export function restorePendingRuntimeReplacement(root: string): boolean {
       else if (record.original.includes(path)) publishRuntimeReplacement(root, staging, path)
       else removeNewRuntimePath(root, path)
     }
-    // 切回前代入口后，重入只需完成入口恢复，已恢复的现场配置可继续修改。
+    // 切回前代入口后，重入只需完成入口恢复。
     if (restoring) writeReplacement(root, { ...record, phase: 'restored' })
     publishRuntimeReplacement(root, staging, standaloneRuntimeProgram)
     rmSync(join(directory, record.staged), { recursive: true, force: true })
