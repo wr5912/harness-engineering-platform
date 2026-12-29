@@ -621,7 +621,7 @@ test('真实资产 Harness 经普通来源 v2 兼容路径保留六写四资源�
   const backendEntry = preset.find(plugin => plugin.id === 'asset-onboarding-runtime' && plugin.disabled !== true)
   const guardEntry = preset.find(plugin => plugin.id === 'security-operations-guard' && plugin.disabled !== true)
   assert.ok(backendEntry && guardEntry, '真实主 Preset 必须声明实际运行的 backend 与模型 Guard')
-  const native = mcpConnectionsFromPatches(standaloneSourcePatches(agentRoot, managed, '', layout))
+  const native = mcpConnectionsFromPatches(standaloneSourcePatches(agentRoot, layout))
   const selected = native.servers.find(server => server.id === 'asset-management')
   assert.ok(selected, '必须测试真实 Harness 声明，不能以手工连接替代')
   assert.ok(!native.groups.some(group => group.id !== selected.id), '旧本地兼容组不能覆盖其他分组')

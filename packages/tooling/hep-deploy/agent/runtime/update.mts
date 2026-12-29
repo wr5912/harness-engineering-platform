@@ -99,7 +99,7 @@ function replaceInstalledRuntime(root: string, programRoot: string, manifest: Ag
       manifest.image = { ...manifest.image, tag: image.tag, arch: manifest.package.arch }
     }
     const backup = beginRuntimeReplacement(root, prepared, [...paths, 'manifest.json', 'SHA256SUMS'])
-    for (const name of paths) publishRuntimeReplacement(root, prepared, name)
+    for (const name of paths) publishRuntimeReplacement(root, prepared, name, backup)
     manifest.files = collectEntries(root, ['state', '.env', 'manifest.json', 'SHA256SUMS', 'project-workspace', 'harness'])
     manifest.files.push(...manifest.source.files.map(file => ({ path: 'harness/' + file.sourcePath,
       type: 'file' as const, sha256: file.sha256, mode: file.mode })))

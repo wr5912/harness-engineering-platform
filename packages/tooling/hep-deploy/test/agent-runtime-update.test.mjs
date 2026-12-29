@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import fs, { closeSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import fs, { closeSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -147,13 +147,16 @@ test('原生 SDK 更新备份完整适配目录和清单，写入失败恢复原
   assert.ok(deployed.files.some(file => file.path === controlManifest && file.type === 'file'))
   const control = readFileSync(join(root, controlManifest))
 
+  const originalDirectory = statSync(adapter).ino
   const result = updateAgentRuntime(root, programRoot, installedImage)
+  assert.equal(statSync(join(result.backup, 'runtime/sdk-adapter')).ino, originalDirectory)
   assert.deepEqual(readFileSync(join(result.backup, runner)), original)
   assert.deepEqual(readFileSync(join(result.backup, controlManifest)), control)
   assert.deepEqual(JSON.parse(readFileSync(join(result.backup, 'manifest.json'), 'utf8')).sdkAdapter, deployed.sdkAdapter)
   assert.equal(readFileSync(join(root, 'harness/dsh-home/sessions/session'), 'utf8'), '原始会话')
 
   const deployment = join(root, 'config/deployment.env'), before = readFileSync(deployment)
+  const installedDirectory = statSync(adapter).ino
   const oldManifest = readFileSync(path), write = fs.writeFileSync
   const failure = t.mock.method(fs, 'writeFileSync', (name, ...args) => {
     if (typeof name === 'string' && name.startsWith(join(root, 'state/.tmp/work/operation-agent-runtime-'))
@@ -171,15 +174,18 @@ test('原生 SDK 更新备份完整适配目录和清单，写入失败恢复原
   assert.deepEqual(readFileSync(join(root, runner)), original)
   assert.deepEqual(readFileSync(path), oldManifest)
   assert.deepEqual(readFileSync(deployment), before)
+  assert.equal(statSync(adapter).ino, installedDirectory)
 })
 
-test('运行器刷新进程强制终止后，独立入口恢复原清单、配置和会话', async t => {
+test('刷新及首次恢复都被强制终止后，独立入口仍能恢复原清单、配置和会话', async t => {
   const root = fixture(t)
   await writeCompactRuntime(root, { programRoot, arch, agentId: 'alpha', imageTag: image.tag,
     imageId: image.id, imageFingerprint: image.fingerprint, experimentId: 'business:alpha', presetId: 'alpha', profilePatch: 'alpha.yml' })
   const manifest = join(root, 'manifest.json')
   writeFileSync(manifest, JSON.stringify({ kind: 'standalone-agent', schemaVersion: 3, package: { arch }, image,
     source: nativeSource(root) }))
+  const priorRunner = join(root, 'runtime/dsh-dev.mjs')
+  writeFileSync(priorRunner, "console.log('[]')\n")
   const paths = ['manifest.json', 'config/deployment.env', 'runtime/dsh-dev.mjs', 'harness/dsh-home/sessions/session']
   const before = paths.map(path => readFileSync(join(root, path)))
   const worker = new URL('../agent/runtime/update.mts', import.meta.url)
@@ -201,10 +207,51 @@ updateAgentRuntime(root, program, JSON.parse(config))
   assert.equal(existsSync(pending), true)
   assert.notDeepEqual(readFileSync(manifest), before[0])
   const launcher = join(root, 'dsh-dev')
+  const delayed = join(dirname(root), 'delayed-runtime-update.json')
+  renameSync(pending, delayed)
+  const name = 'isolated-standalone-recovery-test'
+  const owner = createHash('sha256').update(root).digest('hex')
+  writeFileSync(join(root, 'state/instance.json'), JSON.stringify({ root, project: name, owner }))
+  const concurrent = join(dirname(root), 'concurrent-runtime-update.mjs')
+  writeFileSync(concurrent, `
+import fs from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
+const open = fs.openSync
+fs.openSync = (path, ...args) => {
+  if (path === ${JSON.stringify(join(root, 'state/instance.lock'))}) {
+    fs.renameSync(${JSON.stringify(delayed)}, ${JSON.stringify(pending)})
+  }
+  return open(path, ...args)
+}
+syncBuiltinESMExports()
+`)
+  const blocked = spawnSync(launcher, ['stop'], { encoding: 'utf8',
+    env: { ...process.env, NODE_OPTIONS: '--import=' + concurrent } })
+  assert.equal(blocked.status, 1, blocked.stderr)
+  assert.match(blocked.stderr, /独立运行器有待恢复的刷新/)
+  assert.equal(existsSync(pending), true)
+  const hook = join(dirname(root), 'interrupt-recovery.mjs')
+  writeFileSync(hook, `
+import fs from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
+const rename = fs.renameSync
+fs.renameSync = (source, target) => {
+  rename(source, target)
+  if (target === ${JSON.stringify(manifest)}) process.kill(process.pid, 'SIGKILL')
+}
+syncBuiltinESMExports()
+`)
+  const interruptedRecovery = spawnSync(launcher, ['ps'], { encoding: 'utf8',
+    env: { ...process.env, NODE_OPTIONS: '--import=' + hook } })
+  assert.equal(interruptedRecovery.signal, 'SIGKILL', interruptedRecovery.stderr)
+  assert.equal(existsSync(pending), true)
+  assert.notDeepEqual(readFileSync(priorRunner), before[2])
   const recovered = spawnSync(launcher, ['ps'], { encoding: 'utf8' })
   assert.equal(recovered.status, 1, recovered.stderr)
   assert.match(recovered.stderr, /已恢复中断前的独立运行器/)
   assert.equal(existsSync(pending), false)
+  assert.deepEqual(readdirSync(join(root, 'state/runtime-updates')), [])
+  assert.equal(readdirSync(join(root, 'state/.tmp/work')).some(name => name.startsWith('operation-agent-runtime-')), false)
   assert.deepEqual(paths.map(path => readFileSync(join(root, path))), before)
   assert.equal(execFileSync(launcher, ['ps'], { encoding: 'utf8' }).trim(), '[]')
 })

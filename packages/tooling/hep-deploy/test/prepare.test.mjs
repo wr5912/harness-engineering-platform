@@ -170,11 +170,21 @@ writeFileSync('lib/client.js', 'export default ' + JSON.stringify(summary))
 
 test('旧制品声明不可写入当前制品库或进入业务介质', t => {
   const f = fixture(t, 'amd64', 'business:alpha', { legacy: true })
-  write(join(f.candidate, 'dsh/managed/artifacts.json'), '{"schemaVersion":1,"groups":[]}')
+  const bytes = join(f.candidate, 'dsh/managed/fixture.data')
+  const checksum = 'dsh/managed/SHA256SUMS'
+  write(bytes, '旧制品字节')
+  write(join(f.candidate, checksum), `${sha256File(bytes)}  fixture.data\n`)
+  write(join(f.candidate, 'dsh/managed/artifacts.json'), JSON.stringify({ schemaVersion: 1,
+    groups: [{ checksums: checksum, files: ['fixture.data'] }] }))
+  command('git', ['add', '.'], f.business)
+  command('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', '冻结待拒绝的旧制品'], f.business)
   assert.throws(() => syncBusinessArtifacts(f.data, f.input.experimentId, 'publish'), /使用 dsh-home 的 Harness v3/)
   assert.throws(() => syncBusinessArtifacts(f.data, f.input.experimentId, 'prepare'), /使用 dsh-home 的 Harness v3/)
+  const commit = command('git', ['rev-parse', 'HEAD'], f.business).trim()
+  assert.throws(() => syncBusinessArtifacts(f.data, `${f.input.experimentId}@${commit}`, 'publish'), /使用 dsh-home 的 Harness v3/)
   assert.throws(() => verifyWorkspaceBusinessArtifacts(f.business, f.data), /旧业务制品声明已退役/)
   assert.equal(existsSync(join(f.data, '.hep/state/artifacts/business-assets')), false)
+  assert.equal(existsSync(join(f.data, '.hep/state/artifacts/business-sources')), false)
 })
 
 async function assertBusinessBuildLease(t, layoutVersion) {

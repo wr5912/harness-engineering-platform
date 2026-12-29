@@ -277,7 +277,7 @@ function snapshotDependencies(candidate: string, source: RuntimeSource, input: A
 export function inspectAgentSnapshot(input: AgentPackageInput, targetImage?: { tag: string; id: string }): AgentSourceSnapshot {
   if (!['amd64', 'arm64'].includes(input.arch) || !['online', 'offline'].includes(input.mode)) throw new Error('部署架构或模式无效')
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(input.agentId)) throw new Error('智能体身份无效')
-  const source = runtimeSource(input.assetRoot, input.experimentId)
+  const source = runtimeSource(input.assetRoot, input.experimentId, undefined, { requireCurrentContract: true })
   assertStandaloneVersionSupported(source)
   if (source.agent_id !== input.agentId) throw new Error('所选版本不属于当前智能体')
   if (source.variant_id && !source.source_commit) throw new Error('导出算力变体须选择固定 Git 提交')

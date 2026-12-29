@@ -215,7 +215,9 @@ export function initializeStandalone({ root = runtimeRoot(), home = process.env.
   const validated = validateStandaloneConfig(value)
   const harness = join(nativeRoot(root), 'harness.yaml')
   const native = existsSync(harness) ? readNativeStandalonePaths(readFileSync(harness, 'utf8'), validated.profile ?? 'web') : undefined
-  const sourcePatches = (patch: string) => standaloneSourcePatches(nativeRoot(root), nativeDsh(root, 'managed'), patch, native)
+  const sourcePatches = (patch: string) => native
+    ? standaloneSourcePatches(nativeRoot(root), native)
+    : ['web-profile.seed.patch.yml', patch].map(file => join(nativeDsh(root, 'managed'), file))
   prepareNativeAssets(root, home, native)
   if (initialized) {
     prepareRuntimePackages(home, installAnchor, runtimeDirectory(root), validated.profile === 'sdk')

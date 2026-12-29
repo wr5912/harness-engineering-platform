@@ -7,7 +7,6 @@ import { ensurePublicationParent, publishStagedFile, withPublicationScratch } fr
 import { runtimeSource } from '@harness-engineering-platform/hep-assets/source'
 import { dataPath } from '../../../host/hep-assets/contracts/asset-files.ts'
 import { assertAssetPath } from '../../../host/hep-assets/contracts/candidate-files.ts'
-import { standalonePathsForSource } from '../../../runtime/hep-business-runtime/adapter/standalone/source.mts'
 import { sha256File } from '../manifest.mts'
 
 export const businessArtifactStoreDirectory = workspaceLocalRelativePath('artifacts', 'business-assets')
@@ -135,8 +134,7 @@ export function copyBusinessArtifact(artifact: LockedBusinessArtifact, source: s
 
 export function syncBusinessArtifacts(dataRoot: string, selector: string, mode: 'publish' | 'prepare') {
   if (mode === 'prepare' && selector.includes('@')) throw new Error('制品工作区准备需要当前业务检出')
-  const source = runtimeSource(dataRoot, selector)
-  standalonePathsForSource(source)
+  const source = runtimeSource(dataRoot, selector, undefined, { requireCurrentContract: true })
   const candidate = resolve(source.repository_root, source.candidate_root, '..')
   const entries = verifiedArtifacts(candidate, dataRoot)
   if (!entries.length) throw new Error('当前智能体没有业务制品组声明')

@@ -99,6 +99,21 @@ interface VerifiedWorkspaceArtifacts {
   variantObjects: Map<string, string>
 }
 
+function verifyFrozenVariantObjects(root: string, files: FileEntry[]) {
+  const directory = dataPath(root, variantMediaDirectory)
+  const objects = new Map<string, string>()
+  for (const entry of files) {
+    const hash = entry.path.slice(variantMediaDirectory.length + 1)
+    if (!/^[a-f0-9]{64}$/.test(hash) || entry.type !== 'file' || entry.sha256 !== hash) throw new Error('固定变体离线制品摘要无效')
+    objects.set(hash, dataPath(directory, hash))
+  }
+  if (lstatSync(directory, { throwIfNoEntry: false })) {
+    const problems = verifyEntries(directory, files.map(entry => ({ ...entry, path: basename(entry.path) })))
+    if (problems.length) throw new Error(`固定变体离线制品校验失败：${problems.join('、')}`)
+  } else if (files.length) throw new Error('固定变体离线制品目录缺失')
+  return objects
+}
+
 /** 安装前同时核验同一 Git 快照锁、介质文件清单和实体字节。 */
 export function inspectWorkspaceBusinessArtifacts(root: string, manifest: Manifest): VerifiedWorkspaceArtifacts {
   const result: VerifiedWorkspaceArtifacts = { metadata: [], artifacts: [], variantObjects: new Map() }
@@ -140,16 +155,7 @@ export function inspectWorkspaceBusinessArtifacts(root: string, manifest: Manife
     const problems = verifyEntries(media, [...expected.values()])
     if (problems.length) throw new Error(`业务制品离线目录校验失败：${problems.join('、')}`)
   }
-  const variantStore = dataPath(root, variantMediaDirectory)
-  for (const entry of variantFiles) {
-    const hash = entry.path.slice(variantMediaDirectory.length + 1)
-    if (!/^[a-f0-9]{64}$/.test(hash) || entry.type !== 'file' || entry.sha256 !== hash) throw new Error('固定变体离线制品摘要无效')
-    result.variantObjects.set(hash, dataPath(variantStore, hash))
-  }
-  if (lstatSync(variantStore, { throwIfNoEntry: false })) {
-    const problems = verifyEntries(variantStore, variantFiles.map(entry => ({ ...entry, path: basename(entry.path) })))
-    if (problems.length) throw new Error(`固定变体离线制品校验失败：${problems.join('、')}`)
-  } else if (variantFiles.length) throw new Error('固定变体离线制品目录缺失')
+  result.variantObjects = verifyFrozenVariantObjects(root, variantFiles)
   return result
 }
 

@@ -183,7 +183,7 @@ test('独立导出保留显式模型投影与原生环境，忽略平台启动�
 test('旧布局在独立部署生成投影前被拒绝', async t => {
   const f = fixture(t, 'amd64', 'business:alpha', { legacy: true })
   let projected = false
-  await assert.rejects(invoke(f, async () => { projected = true; return project() }), /只交付使用 dsh-home 的 Harness v3/)
+  await assert.rejects(invoke(f, async () => { projected = true; return project() }), /使用 dsh-home 的 Harness v3/)
   assert.equal(projected, false)
 })
 

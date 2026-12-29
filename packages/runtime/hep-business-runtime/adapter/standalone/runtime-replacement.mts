@@ -8,11 +8,12 @@ import { standaloneSdkAdapterPath } from '../standalone-sdk-adapter.mts'
 
 const updates = 'state/runtime-updates'
 const pending = updates + '/pending.json'
-const runtimePaths = new Set(['dsh-dev', 'runtime/node/bin/node', 'runtime/dsh-dev.mjs',
+const runtimeProgram = 'runtime/dsh-dev.mjs'
+const runtimePaths = new Set(['dsh-dev', 'runtime/node/bin/node', runtimeProgram,
   'runtime/runtime-environment.mts', standaloneRuntimeAdapterPath, standaloneSdkAdapterPath,
   'config/README.md', 'config/deployment.env', 'manifest.json', 'SHA256SUMS'])
 
-type Replacement = { backup: string; staged: string; paths: string[]; original: string[] }
+type Replacement = { backup: string; staged: string; paths: string[]; original: string[]; directories: string[] }
 
 function syncPath(path: string) {
   const fd = openSync(path, 'r')
@@ -42,7 +43,9 @@ function validate(value: Replacement) {
     || !/^operation-agent-runtime-[a-zA-Z0-9]+$/.test(value.staged) || !Array.isArray(value.paths)
     || new Set(value.paths).size !== value.paths.length || !value.paths.includes('manifest.json')
     || !value.paths.every(path => runtimePaths.has(path)) || !Array.isArray(value.original)
-    || !value.original.includes('manifest.json') || !value.original.every(path => value.paths.includes(path))) {
+    || !value.original.includes('manifest.json') || !value.original.every(path => value.paths.includes(path))
+    || !Array.isArray(value.directories) || !value.directories.every(path => value.original.includes(path)
+      && [standaloneRuntimeAdapterPath, standaloneSdkAdapterPath].includes(path))) {
     throw new Error('独立运行器更新回执无效')
   }
   return value
@@ -68,8 +71,9 @@ export function beginRuntimeReplacement(root: string, staged: string, paths: str
   const backup = mkdtempSync(join(directory, 'update-'))
   const journal = join(backup, '.pending.json')
   try {
-    const original = paths.filter(path => preserve(join(root, path), join(backup, path), path))
-    const record = validate({ backup: basename(backup), staged: basename(staged), paths, original })
+    const directories = paths.filter(path => lstatSync(join(root, path), { throwIfNoEntry: false })?.isDirectory())
+    const files = paths.filter(path => !directories.includes(path) && preserve(join(root, path), join(backup, path), path))
+    const record = validate({ backup: basename(backup), staged: basename(staged), paths, original: [...files, ...directories], directories })
     writeFileSync(journal, JSON.stringify(record) + '\n', { mode: 0o600, flag: 'wx' })
     syncTree(backup)
     renameSync(journal, join(root, pending))
@@ -81,14 +85,20 @@ export function beginRuntimeReplacement(root: string, staged: string, paths: str
   }
 }
 
-export function publishRuntimeReplacement(root: string, staged: string, relative: string) {
+export function publishRuntimeReplacement(root: string, staged: string, relative: string, backup?: string) {
   const destination = join(root, relative)
   const source = join(staged, relative)
   const parent = dirname(destination)
   if (!lstatSync(parent).isDirectory() || realpathSync(parent) !== parent) throw new Error('独立运行器更新目录须为实体目录')
   syncTree(source)
   if (lstatSync(destination, { throwIfNoEntry: false })?.isDirectory()) {
-    rmSync(destination, { recursive: true })
+    if (!backup) throw new Error('替换独立适配目录需要保留原运行目录')
+    const retained = join(backup, relative)
+    mkdirSync(dirname(retained), { recursive: true, mode: 0o700 })
+    renameSync(destination, retained)
+    syncPath(dirname(retained))
+    syncPath(backup)
+    syncPath(parent)
   }
   renameSync(source, destination)
   syncPath(parent)
@@ -100,6 +110,17 @@ function removeNewRuntimePath(root: string, path: string) {
   if (realpathSync(dirname(target)) !== dirname(target)) throw new Error('独立运行器更新目录须为实体目录')
   rmSync(target, { recursive: true, force: true })
   syncPath(dirname(target))
+}
+
+function restoreRuntimeDirectory(root: string, backup: string, path: string) {
+  const prior = join(backup, path), target = join(root, path)
+  if (!lstatSync(prior, { throwIfNoEntry: false })) {
+    if (!lstatSync(target, { throwIfNoEntry: false })?.isDirectory()) throw new Error('缺少独立运行器原适配目录：' + path)
+    return
+  }
+  removeNewRuntimePath(root, path)
+  publishRuntimeReplacement(root, backup, path)
+  syncPath(dirname(prior))
 }
 
 export function finishRuntimeReplacement(root: string) {
@@ -115,13 +136,19 @@ export function restorePendingRuntimeReplacement(root: string): boolean {
   const backup = join(root, updates, record.backup)
   if (!lstatSync(backup, { throwIfNoEntry: false })?.isDirectory() || realpathSync(backup) !== backup) throw new Error('缺少独立运行器更新回退资料')
   const directory = ensureDirectory(root, 'state/.tmp/work', 'standalone')
-  const staging = mkdtempSync(join(directory, 'runtime-recovery-'))
+  const staging = join(backup, '.restore')
+  rmSync(staging, { recursive: true, force: true })
+  mkdirSync(staging, { mode: 0o700 })
   try {
-    for (const path of record.original) {
+    for (const path of record.original.filter(path => !record.directories.includes(path))) {
       if (!preserve(join(backup, path), join(staging, path), path)) throw new Error('独立运行器更新回退资料不完整：' + path)
     }
-    for (const path of record.paths) {
-      if (record.original.includes(path)) publishRuntimeReplacement(root, staging, path)
+    // 保留能接管此次回执的启动代码，直到其他文件全部恢复。
+    const paths = record.paths.filter(path => path !== runtimeProgram)
+    if (record.paths.includes(runtimeProgram)) paths.push(runtimeProgram)
+    for (const path of paths) {
+      if (record.directories.includes(path)) restoreRuntimeDirectory(root, backup, path)
+      else if (record.original.includes(path)) publishRuntimeReplacement(root, staging, path)
       else removeNewRuntimePath(root, path)
     }
     rmSync(join(directory, record.staged), { recursive: true, force: true })
@@ -131,7 +158,15 @@ export function restorePendingRuntimeReplacement(root: string): boolean {
   } finally { rmSync(staging, { recursive: true, force: true }) }
 }
 
-export function recoverInterruptedStandaloneRuntime(root: string) {
+export function recoverInterruptedStandaloneRuntime(root: string, { reloadEntrypoint = false } = {}) {
   if (!lstatSync(join(root, pending), { throwIfNoEntry: false })) return false
-  return withStandalonePackageLocks(root, () => restorePendingRuntimeReplacement(root))
+  const recovered = withStandalonePackageLocks(root, () => restorePendingRuntimeReplacement(root))
+  if (recovered && reloadEntrypoint) throw new Error('已恢复中断前的独立运行器，请重新执行命令')
+  return recovered
+}
+
+export function assertRuntimeReplacementSettled(root: string) {
+  if (lstatSync(join(root, pending), { throwIfNoEntry: false })) {
+    throw new Error('独立运行器有待恢复的刷新，请重新执行命令')
+  }
 }

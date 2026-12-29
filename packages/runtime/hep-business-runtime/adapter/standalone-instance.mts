@@ -23,7 +23,7 @@ import { compose, execute, ExecutionError, followCompose, startSdk, startWeb, ty
 import { taskTemporaryEnvironment } from './instance-compose.mts'
 import { parseSdkPromptInput, readSdkInput } from './sdk-input.mts'
 import { requireNativeStandaloneManifest, verifyStandaloneRuntimeAdapter } from './standalone-runtime-adapter.mts'
-import { recoverInterruptedStandaloneRuntime } from './standalone/runtime-replacement.mts'
+import { assertRuntimeReplacementSettled, recoverInterruptedStandaloneRuntime } from './standalone/runtime-replacement.mts'
 import { standaloneBootstrap, standaloneCompose, standaloneHostHome, standaloneHostProfile, standaloneUrl, type StandaloneLaunch } from './standalone-compose.mts'
 import { standaloneSdkAdapterPath, verifyStandaloneSdkAdapter, type StandaloneSdkAdapterRecord } from './standalone-sdk-adapter.mts'
 import { getVerifiedStandaloneSdkRegistration } from './standalone-sdk-registration.mts'
@@ -282,6 +282,7 @@ function withLock<T>(root: string, name: string, action: () => T): T {
   const fd = lockInstance(root, name)
   try {
     if (!tryConfigLock(fd)) throw new Error('当前实例正在执行运维操作')
+    assertRuntimeReplacementSettled(root)
     return action()
   } finally { closeSync(fd) }
 }
@@ -813,7 +814,7 @@ export async function runStandaloneInstance(root: string, argv: string[]) {
   if (positionals.length > 1) throw new Error('sdk-example 只接受一个输入文本')
   const args = values as Args
   root = realpathSync(root)
-  if (recoverInterruptedStandaloneRuntime(root)) throw new Error('已恢复中断前的独立运行器，请重新执行命令')
+  recoverInterruptedStandaloneRuntime(root, { reloadEntrypoint: true })
   if (action === 'install') return runInstall(root, args)
   if (action === 'up') {
     if (!args['dry-run']) assertInstalled(root)

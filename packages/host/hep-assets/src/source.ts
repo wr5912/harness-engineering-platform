@@ -269,10 +269,10 @@ function assertCurrentBusinessVersion(path: string, version: unknown) {
   if (version !== '3.0') throw new Error(`${path} 的旧装载合同已退役。请选择使用 dsh-home 的 Harness v3 业务版本。`)
 }
 
-function resolveBusinessSource(root: string, selector: string, originOverride?: string) {
+function resolveBusinessSource(root: string, selector: string, originOverride?: string, requireCurrentContract = false) {
   const identity = businessIdentity(selector), { id, tag, variantId } = identity
   const origin = originOverride ?? businessAgentsRoot(root), sourcePath = businessIdentityPath(identity)
-  const declaration = `${sourcePath}/harness.yaml`, current = usesCurrentBusinessContract(origin)
+  const declaration = `${sourcePath}/harness.yaml`, current = requireCurrentContract || usesCurrentBusinessContract(origin)
   let repository = origin, base = sourcePath, commit: string | undefined
   if (tag !== undefined) {
     if (!tag) throw new Error('Git tag 不能为空')
@@ -302,9 +302,9 @@ function resolveBusinessSource(root: string, selector: string, originOverride?: 
   return { source, harness }
 }
 
-export function runtimeSource(root: string, selector: string, commit?: string): Record<string, any> {
+export function runtimeSource(root: string, selector: string, commit?: string, { requireCurrentContract = false } = {}): Record<string, any> {
   if (selector.startsWith('business:')) {
-    const source = businessSource(root, selector)
+    const { source } = resolveBusinessSource(root, selector, undefined, requireCurrentContract)
     if (commit && source.source_commit !== commit.replace(/^git:/, '')) {
       throw new Error(source.variant_id ? '算力变体的固定 Git 提交不一致' : '固定提交与业务 Git tag 不一致；当前工作树不接受 source_ref')
     }
