@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { chmodSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { parseArgs } from 'node:util'
 
@@ -58,6 +58,7 @@ function stageImageContext(target: string, adapter: string) {
     const destination = join(target, name)
     mkdirSync(dirname(destination), { recursive: true })
     writeFileSync(destination, recipeInput(name, recipeBytes(adapter, name)))
+    chmodSync(destination, 0o644)
   }
 }
 

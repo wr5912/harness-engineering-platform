@@ -91,4 +91,6 @@ RUN mkdir -p /opt/dsh-adapter /opt/harness-model-runtime /opt/dsh-standalone/ada
 ENV HOME=/var/lib/dsh DSH_HOME=/var/lib/dsh XDG_CACHE_HOME=/var/lib/dsh/.cache
 WORKDIR /work/harness/workspace
 USER node
+RUN cd /opt/dsh-standalone/dependencies \
+    && test -r package.json && test -r package-lock.json && test -r requirements.txt
 ENTRYPOINT ["node", "/opt/dsh/apps/cli/lib/bin.js"]
