@@ -15,7 +15,7 @@ import { scopedManagedMcpCatalog, verifyManagedMcpCatalog } from '../../../runti
 import { allocateCommandScratch, allocateCommandTemporaryDirectory, allocateTaskTemporaryDirectory, cleanTmp,
   inspectTemporaryRegistration, releaseCommandScratchReference, trackGcDirectory } from '../layout/temporary-gc.mts'
 import { allocateDshWork } from '../dsh/scratch.mts'
-import { managerWorkspaceMount, verifyManagerWorkspaceMount } from '../manager-workspace-mount.mts'
+import { verifyManagerWorkspaceMount } from '../manager-workspace-mount.mts'
 import { pack } from '../pack.mts'
 import { atomicWrite } from '@harness-engineering-platform/hep-assets/asset-files'
 import { ensurePublicationParent, publishStagedDirectory, publishStagedFile, withPublicationScratch,
@@ -693,43 +693,6 @@ test('管理进程只认可同一控制仓的暂存绑定', t => {
   const hostRun = cleanTmp(root, { apply: true, automatic: true, now, inspectOccupancy: () => () => false })
   assert.equal(hostRun.skipReasons[controlCandidate], 'git_tracked')
   assert.equal(cleanTmp(root, { apply: true, automatic: true, now }).skipped, 'today')
-})
-
-test('安装后的管理进程在业务仓所在挂载内暂存并发布检出', t => {
-  const probe = spawnSync('bwrap', ['--dev-bind', '/', '/', '--', '/usr/bin/true'])
-  if (probe.status !== 0) return t.skip('当前环境无法运行 bubblewrap')
-  const root = workspace(t), manager = join(root, 'manager-workspace')
-  const data = join(root, contract.splitWorkspace.data)
-  renameSync(join(root, contract.repositories.data), data)
-  const installation = join(root, contract.repositories.program, '.hep/state/installation.json')
-  mkdirSync(dirname(installation), { recursive: true })
-  const commit = 'a'.repeat(40), origin = 'https://example.invalid/repo.git'
-  const repositories = [['control', '.'], ['manager-home', contract.repositories.managerHome], ['business', contract.repositories.business]]
-    .map(([name, path]) => ({ name, path, origin, commit }))
-  writeFileSync(installation, JSON.stringify({ schemaVersion: 1, package: { commit }, data: { commit },
-    source: { programOrigin: origin, dataOrigin: origin },
-    workspace: { directoryLayoutVersion: contract.splitWorkspace.version, repositories } }))
-  ensureDirectory(root, '.tmp')
-  const mount = managerWorkspaceMount(manager)
-  const module = new URL('../../../host/hep-assets/contracts/business-repository.ts', import.meta.url).href
-  const layout = new URL('../../../host/hep-context/contracts/directory-layout.ts', import.meta.url).href
-  const script = `import assert from 'node:assert/strict'
-    import { existsSync, mkdirSync, renameSync } from 'node:fs'
-    import { withBusinessCheckoutScratch } from ${JSON.stringify(module)}
-    import { requireLayout } from ${JSON.stringify(layout)}
-    const [root, data, target] = process.argv.slice(1)
-    assert.equal(existsSync(root + '/.git'), false)
-    requireLayout(root)
-    await withBusinessCheckoutScratch(data, target, async checkout => {
-      assert.ok(checkout.startsWith(root + '/manager-workspace/.tmp/'))
-      mkdirSync(checkout)
-      renameSync(checkout, target)
-    })`
-  const target = join(manager, 'dsh-business-plugins')
-  execFileSync(mount.executable, [...mount.args, '--unsetenv', managerControlGitKey, '--',
-    process.execPath, '--experimental-transform-types', '--input-type=module', '--eval', script, root, data, target],
-  { encoding: 'utf8', timeout: 20_000 })
-  assert.ok(lstatSync(target).isDirectory())
 })
 
 test('评测留存仅接受有效 Run 标识及正式作业回执', t => {

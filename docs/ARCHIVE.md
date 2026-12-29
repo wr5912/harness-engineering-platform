@@ -33,7 +33,7 @@
 
 旧任务智能体样例工具和用例位于程序仓提交 `e2ee6137ca393efad9dc756d0ffa9eb9e930dc94` 的 `platform/extensions/task-examples/`。旧任务运行模块、派生构建及测试位于业务仓提交 `c6ffe13ff0645dd7abb70d22d7ae8b8844b13376` 的 `shared/task-runtime.mjs`、`tools/build-task-runtime.mjs`、`tests/task-runtime.test.mjs`。
 
-管理助手 HOME 集中维护[决策样本](https://github.com/wr5912/platform-manager-dsh-home/blob/main/docs/harness-research/decision-samples.md)和[算力变体](https://github.com/wr5912/platform-manager-dsh-home/blob/main/docs/harness-research/compute-variants.md)研究方法。平台的决策样本读写、校验与导出见[当前数据契约](platform-design/03_存储架构与数据契约.md#当前决策样本与结构化阅读)。
+管理助手 HOME 集中维护[决策样本](https://github.com/wr5912/platform-manager-dsh-home/blob/feat/PLATFORM-quasi-production-20261122/docs/harness-research/decision-samples.md)和[算力变体](https://github.com/wr5912/platform-manager-dsh-home/blob/feat/PLATFORM-quasi-production-20261122/docs/harness-research/compute-variants.md)研究方法。平台的决策样本读写、校验与导出见[当前数据契约](platform-design/03_存储架构与数据契约.md#当前决策样本与结构化阅读)。
 
 | 历史研究正文 | 程序仓回读命令 |
 | --- | --- |

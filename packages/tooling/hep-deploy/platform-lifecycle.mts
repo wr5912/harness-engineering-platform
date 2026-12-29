@@ -13,7 +13,6 @@ import { nativeModelEnvironment, withoutPlatformInjectedModelCredential } from '
 import { isListenIPv4, routeSourceIPv4 } from '../../host/hep-context/contracts/listen-address.ts'
 import { defaultAssetRoot, defaultProgramRoot, userHome, workspaceLocalPath, workspaceScratchDirectory } from '../../host/hep-context/contracts/paths.ts'
 import { writeMigrationFile } from '../../host/hep-context/contracts/migration-file.ts'
-import { systemdUserEnvironment } from '../../host/hep-context/contracts/runtime-environment.ts'
 import { checkSourceWorkspaceDataRoot, lockSourceWorkspaceLayout, sourceWorkspaceRoot } from './workspace-layout-lock.mts'
 import { managedSourcePlatformState, pendingSourceBootstrap, platformReadyState, sourceBootstrapHandoff, sourceBootstrapServicePath,
   sourceDataRoot, sourcePlatformServiceDataRoot } from './bootstrap/source-layout.mts'
@@ -25,7 +24,6 @@ import { managedState, ownsPort, stopPlatformProcess, type PlatformServiceState 
 
 export { managedState, ownsPort, waitForPlatformModuleReadiness } from './platform-service-state.mts'
 export { platformHealthEndpointsMissing, waitForPlatformModules } from './platform-readiness.mts'
-export { systemdUserEnvironment } from '../../host/hep-context/contracts/runtime-environment.ts'
 
 const programRoot = defaultProgramRoot()
 const execute = promisify(execFile)
@@ -185,6 +183,11 @@ export function renderAutostartUnit(root = programRoot, dataRoot = defaultAssetR
     `EnvironmentFile=-${systemdPath(platformEnvPath(root))}`,
     `ExecStart=${systemdQuote(join(root, 'packages/tooling/hep-deploy/platform-support/dsh-platform'))} start --foreground --recover`, 'Restart=always', 'RestartPreventExitStatus=78', 'RestartSec=500ms',
     'TimeoutStartSec=10min', 'TimeoutStopSec=45s', 'KillMode=control-group', '', '[Install]', 'WantedBy=default.target', ''].join('\n')
+}
+export function systemdUserEnvironment(env = process.env, uid = process.getuid?.()) {
+  if (uid === undefined) return env
+  const runtime = env.XDG_RUNTIME_DIR || `/run/user/${uid}`
+  return { ...env, XDG_RUNTIME_DIR: runtime, DBUS_SESSION_BUS_ADDRESS: env.DBUS_SESSION_BUS_ADDRESS || `unix:path=${runtime}/bus` }
 }
 function commandEnvironment(command: string, args: string[]) {
   return command === 'systemctl' && args.includes('--user') ? systemdUserEnvironment() : process.env

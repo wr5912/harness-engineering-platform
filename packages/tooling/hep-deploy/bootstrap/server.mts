@@ -7,8 +7,7 @@ import { requirePlatformLayout } from '../../../host/hep-context/contracts/direc
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
-import { extensionDigest, initializeWorkspace, inspectWorkspace, previewWorkspace, rememberWorkspace, type SetupRequest } from './workspace.ts'
-import { readBootstrapRepositoryDraft, retireBootstrapRepositoryDraft, saveBootstrapRepositoryDraft } from './repository-draft.ts'
+import { bootstrapRepositoryDefaults, extensionDigest, initializeWorkspace, inspectWorkspace, previewWorkspace, rememberWorkspace, type SetupRequest } from './workspace.ts'
 import { managedState } from '../platform-lifecycle.mts'
 import { installedToolBin } from '../bundle-layout.mts'
 import { lockSourceWorkspaceLayout, sourceWorkspaceRoot } from '../workspace-layout-lock.mts'
@@ -39,7 +38,7 @@ export function handoffService(from: string, to: string, programRoot: string) {
   }
 }
 
-async function requestBody(req: IncomingMessage): Promise<unknown> {
+async function requestBody(req: IncomingMessage): Promise<SetupRequest> {
   let body = ''
   for await (const chunk of req) {
     body += chunk.toString()
@@ -155,8 +154,6 @@ async function serveApply(context: BootstrapContext, input: SetupRequest, server
     handoffService(options.root, root, options.programRoot)
     rememberWorkspace(root)
     writeFileSync(options.resultFile, JSON.stringify({ root }) + '\n', { mode: 0o600, flag: 'wx' })
-    try { retireBootstrapRepositoryDraft(plan.repositoryDraftRevision) }
-    catch { console.warn('首次初始化已完成，Git 仓库草稿无法清理，请检查其文件权限。') }
     context.phase = 'ready'
     respondAndHandoff(server, res, { ok: true, root, normalUrl, businessRepository, businessPluginRepository })
   } catch (failure) {
@@ -173,19 +170,13 @@ async function serveBootstrapApi(context: BootstrapContext, path: string, req: I
   }
   if (path === base + 'bootstrap/status' && req.method === 'GET') {
     const current = await inspectWorkspace(context.root)
-    const draft = readBootstrapRepositoryDraft()
-    return reply(res, 200, { ...current, ...draft.repositories, repositoryDraftRevision: draft.revision, phase: context.phase, error: context.error })
+    return reply(res, 200, { ...current, ...bootstrapRepositoryDefaults(), phase: context.phase, error: context.error })
   }
   if (req.method !== 'POST' || req.headers.origin !== `http://${req.headers.host}`) {
     return reply(res, 403, { error: '请从初始化页面发起操作' })
   }
   if (req.headers['content-type']?.split(';')[0] !== 'application/json') return reply(res, 415, { error: '请使用 JSON 请求' })
-  const body = await requestBody(req)
-  if (path === base + 'bootstrap/repositories') {
-    if (context.phase !== 'idle') return reply(res, 409, { error: '请等待当前初始化完成' })
-    return reply(res, 200, { repositoryDraftRevision: saveBootstrapRepositoryDraft(body).revision })
-  }
-  const input = body as SetupRequest
+  const input = await requestBody(req)
   if (path === base + 'bootstrap/preview') {
     const unlock = lockBootstrapLayout(context)
     try { return reply(res, 200, await previewWorkspace(input, context.sourceProgram)) }

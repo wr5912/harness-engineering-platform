@@ -1,9 +1,7 @@
 import { createHash, createPrivateKey, createPublicKey, sign, verify } from 'node:crypto'
 import { lstatSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { isDeepStrictEqual } from 'node:util'
 import { requireLayout, requirePlatformLayout, workspaceDirectoryLayout } from '../../host/hep-context/contracts/directory-layout.ts'
-import { installedRuntimeImage, runtimeImageIdentity, type RuntimeImageIdentity } from '../../host/hep-context/contracts/installed-workspace-identity.ts'
 import { managerHome } from '../../host/hep-context/contracts/manager-home.ts'
 import { dshSourceLockPath, readDshSourceLock } from '../../host/hep-context/contracts/source-lock.ts'
 import { run } from './fsutil.mts'
@@ -14,8 +12,6 @@ export const signatureName = 'platform-update.sig'
 export const manifestByteLimit = 64 * 1024
 export const signatureBytes = 64
 export const platformLayoutResource = 'packages/host/hep-context/resources/directory-layout.json'
-const migrationRoots = ['packages/host/hep-persistence-postgres/resources/migrations', 'platform/store/migrations']
-export const programMigrationPath = (path: string) => migrationRoots.some(prefix => path === prefix || path.startsWith(prefix + '/'))
 export const componentArchives = {
   program: 'program.tar',
   managerHome: 'manager-home.tar',
@@ -27,7 +23,7 @@ const commitPattern = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
 const digestPattern = /^[0-9a-f]{64}$/
 
 type Target = { arch: Arch; layoutVersion: number; dataLayoutSha256: string; programCommit: string;
-  dshCommit: string; dshVersion: string; dshLockSha256: string; runtime?: RuntimeImageIdentity }
+  dshCommit: string; dshVersion: string; dshLockSha256: string }
 type Payload = { commit: string; sha256: string; bytes: number }
 type Component = keyof typeof componentArchives
 
@@ -53,16 +49,12 @@ function checkedManifest(bytes: Buffer, target: Target) {
     || required.dshLockSha256 !== target.dshLockSha256 || required.programCommit !== target.programCommit) {
     throw new Error('平台独立升级与已安装的程序、DSH 或数据目录合同不兼容')
   }
-  const runtime = required.runtime
-  if (runtime !== undefined && (!dictionary(runtime) || !runtimeImageIdentity(runtime) || !isDeepStrictEqual(runtime, target.runtime))) {
-    throw new Error('平台独立升级与已安装的标准 Runtime 不兼容')
-  }
   const payloads = value.components
   if (!dictionary(payloads) || Object.keys(payloads).length !== components.length
     || !components.every(name => Object.hasOwn(payloads, name) && isPayload(payloads[name]))) {
     throw new Error('平台独立升级清单须指定程序、管理 HOME 和平台插件三份制品')
   }
-  return { payloads: payloads as Record<Component, Payload>, runtime: runtime as RuntimeImageIdentity | undefined }
+  return payloads as Record<(typeof components)[number], Payload>
 }
 
 function ordinaryFile(path: string) {
@@ -80,13 +72,12 @@ export function writePlatformUpdateManifest(root: string, signingKey: string, ta
     return [name, { commit: commits[name], bytes: ordinaryFile(path).size, sha256: sha256File(path) }]
   }))
   const bytes = Buffer.from(JSON.stringify({ kind: 'platform-update', schemaVersion: 1, arch, compatibility, components: payloads }) + '\n')
-  const checked = checkedManifest(bytes, target)
+  checkedManifest(bytes, target)
   writeFileSync(join(root, manifestName), bytes, { flag: 'wx', mode: 0o600 })
   writeFileSync(join(root, signatureName), sign(null, bytes, key), { flag: 'wx', mode: 0o600 })
-  return { manifestSha256: createHash('sha256').update(bytes).digest('hex'), compatibility, components: checked.payloads }
 }
 
-function verifyArchives(root: string, payloads: Record<Component, Payload>) {
+function verifyArchives(root: string, payloads: ReturnType<typeof checkedManifest>) {
   return Object.fromEntries(components.map(name => {
     const payload = payloads[name]
     const archive = componentArchives[name]
@@ -120,18 +111,10 @@ export function verifyPlatformUpdate(bundleRoot: string, trustedKey: string, tar
   }
   const bytes = readFileSync(manifest)
   if (!verify(null, bytes, key, readFileSync(signature))) throw new Error('平台独立升级清单签名不符')
-  const checked = checkedManifest(bytes, target)
-  const payloads = verifyArchives(root, checked.payloads)
-  const { arch, runtime: _installed, ...compatibility } = target
+  const payloads = verifyArchives(root, checkedManifest(bytes, target))
+  const { arch, ...compatibility } = target
   return { status: 'verified' as const, manifestSha256: createHash('sha256').update(bytes).digest('hex'),
-    arch, programCommit: target.programCommit, compatibility: { ...compatibility, ...(checked.runtime && { runtime: checked.runtime }) },
-    components: payloads }
-}
-
-export function platformUpdateTargetMatches(target: Target, release: Pick<ReturnType<typeof verifyPlatformUpdate>, 'arch' | 'compatibility'>) {
-  const { runtime, ...installed } = target
-  return isDeepStrictEqual({ ...installed, ...(release.compatibility.runtime && { runtime }) },
-    { arch: release.arch, ...release.compatibility })
+    arch, programCommit: target.programCommit, compatibility, components: payloads }
 }
 
 export function platformUpdateTarget(programRoot: string, dataRoot: string) {
@@ -140,11 +123,9 @@ export function platformUpdateTarget(programRoot: string, dataRoot: string) {
   const arch = process.arch === 'x64' ? 'amd64' : process.arch
   if (arch !== 'amd64' && arch !== 'arm64') throw new Error('平台独立升级未声明支持此主机架构')
   const programCommit = run('git', ['-C', programRoot, 'rev-parse', 'HEAD']).trim()
-  const runtime = installedRuntimeImage(programRoot)
   const target: Target = {
     arch, layoutVersion: workspaceDirectoryLayout(workspace).version, programCommit, dshCommit: source.commit, dshVersion: source.cli_version,
     dataLayoutSha256: sha256File(join(programRoot, platformLayoutResource)), dshLockSha256: sha256File(dshSourceLockPath(programRoot)),
-    ...(runtime && { runtime }),
   }
   return { workspace, target }
 }

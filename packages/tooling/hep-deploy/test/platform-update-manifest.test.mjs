@@ -15,7 +15,7 @@ import { dshSourceLockFile } from '../../../host/hep-context/contracts/source-lo
 import { bundlePaths, deployToolLayout } from '../bundle-layout.mts'
 import { run, tarCreate, tarList, zipCreate, zipExtract } from '../fsutil.mts'
 import { collectEntries, sha256File, writeManifest } from '../manifest.mts'
-import { platformUpdateTarget, platformUpdateTargetMatches, verifyPlatformUpdate } from '../platform-update-manifest.mts'
+import { platformUpdateTarget, verifyPlatformUpdate } from '../platform-update-manifest.mts'
 import { programDependencyProjects } from '../program-dependencies.mts'
 import { snapshotRepository } from '../repository.mts'
 import { workspaceInstallDataPath } from '../workspace.mts'
@@ -63,15 +63,6 @@ test('平台独立升级只接受受信签名和三个完整制品，检查实�
   assert.throws(() => check({ ...laboratory, dshCommit: 'c'.repeat(40) }), /不兼容/)
   assert.throws(() => check({ ...laboratory, dshLockSha256: 'd'.repeat(64) }), /不兼容/)
   assert.throws(() => check({ ...laboratory, programCommit: 'd'.repeat(40) }), /不兼容/)
-  const runtime = { id: 'sha256:' + '1'.repeat(64), fingerprint: 'sha256:' + '2'.repeat(64) }
-  assert.ok(platformUpdateTargetMatches({ ...laboratory, runtime }, report))
-  signed({ ...manifest, compatibility: { ...manifest.compatibility, runtime } })
-  const bound = check({ ...laboratory, runtime })
-  assert.deepEqual(bound.compatibility.runtime, runtime)
-  assert.ok(platformUpdateTargetMatches({ ...laboratory, runtime }, bound))
-  assert.equal(platformUpdateTargetMatches(laboratory, bound), false)
-  assert.throws(() => check(), /标准 Runtime 不兼容/)
-  assert.throws(() => check({ ...laboratory, runtime: { ...runtime, fingerprint: 'sha256:' + '3'.repeat(64) } }), /标准 Runtime 不兼容/)
   signed(manifest, generateKeyPairSync('ed25519').privateKey)
   assert.throws(check, /签名不符/)
   signed({ ...manifest, components: { ...manifest.components, data: manifest.components.program } })
