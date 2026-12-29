@@ -1,5 +1,5 @@
 {
-  "Dockerfile": "sha256:e62e4be2311ea37a713a591edb82ea9b98246cee9039cc14bda2ad924d08a88a",
+  "Dockerfile": "sha256:4c8754195f2d53798b1d100773ead0d8ae98080435d1f68e0922fb51b8d93672",
   "dsh-cli.sh": "sha256:27eabdd8633c89a32b700235464e9d88007d39a98759f5ba563589eb7b5726cf",
   "omit-dsh-mcp-test-deps.mts": "sha256:92ecc41e8d9185d3b44e0425a0ab70601a3367b485c1b11a4d0c0136cf9b7bea",
   "apt-snapshot.sources": "sha256:7bde8bae616f31b3abcf46ea33ede833218c42a71388642b04329a0fd3b4fd81",
