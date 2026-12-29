@@ -12,7 +12,7 @@ function verifyPublication(file: string, anchored: string, previous: Stats) {
     || latest.ctimeMs !== previous.ctimeMs) throw new Error('发布文件已发生变化：' + file)
 }
 
-export function atomicWrite(root: string, file: string, body: string | Buffer, desiredMode?: number) {
+export function atomicWrite(root: string, file: string, body: string | Uint8Array, desiredMode?: number) {
   ensurePublicationParent(file, root)
   const previous = lstatSync(file, { throwIfNoEntry: false })
   if (previous && (!previous.isFile() || previous.nlink !== 1)) throw new Error('发布目标须为单链接普通文件：' + file)

@@ -1,3 +1,4 @@
+import { once } from 'node:events'
 import { setTimeout as delay } from 'node:timers/promises'
 import { configuredMcpFetch, withClient } from '@harness-engineering-platform/hep-mcp/client-http'
 import { configuredGroupTarget, snapshot, type validatedConfiguration } from '@harness-engineering-platform/hep-mcp/client-configuration'
@@ -446,12 +447,10 @@ async function waitForCompositions(active: MountedPreset, ready: Promise<void>, 
   signal?.throwIfAborted()
   const lifetime = signal ? AbortSignal.any([signal, active.controller.signal]) : active.controller.signal
   if (lifetime.aborted) return
-  const { promise, resolve } = Promise.withResolvers<void>()
-  const abort = () => resolve()
-  lifetime.addEventListener('abort', abort, { once: true })
+  const waiting = new AbortController()
   try {
-    await Promise.race([ready.catch(() => {}), promise])
-  } finally { lifetime.removeEventListener('abort', abort) }
+    await Promise.race([ready.catch(() => {}), once(lifetime, 'abort', { signal: waiting.signal })])
+  } finally { waiting.abort() }
   signal?.throwIfAborted()
 }
 
