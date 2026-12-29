@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { contract, ensureDirectory, requirePlatformLayout } from '@harness-engineering-platform/hep-context/directory-layout'
+import { ensureDirectory, requirePlatformLayout, workspaceDirectoryLayout } from '@harness-engineering-platform/hep-context/directory-layout'
 import { withPostgresGcReceipt } from '@harness-engineering-platform/hep-persistence-postgres/gc-receipt'
 import { databaseUrlFile } from '@harness-engineering-platform/hep-persistence-postgres/postgres-store'
 
@@ -10,7 +10,7 @@ type Result = { removedBytes: number; failed: unknown[] }
 
 function localReceipt(programRoot: string, dataRoot: string, id: string) {
   const root = requirePlatformLayout(programRoot, dataRoot)
-  const directory = ensureDirectory(root, join(contract.repositories.data, '.hep/state/gc-runs'))
+  const directory = ensureDirectory(root, workspaceDirectoryLayout(root).gc.receiptDirectories.workspace)
   return join(directory, id + '.jsonl')
 }
 

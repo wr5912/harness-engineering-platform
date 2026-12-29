@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import childProcess, { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync,
   symlinkSync, writeFileSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import test from 'node:test'
@@ -174,6 +175,14 @@ test('定期 GC 回收中断打包的共享目录条目，并保留原始资源�
 
 test('正常打包按登记收尾，按要求保留暂存直到原生入口解除引用', t => {
   const { controlRoot: root, programRoot } = fixture(t)
+  const execFileSync = childProcess.execFileSync
+  const docker = t.mock.method(childProcess, 'execFileSync', (file, ...args) => {
+    if (file !== 'docker') return execFileSync(file, ...args)
+    assert.deepEqual(args[0], ['ps', '-aq'])
+    return ''
+  })
+  syncBuiltinESMExports()
+  t.after(() => { docker.mock.restore(); syncBuiltinESMExports() })
   const source = write(join(programRoot, '.hep/state/deploy-platform-assets/amd64/runtime.bin'), 'runtime')
   for (const keep of [false, true]) {
     const scratch = allocatePlatformPackageScratch(programRoot, keep)
@@ -261,6 +270,16 @@ test('文件回执先登记清理候选，再记录实际结果和私有权限',
   const [start, finish] = receiptRows(result.audit.path)
   assert.deepEqual(result, { ...outcome, audit: { kind: 'file', id: start.id, path: join(directory, start.id + '.jsonl') } })
   assert.deepEqual(finish, outcome)
+})
+
+test('七仓文件回执写入分离后的数据根', async t => {
+  const { root, to, dataRoot: oldDataRoot, switchLayout } = relocatedTask(t)
+  switchLayout()
+  const programRoot = join(root, contract.repositories.program), dataRoot = join(root, to)
+  const result = await withGcAudit({ programRoot, dataRoot, scope: 'split:control-files', apply: false, candidates: [] },
+    async () => ({ removedBytes: 0, failed: [] }))
+  assert.equal(dirname(result.audit.path), join(dataRoot, '.hep/state/gc-runs'))
+  assert.equal(existsSync(oldDataRoot), false)
 })
 
 test('回执追加失败标记，并在数据根的本地目录被链接时阻止清理', async t => {
