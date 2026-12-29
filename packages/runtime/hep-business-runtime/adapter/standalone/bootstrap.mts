@@ -10,6 +10,7 @@ import platformCatalog from '@harness-engineering-platform/hep-context/plugin-ca
 import { configPath, configuredServers, readEnvironment, readStandaloneConfig, runtimeRoot, validateStandaloneConfig, writeStandaloneConfig, type StandaloneConfig } from './config.mts'
 import { migrateStandaloneConnections, missingStandaloneMcpServers } from '@harness-engineering-platform/hep-mcp/standalone-connections'
 import { mcpConnectionsFromPatches } from '@harness-engineering-platform/hep-mcp/harness-connections'
+import { isPlatformGroupReference } from '../../../../host/hep-context/contracts/mcp-group-reference.ts'
 import { projectStandaloneBoundary } from '@harness-engineering-platform/hep-deploy/standalone-projection'
 import { parseHarnessRuntime } from '../../../../host/hep-assets/contracts/harness-runtime-config.ts'
 import { projectHarnessPresets } from '../../../../host/hep-assets/contracts/harness-preset-projection.ts'
@@ -232,7 +233,9 @@ export function initializeStandalone({ root = runtimeRoot(), home = process.env.
   const modelFile = modelPatchPath(root, home, seed.profile)
   seed.modelPatch = existsSync(modelFile) ? load(readFileSync(modelFile, 'utf8'), { schema: patchSchema }) as unknown[] : initial.modelPatch
   const connections = mcpConnectionsFromPatches(sourcePatches(seed.profilePatch))
-  seed.mcp.servers.push(...missingStandaloneMcpServers(connections.servers, seed.mcp.servers, () => initial.mcp.servers))
+  const nativeServers = connections.servers.filter(server =>
+    !isPlatformGroupReference(server) || !seed.mcp.groups.some(group => group.id === server.id))
+  seed.mcp.servers.push(...missingStandaloneMcpServers(nativeServers, seed.mcp.servers, () => initial.mcp.servers))
   prepareRuntimePackages(home, installAnchor, runtimeDirectory(root), seed.profile === 'sdk')
   const saved = writeStandaloneConfig(seed, home)
   const secret = join(seedDirectory(root), 'environment.llm-api-key')

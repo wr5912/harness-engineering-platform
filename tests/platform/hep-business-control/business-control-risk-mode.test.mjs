@@ -20,13 +20,14 @@ try {
     export * from '@harness-engineering-platform/hep-business-control/runtime-reports';
     export { registerBusinessInboxChecks } from './packages/runtime/hep-business-runtime/src/index.ts';
     export { registerBusinessApiBridge } from './packages/runtime/hep-business-runtime/src/http-bridge.ts';
+    export { registerManagement } from './packages/host/hep-mcp/src/management-dispatch.ts';
     export { managedDispatch } from '@harness-engineering-platform/hep-business-control/mcp-operation'`, resolveDir: program, loader: 'ts' },
     outfile: join(buildRoot, 'control.mjs'), bundle: true, platform: 'node', format: 'esm', alias: businessPackageSources(program), plugins: [managerSources], logLevel: 'silent' })
 } catch (error) {
   rmSync(buildRoot, { recursive: true, force: true })
   throw error
 }
-const { createBusinessControlHandler, getBusinessControl, sharedInstanceIdentity, withBusinessContext, registerBusinessApiBridge, registerBusinessInboxChecks, registerBusinessReport, readBusinessReport, setBusinessReportHeaderResolver, managedDispatch } = await import(`file://${join(buildRoot, 'control.mjs')}`)
+const { createBusinessControlHandler, getBusinessControl, sharedInstanceIdentity, withBusinessContext, registerBusinessApiBridge, registerBusinessInboxChecks, registerBusinessReport, readBusinessReport, setBusinessReportHeaderResolver, managedDispatch, registerManagement } = await import(`file://${join(buildRoot, 'control.mjs')}`)
 test.after(() => rmSync(buildRoot, { recursive: true, force: true }))
 const owner = { principal: { kind: 'owner' } }
 const future = () => new Date(Date.now() + 60000).toISOString()
@@ -109,6 +110,46 @@ test('日程版本过期时通过 DSH RPC 信封返回冲突，且不提交编�
   assert.equal(response.status, 200)
   assert.deepEqual(await response.json(), { type: 'server-response', rpcId: 'edit-stale',
     result: { ok: true, value: { id: task.id, code: 'schedule_conflict' } } })
+})
+
+test('平台编排沿用业务身份，只能发现和调用启用的 OpenAPI 来源', async t => {
+  const f = await fixture(t)
+  const source = { id: 'soc', enabled: true, specUrl: f.origin + '/openapi.json' }
+  const operation = { serverId: source.id, operationId: 'lookup', kind: 'read', method: 'GET', target: f.origin + '/asset' }
+  f.config.operations.push(operation)
+  f.save()
+  let dispatch
+  let effects = 0
+  registerManagement({}, {
+    workspaceId: f.root, exposeManagementRoutes: true,
+    servers: { get: () => [source, { ...source, id: 'disabled', enabled: false },
+      { id: 'native', enabled: true, url: f.origin + '/mcp', tools: { mode: 'all' } }] },
+    groups: { get: () => [] }, sharedToken: { get: () => '' },
+    openapi: { validateSpecUrl() {} },
+    platformDispatch: handler => { dispatch = handler },
+    platformExecute: managedDispatch(f.root),
+    withManagement(run, peer) {
+      assert.equal(peer, owner, '管理入口需要原有管理身份')
+      return run()
+    },
+  }, path => path, false, {
+    discoverServer: server => ({ id: server.id }),
+    callManagedTool: server => server.platformExecute(operation, () => ++effects),
+  })
+  const discover = { action: 'test', serverId: source.id }
+  const tool = { action: 'callTool', serverId: source.id, toolName: 'lookup', arguments: {} }
+  const business = request => withBusinessContext(f.context, () => dispatch(request))
+  assert.deepEqual(await business(discover), { status: 200, value: { id: source.id } })
+  assert.deepEqual(await business(tool), { status: 200, value: 1 })
+  f.control.updateRestriction({ scope: { ...f.context.scope, serverId: source.id }, deniedActions: ['read'], active: true, reason: 'deny lookup' })
+  assert.equal((await business(tool)).status, 400)
+  assert.equal(effects, 1)
+  for (const request of [{ ...discover, action: 'refresh' }, { action: 'test', groupId: 'soc' },
+    { ...discover, serverId: 'native' }, { ...discover, serverId: 'disabled' }]) {
+    assert.equal((await business(request)).status, 403)
+  }
+  assert.throws(() => dispatch(discover), /管理入口需要原有管理身份/)
+  assert.equal((await dispatch(discover, undefined, owner)).status, 200)
 })
 
 test('关闭风险评估后可显式解除所选手工限制，其他限制仍有效且不重放业务', async t => {

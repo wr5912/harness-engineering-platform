@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
+import { currentBusinessContext, getBusinessControl } from '@harness-engineering-platform/hep-business-control/runtime-control'
 import { snapshot } from '@harness-engineering-platform/hep-mcp/client-configuration'
 import { validateUrl } from '@harness-engineering-platform/hep-mcp/client-http'
 import { assertConnectionReady, connectionIssue } from '../contracts/connection-readiness.ts'
@@ -164,8 +165,11 @@ async function dispatchManagementAction(server: any, groups: ReturnType<typeof s
 }
 
 export async function dispatchManagementRequest(config: any, request: any, signal: AbortSignal | undefined,
-  errorResponse: (error: unknown) => unknown, handlers: ManagementHandlers) {
+  errorResponse: (error: unknown) => unknown, handlers: ManagementHandlers, scope: 'management' | 'composition' = 'management') {
   signal?.throwIfAborted()
+  if (scope === 'composition' && (request.groupId || !['test', 'callTool', 'readResource'].includes(request.action))) {
+    return managementReply(403, { error: '业务编排只允许发现和调用 OpenAPI 来源' })
+  }
   const current = snapshot(config)
   const timeoutMs = Number.isSafeInteger(request.timeoutMs) && request.timeoutMs > 0 && request.timeoutMs <= 36 * 60_000 ? request.timeoutMs : undefined
   current.servers = current.servers.map(server => ({ ...server, platformSignal: signal, platformTimeoutMs: timeoutMs, platformWorkspaceId: config.workspaceId }))
@@ -174,6 +178,9 @@ export async function dispatchManagementRequest(config: any, request: any, signa
     const server = managementServer(config, current, request, signal)
     if (Boolean(request.serverId) === Boolean(request.groupId)) return managementReply(400, { error: '请选择一个服务器或已保存分组' })
     if (!server) return managementReply(404, { error: request.groupId ? '已保存分组不存在，请重新选择' : 'MCP server not found' })
+    if (scope === 'composition' && (server.enabled === false || !server.specUrl || !server.platformExecute)) {
+      return managementReply(403, { error: '业务编排来源未启用或缺少操作授权' })
+    }
     mask = nativeCredentialMask(server)
     const result = await dispatchManagementAction(server, current.groups, request, handlers)
     return managementReply(result.status, redactManagementReply(result.value, mask))
@@ -209,7 +216,18 @@ export function registerManagement(ctx: any, config: any, publicPath: (path: str
       signal && lifetime ? AbortSignal.any([signal, lifetime]) : lifetime ?? signal, errorResponse, handlers)
     return config.withManagement ? config.withManagement(run, peer) : run()
   }
-  config.platformDispatch?.(platformDispatch)
+  config.platformDispatch?.((request: any, signal?: AbortSignal, peer?: Parameters<ConnectionRpcHandler>[3]) => {
+    const context = !peer && config.exposeManagementRoutes && currentBusinessContext()
+    if (context) {
+      const control = getBusinessControl(config.workspaceId)
+      if (!control.isManagement(context)) {
+        control.acceptContext(context)
+        control.assert(context, 'agent:access', [{ kind: 'agent', id: context.scope.agentId }])
+        return dispatchManagementRequest(config, request, signal, errorResponse, handlers, 'composition')
+      }
+    }
+    return platformDispatch(request, signal, peer)
+  })
   if (!hasTransport || config.exposeManagementRoutes === false) return
 
   async function handler(req: IncomingMessage, res: ServerResponse, peer?: Parameters<ConnectionRpcHandler>[3]) {
