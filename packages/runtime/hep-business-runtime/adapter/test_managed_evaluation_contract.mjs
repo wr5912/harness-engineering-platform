@@ -185,6 +185,9 @@ test('归因只挂载实际当前 Run 和评测 Patch，来源工作区、Preset
   const patch = readFileSync(join(adapter, 'evaluation-registry.patch.yml'), 'utf8')
   for (const tool of ['tool-fs', 'tool-fs-search']) assert.match(patch, new RegExp('- id: ' + tool + '\\n  disabled: false'))
   for (const preset of ['preset-evaluation-judge', 'preset-scenario-analysis']) assert.ok(patch.includes('- id: ' + preset))
+  const persona = load(readFileSync(join(adapter, 'evaluation-presets/scenario-analysis/agent.cordis.yml'), 'utf8'))[0].config
+  assert.equal(persona.complete, true)
+  assert.equal(persona.includeRuntimeContext, false)
   const launch = managedLaunchComposeEnvironment({ ...request, program, resolvedEnvironment: true })
   assert.equal(launch.DSH_ANALYSIS_WORKSPACE_HOST, run)
   assert.equal(launch.DSH_EVAL_TARGET_PRESET, 'scenario-analysis')
