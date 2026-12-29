@@ -2,9 +2,10 @@ import { spawnSync } from 'node:child_process'
 import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { BUSINESS_AGENT_ID, BUSINESS_VARIANT_ID, businessIdentityPath, businessSelector } from '../../hep-assets/contracts/business-identity.ts'
-import { readBusinessAssetContract, readBusinessManifest, validateBusinessAsset } from '../../hep-assets/contracts/business-asset-contract.ts'
+import { readBusinessAssetContract, readBusinessManifest, validateAuthoredBusinessHarness, validateBusinessAsset } from '../../hep-assets/contracts/business-asset-contract.ts'
 import { AssetOperationError } from '../../hep-assets/contracts/asset-error.ts'
 import { dataPath, sha256 } from '../../hep-assets/contracts/asset-files.ts'
+import { readHarnessDeclaration } from '../../hep-assets/contracts/harness-runtime-config.ts'
 
 type Fields = Record<string, unknown>
 type Tier = 'medium' | 'low'
@@ -107,8 +108,28 @@ export function variantDeclarationReader(ErrorType: typeof AssetOperationError) 
   return { invalid, onlyFields, name, tier, variantGit, readDeclaration, readCommittedDeclaration }
 }
 
-const { readDeclaration, readCommittedDeclaration } = variantDeclarationReader(AssetOperationError)
+const { readDeclaration, readCommittedDeclaration, variantGit } = variantDeclarationReader(AssetOperationError)
 export { readCommittedDeclaration as readCommittedBusinessVariant }
+
+export function readFixedBusinessHarness(repository: string, agent: string, fixed: string, variantId?: string) {
+  if (!commit.test(fixed)) throw new AssetOperationError('invalid_request', '固定 Git 提交格式无效')
+  const base = businessIdentityPath({ id: agent, variantId }), path = `${base}/harness.yaml`
+  if (variantGit(repository, ['cat-file', '-t', fixed])?.trim() !== 'commit' || !/^100(?:644|755) blob /.test(variantGit(repository, ['ls-tree', fixed, '--', path]) ?? '')) {
+    throw new AssetOperationError('invalid_source', '固定提交缺少该智能体的 Harness')
+  }
+  const read = (file: string, optional = false) => variantGit(repository, ['show', `${fixed}:${file}`], optional)
+  const text = read(path)!
+  const harness = readHarnessDeclaration(text)
+  if (harness.agent?.id !== agent) throw new AssetOperationError('invalid_source', '固定 Harness 的智能体身份不一致')
+  validateAuthoredBusinessHarness(repository, harness, path, fixed)
+  return { base, harness, read, text }
+}
+
+export function readFixedVariantHarness(repository: string, variant: Pick<Declaration, 'agent_id' | 'id' | 'source_commit' | 'parent_commit'>) {
+  const target = readFixedBusinessHarness(repository, variant.agent_id, variant.source_commit, variant.id)
+  readFixedBusinessHarness(repository, variant.agent_id, variant.parent_commit)
+  return target
+}
 
 function listedVariant(repository: string, agent: string, id: string, requireCommit: boolean) {
   const item = readDeclaration(repository, agent, id)

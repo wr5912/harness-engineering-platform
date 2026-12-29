@@ -9,12 +9,12 @@ import { expandUserPath } from '../../../host/hep-context/contracts/paths.ts'
 import { declaredBusinessAgentsRoot } from '../../../host/hep-context/contracts/workspace.ts'
 import { imageInputDigests, standardImage } from './image-identity.mts'
 import { readStrictJson } from '../../../host/hep-context/contracts/strict-json.ts'
-import { PROGRAM_ROOT, assetRoot, businessSourceIdentity, workspaceId, workspaceLocalPath } from './evaluation-workspace.mts'
+import { PROGRAM_ROOT, assetRoot, businessSourceIdentity, workspaceId } from './evaluation-workspace.mts'
 
 export { readStrictJson as strictJson }
+export { imageFingerprintLabel as IMAGE_LABEL_KEY, selectedWorkspaceImage } from './runtime-image-inspection.mts'
 const adapter = import.meta.dirname
 export const LOCK = join(adapter, 'source.lock.json')
-export const IMAGE_LABEL_KEY = 'org.harness-engineering-platform.dsh.image-build-fingerprint'
 const defaultSource = 'business:security-operations-expert'
 type JsonMap = Record<string, any>
 
@@ -26,23 +26,6 @@ export function effectiveNode() {
     try { accessSync(path, constants.X_OK); return path } catch { continue }
   }
   throw new Error(`环境变量指定的 Node.js 不可执行：${selected}`)
-}
-
-export function selectedWorkspaceImage(repo: string): JsonMap {
-  const path = workspaceLocalPath(repo, 'artifacts', 'runtime-images', 'registry.json')
-  try {
-    const value = readStrictJson(path), selected = value.selected
-    if (!selected || typeof selected !== 'object' || Array.isArray(selected)) return {}
-    if (value.schemaVersion !== 1) console.warn(`dsh-dev warning: Runtime 镜像登记版本为 ${value.schemaVersion}，继续读取所选镜像。`)
-    const { tag, id, fingerprint, arch } = selected
-    if (!id && !tag) throw new Error('selected 没有镜像引用')
-    if (arch !== 'amd64' && arch !== 'arm64') console.warn(`dsh-dev warning: Runtime 镜像架构记录未识别：${arch}，继续使用所选镜像。`)
-    return { local_image_tag: tag || id, image_id: id ?? null, build_fingerprint: fingerprint ?? null, workspace_default: true,
-      platform: `linux/${arch ?? 'None'}` }
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.warn(`dsh-dev warning: Runtime 镜像默认登记不可用（${path}: ${(error as Error).message}），沿用来源默认镜像`)
-    return {}
-  }
 }
 
 export function safeRelativePath(value: unknown): string {

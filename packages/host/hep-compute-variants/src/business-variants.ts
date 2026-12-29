@@ -1,15 +1,14 @@
 import { closeSync, existsSync, realpathSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { load } from 'js-yaml'
-import { BUSINESS_AGENT_ID, BUSINESS_VARIANT_ID, businessIdentity, businessIdentityPath, businessSelector } from '@harness-engineering-platform/hep-assets/business-identity'
+import { BUSINESS_AGENT_ID, BUSINESS_VARIANT_ID, businessIdentity, businessSelector } from '@harness-engineering-platform/hep-assets/business-identity'
 import { businessDetail, harnessSource } from '@harness-engineering-platform/hep-assets/source'
 import { atomicWrite, dataPath } from '@harness-engineering-platform/hep-assets/asset-files'
-import { readBusinessAssetContract, validateAuthoredBusinessHarness, validateBusinessAsset } from '@harness-engineering-platform/hep-assets/business-asset-contract'
+import { readBusinessAssetContract, validateBusinessAsset } from '@harness-engineering-platform/hep-assets/business-asset-contract'
 import { AssetOperationError } from '@harness-engineering-platform/hep-assets/asset-error'
 import { openConfigLock, tryConfigLock } from '@harness-engineering-platform/hep-context/config-lock'
 import { businessAgentsRoot } from '@harness-engineering-platform/hep-context/workspace'
 import { isCodeOnlyModelBinding } from '@harness-engineering-platform/hep-evaluation/workflow-model-route'
-import { activeAgents, businessVariantDeclarations, commit, recordPath, recordRelative, variantDeclarationReader, view,
+import { activeAgents, businessVariantDeclarations, commit, readFixedVariantHarness, recordPath, recordRelative, variantDeclarationReader, view,
   type BusinessVariant, type Declaration } from '@harness-engineering-platform/hep-compute-variants/declarations'
 
 type Fields = Record<string, unknown>
@@ -36,22 +35,9 @@ function fixedCommit(value: unknown, agent: string, variantId?: string) {
   return invalid('请选择所选资产的固定 Git 提交')
 }
 
-function fixedHarness(repository: string, agent: string, fixed: string, variantId?: string) {
-  if (!commit.test(fixed)) invalid('固定 Git 提交格式无效')
-  const base = businessIdentityPath({ id: agent, variantId }), path = `${base}/harness.yaml`
-  if (variantGit(repository, ['cat-file', '-t', fixed])?.trim() !== 'commit' || !/^100(?:644|755) blob /.test(variantGit(repository, ['ls-tree', fixed, '--', path]) ?? '')) {
-    throw new AssetOperationError('invalid_source', '固定提交缺少该智能体的 Harness')
-  }
-  const read = (file: string, optional = false) => variantGit(repository, ['show', `${fixed}:${file}`], optional)
-  const text = read(path)!
-  const harness = load(text) as Record<string, any>
-  if (!harness || harness.agent?.id !== agent) throw new AssetOperationError('invalid_source', '固定 Harness 的智能体身份不一致')
-  validateAuthoredBusinessHarness(repository, harness, path, fixed)
-  return harnessSource(agent, base, harness, read, text)
-}
-
 export function businessVariantRuntime(root: string, variant: BusinessVariant) {
-  const loaded = fixedHarness(businessAgentsRoot(root), variant.agent_id, variant.source_commit, variant.id)
+  const source = readFixedVariantHarness(businessAgentsRoot(root), variant)
+  const loaded = harnessSource(variant.agent_id, source.base, source.harness, source.read, source.text)
   return { profile: loaded.profile as 'web' | 'sdk', model_binding: loaded.harness_runtime?.model_bindings?.main }
 }
 
@@ -67,7 +53,7 @@ export function businessVariantList(root: string, signal?: AbortSignal) {
   return { errors, variants: variants.filter(variant => {
     signal?.throwIfAborted()
     try {
-      fixedHarness(repository, variant.agent_id, variant.source_commit, variant.id)
+      readFixedVariantHarness(repository, variant)
       return true
     } catch (error) {
       errors[`${variant.agent_id}/${variant.id}`] = (error as Error).message
@@ -138,14 +124,14 @@ function registrationInput(request: Fields) {
 
 function checkedRegistration(root: string, repository: string, input: ReturnType<typeof registrationInput>, recover = false) {
   const { agent, id, fixed, parent, variantName, computeTier } = input
-  const target = fixedHarness(repository, agent, fixed, id)
-  fixedHarness(repository, agent, parent)
+  const source = readFixedVariantHarness(repository, { agent_id: agent, id, source_commit: fixed, parent_commit: parent })
   const recorded = readDeclaration(repository, agent, id)
   if (recorded) {
     if (recorded.source_commit === fixed && recorded.parent_commit === parent && recorded.compute_tier === computeTier
       && (recover || recorded.variant_name === variantName)) return recorded
     throw new AssetOperationError('conflict', '变体 ID 已被登记，请刷新目录或选择另一个 ID')
   }
+  const target = harnessSource(agent, source.base, source.harness, source.read, source.text)
   assertVariantMainBinding(computeTier, target.harness_runtime?.model_bindings?.main)
   if (variantGit(repository, ['merge-base', parent, fixed])?.trim() !== parent) invalid('父版不是变体 Git 提交的祖先')
   if (variantGit(repository, ['merge-base', fixed, 'HEAD'])?.trim() !== fixed) invalid('固定提交必须从当前业务分支读取')
@@ -186,6 +172,7 @@ export function renameBusinessVariant(root: string, request: Fields) {
     const current = readDeclaration(repository, agent, id)
     if (!current) throw new AssetOperationError('not_found', '变体不存在，请刷新列表')
     if (current.revision !== request.expected_revision) throw new AssetOperationError('conflict', '变体记录已变化，请重新核对')
+    readFixedVariantHarness(repository, current)
     if (current.variant_name === variantName) return current
     return writeDeclaration(root, repository, { schema_version: 1, id, agent_id: agent, variant_name: variantName, compute_tier: current.compute_tier,
       source_commit: current.source_commit, parent_commit: current.parent_commit })

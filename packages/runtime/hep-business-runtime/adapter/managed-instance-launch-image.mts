@@ -6,8 +6,7 @@ import { redactInstanceText } from '../../../host/hep-context/contracts/redactio
 import { composeProcessEnvironment } from '../../../host/hep-context/contracts/docker-process-environment.ts'
 import { verifyRuntimeDshVersion } from './instance-execution.mts'
 import { managedInstanceTargetFromRegistration } from './managed-instance-target.mts'
-import { readRuntimeImage } from './runtime-image-inspection.mts'
-import { IMAGE_LABEL_KEY, selectedWorkspaceImage } from './source-contract.mts'
+import { imageFingerprintLabel as IMAGE_LABEL_KEY, readRuntimeImage, selectedWorkspaceImage, workspaceRuntimeImageProblem } from './runtime-image-inspection.mts'
 import { readDshSourceLock } from '../../../host/hep-context/contracts/source-lock.ts'
 
 type Json = Record<string, unknown>
@@ -17,7 +16,6 @@ const execute = promisify(execFile)
 const immutableImage = /^sha256:[a-f0-9]{64}$/
 const probeTimeout = 300_000
 const present = (value: unknown): string | undefined => typeof value === 'string' && value ? value : undefined
-const hostPlatform = () => 'linux/' + (process.arch === 'arm64' ? 'arm64' : 'amd64')
 
 function registeredRuntimeImage(current: Json) {
   const imageId = present(current.image_id), platform = present(current.image_platform)
@@ -63,13 +61,9 @@ function launchImageNotes(requested: ReturnType<typeof launchImageRequest>, imag
   const { expectedId, tag, fingerprint, targetPlatform } = requested
   const actual = image.labels?.[IMAGE_LABEL_KEY] ?? '', platform = `${image.os ?? 'None'}/${image.arch ?? 'None'}`
   const validId = immutableImage.test(image.id)
-  if (requested.workspaceDefault && (!validId || image.id !== expectedId)) throw new Error('平台默认 Runtime 镜像 ID 不符，请重新登记。')
-  const host = hostPlatform()
-  if (requested.workspaceDefault && (targetPlatform !== host || platform !== host)) {
-    throw new Error(`平台默认 Runtime 镜像架构不符：本机 ${host}，登记 ${targetPlatform ?? '缺失'}，实际 ${platform}。`)
-  }
-  if (requested.workspaceDefault && (!fingerprint || !immutableImage.test(fingerprint) || actual !== fingerprint)) {
-    throw new Error('平台默认 Runtime 镜像构建指纹与工作区登记不符，请导入锁定的镜像归档并重新核对。')
+  if (requested.workspaceDefault) {
+    const issue = workspaceRuntimeImageProblem(image, { id: expectedId, platform: targetPlatform, fingerprint })
+    if (issue) throw new Error(issue)
   }
   const warnings: string[] = []
   if (!validId) warnings.push(`镜像 ${tag} 的 ID 格式未识别：${image.id ?? 'None'}；继续使用实际引用。`)

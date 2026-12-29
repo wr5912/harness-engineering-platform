@@ -12,6 +12,11 @@ import { IMAGE_LABEL_KEY } from './source-contract.mts'
 
 const locked = JSON.parse(readFileSync(new URL('./source.lock.json', import.meta.url), 'utf8'))
 const tool = fileURLToPath(new URL('./managed-instance-launch-image.mts', import.meta.url))
+const sdkTool = `import { readFileSync } from 'node:fs';
+import { verifyManagedSdkImage } from ${JSON.stringify(new URL('./managed-sdk-target.mts', import.meta.url).href)};
+const fixture = JSON.parse(readFileSync(0, 'utf8'));
+console.log(JSON.stringify(verifyManagedSdkImage(${JSON.stringify(fileURLToPath(new URL('../../../..', import.meta.url)))},
+  fixture.dataRoot, fixture.contract, undefined, AbortSignal.timeout(10000))));`
 const id = 'sha256:' + 'a'.repeat(64), otherId = 'sha256:' + 'b'.repeat(64), fingerprint = 'sha256:' + 'c'.repeat(64)
 const arch = process.arch === 'arm64' ? 'arm64' : 'amd64', otherArch = arch === 'amd64' ? 'arm64' : 'amd64'
 const image = { local_image_tag: 'fixture-runtime:moving', build_fingerprint: fingerprint, platform: `linux/${arch}` }
@@ -33,7 +38,7 @@ appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + '\\n')
 if (args[0] === 'image' && ['tag','ls','rm'].includes(args[1])) process.exit(0)
 else if (args[0] === 'image' && args[1] === 'inspect') {
   if (state.error) { console.error(state.error); process.exit(1) }
-  console.log(state.invalid ?? JSON.stringify(state.metadata))
+  console.log(state.invalid ?? JSON.stringify(args.includes('--format') ? state.metadata : [state.metadata]))
 } else if (args[0] === 'run') {
   if (!args.includes('--network') || !args.includes('--pull') || !args.includes('--read-only')) process.exit(98)
   console.log(state.version ?? ${JSON.stringify(locked.cli_version)})
@@ -45,14 +50,15 @@ else process.exit(99)
   const metadata = { Id: id, Os: 'linux', Architecture: arch, Config: { Labels: { [IMAGE_LABEL_KEY]: fingerprint } } }
   let observation = { metadata }
   writeFileSync(state, JSON.stringify(observation))
-  const call = (payload, descriptor) => {
-    const result = spawnSync(process.execPath, [tool], { input: JSON.stringify({ dataRoot, ...payload }), encoding: 'utf8',
+  const call = (payload, descriptor, args = [tool]) => {
+    const result = spawnSync(process.execPath, args, { input: JSON.stringify({ dataRoot, ...payload }), encoding: 'utf8',
       env: { PATH: bin + ':' + process.env.PATH, HOME: root, DOCKER_HOST: 'unix://' + join(root, 'no-docker.sock'), HARNESS_PLATFORM_SERVICE_ROOT: authority },
       stdio: ['pipe', 'pipe', 'pipe', ...(descriptor === undefined ? [] : [descriptor])], timeout: 10_000 })
     if (result.error) throw result.error
     return { ...result, value: result.stdout.trim() ? JSON.parse(result.stdout) : undefined }
   }
-  return { dataRoot, registry, call, update(value) { observation = { ...observation, ...value }; writeFileSync(state, JSON.stringify(observation)) },
+  return { dataRoot, registry, call, sdk: () => call({ contract: { image } }, undefined, ['--input-type=module', '-e', sdkTool]),
+    update(value) { observation = { ...observation, ...value }; writeFileSync(state, JSON.stringify(observation)) },
     calls: () => existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map(JSON.parse) : [] }
 }
 
@@ -76,9 +82,9 @@ test('启动镜像按登记、来源夹具与显式不可变 ID 决定，忽略�
   assert.equal(verified.value.image_ref, id)
   assert.ok(f.calls()[1].includes('--version'))
   writeFileSync(f.registry, '{')
-  const warning = f.call({ action: 'select' })
-  assert.deepEqual(warning.value, {})
-  assert.match(warning.stderr, /Runtime 镜像默认登记不可用/)
+  const invalid = f.call({ action: 'select' })
+  assert.equal(invalid.status, 1)
+  assert.match(invalid.stderr, /无法读取工作区 Runtime 镜像登记/)
 })
 
 test('启动检查区分默认镜像架构、MCP 角色、普通历史指纹和实际运行镜像', t => {
@@ -112,6 +118,17 @@ test('启动检查区分默认镜像架构、MCP 角色、普通历史指纹和�
   f.update({ metadata: { Id: id, Os: 'linux', Architecture: arch, Config: { Labels: { [IMAGE_LABEL_KEY]: fingerprint } } } })
   const approved = f.call({ action: 'verify', contract: { image }, override: defaultImage })
   assert.equal(approved.status, 0, approved.stderr)
+  assert.equal(f.calls().at(-1).at(-1), 'standard')
+  writeFileSync(f.registry, JSON.stringify({ schemaVersion: 1, selected: { id, arch, fingerprint: otherId } }))
+  const beforeSdk = f.calls().length
+  const incompatibleSdk = f.sdk()
+  assert.equal(incompatibleSdk.status, 1)
+  assert.match(incompatibleSdk.stderr, /构建指纹与工作区登记不符/)
+  assert.deepEqual(f.calls().slice(beforeSdk).map(args => args.slice(0, 2)), [['image', 'inspect']])
+  writeFileSync(f.registry, JSON.stringify({ schemaVersion: 1, selected: { id, arch, fingerprint } }))
+  const approvedSdk = f.sdk()
+  assert.equal(approvedSdk.status, 0, approvedSdk.stderr)
+  assert.equal(approvedSdk.value.image_id, id)
   assert.equal(f.calls().at(-1).at(-1), 'standard')
 })
 

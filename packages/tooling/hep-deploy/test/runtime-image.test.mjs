@@ -362,13 +362,17 @@ test('部署命令按新实例实际使用的默认 ID 检查镜像，不扫描�
   f.state({ selected: { ...selection, id: id('d') } })
   assert.match(f.call('runtime-image-readiness').message, /实际 windows\/amd64/)
   f.state({ selected: { ...selection, id: id('b'), fingerprint: id('a') } })
-  assert.equal(f.call('runtime-image-readiness').state, 'warning')
+  const wrongFingerprint = f.call('runtime-image-readiness')
+  assert.equal(wrongFingerprint.state, 'unavailable')
+  assert.match(wrongFingerprint.message, /构建指纹与工作区登记不符/)
   f.state({ verifiedById: { [id('b')]: { id: id('b'), source: { kind: 'build-evidence' } } } })
   const standard = f.call('runtime-image-readiness')
   assert.equal(standard.state, 'ready')
   assert.equal(standard.reference, identity.tag)
   writeFileSync(f.registry, '{')
-  assert.deepEqual(f.call('runtime-image-readiness'), standard)
+  const damagedRegistry = f.call('runtime-image-readiness')
+  assert.equal(damagedRegistry.state, 'unavailable')
+  assert.match(damagedRegistry.message, /无法读取工作区 Runtime 镜像登记/)
   assert.equal(readFileSync(f.registry, 'utf8'), '{')
   assert.equal(existsSync(join(f.root, '.hep/state/artifacts/runtime-images/proofs')), false)
 })
@@ -380,7 +384,7 @@ test('Docker 权限、连接及代理故障保持不可用状态', t => {
     ['proxy error while reading Docker response: No such image', /无法读取默认镜像信息/],
   ]) {
     const f = fixture(t, [], { noPython: true, inspectError })
-    f.state({ selected: { id: id('a'), arch: 'amd64' } })
+    f.state({ selected: { id: id('a'), arch: 'amd64', fingerprint: identity.fingerprint } })
     const readiness = f.call('runtime-image-readiness')
     assert.equal(readiness.state, 'unavailable')
     assert.equal(readiness.reference, id('a'))
@@ -394,7 +398,9 @@ test('实例镜像检查从 hep 和产品 CLI 直接进入 Node，支持选定�
   f.state({ selected: { id: id('b'), tag: identity.tag, arch: 'amd64', fingerprint: identity.fingerprint } })
   const alternate = join(f.root, 'alternate')
   mkdirSync(join(alternate, '.hep/state/artifacts/runtime-images'), { recursive: true })
-  writeFileSync(join(alternate, '.hep/state/artifacts/runtime-images/registry.json'), JSON.stringify({ selected: { id: id('a'), arch: 'amd64' } }))
+  writeFileSync(join(alternate, '.hep/state/artifacts/runtime-images/registry.json'), JSON.stringify({
+    schemaVersion: 1, selected: { id: id('a'), arch: 'amd64', fingerprint: identity.fingerprint },
+  }))
   const unavailable = join(f.root, 'missing-python')
   const call = (entry, args) => spawnSync(join(repo, entry), ['instance', ...args], {
     cwd: f.root, encoding: 'utf8', env: { ...f.environment, HEP_NODE: process.execPath, HEP_PYTHON: unavailable, HARNESS_PYTHON: unavailable },
@@ -417,7 +423,7 @@ test('实例镜像检查从 hep 和产品 CLI 直接进入 Node，支持选定�
 
 test('Docker 镜像预检以同一截止时间终止迟到的查询', t => {
   const f = fixture(t, [metadata('a', identity.tag, identity.fingerprint)], { noPython: true, inspectDelay: 9000 })
-  f.state({ selected: { id: id('a'), arch: 'amd64' } })
+  f.state({ selected: { id: id('a'), arch: 'amd64', fingerprint: identity.fingerprint } })
   const readiness = f.call('runtime-image-readiness')
   assert.equal(readiness.state, 'unavailable')
   assert.equal(readiness.reference, id('a'))
@@ -744,17 +750,15 @@ test('错误架构、历史用途镜像和缺少基础物件都拒绝替换既�
   assert.equal(f.calls().some(args => args[0] === 'run' && args.includes(managed.Id)), false)
 })
 
-test('无proof和构建指纹的镜像仍可设为默认，列表保留选择并报告差异', t => {
+test('缺构建指纹的镜像不能覆盖工作区已登记默认镜像', t => {
   const image = metadata('a', 'local/hep_standard_image:editable'); image.Config.Labels = {}
-  const f = fixture(t, [image])
-  const selected = f.call('runtime-image-select', ['--image', image.Id])
-  assert.equal(selected.selected.id, image.Id)
-  assert.equal(selected.selected.fingerprint, '')
-  assert.ok(selected.warnings.some(value => value.includes('指纹不符')))
-  const listed = f.call('runtime-image-list')
-  assert.equal(listed.selected.id, image.Id)
-  assert.equal(listed.items[0].standard, false)
-  assert.ok(listed.items[0].compatibility.checkedAt)
+  const existing = metadata('b', identity.tag, identity.fingerprint)
+  const f = fixture(t, [image, existing])
+  f.state({ selected: { id: existing.Id, tag: identity.tag, arch: 'amd64', fingerprint: identity.fingerprint } })
+  const before = readFileSync(f.registry)
+  assert.throws(() => f.call('runtime-image-select', ['--image', image.Id]), /缺少有效的构建指纹/)
+  assert.deepEqual(readFileSync(f.registry), before)
+  assert.equal(f.call('runtime-image-readiness').image_id, existing.Id)
 })
 
 test('构建证据错误只提醒，实际镜像可选择且不伪造已验证来源', t => {

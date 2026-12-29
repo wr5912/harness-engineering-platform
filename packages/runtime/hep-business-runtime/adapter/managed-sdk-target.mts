@@ -7,18 +7,16 @@ import { tryConfigLock } from '../../../host/hep-context/contracts/config-lock.t
 import { ensureDirectory, initInstanceWorkspace, requirePlatformLayout } from '../../../host/hep-context/contracts/directory-layout.ts'
 import { managedRuntimeFileRoot } from './instance-assets.ts'
 import { InstanceRegistry, businessSourceIdentity, instanceBelongsToWorkspace, instancesRoot, workspaceDescriptor } from './evaluation-workspace.mts'
-import { nativeImagePlatform } from './image-identity.mts'
 import { composeProcessEnvironment } from '../../../host/hep-context/contracts/docker-process-environment.ts'
 import { verifyRuntimeDshVersion } from './instance-execution.mts'
 import { acquireManagedInstanceLock } from './managed-instance-host-lock.mts'
 import { managedProjectName, readManagedLaunchRegistration, scopedManagedProject, verifyManagedDockerRegistration } from './managed-instance-target.mts'
 import { runtimeRoleLabel } from './runtime-role.mts'
-import { IMAGE_LABEL_KEY, selectedWorkspaceImage } from './source-contract.mts'
+import { imageFingerprintLabel as IMAGE_LABEL_KEY, selectedWorkspaceImage, workspaceRuntimeImageProblem } from './runtime-image-inspection.mts'
 import { readDshSourceLock } from '../../../host/hep-context/contracts/source-lock.ts'
 
 type Json = Record<string, any>
 const readDocker = promisify(execFile)
-const imageId = /^sha256:[0-9a-f]{64}$/
 const stat = (path: string) => lstatSync(path, { throwIfNoEntry: false })
 
 function assertExistingSdk(name: string, dataRoot: string, manifest: Json, source: Json, home: string, hasControl: boolean) {
@@ -112,21 +110,22 @@ export async function ensureSdkContainerStopped(project: string, signal: AbortSi
   }
 }
 
-function sdkImageSelection(source: Json, dataRoot: string, manifest?: Json) {
+function sdkImageSelection(source: Json, dataRoot: string, program: string, manifest?: Json) {
   const recorded = manifest?.image_id ? { image_id: manifest.image_id, local_image_tag: manifest.image_tag || manifest.image_id,
     build_fingerprint: manifest.image_build_fingerprint || '', ...(manifest.image_platform ? { platform: manifest.image_platform } : {}) } : {}
-  return { ...source.image, ...(manifest?.image_id ? recorded : selectedWorkspaceImage(dataRoot)) }
+  return { ...source.image, ...(manifest?.image_id ? recorded : selectedWorkspaceImage(dataRoot, program)) }
 }
 
 export function verifyManagedSdkImage(program: string, dataRoot: string, source: Json, manifest: Json | undefined, signal: AbortSignal) {
-  const selection = sdkImageSelection(source, dataRoot, manifest)
+  const selection = sdkImageSelection(source, dataRoot, program, manifest)
   const tag = selection.local_image_tag || selection.image_id
   signal.throwIfAborted()
   const image = inspectImage(selection.image_id || tag)
   const platform = `${image.os}/${image.arch}`, fingerprint = image.labels?.[IMAGE_LABEL_KEY]
   const role = image.labels?.[runtimeRoleLabel]
-  if (selection.workspace_default && (!imageId.test(selection.image_id) || image.id !== selection.image_id || platform !== nativeImagePlatform())) {
-    throw new Error('平台默认 Runtime 镜像 ID 或架构不符，请重新登记')
+  if (selection.workspace_default) {
+    const issue = workspaceRuntimeImageProblem(image, { id: selection.image_id, platform: selection.platform, fingerprint: selection.build_fingerprint })
+    if (issue) throw new Error(issue)
   }
   const scope = selection.workspace_default ? role === 'managed' ? 'managed' : role === 'standalone' ? 'standalone' : 'standard' : 'cli'
   verifyRuntimeDshVersion(image.id, String(readDshSourceLock(program).cli_version), composeProcessEnvironment(), scope)

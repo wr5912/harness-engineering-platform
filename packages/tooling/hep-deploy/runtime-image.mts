@@ -18,8 +18,7 @@ import { runtimeRoleLabel } from '../../runtime/hep-business-runtime/adapter/run
 import type { RuntimeRole } from '../../runtime/hep-business-runtime/adapter/runtime-role.mts'
 import { redactText } from '../../../packages/host/hep-context/contracts/redaction.ts'
 import { composeProcessEnvironment } from '../../host/hep-context/contracts/docker-process-environment.ts'
-import { readRuntimeImage } from '../../runtime/hep-business-runtime/adapter/runtime-image-inspection.mts'
-import { IMAGE_LABEL_KEY } from '../../runtime/hep-business-runtime/adapter/source-contract.mts'
+import { imageFingerprintLabel, readRuntimeImage, selectedWorkspaceImage, workspaceRuntimeImageProblem } from '../../runtime/hep-business-runtime/adapter/runtime-image-inspection.mts'
 import { loadSwitchTarget, readSwitchReceipt, switchLockedRuntimeInstance,
   type SwitchOperations, type SwitchPrevious, type SwitchRequest } from '../../runtime/hep-business-runtime/adapter/managed-instance-switch.mts'
 
@@ -122,25 +121,13 @@ function readState(dataRoot: string, environment: string, strictRegistry = false
 }
 const execute = promisify(execFile)
 const imageIdPattern = /^sha256:[a-f0-9]{64}$/
-const imageFingerprintLabel = 'org.harness-engineering-platform.dsh.image-build-fingerprint'
 const missingDockerImage = /^(?:Error response from daemon:[ \t]*|Error:[ \t]*)?No such (?:image|object)(?::[^\r\n]*)?$/i
 
 type ReadinessSelection = { reference: string; target_platform: string; fingerprint?: string; workspaceDefault?: boolean; imageId?: string }
 
-function workspaceReadinessSelection(dataRoot: string): ReadinessSelection | undefined {
-  try {
-    // 只读探针不触发 readState 中的历史来源记录迁移。
-    const registry = JSON.parse(readFileSync(statePath(dataRoot), 'utf8')) as Partial<RuntimeImageState> | null
-    const selected = registry?.selected
-    if (!selected) return undefined
-    const imageId = typeof selected.id === 'string' && selected.id || undefined
-    const tag = typeof selected.tag === 'string' && selected.tag || undefined
-    const reference = imageId ?? tag
-    if (!reference) return undefined
-    return { reference, target_platform: `linux/${selected.arch ?? 'None'}`, fingerprint: selected.fingerprint, workspaceDefault: true, imageId }
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.warn(redactText(`Runtime 镜像默认登记不可用，沿用来源默认镜像：${(error as Error).message}`))
-  }
+function workspaceReadinessSelection(programRoot: string, dataRoot: string): ReadinessSelection | undefined {
+  const { workspace_default, image_id, platform, build_fingerprint } = selectedWorkspaceImage(dataRoot, programRoot)
+  if (workspace_default) return { reference: image_id, target_platform: platform, fingerprint: build_fingerprint, workspaceDefault: true, imageId: image_id }
 }
 
 async function defaultReadinessSelection(programRoot: string, targetPlatform: string, signal: AbortSignal): Promise<ReadinessSelection> {
@@ -168,14 +155,12 @@ function readinessFailure(error: unknown, expired: boolean): RuntimeImageReadine
   return { state: 'unavailable', message: `无法读取默认镜像信息：${detail.slice(-400)}` }
 }
 
-function observeReadiness(image: ImageInfo, selection: ReadinessSelection, hostPlatform: string): RuntimeImageReadiness {
+function observeReadiness(image: ImageInfo, selection: ReadinessSelection): RuntimeImageReadiness {
   const platform = `${image.os ?? 'None'}/${image.arch ?? 'None'}`
   const validId = imageIdPattern.test(image.id)
-  if (selection.workspaceDefault && (!validId || image.id !== selection.imageId)) {
-    return { state: 'unavailable', message: '平台默认 Runtime 镜像 ID 不符，请重新登记。' }
-  }
-  if (selection.workspaceDefault && platform !== hostPlatform) {
-    return { state: 'unavailable', message: `平台默认 Runtime 镜像架构不符：要求 ${hostPlatform}，实际 ${platform}。` }
+  if (selection.workspaceDefault) {
+    const issue = workspaceRuntimeImageProblem(image, { id: selection.imageId, platform: selection.target_platform, fingerprint: selection.fingerprint })
+    if (issue) return { state: 'unavailable', message: issue }
   }
   const actualFingerprint = image.labels?.[imageFingerprintLabel]
   const warnings: string[] = []
@@ -198,8 +183,8 @@ export async function runtimeImageReadiness(programRoot: string, dataRoot: strin
   let result: RuntimeImageReadiness
   try {
     const hostPlatform = `linux/${nativeRuntimeArch()}`
-    selection = workspaceReadinessSelection(dataRoot) ?? await defaultReadinessSelection(programRoot, hostPlatform, probe)
-    result = observeReadiness(await readRuntimeImage(selection.reference, probe), selection, hostPlatform)
+    selection = workspaceReadinessSelection(programRoot, dataRoot) ?? await defaultReadinessSelection(programRoot, hostPlatform, probe)
+    result = observeReadiness(await readRuntimeImage(selection.reference, probe), selection)
   } catch (error) {
     signal?.throwIfAborted()
     result = readinessFailure(error, timeout.aborted)
@@ -492,6 +477,8 @@ async function applyRuntimeImageSelection(programRoot: string, dataRoot: string,
   const warnings = registrationWarnings(info, arch, state, dataRoot)
   if (arch !== nativeRuntimeArch()) warnings.push(`默认架构须与平台一致：${nativeRuntimeArch()}`)
   if (warnings.length) throw new Error(redactText(warnings.join('；')))
+  const fingerprint = info.labels?.[imageFingerprintLabel]
+  if (!fingerprint || !imageIdPattern.test(fingerprint)) throw new Error('默认 Runtime 镜像缺少有效的构建指纹。')
   const sharedProblems = verifySharedRuntimeImage(info, { arch })
   if (sharedProblems.length) throw new Error(redactText(sharedProblems.join('；')))
   const identity = expected(programRoot, arch)
@@ -504,7 +491,7 @@ async function applyRuntimeImageSelection(programRoot: string, dataRoot: string,
     console.warn(detail)
   }
   const selected = writeRuntimeImageSelection(dataRoot, environment, {
-    ...record(info, arch, info.labels?.[imageFingerprintLabel] || '', visibleTags(info)[0] || info.id), ...checked, compatibility,
+    ...record(info, arch, fingerprint, visibleTags(info)[0] || info.id), ...checked, compatibility,
   })
   const references = await synchronizeLockedRuntimeImageReferences(programRoot, dataRoot, environment)
   return { info, selected, reportedWarnings: checked.warnings, referenceWarnings: references.warnings }
@@ -688,7 +675,7 @@ function validateSwitchImage({ program, signal, warnings }: SwitchValidation, me
   if (errors.length) throw new Error(redactText(errors.join('；')))
   const role = metadata.labels?.[runtimeRoleLabel] ?? null
   if (nativeMcp && role !== null && role !== 'standalone') throw new Error('原生 MCP 分组须使用支持本地服务的共享标准 Runtime。')
-  const fingerprint = metadata.labels?.[IMAGE_LABEL_KEY] ?? ''
+  const fingerprint = metadata.labels?.[imageFingerprintLabel] ?? ''
   const platform = `${metadata.os}/${metadata.arch}`
   warnings.push(...verifyImageInfo(metadata, { fingerprint: request.fingerprint }))
   if (request.platform && request.platform !== platform) warnings.push(`镜像平台记录不同（期望 ${request.platform}，实际 ${platform}），继续执行。`)
@@ -729,7 +716,7 @@ function runtimeSwitchOperations(program: string, dataRoot: string, environment:
       if (!id) throw new Error('实例缺少前一镜像记录')
       const actual = await readSwitchImage(id, signal)
       if (!imageIdPattern.test(actual.id) || !actual.arch || !actual.os) throw new Error('实例前一镜像记录不完整')
-      return { id: actual.id, platform: `${actual.os}/${actual.arch}`, fingerprint: actual.labels?.[IMAGE_LABEL_KEY] }
+      return { id: actual.id, platform: `${actual.os}/${actual.arch}`, fingerprint: actual.labels?.[imageFingerprintLabel] }
     },
     hold: async id => {
       try {
@@ -774,7 +761,7 @@ async function updateRuntimeInstanceLocked(program: string, dataRoot: string, na
   if (problems.length) throw new Error(problems.join('；'))
   const checked = verification(targetInfo, expected(program, arch), arch, readState(dataRoot, environment, false, false))
   const warnings = [...checked.warnings]
-  const choice = record(targetInfo, arch, targetInfo.labels?.[IMAGE_LABEL_KEY],
+  const choice = record(targetInfo, arch, targetInfo.labels?.[imageFingerprintLabel],
     target.tag && targetInfo.repoTags?.includes(target.tag) ? target.tag : visibleTags(targetInfo)[0])
   let retained: RuntimeImageRecord | undefined
   const retain = dryRun ? undefined : () => { retained = retainProof(program, dataRoot, targetInfo, arch, environment) }

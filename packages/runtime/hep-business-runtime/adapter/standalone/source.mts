@@ -39,9 +39,10 @@ export function standaloneSourcePatches(root: string, managed: string, patch: st
 
 export function nativeStandaloneProfile(root: string, native: NativeStandalonePaths, artifactPath?: (path: string) => string | undefined) {
   for (const path of [`${native.home}/AGENTS.md`, native.profilePatch, native.bundlePatch]) assertCandidatePath(root, path)
-  for (const path of ['workspace', 'presets', 'managed'].map(name => `${native.home}/${name}`)) {
-    if (existsSync(join(root, path))) throw new Error(`原生 Harness 包含旧装载目录：${path}`)
-  }
+  const retired = ['workspace', 'presets', 'managed'].map(name => `${native.home}/${name}`)
+  if (native.home === 'dsh-home') retired.push('dsh')
+  const legacy = retired.find(path => existsSync(join(root, path)))
+  if (legacy) throw new Error(`原生 Harness 包含旧装载目录：${legacy}`)
   const manifest = JSON.parse(readFileSync(assertCandidatePath(root, native.profileManifest), 'utf8'))
   const bundle = JSON.parse(readFileSync(assertCandidatePath(root, native.bundleManifest), 'utf8'))
   const names = manifest?.dsh?.profile?.bundles
