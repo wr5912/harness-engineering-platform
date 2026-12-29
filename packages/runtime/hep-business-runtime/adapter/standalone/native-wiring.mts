@@ -59,9 +59,9 @@ function declaredOutput(root: string, plugins: string, path: string) {
   return false
 }
 
-function wiringFile(root: string, path: string, artifactPath?: ArtifactPath) {
+function wiringFile(root: string, path: string, artifactPath?: ArtifactPath, assertFile = assertCandidatePath) {
   const artifact = artifactPath?.(harnessRelativePath(path))
-  return artifact ? assertCandidatePath(dirname(artifact), basename(artifact)) : assertCandidatePath(root, path)
+  return artifact ? assertFile(dirname(artifact), basename(artifact)) : assertFile(root, path)
 }
 
 function readPatch(root: string, path: string, artifactPath?: ArtifactPath): unknown[] {
@@ -82,7 +82,7 @@ function verifyEntryFiles(root: string, native: NativeStandalonePaths, file: str
   const name = localReference(entry.name, root, native.home, dirname(file))
   if (name) {
     if (artifactPath?.(name) || lstatSync(join(root, name), { throwIfNoEntry: false }) || !declaredOutput(root, native.plugins, name)) {
-      wiringFile(root, name, artifactPath)
+      wiringFile(root, name, artifactPath, assertCandidateFile)
     }
     files.add(name)
   }

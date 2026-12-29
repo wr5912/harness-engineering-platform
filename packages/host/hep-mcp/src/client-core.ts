@@ -431,7 +431,6 @@ async function refreshPreset(mount: ServerMount, preset: object, active: Mounted
     if (active.users === 0) return
     const refresh = servers.filter(server => active.unavailable.has(server.id) || compositionDiscoveryServer(server))
     if (!reused || !refresh.length) return
-    await active.retry
     if (active.users === 0 || mounted.get(preset) !== active) return
     active.retry ??= (async () => {
       const scopes = await active.ready
@@ -444,12 +443,16 @@ async function refreshPreset(mount: ServerMount, preset: object, active: Mounted
 }
 
 async function waitForCompositions(active: MountedPreset, ready: Promise<void>, signal?: AbortSignal) {
-  const timer = new AbortController()
+  signal?.throwIfAborted()
+  const lifetime = signal ? AbortSignal.any([signal, active.controller.signal]) : active.controller.signal
+  if (lifetime.aborted) return
+  const { promise, resolve } = Promise.withResolvers<void>()
+  const abort = () => resolve()
+  lifetime.addEventListener('abort', abort, { once: true })
   try {
-    await Promise.race([ready.catch(() => {}), delay(5000, undefined, {
-      signal: AbortSignal.any([active.controller.signal, timer.signal, ...(signal ? [signal] : [])]),
-    }).catch(() => {})])
-  } finally { timer.abort() }
+    await Promise.race([ready.catch(() => {}), promise])
+  } finally { lifetime.removeEventListener('abort', abort) }
+  signal?.throwIfAborted()
 }
 
 function registerAgentMounts(mount: ServerMount) {
@@ -471,8 +474,10 @@ function registerAgentMounts(mount: ServerMount) {
     const active = reused ? previous : mountPreset(mount, preset, current.servers, version, previous)
     if (!reused) mounted.set(preset, active)
     retainPreset(agent, preset, active, mounted)
-    void refreshPreset(mount, preset, active, mounted, current.servers, reused)
-    if (active.compositionReady) await waitForCompositions(active, active.compositionReady, signal)
+    const refreshed = refreshPreset(mount, preset, active, mounted, current.servers, reused)
+    if (active.compositionReady) {
+      await waitForCompositions(active, reused ? refreshed : active.compositionReady, signal)
+    }
   }, { prepend: true })
 }
 
