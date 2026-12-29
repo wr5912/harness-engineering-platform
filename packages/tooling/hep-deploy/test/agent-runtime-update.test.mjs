@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -7,6 +8,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseEnv } from 'node:util'
 import test from 'node:test'
+import { authoredHarnessFiles, harnessDigest } from '../../../host/hep-assets/contracts/installed-harness-digest.ts'
 import { updateAgentRuntime } from '../agent/runtime/update.mts'
 import { writeCompactRuntime } from '../agent/runtime/compact.mts'
 
@@ -18,21 +20,31 @@ function fixture(t) {
   const parent = mkdtempSync(join(tmpdir(), 'agent-runtime-update-'))
   t.after(() => rmSync(parent, { recursive: true, force: true }))
   const root = join(parent, 'installed')
-  mkdirSync(join(root, 'state/home'), { recursive: true })
-  writeFileSync(join(root, 'state/home/session'), '原始会话')
+  mkdirSync(join(root, 'harness/dsh-home/sessions'), { recursive: true })
+  mkdirSync(join(root, 'project-workspace'), { recursive: true })
+  writeFileSync(join(root, 'harness/harness.yaml'), "schema_version: '3.0'\n")
+  writeFileSync(join(root, 'harness/dsh-home/sessions/session'), '原始会话')
   return root
 }
 
-test('没有原始归档摘要的已安装 v3 包只更新执行制品，保留已登记镜像和会话', async t => {
+function nativeSource(root, profile = 'web') {
+  const harness = join(root, 'harness')
+  return { agentId: 'alpha', profile, paths: { home: 'harness/dsh-home' }, harnessSha256: harnessDigest(harness),
+    files: authoredHarnessFiles(harness) }
+}
+
+test('原生独立包刷新运行器保留标准 Runtime 归档摘要及会话', async t => {
   const root = fixture(t)
   const previous = { tag: 'dsh:previous', id: 'sha256:' + 'c'.repeat(64), fingerprint: 'sha256:' + 'd'.repeat(64), archive: 'images/dsh-runtime.tar' }
-  mkdirSync(join(root, 'harness'))
   await writeCompactRuntime(root, { programRoot, arch, agentId: 'alpha', imageTag: previous.tag,
     imageId: previous.id, imageFingerprint: previous.fingerprint, experimentId: 'business:alpha', presetId: 'alpha', profilePatch: 'alpha.yml' })
   mkdirSync(join(root, 'images'))
-  writeFileSync(join(root, previous.archive), '上一个标准镜像归档')
+  const archive = '上一个标准镜像归档'
+  writeFileSync(join(root, previous.archive), archive)
+  previous.archiveSha256 = createHash('sha256').update(archive).digest('hex')
   const manifest = join(root, 'manifest.json')
-  writeFileSync(manifest, JSON.stringify({ kind: 'standalone-agent', schemaVersion: 3, package: { arch }, image: previous }))
+  writeFileSync(manifest, JSON.stringify({ kind: 'standalone-agent', schemaVersion: 3, package: { arch }, image: previous,
+    source: nativeSource(root) }))
   const configuration = join(root, 'config/deployment.env')
   writeFileSync(configuration, readFileSync(configuration, 'utf8') + '\nAGENT_PORT=18506\n')
   const savedConfiguration = readFileSync(configuration, 'utf8')
@@ -51,8 +63,8 @@ test('没有原始归档摘要的已安装 v3 包只更新执行制品，保留�
   assert.equal(result.restartRequired, true)
   assert.equal(readFileSync(join(root, previous.archive), 'utf8'), '上一个标准镜像归档')
   assert.equal(existsSync(join(result.backup, previous.archive)), false)
-  assert.equal(readFileSync(join(root, 'state/home/session'), 'utf8'), '原始会话')
-  assert.deepEqual(JSON.parse(readFileSync(manifest, 'utf8')).image, { ...observed, arch, archive: previous.archive })
+  assert.equal(readFileSync(join(root, 'harness/dsh-home/sessions/session'), 'utf8'), '原始会话')
+  assert.deepEqual(JSON.parse(readFileSync(manifest, 'utf8')).image, { ...previous, tag: observed.tag, arch })
   assert.equal(parseEnv(readFileSync(join(result.backup, 'config/deployment.env'), 'utf8')).IMAGE_ID, previous.id)
   execFileSync(join(root, 'dsh-dev'), ['help'])
 })
@@ -62,20 +74,19 @@ test('旧独立包继续使用原安装介质，刷新入口明确要求重新�
   const path = join(root, 'manifest.json')
   writeFileSync(path, JSON.stringify({ kind: 'standalone-agent', schemaVersion: 2 }))
   assert.throws(() => updateAgentRuntime(root, programRoot, image), /重新导出安装/)
-  assert.equal(readFileSync(join(root, 'state/home/session'), 'utf8'), '原始会话')
+  assert.equal(readFileSync(join(root, 'harness/dsh-home/sessions/session'), 'utf8'), '原始会话')
   assert.equal(existsSync(join(root, 'dsh-dev')), false)
 })
 
-test('旧 v3 SDK 安装原址引入带摘要适配器，后续更新备份完整适配目录和清单', async t => {
+test('原生 SDK 更新备份完整适配目录和清单，写入失败恢复原件', async t => {
   const root = fixture(t)
-  mkdirSync(join(root, 'harness'))
   const previous = { tag: 'dsh:previous', id: 'sha256:' + 'c'.repeat(64), archive: 'images/dsh-runtime.tar' }
   await writeCompactRuntime(root, { programRoot, arch, agentId: 'alpha', imageTag: previous.tag, imageId: previous.id,
     experimentId: 'business:alpha', presetId: 'alpha', profilePatch: 'alpha.yml', profile: 'sdk' })
   const path = join(root, 'manifest.json'), adapter = join(root, 'runtime/sdk-adapter')
   rmSync(adapter, { recursive: true, force: true })
   writeFileSync(path, JSON.stringify({ kind: 'standalone-agent', schemaVersion: 3, package: { arch }, image: previous,
-    source: { agentId: 'alpha', profile: 'sdk' } }))
+    source: nativeSource(root, 'sdk') }))
   const installedImage = { tag: image.tag, id: previous.id }
   updateAgentRuntime(root, programRoot, installedImage)
   const deployed = JSON.parse(readFileSync(path, 'utf8'))
@@ -94,7 +105,7 @@ test('旧 v3 SDK 安装原址引入带摘要适配器，后续更新备份完整
   assert.deepEqual(readFileSync(join(result.backup, runner)), original)
   assert.deepEqual(readFileSync(join(result.backup, controlManifest)), control)
   assert.deepEqual(JSON.parse(readFileSync(join(result.backup, 'manifest.json'), 'utf8')).sdkAdapter, deployed.sdkAdapter)
-  assert.equal(readFileSync(join(root, 'state/home/session'), 'utf8'), '原始会话')
+  assert.equal(readFileSync(join(root, 'harness/dsh-home/sessions/session'), 'utf8'), '原始会话')
 
   const deployment = join(root, 'config/deployment.env'), before = readFileSync(deployment)
   const oldManifest = readFileSync(path), write = fs.writeFileSync

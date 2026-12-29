@@ -23,14 +23,11 @@ function refreshLockedAgentAssets(root: string, programRoot: string, snapshot: A
     || manifest.source.experimentId !== snapshot.experimentId || manifest.package.arch !== arch
     || manifest.image.tag !== imageTag || (snapshot.source.profile ?? 'web') !== manifest.source.profile
     || manifest.source.profile === 'sdk') throw new Error('资产更新仅支持同一智能体、版本、架构和标准镜像的 Web 安装')
-  if (manifest.source.paths.home === 'harness/dsh-home') {
-    const lock = openConfigLock(join(root, 'state/instance.lock'))
-    try {
-      if (!tryConfigLock(lock)) throw new Error('当前实例正在执行运维操作')
-      return refreshNativeHarness(root, programRoot, snapshot, manifest)
-    } finally { closeSync(lock) }
-  }
-  return refreshNativeHarness(root, programRoot, snapshot, manifest)
+  const lock = openConfigLock(join(root, 'state/instance.lock'))
+  try {
+    if (!tryConfigLock(lock)) throw new Error('当前实例正在执行运维操作')
+    return refreshNativeHarness(root, programRoot, snapshot, manifest)
+  } finally { closeSync(lock) }
 }
 
 function verifyNewAssetPath(root: string, path: string, previous: Set<string>) {
@@ -52,35 +49,33 @@ function installedAssets(root: string, programRoot: string, snapshot: AgentSourc
   }
   const configured = parseEnv(readFileSync(join(root, 'config/deployment.env'), 'utf8')).AGENT_HARNESS_ROOT
   if (configured && resolve(root, configured) !== join(root, 'harness')) throw new Error('当前使用外部 Harness，请直接维护该目录；未覆盖外部资产')
-  const nativeHome = layout.home === 'harness/dsh-home'
   const harnessRoot = join(root, 'harness')
-  const authored = nativeHome ? manifest.source.files : []
+  const authored = manifest.source.files
   if (harnessDigest(harnessRoot, authored) !== manifest.source.harnessSha256) throw new Error('安装 Harness 有现场修改或冲突，未覆盖')
   if ((manifest.knowledge as any)?.local) throw new Error('包含收集的本地知识，请重新导出以同步知识索引')
   if (runtimeDependencies({ programRoot } as any, snapshot).some(item => !item.ready)) throw new Error('标准镜像缺少新资产的依赖，请更新镜像后重新导出')
-  const files = nativeHome ? (authored.length ? authored : authoredHarnessFiles(harnessRoot)) : undefined
+  const files = authored.length ? authored : authoredHarnessFiles(harnessRoot)
   return { harnessRoot, files }
 }
 
-function sameAuthoredPaths(snapshot: AgentSourceSnapshot, files?: { sourcePath: string }[]) {
-  if (!files) return true
+function sameAuthoredPaths(snapshot: AgentSourceSnapshot, files: { sourcePath: string }[]) {
   const expected = new Set(snapshot.files.map(file => file.sourcePath))
   return files.length === expected.size && files.every(file => expected.has(file.sourcePath))
 }
 
 function prepareHarnessReplacement(root: string, harnessRoot: string, prepared: string, snapshot: AgentSourceSnapshot,
-  manifest: AgentPackageManifest, existingFiles?: { sourcePath: string }[]) {
+  manifest: AgentPackageManifest, existingFiles: { sourcePath: string }[]) {
   const stagedHarness = join(prepared, 'harness')
   copyNativeHarness(snapshot, prepared)
-  const files = existingFiles ? authoredHarnessFiles(stagedHarness) : undefined
-  const previous = existingFiles ? new Set(existingFiles.map(file => {
+  const files = authoredHarnessFiles(stagedHarness)
+  const previous = new Set(existingFiles.map(file => {
     assertCandidateFile(harnessRoot, file.sourcePath)
     return 'harness/' + file.sourcePath
-  })) : new Set(['harness'])
-  const next = files ? files.map(file => file.path) : ['harness']
-  if (files) for (const path of next) verifyNewAssetPath(root, path, previous)
+  }))
+  const next = files.map(file => file.path)
+  for (const path of next) verifyNewAssetPath(root, path, previous)
   manifest.source = { ...manifest.source, candidateSha256: snapshot.candidateSha256,
-    harnessSha256: harnessDigest(stagedHarness), ...(files ? { files } : {}), commit: snapshot.git.commit, dirty: snapshot.git.dirty }
+    harnessSha256: harnessDigest(stagedHarness), files, commit: snapshot.git.commit, dirty: snapshot.git.dirty }
   if (manifest.files.length) {
     const assets = collectEntries(stagedHarness).map(file => ({ ...file, path: 'harness/' + file.path }))
     manifest.files = [...manifest.files.filter(file => !file.path.startsWith('harness/')), ...assets]
@@ -103,11 +98,8 @@ function refreshNativeHarness(root: string, programRoot: string, snapshot: Agent
   if (manifest.source.candidateSha256 === snapshot.candidateSha256 && sameAuthoredPaths(snapshot, existingFiles)) {
     return { assetsUpdated: root, changed: 0, restartRequired: false }
   }
-  const nativeHome = existingFiles !== undefined
-  const backups = nativeHome ? ensureDirectory(root, 'state/asset-updates', 'standalone') : join(root, 'state/asset-updates')
-  mkdirSync(backups, { recursive: true, mode: 0o700 })
-  const temporary = nativeHome ? ensureDirectory(root, 'state/.tmp/work', 'standalone') : join(root, 'state/.tmp/work')
-  mkdirSync(temporary, { recursive: true, mode: 0o700 })
+  const backups = ensureDirectory(root, 'state/asset-updates', 'standalone')
+  const temporary = ensureDirectory(root, 'state/.tmp/work', 'standalone')
   const prepared = mkdtempSync(join(temporary, 'operation-assets-'))
   let backup: string | undefined
   const metadataPaths = ['manifest.json']
