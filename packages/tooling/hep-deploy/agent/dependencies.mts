@@ -82,6 +82,9 @@ function runtimeCandidates(programRoot: string, assetRoot: string, scope: Runtim
     const text = readFileSync(join(candidate, 'harness.yaml'), 'utf8')
     const harness = load(text) as any
     if (harness?.agent?.id !== id) throw new Error(`业务 Harness 与智能体 ID 不一致：${id}`)
+    if (harness.schema_version !== '3.0' || harness.loadable_assets?.home !== 'dsh-home') {
+      throw new Error(`标准 Runtime 依赖校验要求使用 dsh-home 的 Harness v3：${source}`)
+    }
     const runtime = parseHarnessRuntime(text)
     const roots = runtimeDependencyRoots(harness.schema_version, harness.loadable_assets?.profile, runtime?.project_workspace?.path)
     return { id, source, candidate, repository: gitRepository, fixedCommit: resolved?.source_commit, fixedSourcePath: resolved?.source_path,
