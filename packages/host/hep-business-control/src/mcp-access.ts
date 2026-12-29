@@ -369,7 +369,16 @@ export function createMcpAccess(ctx: Context, options: McpAccessOptions) {
   const transport = {
     platformExecute: execute,
     ...(publish ? published.transport : {}),
-    ...(publish && host ? { platformSdkReadExecute: sdkReadExecutor(control, host) } : {}),
+    ...(publish && host ? {
+      platformSdkReadExecute: sdkReadExecutor(control, host),
+      authorizeCompositionDispatch() {
+        const context = currentBusinessContext()
+        if (!context || control.isManagement(context)) return false
+        control.acceptContext(context)
+        control.assert(context, 'agent:access', [{ kind: 'agent', id: context.scope.agentId }])
+        return true
+      },
+    } : {}),
     acceptSourceTransport: source.acceptSourceTransport,
     ...groupAccess(ctx, control, options),
     ...toolAccess(ctx, control, management),

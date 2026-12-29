@@ -21,13 +21,14 @@ try {
     export { registerBusinessInboxChecks } from './packages/runtime/hep-business-runtime/src/index.ts';
     export { registerBusinessApiBridge } from './packages/runtime/hep-business-runtime/src/http-bridge.ts';
     export { registerManagement } from './packages/host/hep-mcp/src/management-dispatch.ts';
+    export { createMcpAccess } from '@harness-engineering-platform/hep-business-control/mcp-access';
     export { managedDispatch } from '@harness-engineering-platform/hep-business-control/mcp-operation'`, resolveDir: program, loader: 'ts' },
     outfile: join(buildRoot, 'control.mjs'), bundle: true, platform: 'node', format: 'esm', alias: businessPackageSources(program), plugins: [managerSources], logLevel: 'silent' })
 } catch (error) {
   rmSync(buildRoot, { recursive: true, force: true })
   throw error
 }
-const { createBusinessControlHandler, getBusinessControl, sharedInstanceIdentity, withBusinessContext, registerBusinessApiBridge, registerBusinessInboxChecks, registerBusinessReport, readBusinessReport, setBusinessReportHeaderResolver, managedDispatch, registerManagement } = await import(`file://${join(buildRoot, 'control.mjs')}`)
+const { createBusinessControlHandler, getBusinessControl, sharedInstanceIdentity, withBusinessContext, registerBusinessApiBridge, registerBusinessInboxChecks, registerBusinessReport, readBusinessReport, setBusinessReportHeaderResolver, managedDispatch, registerManagement, createMcpAccess } = await import(`file://${join(buildRoot, 'control.mjs')}`)
 test.after(() => rmSync(buildRoot, { recursive: true, force: true }))
 const owner = { principal: { kind: 'owner' } }
 const future = () => new Date(Date.now() + 60000).toISOString()
@@ -120,18 +121,24 @@ test('平台编排沿用业务身份，只能发现和调用启用的 OpenAPI �
   f.save()
   let dispatch
   let effects = 0
-  registerManagement({}, {
-    workspaceId: f.root, exposeManagementRoutes: true,
-    servers: { get: () => [source, { ...source, id: 'disabled', enabled: false },
-      { id: 'native', enabled: true, url: f.origin + '/mcp', tools: { mode: 'all' } }] },
+  const ctx = { effect() {}, get() {} }
+  const servers = () => [source, { ...source, id: 'disabled', enabled: false },
+    { id: 'native', enabled: true, url: f.origin + '/mcp', tools: { mode: 'all' } }]
+  const options = {
+    assetRoot: f.root, servers, source: { allowsSourceOperation: () => undefined },
+    host: { management: { within(peer, run) {
+      assert.equal(peer, owner, '管理入口需要原有管理身份')
+      return run()
+    } } },
+  }
+  const { transport } = createMcpAccess(ctx, { ...options, businessRuntime: false })
+  assert.equal(createMcpAccess(ctx, { ...options, businessRuntime: true }).transport.authorizeCompositionDispatch, undefined)
+  registerManagement(ctx, {
+    ...transport, workspaceId: f.root, exposeManagementRoutes: true,
+    servers: { get: servers },
     groups: { get: () => [] }, sharedToken: { get: () => '' },
     openapi: { validateSpecUrl() {} },
     platformDispatch: handler => { dispatch = handler },
-    platformExecute: managedDispatch(f.root),
-    withManagement(run, peer) {
-      assert.equal(peer, owner, '管理入口需要原有管理身份')
-      return run()
-    },
   }, path => path, false, {
     discoverServer: server => ({ id: server.id }),
     callManagedTool: server => server.platformExecute(operation, () => ++effects),

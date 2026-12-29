@@ -1,6 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
-import { currentBusinessContext, getBusinessControl } from '@harness-engineering-platform/hep-business-control/runtime-control'
 import { snapshot } from '@harness-engineering-platform/hep-mcp/client-configuration'
 import { validateUrl } from '@harness-engineering-platform/hep-mcp/client-http'
 import { assertConnectionReady, connectionIssue } from '../contracts/connection-readiness.ts'
@@ -217,14 +216,8 @@ export function registerManagement(ctx: any, config: any, publicPath: (path: str
     return config.withManagement ? config.withManagement(run, peer) : run()
   }
   config.platformDispatch?.((request: any, signal?: AbortSignal, peer?: Parameters<ConnectionRpcHandler>[3]) => {
-    const context = !peer && config.exposeManagementRoutes && currentBusinessContext()
-    if (context) {
-      const control = getBusinessControl(config.workspaceId)
-      if (!control.isManagement(context)) {
-        control.acceptContext(context)
-        control.assert(context, 'agent:access', [{ kind: 'agent', id: context.scope.agentId }])
-        return dispatchManagementRequest(config, request, signal, errorResponse, handlers, 'composition')
-      }
+    if (!peer && config.exposeManagementRoutes && config.authorizeCompositionDispatch?.()) {
+      return dispatchManagementRequest(config, request, signal, errorResponse, handlers, 'composition')
     }
     return platformDispatch(request, signal, peer)
   })
