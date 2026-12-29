@@ -667,7 +667,7 @@ test('物理管理工作区作为原生 cwd，数据仓仍是资源根', async t
   assert.equal(call.extensionGeneration, undefined)
 })
 
-test('准备与预检使用同一五仓管理 HOME，预检保留已有 Profile', t => {
+test('准备与预检使用同一安装管理 HOME，预检保留已有 Profile', t => {
   const f = nativeLifecycleFixture(t)
   const home = f.home, profile = dirname(f.patch)
   const manifest = join(profile, 'package.json'), original = readFileSync(manifest, 'utf8')

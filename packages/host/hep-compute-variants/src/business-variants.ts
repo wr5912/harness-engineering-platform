@@ -4,8 +4,7 @@ import { load } from 'js-yaml'
 import { BUSINESS_AGENT_ID, BUSINESS_VARIANT_ID, businessIdentity, businessIdentityPath, businessSelector } from '@harness-engineering-platform/hep-assets/business-identity'
 import { businessDetail, harnessSource } from '@harness-engineering-platform/hep-assets/source'
 import { atomicWrite, dataPath } from '@harness-engineering-platform/hep-assets/asset-files'
-import { readBusinessAssetContract, validateAuthoredBusinessHarness, validateBusinessAsset,
-  validateBusinessHarness } from '@harness-engineering-platform/hep-assets/business-asset-contract'
+import { readBusinessAssetContract, validateAuthoredBusinessHarness, validateBusinessAsset } from '@harness-engineering-platform/hep-assets/business-asset-contract'
 import { AssetOperationError } from '@harness-engineering-platform/hep-assets/asset-error'
 import { openConfigLock, tryConfigLock } from '@harness-engineering-platform/hep-context/config-lock'
 import { businessAgentsRoot } from '@harness-engineering-platform/hep-context/workspace'
@@ -37,7 +36,7 @@ function fixedCommit(value: unknown, agent: string, variantId?: string) {
   return invalid('请选择所选资产的固定 Git 提交')
 }
 
-function fixedHarness(repository: string, agent: string, fixed: string, variantId?: string, validate = validateBusinessHarness) {
+function fixedHarness(repository: string, agent: string, fixed: string, variantId?: string) {
   if (!commit.test(fixed)) invalid('固定 Git 提交格式无效')
   const base = businessIdentityPath({ id: agent, variantId }), path = `${base}/harness.yaml`
   if (variantGit(repository, ['cat-file', '-t', fixed])?.trim() !== 'commit' || !/^100(?:644|755) blob /.test(variantGit(repository, ['ls-tree', fixed, '--', path]) ?? '')) {
@@ -47,7 +46,7 @@ function fixedHarness(repository: string, agent: string, fixed: string, variantI
   const text = read(path)!
   const harness = load(text) as Record<string, any>
   if (!harness || harness.agent?.id !== agent) throw new AssetOperationError('invalid_source', '固定 Harness 的智能体身份不一致')
-  validate(repository, harness, path, fixed)
+  validateAuthoredBusinessHarness(repository, harness, path, fixed)
   return harnessSource(agent, base, harness, read, text)
 }
 
@@ -63,7 +62,18 @@ export function assertVariantMainBinding(computeTier: BusinessVariant['compute_t
 }
 
 export function businessVariantList(root: string, signal?: AbortSignal) {
-  return businessVariantDeclarations(businessAgentsRoot(root), signal)
+  const repository = businessAgentsRoot(root)
+  const { variants, errors } = businessVariantDeclarations(repository, signal)
+  return { errors, variants: variants.filter(variant => {
+    signal?.throwIfAborted()
+    try {
+      fixedHarness(repository, variant.agent_id, variant.source_commit, variant.id)
+      return true
+    } catch (error) {
+      errors[`${variant.agent_id}/${variant.id}`] = (error as Error).message
+      return false
+    }
+  }) }
 }
 
 export function withVariantWrite<T>(root: string, agent: string, write: (repository: string) => T): T {
@@ -128,14 +138,14 @@ function registrationInput(request: Fields) {
 
 function checkedRegistration(root: string, repository: string, input: ReturnType<typeof registrationInput>, recover = false) {
   const { agent, id, fixed, parent, variantName, computeTier } = input
+  const target = fixedHarness(repository, agent, fixed, id)
+  fixedHarness(repository, agent, parent)
   const recorded = readDeclaration(repository, agent, id)
   if (recorded) {
     if (recorded.source_commit === fixed && recorded.parent_commit === parent && recorded.compute_tier === computeTier
       && (recover || recorded.variant_name === variantName)) return recorded
     throw new AssetOperationError('conflict', '变体 ID 已被登记，请刷新目录或选择另一个 ID')
   }
-  fixedHarness(repository, agent, parent)
-  const target = fixedHarness(repository, agent, fixed, id, validateAuthoredBusinessHarness)
   assertVariantMainBinding(computeTier, target.harness_runtime?.model_bindings?.main)
   if (variantGit(repository, ['merge-base', parent, fixed])?.trim() !== parent) invalid('父版不是变体 Git 提交的祖先')
   if (variantGit(repository, ['merge-base', fixed, 'HEAD'])?.trim() !== fixed) invalid('固定提交必须从当前业务分支读取')

@@ -65,7 +65,12 @@ function launchImageNotes(requested: ReturnType<typeof launchImageRequest>, imag
   const validId = immutableImage.test(image.id)
   if (requested.workspaceDefault && (!validId || image.id !== expectedId)) throw new Error('平台默认 Runtime 镜像 ID 不符，请重新登记。')
   const host = hostPlatform()
-  if (requested.workspaceDefault && platform !== host) throw new Error(`平台默认 Runtime 镜像架构不符：要求 ${host}，实际 ${platform}。`)
+  if (requested.workspaceDefault && (targetPlatform !== host || platform !== host)) {
+    throw new Error(`平台默认 Runtime 镜像架构不符：本机 ${host}，登记 ${targetPlatform ?? '缺失'}，实际 ${platform}。`)
+  }
+  if (requested.workspaceDefault && (!fingerprint || !immutableImage.test(fingerprint) || actual !== fingerprint)) {
+    throw new Error('平台默认 Runtime 镜像构建指纹与工作区登记不符，请导入锁定的镜像归档并重新核对。')
+  }
   const warnings: string[] = []
   if (!validId) warnings.push(`镜像 ${tag} 的 ID 格式未识别：${image.id ?? 'None'}；继续使用实际引用。`)
   if (fingerprint && actual !== fingerprint) {

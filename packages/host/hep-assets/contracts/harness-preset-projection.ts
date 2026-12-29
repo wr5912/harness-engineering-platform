@@ -42,7 +42,7 @@ export function projectHarnessPresets(candidate: string, destination: string, ru
       if (value.group === true && Array.isArray(config)) return { ...value, config: projectRows(config) }
       if (config?.harnessModelRole !== undefined) {
         const role = config.harnessModelRole
-        if (typeof value.name !== 'string' || !/^(?:file:\/\/)?\/opt\/dsh-managed\/[a-zA-Z0-9_./-]+\.mjs$/.test(value.name)
+        if (typeof value.name !== 'string' || !/^(?:file:\/\/)?\/var\/lib\/dsh\/profiles\/(?:web|sdk)\/harness-bundle\/plugins\/[a-zA-Z0-9_./-]+\.mjs$/.test(value.name)
           || value.name.split('/').includes('..') || typeof role !== 'string' || !Object.hasOwn(allBindings, role)) throw new Error('Managed 委派插件必须引用已声明的 harnessModelRole')
         if (config.agentPreset !== undefined && config.agentPreset !== role) throw new Error('委派 Preset 与 harnessModelRole 不一致')
         const options = config.agentOptions ?? {}

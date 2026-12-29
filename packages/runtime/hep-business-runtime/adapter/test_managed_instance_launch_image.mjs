@@ -2,11 +2,12 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { tryConfigLock } from '../../../host/hep-context/contracts/config-lock.ts'
+import { platformEnvPath } from '../../../host/hep-context/contracts/environment.ts'
 import { IMAGE_LABEL_KEY } from './source-contract.mts'
 
 const locked = JSON.parse(readFileSync(new URL('./source.lock.json', import.meta.url), 'utf8'))
@@ -22,8 +23,8 @@ function fixture(t) {
   const dataRoot = join(root, 'data'), registry = join(dataRoot, '.hep/state/artifacts/runtime-images/registry.json'), authority = join(root, 'program')
   mkdirSync(bin)
   mkdirSync(join(dataRoot, '.hep/state/artifacts/runtime-images'), { recursive: true })
-  mkdirSync(join(authority, 'config'), { recursive: true })
-  writeFileSync(join(authority, '.hep/state/config/hep-platform.env'), 'HEP_INSTANCE_PG_ENABLED=false\n')
+  mkdirSync(dirname(platformEnvPath(authority)), { recursive: true })
+  writeFileSync(platformEnvPath(authority), 'HEP_INSTANCE_PG_ENABLED=false\n')
   writeFileSync(join(dataRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-launch-image' }))
   writeFileSync(join(bin, 'docker'), `#!${process.execPath}
 import { appendFileSync, readFileSync } from 'node:fs'
@@ -97,12 +98,21 @@ test('启动检查区分默认镜像架构、MCP 角色、普通历史指纹和�
   assert.match(portable.stderr, /构建指纹不匹配/)
   f.update({ activeImage: otherId, metadata: { Id: id, Os: 'linux', Architecture: arch,
     Config: { Labels: { 'org.ai-agent-harness.dsh.image-build-fingerprint': fingerprint } } } })
-  const executing = f.call({ action: 'verify', contract: { image }, override: defaultImage,
+  const records = f.calls().length
+  const mismatched = f.call({ action: 'verify', contract: { image }, override: defaultImage })
+  assert.equal(mismatched.status, 1)
+  assert.match(mismatched.stderr, /构建指纹与工作区登记不符/)
+  assert.deepEqual(f.calls().slice(records), [['image', 'inspect', id, '--format', '{{json .}}']])
+  const executing = f.call({ action: 'verify', contract: { image }, override: { image_id: id },
     current: { name: 'current', asset_root: f.dataRoot, source_id: 'business:current-fixture', image_id: otherId } })
   assert.equal(executing.status, 0, executing.stderr)
   assert.match(executing.stderr, /镜像记录使用 org.ai-agent-harness/)
   assert.match(executing.stderr, /当前运行镜像为 sha256:/)
-  assert.equal(f.calls().at(-3).at(-1), 'standalone')
+  assert.equal(f.calls().at(-3).at(-1), '--version')
+  f.update({ metadata: { Id: id, Os: 'linux', Architecture: arch, Config: { Labels: { [IMAGE_LABEL_KEY]: fingerprint } } } })
+  const approved = f.call({ action: 'verify', contract: { image }, override: defaultImage })
+  assert.equal(approved.status, 0, approved.stderr)
+  assert.equal(f.calls().at(-1).at(-1), 'standard')
 })
 
 test('镜像下线、Docker 失败、无效 ID 和不匹配的 DSH 版本均阻止启动', async t => {

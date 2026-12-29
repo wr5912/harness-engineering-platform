@@ -12,7 +12,7 @@ import { registerProgramPluginSources } from '../../support/program-plugin-sourc
 const program = new URL('../../../', import.meta.url)
 const sources = registerProgramPluginSources(program)
 test.after(() => sources.deregister())
-const { businessDetail, businessEdit, businessSource, businessSources } = await import('@harness-engineering-platform/hep-assets/source')
+const { businessAgentIdentities, businessDetail, businessEdit, businessSource, businessSources } = await import('@harness-engineering-platform/hep-assets/source')
 const { dump, load } = createRequire(new URL('packages/host/hep-assets/package.json', program))('js-yaml')
 
 const provider = process.env.HARNESS_BUSINESS_AGENTS_ROOT
@@ -115,11 +115,16 @@ test('进入 v3 资产目录后拒绝旧工作树和固定 v2，原生编辑沿�
   const wrongHome = load(current)
   wrongHome.loadable_assets.home = 'dsh'
   writeFileSync(f.harness, legacy)
+  const signal = new AbortController().signal
+  const unavailable = businessAgentIdentities(f.root, signal)
+  assert.deepEqual(unavailable.agents, [])
+  assert.match(unavailable.source_catalog.errors[agentId], /旧装载合同已退役/)
   assert.throws(() => businessSource(f.root, f.source), /旧装载合同已退役/)
   assert.throws(() => businessSource(f.root, legacySource), /旧装载合同已退役/)
   await assert.rejects(businessEdit(f.root, f.source, [{ path: 'harness.yaml', content: current, expected_sha256: sha256(legacy) }]), /旧装载合同已退役/)
   assert.equal(readFileSync(f.harness, 'utf8'), legacy)
   writeFileSync(f.harness, current)
+  assert.deepEqual(businessAgentIdentities(f.root, signal).agents.map(agent => agent.id), [agentId])
   const edits = content => [{ path: 'harness.yaml', content, expected_sha256: sha256(current) }]
   for (const preview of [true, false]) {
     await assert.rejects(businessEdit(f.root, f.source, edits(legacy), preview), /Harness v3 和 dsh-home\//)

@@ -350,12 +350,14 @@ export function businessSources(root: string, repository = businessAgentsRoot(ro
 export function businessAgentIdentities(root: string, signal: AbortSignal) {
   const repository = businessAgentsRoot(root)
   const contract = readBusinessAssetContract(repository, null)
+  const current = usesCurrentBusinessContract(repository)
   const { entries, errors } = activeBusinessAgents(readBusinessManifest(repository, contract ?? null), id => {
     signal.throwIfAborted()
     const path = dataPath(repository, `agents/${id}/harness.yaml`)
     const stat = lstatSync(path)
     if (!stat.isFile() || stat.size > 1024 * 1024) throw new Error('Harness 须为不超过 1 MiB 的普通文件')
     const harness = parseBusinessHarness(id, readFileSync(path, 'utf8'), repository, null)
+    if (current) assertCurrentBusinessVersion(`agents/${id}/harness.yaml`, harness.schema_version)
     const name = typeof harness.agent.name === 'string' ? harness.agent.name : id
     return { id, name }
   })

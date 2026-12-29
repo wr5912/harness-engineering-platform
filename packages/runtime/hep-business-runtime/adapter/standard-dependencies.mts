@@ -17,12 +17,17 @@ export function readStandardRuntimeNodeLock(programRoot: string): Record<string,
   return declared
 }
 
-/** 实例准备和独立导出共用标准镜像的依赖锁。 */
-export function standardDependencies(programRoot: string) {
+type Satisfies = (version: string, range: string, options: { includePrerelease: boolean }) => boolean
+
+function runtimeSatisfies(programRoot: string): Satisfies {
+  return createRequire(join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'))('semver').satisfies
+}
+
+/** 实例准备、独立导出和仓库检查共用标准镜像的依赖锁。 */
+export function standardDependencies(programRoot: string, satisfies = runtimeSatisfies(programRoot)) {
   const directory = lockDirectory(programRoot)
   const manifest = existsSync(join(directory, 'package.json')) ? JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8')) : {}
   const catalog = manifest.dependencies ?? {}
-  const { satisfies } = createRequire(join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'))('semver')
   const normalize = (line: string) => line.split(' --hash=')[0].trim().toLowerCase().replace(/[-_.]+/g, '_')
   const python = new Set((existsSync(join(directory, 'requirements.txt')) ? readFileSync(join(directory, 'requirements.txt'), 'utf8') : '').split(/\r?\n/)
     .filter(line => line.trim() && !line.trim().startsWith('#')).map(normalize))

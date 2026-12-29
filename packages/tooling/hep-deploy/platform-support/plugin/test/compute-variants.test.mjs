@@ -5,7 +5,6 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { createBusinessAgentsHandler } from '../../../../../../apps/cli/agent-management.mts'
 import { createComputeVariants, variantGenerationInput } from '@harness-engineering-platform/hep-compute-variants'
-import { businessVariantRuntime } from '@harness-engineering-platform/hep-compute-variants/variants'
 import { assertRetiredActions, createBusinessRepository, isolateBusinessEnvironment, workspaceSnapshot,
   writeNativeHarnessFixture } from '../../../../../../tests/support/business-workspace.mjs'
 
@@ -13,10 +12,10 @@ const codeOnlyBinding = '\nmodel_bindings:\n  main: {provider: harness-code-only
 
 isolateBusinessEnvironment(test)
 
-test('旧父版可以读取，新登记拒绝 v2 并核对 v3 的原生装载入口', async t => {
+test('新登记拒绝 v2 并核对 v3 的原生装载入口', async t => {
   const root = mkdtempSync(join(tmpdir(), 'compute-variant-native-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const f = createBusinessRepository(root, { nativeVersion: '2.0' })
+  const f = createBusinessRepository(root, { nativeVersion: '3.0' })
   const variantId = 'VAR-native-fixture'
   const variant = join(f.agent, 'variants', variantId)
   const harness = join(variant, 'harness.yaml')
@@ -57,7 +56,7 @@ test('旧父版可以读取，新登记拒绝 v2 并核对 v3 的原生装载入
   assert.deepEqual(listed.value.variants, [registered.value])
 })
 
-test('已登记的 v2 变体继续读取并可重复确认同一登记', async t => {
+test('当前变体列表、重试登记和生成拒绝旧合同并保留历史 Git', async t => {
   const root = mkdtempSync(join(tmpdir(), 'compute-variant-historical-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const f = createBusinessRepository(root, { nativeVersion: '2.0' })
@@ -79,13 +78,13 @@ test('已登记的 v2 变体继续读取并可重复确认同一登记', async t
   const signal = new AbortController().signal
   const handler = createBusinessAgentsHandler(root)
   const list = await handler('compute-variants/list', {}, signal)
-  const [listed] = list.value.variants
-  assert.equal(businessVariantRuntime(root, listed).profile, 'web')
+  assert.deepEqual(list.value.variants, [])
+  assert.match(list.value.errors[`alpha/${variantId}`], /Harness v3/)
   const retry = await handler('compute-variants/register', {
     agent_id: 'alpha', variant_id: variantId, variant_name: '历史变体', compute_tier: 'low',
-    source_id: listed.source_id, parent_source_id: listed.parent_source_id, confirmed: true,
+    source_id: `business:alpha/variants/${variantId}@${fixed}`, parent_source_id: `business:alpha@${f.commit}`, confirmed: true,
   }, signal)
-  assert.deepEqual(retry, { ok: true, value: listed })
+  assert.equal(retry.error?.code, 'invalid_asset')
   const runId = 'run-11111111-1111-4111-8111-111111111111'
   const input = variantGenerationInput({
     agent_id: 'alpha', source_id: 'business:alpha', source_commit: f.commit,
