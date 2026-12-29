@@ -296,13 +296,6 @@ function expected(programRoot: string, arch: Arch) {
     return { tag: '', fingerprint: '', source: undefined, warnings: [`Runtime 来源信息无法读取：${error instanceof Error ? error.message : error}`] }
   }
 }
-function runtimeImageWarnings(info: ImageInfo, identity: { tag: string; fingerprint: string; warnings?: string[] }, arch: Arch): string[] {
-  return [
-    ...(identity.warnings ?? []),
-    ...verifyImageInfo(info, { arch, fingerprint: identity.fingerprint }),
-    ...(!identity.tag || info.repoTags?.includes(identity.tag) ? [] : [`镜像标签不符：期望 ${identity.tag}，实际 ${info.repoTags?.join('、') || '缺失'}`]),
-  ]
-}
 export function nativeRuntimeArch(): Arch {
   if (process.platform !== 'linux' || !['x64', 'arm64'].includes(process.arch)) throw new Error('Runtime 平台须使用 Linux amd64 或 arm64')
   return process.arch === 'arm64' ? 'arm64' : 'amd64'
@@ -339,7 +332,7 @@ function exportAvailable(dataRoot: string, image: RuntimeImageRecord, arch: Arch
 function runtimeImageCandidate(info: ImageInfo, arch: Arch, state: RuntimeImageState, dataRoot: string,
   identity: ReturnType<typeof expected>) {
   const fingerprint = info.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint']
-  const { warnings, source } = verification(info, identity, arch, state)
+  const { warnings, source } = verification(info, identity, arch, state, dataRoot)
   const displayTag = info.repoTags?.includes(identity.tag) ? identity.tag : visibleTags(info)[0]
   const compatibility = state.verifiedById?.[info.id]?.compatibility ?? (state.selected?.id === info.id ? state.selected.compatibility : undefined)
   const shared = !Object.hasOwn(info.labels ?? {}, runtimeRoleLabel)
@@ -374,7 +367,7 @@ export function inspectRuntimeImage(programRoot: string, dataRoot: string, targe
   const retained = evidenceFile ? retainProof(programRoot, dataRoot, info, arch, environment, evidenceFile) : undefined
   const expectedIdentity = expected(programRoot, arch)
   const state = readState(dataRoot, environment)
-  const checked = verification(info, expectedIdentity, arch, state)
+  const checked = verification(info, expectedIdentity, arch, state, dataRoot)
   const warnings = [...checked.warnings, ...(retained?.warnings ?? [])]
   const displayTag = info.repoTags?.includes(expectedIdentity.tag) ? expectedIdentity.tag : visibleTags(info)[0]
   return { schemaVersion: 1, environment, image: { ...record(info, arch, info.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'], displayTag),
@@ -382,13 +375,20 @@ export function inspectRuntimeImage(programRoot: string, dataRoot: string, targe
     compatibility: state.verifiedById?.[info.id]?.compatibility ?? (state.selected?.id === info.id ? state.selected.compatibility : undefined) } }
 }
 /** 来源证据绑定实际 Image ID，而非当前源码或可移动标签；旧标准版本可独立保留。 */
-function verification(info: ImageInfo, identity: { tag: string; fingerprint: string; source?: RuntimeImageRecord['source']; warnings?: string[] }, arch: Arch, state: RuntimeImageState) {
+function verification(info: ImageInfo, identity: ReturnType<typeof expected>, arch: Arch, state: RuntimeImageState, dataRoot: string) {
   const fingerprint = info.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint']
   const proof = state.verifiedById?.[info.id]
   if (proof?.source && proof.fingerprint === fingerprint && proof.arch === info.arch) {
     return { warnings: verifyImageInfo(info, { arch, fingerprint: proof.fingerprint }), source: proof.source }
   }
-  const warnings = runtimeImageWarnings(info, identity, arch)
+  const warnings = [...identity.warnings, ...verifyImageInfo(info, { arch, fingerprint: identity.fingerprint })]
+  if (!warnings.length && !info.repoTags?.includes(identity.tag)) {
+    // 按 Image ID 交付的离线归档不需要保留构建标签。
+    try { platformRuntimeArchive(dataRoot, { id: info.id, arch, fingerprint: identity.fingerprint }) }
+    catch (error) {
+      warnings.push(`镜像标签不符：期望 ${identity.tag}，实际 ${info.repoTags?.join('、') || '缺失'}；原始归档无法核验：${redactText((error as Error).message)}`)
+    }
+  }
   return { warnings, source: warnings.length ? undefined : identity.source }
 }
 function readBuildEvidence(evidenceFile: string, dataRoot: string, info: ImageInfo, fingerprint?: string): RuntimeImageRecord['source'] {
@@ -420,7 +420,7 @@ function retainProof(programRoot: string, dataRoot: string, info: ImageInfo, arc
     warnings.push(...verifyImageInfo(info, { arch, fingerprint }))
     if (!/^sha256:[a-f0-9]{64}$/.test(fingerprint ?? '')) warnings.push('标准 Runtime 构建指纹缺失或无效')
   } else {
-    const checked = verification(info, identity, arch, state)
+    const checked = verification(info, identity, arch, state, dataRoot)
     warnings.push(...checked.warnings)
     source = checked.source
   }
@@ -495,7 +495,7 @@ async function applyRuntimeImageSelection(programRoot: string, dataRoot: string,
   const sharedProblems = verifySharedRuntimeImage(info, { arch })
   if (sharedProblems.length) throw new Error(redactText(sharedProblems.join('；')))
   const identity = expected(programRoot, arch)
-  const checked = verification(info, identity, arch, state)
+  const checked = verification(info, identity, arch, state, dataRoot)
   const compatibility = runtimeImageCompatibility(programRoot, info)
   try { await holdRuntimeImageReference(referencePrefix(dataRoot), info.id) }
   catch (error) {
@@ -772,7 +772,7 @@ async function updateRuntimeInstanceLocked(program: string, dataRoot: string, na
   const arch = nativeRuntimeArch()
   const problems = verifyImageInfo(targetInfo, { id: target.id, arch })
   if (problems.length) throw new Error(problems.join('；'))
-  const checked = verification(targetInfo, expected(program, arch), arch, readState(dataRoot, environment, false, false))
+  const checked = verification(targetInfo, expected(program, arch), arch, readState(dataRoot, environment, false, false), dataRoot)
   const warnings = [...checked.warnings]
   const choice = record(targetInfo, arch, targetInfo.labels?.[IMAGE_LABEL_KEY],
     target.tag && targetInfo.repoTags?.includes(target.tag) ? target.tag : visibleTags(targetInfo)[0])
