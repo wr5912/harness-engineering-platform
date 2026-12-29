@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import test from 'node:test'
 import { activatePlatformDeveloper, developerBranch, issuePlatformAccountCode, newPlatformAccountFile, platformAccountCodePurpose,
   platformDeveloper, redeemPlatformAccountCode, recoverPlatformAdministrator } from '../../../packages/host/hep-context/contracts/platform-account-store.ts'
+import { provisionDeveloperRepositories } from '../../../packages/host/hep-assets/contracts/developer-repositories.ts'
 
 const binding = { githubUserId: 912, repositoryIds: { 'business-agents': 2003, 'dsh-business-plugins': 3004 } }
 const initial = {
@@ -24,6 +25,56 @@ function site(t) {
   writeFileSync(join(directory, 'admin.json'), JSON.stringify(newPlatformAccountFile()))
   return root
 }
+
+test('个人分支绑定读取可见的实际 PR 规则并拒绝已知直接推送例外', async t => {
+  const cases = [
+    { administrator: false, approvals: 1, allowed: true },
+    { administrator: true, approvals: 1, bypass: [], allowed: true },
+    { administrator: true, approvals: 1, allowed: false },
+    { administrator: false, approvals: 1, bypass: [{ bypass_mode: 'always' }], allowed: false },
+    { administrator: false, approvals: 0, allowed: false },
+  ]
+  for (const scenario of cases) {
+    const root = site(t)
+    const data = join(root, 'harness-engineering-platform-data')
+    const bin = join(root, 'bin')
+    mkdirSync(join(data, 'config'), { recursive: true })
+    mkdirSync(bin)
+    writeFileSync(join(root, '.hep/sources.json'), JSON.stringify({ directory_layout_version: 3 }))
+    writeFileSync(join(data, 'config/repositories.json'), JSON.stringify({
+      schemaVersion: 1,
+      repositories: ['business-agents', 'dsh-business-plugins'].map(id => ({
+        id, path: '../manager-workspace/' + id, url: 'https://github.com/fixture/' + id + '.git',
+      })),
+    }))
+    writeFileSync(join(bin, 'gh'), `#!${process.execPath}
+const input = ${JSON.stringify(scenario)}
+const endpoint = process.argv.slice(5).find(arg => arg === 'user' || arg === 'graphql' || arg.startsWith('repos/'))
+const id = endpoint.includes('dsh-business-plugins') ? 3004 : 2003
+const result = endpoint === 'user' ? { id: 912, login: 'test-octocat' }
+  : endpoint === 'graphql' ? { data: { repository: { ref: { branchProtectionRule: null } } } }
+  : endpoint.endsWith('/branches/main') && !endpoint.includes('/rules/') ? { commit: { sha: 'a'.repeat(40) } }
+  : endpoint.endsWith('/rules/branches/main') ? [[{ type: 'pull_request', ruleset_id: 1,
+    parameters: { required_approving_review_count: input.approvals } }]]
+  : endpoint.endsWith('/rulesets/1') ? { enforcement: 'active', ...(input.bypass ? { bypass_actors: input.bypass } : {}) }
+  : { id, full_name: endpoint.slice('repos/'.length), default_branch: 'main', permissions: { push: true, admin: input.administrator } }
+console.log(JSON.stringify(result))
+`, { mode: 0o755 })
+    writeFileSync(join(bin, 'git'), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+    const path = process.env.PATH
+    process.env.PATH = bin + ':' + path
+    const reserved = new Error('完成绑定前的保护校验')
+    try {
+      const result = provisionDeveloperRepositories(data, 'test', { githubLogin: 'test-octocat' }, (identity, plans) => {
+        assert.deepEqual(identity, binding)
+        assert.equal(Object.keys(plans).length, 2)
+        if (!scenario.allowed) assert.fail('无效规则不应进入分支创建')
+        throw reserved
+      }, new AbortController().signal)
+      await assert.rejects(result, scenario.allowed ? error => error === reserved : /Pull Request/)
+    } finally { process.env.PATH = path }
+  }
+})
 
 test('两仓绑定成功才激活账户，连接中断后复用同一 GitHub 用户和仓库', async t => {
   const root = site(t)

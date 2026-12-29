@@ -11,8 +11,9 @@ const execute = promisify(execFile)
 const commitPattern = /^[a-f0-9]{40}$/u
 const personalRef = (branch: string) => 'refs/heads/' + branch
 type GitHubIdentity = { id: number; login: string }
-type GitHubRepository = { id: number; full_name: string; default_branch: string; archived: boolean; permissions?: { push: boolean } }
+type GitHubRepository = { id: number; full_name: string; default_branch: string; archived: boolean; permissions?: { push: boolean; admin: boolean } }
 type ClassicProtection = { requiresApprovingReviews: boolean; isAdminEnforced: boolean; bypassPullRequestAllowances?: { totalCount: number } }
+type GitHubBranchRule = { type: string; ruleset_id: number; parameters?: { required_approving_review_count?: number } }
 type GitHubRuleset = { enforcement: string; bypass_actors?: { bypass_mode: string }[] }
 type Location = ReturnType<typeof requireDeclaredBusinessRepository>
 type Remote = Location & { slug: string }
@@ -78,10 +79,10 @@ async function githubProject(repo: Remote, signal: AbortSignal) {
   if (project.full_name.toLowerCase() !== repo.slug || !project.permissions?.push || project.archived || project.default_branch !== 'main') {
     throw new Error(`${repo.id} 须允许当前 GitHub 用户推送开发分支，并以 main 为默认分支`)
   }
-  return project.id
+  return { id: project.id, administrator: project.permissions.admin }
 }
 
-async function requireMainPullRequest(repo: Remote, signal: AbortSignal) {
+async function requireMainPullRequest(repo: Remote, administrator: boolean, signal: AbortSignal) {
   const [owner, name] = repo.slug.split('/')
   const classic = await github<{ data: { repository?: { ref?: { branchProtectionRule?: ClassicProtection } } } }>([
     'graphql', '-f', 'query=query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ref(qualifiedName: "refs/heads/main") { branchProtectionRule { requiresApprovingReviews isAdminEnforced bypassPullRequestAllowances(first: 1) { totalCount } } } } }',
@@ -89,13 +90,18 @@ async function requireMainPullRequest(repo: Remote, signal: AbortSignal) {
   ], signal)
   const protection = classic.data.repository?.ref?.branchProtectionRule
   if (protection?.requiresApprovingReviews && protection.isAdminEnforced && protection.bypassPullRequestAllowances?.totalCount === 0) return
-  const rules = await github<{ type: string; ruleset_id: number }[][]>(['--paginate', '--slurp', 'repos/' + repo.slug + '/rules/branches/main'], signal)
-  const ids = [...new Set(rules.flat().filter(rule => rule.type === 'pull_request').map(rule => rule.ruleset_id))]
+  const rules = await github<GitHubBranchRule[][]>(['--paginate', '--slurp', 'repos/' + repo.slug + '/rules/branches/main'], signal)
+  const reviewed = rules.flat().filter(rule => rule.type === 'pull_request' && (rule.parameters?.required_approving_review_count ?? 0) > 0)
+  const ids = [...new Set(reviewed.map(rule => rule.ruleset_id))]
     .filter(id => Number.isSafeInteger(id) && id > 0)
   const effective = await Promise.all(ids.map(id => github<GitHubRuleset>(['repos/' + repo.slug + '/rulesets/' + id], signal)))
-  if (effective.some(rule => rule.enforcement === 'active' && Array.isArray(rule.bypass_actors)
-    && rule.bypass_actors.every(actor => actor.bypass_mode === 'pull_request'))) return
-  throw new Error(`${repo.id} 的 main 须启用适用于管理员的 Pull Request 合入规则，禁止直接推送例外。无法读取规则集例外时可使用分支保护规则。`)
+  if (effective.some(rule => {
+    if (rule.enforcement !== 'active') return false
+    if (Array.isArray(rule.bypass_actors)) return rule.bypass_actors.every(actor => actor.bypass_mode === 'pull_request')
+    // 普通协作者读取 GitHub 已生效的规则。仓库管理员核对绕过名单，平台的推送命令只使用个人分支。
+    return administrator === false && rule.bypass_actors === undefined
+  })) return
+  throw new Error(`${repo.id} 的 main 须启用需要评审的 Pull Request 合入规则。请由仓库管理员核对规则组及直接推送例外。`)
 }
 
 async function remoteCommit(repo: Remote, branch: string, signal: AbortSignal) {
@@ -190,14 +196,15 @@ export async function provisionDeveloperRepositories(root: string, username: str
     const repo = location(root, id)
     const [project, base, existing] = await Promise.all([githubProject(repo, signal),
       github<{ commit: { sha: string } }>(['repos/' + repo.slug + '/branches/main'], signal),
-      remoteCommit(repo, branch, signal), requireMainPullRequest(repo, signal)])
+      remoteCommit(repo, branch, signal)])
+    await requireMainPullRequest(repo, project.administrator, signal)
     if (!commitPattern.test(base.commit.sha)) throw new Error(`${id} 的 main 未返回有效提交`)
     if (existsSync(repo.target) && readdirSync(repo.target).length) {
       await configuredOrigin(repo, signal)
       const current = await git(['branch', '--show-current'], signal, repo.target)
       if (current !== branch) await clean(repo, signal)
     }
-    return { repo, project, base: base.commit.sha, existing }
+    return { repo, project: project.id, base: base.commit.sha, existing }
   }))
   const binding: DeveloperBinding = { githubUserId: user.id,
     repositoryIds: Object.fromEntries(plans.map(({ repo, project }) => [repo.id, project])) as DeveloperBinding['repositoryIds'] }
@@ -232,7 +239,7 @@ export async function developerRepositoryCommand(root: string, subject: string, 
   const repo = location(root, id)
   const branch = account.branch
   const [user, project] = await Promise.all([githubIdentity(signal), githubProject(repo, signal), requireTracking(repo, branch, signal)])
-  if (user.id !== account.binding.githubUserId || project !== account.binding.repositoryIds[id]) {
+  if (user.id !== account.binding.githubUserId || project.id !== account.binding.repositoryIds[id]) {
     throw new Error('本机 GitHub 登录或当前远端已偏离开发者绑定')
   }
   const inRepo = (args: string[]) => git(args, signal, repo.target)
@@ -259,7 +266,7 @@ export async function developerRepositoryCommand(root: string, subject: string, 
       await inRepo(['push', '--porcelain', '--', repo.url, `${personalRef(branch)}:${personalRef(branch)}`])
       return { commit: await remoteCommit(repo, branch, signal) }
     case 'pr': {
-      await requireMainPullRequest(repo, signal)
+      await requireMainPullRequest(repo, project.administrator, signal)
       const url = await run('gh', ['pr', 'create', '--repo', repo.slug, '--base', 'main', '--head', branch, '--fill'], signal, repo.target)
       const expected = new RegExp('^https://github\\.com/' + repo.slug.replaceAll('.', '\\.') + '/pull/[0-9]+$', 'iu')
       if (!expected.test(url)) throw new Error('未取得当前项目的 PR 地址，请在 GitHub 查看')
