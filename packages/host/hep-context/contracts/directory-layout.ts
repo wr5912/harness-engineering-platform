@@ -30,7 +30,7 @@ type Rule = {
 }
 type FileRule = { pattern: Segment[]; kind: 'file' | 'socket' }
 type Layout = { rules: Rule[]; roots: Rule[]; files: FileRule[] }
-export type TemporaryGcRule = LayoutContract['gc']['temporary'][number] & { parent: string; matches(path: string): boolean }
+export type TemporaryGcRule = GcRuleDefinition & { parent: string; matches(path: string): boolean }
 type WorkspaceSeed = { seed?: string }
 
 function segments(path: string) {
@@ -293,15 +293,12 @@ export function verifyManagerControlGit(root: string) {
   return verifyGitRoots(realRoot(root))
 }
 
-export function controlRootMountedReadOnly(base: string, mounts = readMountEntries()) {
-  return mounts.some(entry => entry.path === base && entry.type === 'tmpfs' && entry.readOnly)
-}
-
 function maskedManagerControlGit(base: string, mounts?: MountEntry[]) {
   const control = process.env[managerControlGitKey]
   if (!control || !isAbsolute(control) || process.env.HARNESS_MANAGER_WORKSPACE_ROOT !== join(base, 'manager-workspace')
     || process.env.HARNESS_PROGRAM_ROOT !== join(base, contract.repositories.program)) return
-  if (controlRootMountedReadOnly(base, mounts)) return control
+  const masked = (mounts ?? readMountEntries()).some(entry => entry.path === base && entry.type === 'tmpfs' && entry.readOnly)
+  if (masked) return control
 }
 
 export function managerControlGitMasked(root: string) {
@@ -619,13 +616,13 @@ function within(path: string, parent: string) {
 
 function temporaryMountEntries(base: string) {
   const mounts = readMountEntries()
-  if (!controlRootMountedReadOnly(base, mounts)) return mounts
+  if (!maskedManagerControlGit(base, mounts)) return mounts
   const temporary = mounts.filter(({ path }) => path === join(base, '.tmp'))
   const workspace = mounts.filter(({ path }) => path === join(base, 'manager-workspace'))
   if (temporary.length !== 1 || workspace.length !== 1) return mounts
   const [bound] = temporary
   const [sibling] = workspace
-  // 管理进程将两个目录绑定到同一安装根，暂存内的额外挂载仍由目录合同检查。
+  // 管理进程掩蔽外层 Git 时，控制仓暂存及管理工作区仍绑定同一检出的宿主目录。
   const expected = basename(sibling.root) === 'manager-workspace'
     && bound.device === sibling.device && bound.root === join(dirname(sibling.root), '.tmp')
   return expected ? mounts.filter(entry => entry !== bound) : mounts

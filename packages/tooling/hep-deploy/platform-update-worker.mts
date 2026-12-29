@@ -11,7 +11,7 @@ import { allocateCommandScratch } from './layout/temporary-gc.mts'
 import { managedState, ownsPort, waitForPlatformModuleReadiness, type PlatformServiceState } from './platform-service-state.mts'
 import { activationWorkerIdentity, finishPlatformActivation, loadPlatformActivation, recordActivationPhase,
   withPlatformActivationLock } from './platform-update-activation.mts'
-import { platformUpdateTarget, platformUpdateTargetMatches } from './platform-update-manifest.mts'
+import { platformUpdateTarget } from './platform-update-manifest.mts'
 import { readUpdateReceipt, switchInProgress, updateLocation } from './platform-update-receipt.mts'
 import { switchPlatformFiles, verifyPlatformSwitch, type PlatformSwitch } from './platform-update-switch.mts'
 import { connectUpdateRpc, readUpdateActivity, type BusyItem } from './update-activity.mts'
@@ -97,7 +97,7 @@ type Receipt = NonNullable<ReturnType<typeof readUpdateReceipt>>
 async function inspectActivation(location: Location, release: Receipt['release'], transaction: PlatformSwitch): Promise<Inspection> {
   const { programRoot, dataRoot, workspaceId } = location.binding
   const { target } = platformUpdateTarget(programRoot, dataRoot)
-  if (!platformUpdateTargetMatches(target, release)) throw new Error('切换前安装兼容边界已变化')
+  if (!isDeepStrictEqual(target, { arch: release.arch, ...release.compatibility })) throw new Error('切换前安装兼容边界已变化')
   const service = stateOf(location)
   if (service && (!ownsPort(service.pid, service.host, service.port) || service.phase !== 'running')) {
     return { busy: [{ kind: 'service', id: String(service.pid), state: service.phase }] }

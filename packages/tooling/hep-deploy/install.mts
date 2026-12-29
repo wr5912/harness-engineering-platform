@@ -29,7 +29,7 @@ import { installBrowserTools } from './browser-image.mts'
 import { inspectFrozenCompositions, restoreFrozenCompositions, retainFrozenCompositionSources } from './frozen-compositions.mts'
 import { inspectManagedRuntimeLinks, restoreManagedRuntimeLinks } from '../../runtime/hep-business-runtime/adapter/runtime-bundle.mts'
 import { inspectWorkspaceBusinessArtifacts, restoreWorkspaceBusinessArtifacts } from './workspace-artifacts.mts'
-import { removeInstalledBusinessOutputCopies, restoreWorkspaceBusinessOutputs, verifyWorkspaceBusinessOutputs } from './business-build.mts'
+import { restoreWorkspaceBusinessOutputs, verifyWorkspaceBusinessOutputs } from './business-build.mts'
 import { migrateMcpForUpgrade } from './mcp-migrate.mts'
 import { assertBundledManagerWorkspace, assertManagerWorkspaceHistory } from './manager-workspace-state.mts'
 import type { FreshDatabaseReport } from './fresh-database.mts'
@@ -452,10 +452,7 @@ function restoreInstallationRepositories({ options, bundleRoot, manifest, report
   } } : manifest
   alignBusinessRepository(actual, prefix, dataRoot)
   if (workspace) restoreWorkspaceBusinessArtifacts(workspace.business, dataRoot, businessArtifacts)
-  if (business) {
-    restoreWorkspaceBusinessOutputs(dataRoot, business.actual, businessOutputs, workspace!.business)
-    removeInstalledBusinessOutputCopies(workspace!.business, businessOutputs)
-  }
+  if (business) restoreWorkspaceBusinessOutputs(dataRoot, business.actual, businessOutputs, workspace!.business)
 }
 
 function prepareInstalledPlatform({ options, report, workspace }: InstallContext, env: NodeJS.ProcessEnv) {

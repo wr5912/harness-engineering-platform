@@ -1,15 +1,12 @@
 import { lstatSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync } from 'node:fs'
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
-import { isDeepStrictEqual } from 'node:util'
-import { runtimeImageIdentity } from '../../host/hep-context/contracts/installed-workspace-identity.ts'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { nativeManagementPackages } from '../../host/hep-context/contracts/plugin-catalog.ts'
-import { platformUpdateRequirements, type PlatformUpdateRelease } from '../../host/hep-context/contracts/platform-update-catalog.ts'
 import { dshSourceLockPath } from '../../host/hep-context/contracts/source-lock.ts'
 import { bundlePaths, deployToolLayout } from './bundle-layout.mts'
 import { archiveOutputScratch, copyTree, isSubpath, publishArchive, tarCreate, zipCreate } from './fsutil.mts'
 import { allocateCommandScratch } from './layout/temporary-gc.mts'
 import { offlineManifestByteLimit, readManifest, sha256File, verifyEntries, type Manifest } from './manifest.mts'
-import { componentArchives, platformLayoutResource, platformUpdateTarget, programMigrationPath, writePlatformUpdateManifest } from './platform-update-manifest.mts'
+import { componentArchives, platformLayoutResource, platformUpdateTarget, writePlatformUpdateManifest } from './platform-update-manifest.mts'
 import { managerSeedPaths, writeUpdateInventory } from './platform-update-preview.mts'
 import { assertOfflineProgramDependencies } from './program-dependencies.mts'
 import { readRepositorySnapshot, repositorySnapshotPolicy, restoreRepository, snapshotMetadataSuffix,
@@ -73,22 +70,6 @@ function assertCandidateCompatible(candidate: string, target: ReturnType<typeof 
     throw new Error('独立升级制品须沿用目标的 DSH 锁和数据目录合同')
   }
   assertOfflineProgramDependencies(candidate, candidate)
-}
-
-function assertReleaseRuntime(program: string, next: Manifest, target: ReturnType<typeof platformUpdateTarget>['target']) {
-  if (!target.runtime) return
-  if (!isDeepStrictEqual(runtimeImageIdentity(next.image), target.runtime)) {
-    throw new Error('标准 Runtime 变化需要使用已验收的完整升级介质')
-  }
-  const before = readManifest(join(program, '.hep/state/installation.json'))
-  if (before.pluginMedia?.indexSha256 !== next.pluginMedia?.indexSha256) {
-    throw new Error('签发插件集合变化需要使用已验收的完整升级介质')
-  }
-  const migrations = ({ files }: Manifest) => files.filter(({ path }) => path.startsWith(bundlePaths.program + '/')
-    && programMigrationPath(path.slice(bundlePaths.program.length + 1))).sort((left, right) => left.path.localeCompare(right.path))
-  if (!isDeepStrictEqual(migrations(before), migrations(next))) {
-    throw new Error('PostgreSQL 迁移输入变化需要使用已验收的完整升级介质')
-  }
 }
 
 function stageProgram(release: string, program: string, manifest: Manifest, repositories: string) {
@@ -173,7 +154,6 @@ export function packPlatformUpdate(input: { releaseRoot: string; signingKey: str
   }
   if (manifest.package.arch !== target.arch || manifest.schemaVersion !== 1 || manifest.package.snapshot !== 'HEAD'
     || manifest.package.deployLayout !== deployToolLayout) throw new Error('仅可使用目标架构的 HEAD 冻结安装介质生成独立升级包')
-  assertReleaseRuntime(input.programRoot, manifest, target)
   const home = manifest.workspace!.repositories.find(item => item.name === 'manager-home')!
   if (manifest.package.branch === undefined || home.branch === undefined) throw new Error('安装介质未登记 Git 快照的分支和提交')
   const scratch = allocateCommandScratch(workspace, input.programRoot)
@@ -185,18 +165,14 @@ export function packPlatformUpdate(input: { releaseRoot: string; signingKey: str
     stageUpdateContent(scratch.path, release, manifest, target, repos)
     const staging = join(scratch.path, 'media')
     for (const [name, archive] of Object.entries(componentArchives)) tarCreate(join(scratch.path, name), join(staging, archive))
-    const signed = writePlatformUpdateManifest(staging, key, target,
+    writePlatformUpdateManifest(staging, key, target,
       { program: manifest.package.commit, managerHome: home.commit, platformPlugins: manifest.package.commit })
     output = archiveOutputScratch(scratch.path, dirname(out))
     const file = join(output.path, 'platform-update.zip')
     zipCreate(staging, file)
     const sha256 = sha256File(file)
     publishArchive(file, out)
-    const requirements = platformUpdateRequirements(signed.compatibility, signed.components.platformPlugins.sha256)
-    const catalogEntry: PlatformUpdateRelease | undefined = requirements && { version: manifest.package.version, arch: target.arch,
-      from: target.programCommit, to: manifest.package.commit, media: basename(out), manifestSha256: signed.manifestSha256, requirements }
-    return { archive: out, sha256, arch: target.arch, from: target.programCommit, to: manifest.package.commit, managerHome: home.commit,
-      ...(catalogEntry && { release: catalogEntry }) }
+    return { archive: out, sha256, arch: target.arch, from: target.programCommit, to: manifest.package.commit, managerHome: home.commit }
   } finally {
     try { output?.close() } finally { scratch.close() }
   }
