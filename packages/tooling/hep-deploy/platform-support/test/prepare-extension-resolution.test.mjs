@@ -53,6 +53,11 @@ function fixture(t, { versioned = false } = {}) {
   const dsh = join(bin, 'dsh'), pnpm = join(bin, 'pnpm'), node = join(bin, 'node')
   symlinkSync(process.execPath, node)
   write(dsh, `#!/bin/sh\ntest "$*" = --version && printf '%s\\n' '${version}'\n`, 0o700)
+  for (const id of ['exec-host', 'exec-host-policy', 'session-store']) {
+    const name = '@deepseek-ai/dsh-' + id, directory = join(bin, 'node_modules', name)
+    putJson(join(directory, 'package.json'), { name, version, main: 'index.cjs' })
+    write(join(directory, 'index.cjs'), 'module.exports = {}\n')
+  }
   const pnpmScript = version => `#!${process.execPath}
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path')
 const args = process.argv.slice(2)

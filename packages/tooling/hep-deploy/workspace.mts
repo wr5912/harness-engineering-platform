@@ -160,7 +160,7 @@ export function assertFullOfflineManifest(manifest: Manifest) {
   const names = [['control', '.'], ['manager-home', bundlePaths.managerHome], ['business', bundlePaths.business]] as const
   if (!manifest.data || !manifest.source?.programOrigin || !manifest.source?.dataOrigin || !Array.isArray(declared)
     || declared.length !== names.length || !names.every(([name, path]) => declared.some(item => item.name === name && item.path === path && typeof item.origin === 'string' && item.origin))) {
-    throw new Error('完整离线安装介质必须按工作区路径声明五个独立仓及完整数据快照')
+    throw new Error('完整离线安装介质缺少工作区冻结来源或数据快照')
   }
 }
 

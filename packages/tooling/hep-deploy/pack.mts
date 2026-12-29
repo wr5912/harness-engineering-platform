@@ -207,15 +207,17 @@ function checkPackagedManagementHost(staging: string, home: string, versioned: b
 function copyData(dataRoot: string, staging: string, assets: string, workingTree = false, externalHome = false): ReturnType<typeof snapshotRepository> {
   const target = join(staging, bundlePaths.data)
   const repository = snapshotRepository(dataRoot, target, join(staging, bundlePaths.repositories, 'data.bundle'), { workingTree })
-  if (lstatSync(join(target, retiredAgentRegistryPath), { throwIfNoEntry: false })
-    || run('git', ['-C', target, 'ls-tree', 'HEAD', '--', retiredAgentRegistryPath]).trim()) {
-    throw Error('当前平台包不得携带退役的业务来源登记')
+  const archivedData = ['.hep/state/artifacts/retained', '.hep/state/artifacts/research']
+  const retired = [retiredAgentRegistryPath, ...archivedData]
+  if (retired.some(path => lstatSync(join(target, path), { throwIfNoEntry: false }))
+    || run('git', ['-C', target, 'ls-tree', 'HEAD', '--', ...retired]).trim()) {
+    throw Error('当前平台包不得携带退役的业务登记或历史研究数据')
   }
   removeTree(join(target, '.git'))
   // 新安装通过随包镜像初始化自己的 PostgreSQL，不继承源主机的连接、凭据或项目身份。
   copyDataState(dataRoot, target, ['.hep/state/postgres', '.hep/state/asset-dependencies', '.hep/state/artifacts/agent-deployments', frozenCompositionSourceDirectory,
     '.hep/state/backups', '.hep/state/evaluation-jobs', '.hep/state/evaluation-staging', '.hep/state/artifacts/evaluation',
-    '.hep/state/instance-operations', ...platformHostStatePaths,
+    '.hep/state/instance-operations', ...platformHostStatePaths, ...archivedData,
     dirname(managedProjectionDirectory), installedBusinessBuildDirectory,
     ...(externalHome ? [businessArtifactStoreDirectory] : []),
     ...deploymentInstanceStatePaths], true)

@@ -148,8 +148,9 @@ async function fetchPreview(assetRoot: string, target: Target, user: string, sig
 
 export class RepositorySynchronization {
   private readonly pending = new Map<string, Confirmation>()
+  private readonly root: string
 
-  constructor(private readonly root: string) {}
+  constructor(root: string) { this.root = root }
 
   async preview(user: string, id: string, signal: AbortSignal): Promise<RepositorySyncPlan> {
     const plan: RepositorySyncPlan = { repository_id: id, branch: null, commit: null, target_commit: null,

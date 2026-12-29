@@ -9,6 +9,9 @@ import yauzl from '../platform-support/plugin/node_modules/yauzl/index.js'
 import { archiveOutputScratch, publishArchive, run, writeZipInstaller, zipCreate, zipExtract } from '../fsutil.mts'
 import { collectEntries, sha256File } from '../manifest.mts'
 import { bundlePaths, deployToolDirectory, deployToolLayout } from '../bundle-layout.mts'
+import { repositorySnapshotPolicy, writeRepositorySnapshot } from '../repository.mts'
+import { contract } from '../../../host/hep-context/contracts/directory-layout.ts'
+import { platformInstallationGeneration } from '../../../host/hep-context/contracts/installed-workspace-identity.ts'
 
 test('ZIP交付保留原生链接、空目录与Unix执行权限，并拒绝越界路径', t => {
   const root = mkdtempSync(join(tmpdir(), 'hep-zip-'))
@@ -240,7 +243,7 @@ test('ZIP 安装器在仅有 Python ZIP 工具时装载独立包和平台 tar.xz
   verifyZipInstallerWithExtractor(t, 'python3')
 })
 
-test('完整包安装采用账户规范五仓路径，拒绝覆盖普通目录和符号链接', t => {
+test('完整包安装采用当前代际的账户规范路径，拒绝覆盖普通目录和符号链接', t => {
   const root = mkdtempSync(join(tmpdir(), 'hep zip target '))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const home = join(root, '实际账户 with spaces'), workspace = join(home, 'hep-lab')
@@ -256,10 +259,22 @@ test('完整包安装采用账户规范五仓路径，拒绝覆盖普通目录�
   writeFileSync(join(deploy, 'cli.mts'), 'export {}\n')
   writeFileSync(join(deploy, 'install.sh'), '#!/bin/sh\n')
   writeFileSync(join(deploy, 'package.json'), JSON.stringify({ name: '@harness-engineering-platform/hep-deploy' }))
-  const manifest = { schemaVersion: 1, package: { arch: process.arch === 'arm64' ? 'arm64' : 'amd64', commit: 'fixture', deployLayout: deployToolLayout },
-    source: { home: root, programRoot: prefix, programOrigin: '/fixture/program.git', dataOrigin: '/fixture/data.git' }, data: { sensitive: false },
-    workspace: { sourceRoot: root, repositories: [['control', '.'], ['manager-home', bundlePaths.managerHome], ['business', bundlePaths.business]]
-      .map(([name, path]) => ({ name, path, origin: `/fixture/${name}.git` })) }, runtime: {}, files: collectEntries(bundle) }
+  const source = join(root, 'fixture-source')
+  run('git', ['init', '--quiet', '--initial-branch=main', source])
+  run('git', ['-C', source, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+    '-c', 'commit.gpgSign=false', '-c', 'core.hooksPath=/dev/null', 'commit', '--quiet', '--allow-empty', '-m', '建立安装夹具'])
+  const commit = run('git', ['-C', source, 'rev-parse', 'HEAD']).trim()
+  for (const name of ['control', 'program', 'data', 'manager-home', 'business']) {
+    writeRepositorySnapshot(source, join(bundle, bundlePaths.repositories, name + '.bundle'), commit, 'main')
+  }
+  const manifest = { schemaVersion: 1, installationGeneration: platformInstallationGeneration, gitSnapshotPolicy: repositorySnapshotPolicy,
+    package: { arch: process.arch === 'arm64' ? 'arm64' : 'amd64', commit, actual_commit: commit, branch: 'main', deployLayout: deployToolLayout },
+    source: { home: root, programRoot: prefix, programOrigin: '/fixture/program.git', dataOrigin: '/fixture/data.git' },
+    data: { sensitive: false, commit, branch: 'main' },
+    workspace: { sourceRoot: root, directoryLayoutVersion: contract.splitWorkspace.version,
+      repositories: [['control', '.'], ['manager-home', bundlePaths.managerHome], ['business', bundlePaths.business]]
+        .map(([name, path]) => ({ name, path, origin: `/fixture/${name}.git`, commit, branch: 'main' })) },
+    runtime: {}, files: collectEntries(bundle) }
   writeFileSync(join(bundle, bundlePaths.manifest), JSON.stringify(manifest))
   const preload = join(root, 'account.cjs')
   writeFileSync(preload, `const os = require('node:os'); const original = os.userInfo; os.userInfo = (...args) => ({ ...original(...args), homedir: ${JSON.stringify(home)} }); require('node:module').syncBuiltinESMExports();\n`)
@@ -271,7 +286,7 @@ test('完整包安装采用账户规范五仓路径，拒绝覆盖普通目录�
   assert.equal(report.status, 'planned')
   assert.equal(report.installationRoot, workspace)
   assert.equal(report.prefix, prefix)
-  assert.equal(report.dataRoot, join(workspace, bundlePaths.data))
+  assert.equal(report.dataRoot, join(workspace, contract.splitWorkspace.data))
   assert.equal(install('--prefix', prefix, '--data-root', report.dataRoot).status, 0)
   assert.match(install('--prefix', join(root, '其他安装', bundlePaths.program)).stderr, /规范安装路径/)
   assert.match(install('--data-root', join(root, 'other-data')).stderr, /规范安装路径/)
