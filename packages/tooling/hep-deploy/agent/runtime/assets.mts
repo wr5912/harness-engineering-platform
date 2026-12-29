@@ -1,16 +1,15 @@
-import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { parseEnv } from 'node:util'
 import { collectEntries, writeChecksums } from '../../manifest.mts'
 import { assertCandidateFile } from '../../../../host/hep-assets/contracts/candidate-path.ts'
 import { authoredHarnessFiles } from '../../../../host/hep-assets/contracts/installed-harness-digest.ts'
-import { openConfigLock, tryConfigLock } from '../../../../host/hep-context/contracts/config-lock.ts'
 import { ensureDirectory } from '../../../../host/hep-context/contracts/directory-layout.ts'
 import { copyNativeHarness, harnessDigest, standaloneManifestPaths } from '../layout.mts'
 import { assertAgentSnapshotSource } from '../snapshot.mts'
 import { runtimeDependencies } from '../dependencies.mts'
 import type { AgentPackageManifest, AgentSourceSnapshot } from '../types.mts'
-import { withAgentPackageUpdate } from './update.mts'
+import { rollbackAgentUpdate, withAgentPackageUpdate } from './update.mts'
 
 /** 同一运行版本的资产修复保留现场连接、依赖、镜像和 HOME；冲突不覆盖，应用失败恢复。 */
 export function refreshAgentAssets(root: string, programRoot: string, snapshot: AgentSourceSnapshot, arch: string, imageTag: string) {
@@ -23,11 +22,7 @@ function refreshLockedAgentAssets(root: string, programRoot: string, snapshot: A
     || manifest.source.experimentId !== snapshot.experimentId || manifest.package.arch !== arch
     || manifest.image.tag !== imageTag || (snapshot.source.profile ?? 'web') !== manifest.source.profile
     || manifest.source.profile === 'sdk') throw new Error('资产更新仅支持同一智能体、版本、架构和标准镜像的 Web 安装')
-  const lock = openConfigLock(join(root, 'state/instance.lock'))
-  try {
-    if (!tryConfigLock(lock)) throw new Error('当前实例正在执行运维操作')
-    return refreshNativeHarness(root, programRoot, snapshot, manifest)
-  } finally { closeSync(lock) }
+  return refreshNativeHarness(root, programRoot, snapshot, manifest)
 }
 
 function verifyNewAssetPath(root: string, path: string, previous: Set<string>) {
@@ -113,11 +108,7 @@ function refreshNativeHarness(root: string, programRoot: string, snapshot: Agent
     moveAssetFiles(root, backup, [...previous, ...metadataPaths], replaced)
     moveAssetFiles(prepared, root, [...next, ...metadataPaths], installed)
   } catch (error) {
-    for (const name of installed.reverse()) rmSync(join(root, name), { recursive: true, force: true })
-    if (backup) {
-      for (const name of replaced.reverse()) renameSync(join(backup, name), join(root, name))
-      rmSync(backup, { recursive: true, force: true })
-    }
+    rollbackAgentUpdate(root, backup, installed, replaced)
     throw error
   } finally { rmSync(prepared, { recursive: true, force: true }) }
   return { assetsUpdated: root, changed: 1, backup, restartRequired: true }

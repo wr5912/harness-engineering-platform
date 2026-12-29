@@ -1,6 +1,5 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { parseEnv } from 'node:util'
 import { withoutPlatformInjectedModelCredential } from '../../../host/hep-context/contracts/model-credential.ts'
 import { mcpConfigurationSchemaVersion } from '@harness-engineering-platform/hep-mcp/configuration-store'
 import { readPlatformMcpSharedToken as readMcpSharedToken } from '@harness-engineering-platform/hep-mcp/mcp-configuration-scope'
@@ -106,13 +105,11 @@ export function createDeploymentSeed(assetRoot: string, modelProjection: ModelPr
     const candidate = join(source.repository_root, source.candidate_root)
     const native = standalonePathsForSource(source)
     const environment: Record<string, string> = {}
-    const envFile = join(candidate, 'workspace/.env')
-    if (!native && existsSync(envFile)) Object.assign(environment, parseEnv(readFileSync(envFile, 'utf8')))
     const ambient = withoutPlatformInjectedModelCredential()
     for (const name of source.optional_env_names ?? []) if (ambient[name] !== undefined) environment[name] = ambient[name]!
     const notices: string[] = []
     const projected = await projectModel(code, input.agent_id, candidate, modelProjection, environment, notices, signal)
-    const mcp = mcpConnectionsFromPatches(standaloneSourcePatches(join(candidate, '..'), join(candidate, 'managed'), source.patch, native))
+    const mcp = mcpConnectionsFromPatches(standaloneSourcePatches(join(candidate, '..'), native))
     bindSeedMcp(mcp, assetRoot, options.programRoot, options.targetEntry, platformGroupUrl, notices)
     signal.throwIfAborted()
     return { seed: { agentId: input.agent_id, experimentId: input.experiment_id,

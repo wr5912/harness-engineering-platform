@@ -27,7 +27,7 @@ import { preparedBuildNpm } from '../build/build-npm.mts'
 import { candidateDigest, candidateFiles } from '../../../host/hep-assets/contracts/candidate-files.ts'
 import { projectHarnessPresets } from '../../../host/hep-assets/contracts/harness-preset-projection.ts'
 import { parseHarnessRuntime } from '../../../host/hep-assets/contracts/harness-runtime.ts'
-import { currentHarnessContractPath, nativeHarnessContractPath } from '../../../host/hep-assets/contracts/business-asset-contract.ts'
+import { currentHarnessContractPath } from '../../../host/hep-assets/contracts/business-asset-contract.ts'
 import { processBirth } from '../../../host/hep-context/contracts/platform-entry.ts'
 import { standaloneAdapterFiles } from '../../../runtime/hep-business-runtime/adapter/runtime-role.mts'
 import { standaloneRuntimeAdapterPath } from '../../../runtime/hep-business-runtime/adapter/standalone-runtime-adapter.mts'
@@ -35,33 +35,11 @@ import { pluginArchiveName } from '../../../host/hep-context/contracts/plugin-re
 import { workspaceLocalPath } from '../../../host/hep-context/contracts/paths.ts'
 import { retainPluginReleaseMedia, verifyPluginReleaseArchive } from '../plugin-release-media.mts'
 
-import { fixture, write, elf, command, catalog, exportRecord, exportedCompose } from './agent-fixture.mjs'
-
-function useCurrentHarnessFixture(f) {
-  const home = 'dsh-home', profile = `${home}/profiles/web`, bundle = `${profile}/harness-bundle`
-  const packageName = '@hep-business/alpha'
-  rmSync(join(f.candidate, 'dsh'), { recursive: true, force: true })
-  const repository = process.env.HARNESS_BUSINESS_AGENTS_ROOT
-    ?? fileURLToPath(new URL('../../../../../manager-workspace/business-agents/', import.meta.url))
-  write(join(f.business, currentHarnessContractPath), readFileSync(join(repository, currentHarnessContractPath)))
-  write(join(f.candidate, 'harness.yaml'), "schema_version: '3.0'\nagent: {id: alpha}\nloadable_assets: {home: dsh-home, profile: web, preset_id: alpha-main}\n")
-  write(join(f.candidate, home, 'AGENTS.md'), '固定父智能体的指令\n')
-  write(join(f.candidate, profile, 'package.json'), JSON.stringify({ dependencies: { [packageName]: 'link:./harness-bundle' },
-    dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', packageName] } } }))
-  write(join(f.candidate, bundle, 'package.json'), JSON.stringify({ name: packageName, dsh: { bundle: { patch: './cordis.patch.yml' } } }))
-  write(join(f.candidate, profile, 'cordis.patch.yml'), JSON.stringify([
-    { name: 'cordis:include', config: { path: './harness-bundle/presets/alpha-main/agent.cordis.yml' } },
-  ]))
-  write(join(f.candidate, bundle, 'cordis.patch.yml'), '[]\n')
-  write(join(f.candidate, bundle, 'presets/alpha-main/agent.cordis.yml'), JSON.stringify([
-    { name: '@deepseek-ai/dsh-agent-preset', config: { id: 'alpha-main' } },
-  ]))
-  return { home, bundle }
-}
+import { fixture, write, elf, command, catalog, exportRecord, exportedCompose, writeFixtureNativeHarness } from './agent-fixture.mjs'
 
 test('固定变体的独立快照和离线介质使用登记前的提交，隔离后续草稿与兄弟变体', async t => {
   const f = fixture(t)
-  const { home, bundle } = useCurrentHarnessFixture(f)
+  const home = 'dsh-home', bundle = `${home}/profiles/web/harness-bundle`
   command('git', ['add', '-A'], f.business)
   command('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', '冻结原生父 Harness'], f.business)
   const parentCommit = command('git', ['rev-parse', 'HEAD'], f.business).trim()
@@ -150,7 +128,7 @@ test('固定变体的独立快照和离线介质使用登记前的提交，隔�
 })
 
 test('所选版本的独立媒体从已准备的业务构建取客户端，缺件与损坏缓存拒绝出包', async t => {
-  const f = fixture(t), directory = 'dsh/managed/voice'
+  const f = fixture(t), directory = 'dsh-home/profiles/web/harness-bundle/plugins/voice'
   const packages = { name: 'fixture-voice', version: '1.0.0' }
   write(join(f.candidate, directory, 'package.json'), JSON.stringify({ ...packages, scripts: { build: 'node build.mjs' },
     hep: { build: { inputs: ['package.json', 'package-lock.json', 'build.mjs'], outputs: ['lib/client.js'] } } }))
@@ -220,21 +198,21 @@ process.exit(spawnSync(${JSON.stringify(npm)}, process.argv.slice(2), { stdio: '
 })
 
 test('业务制品组按相同内容锁发布、恢复工作区和装入独立 ZIP', async t => {
-  const f = fixture(t), assets = 'dsh/managed/voice/assets'
+  const f = fixture(t), assets = 'dsh-home/profiles/web/harness-bundle/plugins/voice/assets'
   const group = [['runtime.wasm', Buffer.from([0, 97, 115, 109, 1, 0, 0, 0])], ['model.data', Buffer.from('fixture model')]]
   const files = group.map(([name, bytes]) => {
     const path = join(f.candidate, assets, name)
     write(path, bytes)
     return { name, path, bytes, sha256: sha256File(path) }
   })
-  const checksums = 'dsh/managed/voice/SHA256SUMS'
+  const checksums = 'dsh-home/profiles/web/harness-bundle/plugins/voice/SHA256SUMS'
   const lockedChecksums = files.map(file => `${file.sha256}  ${file.name}\n`).join('')
   write(join(f.candidate, checksums), lockedChecksums)
-  const declaration = join(f.candidate, 'dsh/managed/artifacts.json')
+  const declaration = join(f.candidate, 'dsh-home/profiles/web/harness-bundle/plugins/artifacts.json')
   const declare = directory => write(declaration, JSON.stringify({ schemaVersion: 1, groups: [{ checksums, directory, files: files.map(file => file.name) }] }))
-  for (const directory of ['dsh/workspace', 'dsh/managed/../workspace', '/dsh/managed/voice', null]) {
+  for (const directory of ['dsh/workspace', 'dsh-home/profiles/web/harness-bundle/plugins/../workspace', '/dsh-home/profiles/web/harness-bundle/plugins/voice', null]) {
     declare(directory)
-    assert.throws(() => syncBusinessArtifacts(f.data, f.id, 'publish'), /业务制品必须位于 dsh\/managed|路径必须是工作区内的 POSIX 相对路径|业务制品组目录/)
+    assert.throws(() => syncBusinessArtifacts(f.data, f.id, 'publish'), /业务制品必须位于 dsh-home\/profiles\/web\/harness-bundle\/plugins|路径必须是工作区内的 POSIX 相对路径|业务制品组目录/)
   }
   declare(assets)
   const digest = agentCandidateDigest(f.candidate)
@@ -282,7 +260,7 @@ test('独立包 CLI 的业务默认模型读取可由原生 Node 直接装载', 
 
 test('原生 DSH peer 由目标 Runtime 提供，不依赖打包主机安装目录', t => {
   const f = fixture(t)
-  write(join(f.candidate, 'dsh/managed/native-plugin/package.json'), JSON.stringify({
+  write(join(f.candidate, 'dsh-home/profiles/web/harness-bundle/plugins/native-plugin/package.json'), JSON.stringify({
     name: 'native-plugin', peerDependencies: { '@deepseek-ai/cordis': '*', '@deepseek-ai/schemastery': '*', react: '*' },
     dsh: { client: { platform: 'web' } },
   }))
@@ -296,18 +274,18 @@ test('单 Agent 快照读取实际未提交字节、保留来源身份，排除�
   assert.equal(source.source.preset_id, 'alpha-main')
   assert.equal(source.candidateSha256, agentCandidateDigest(f.candidate))
   assert.equal(source.candidateSha256, candidateDigest(f.candidate))
-  assert.ok(source.files.some(file => file.path === 'assets/workspace/AGENTS.md'))
-  assert.ok(source.omitted.includes('dsh/workspace/.env'))
+  assert.ok(source.files.some(file => file.path === 'assets/dsh-home/AGENTS.md'))
+  assert.ok(source.omitted.includes('.env'))
   assert.equal(source.files.some(file => /private|RuntimeHOME|\.env$/.test(file.path)), false)
   const staging = join(f.root, 'staging')
   copyAgentSnapshot(source, staging)
-  assert.equal(readFileSync(join(staging, 'assets/workspace/AGENTS.md'), 'utf8'), '# 当前已保存且未提交的业务规则\n')
+  assert.equal(readFileSync(join(staging, 'assets/dsh-home/AGENTS.md'), 'utf8'), '# 当前已保存且未提交的业务规则\n')
   const seed = agentSeed(source, { environment: { TEST_MODEL_KEY: 'replacement-fixture-value' } })
   assert.equal(seed.environment.TEST_MODEL_KEY, 'replacement-fixture-value')
   assert.deepEqual(seed.mcp, { servers: [], groups: [] })
   assert.deepEqual(agentSeed(source, { mcp: { servers: [{ id: 'fixture' }], sharedToken: 'fixture-token' } }).mcp,
     { servers: [{ id: 'fixture' }], groups: [], sharedToken: 'fixture-token' })
-  assert.equal(existsSync(join(staging, 'assets/workspace/.env')), false)
+  assert.equal(existsSync(join(staging, 'assets/.env')), false)
 })
 
 test('独立包与运行更新共用不可变快照，复制过程中变化不能改写摘要', t => {
@@ -347,7 +325,7 @@ test('Web 独立包单独判断角色投影支持范围', () => {
 test('仅配置模型的独立包生成可初始化的空 MCP 配置，不要求调用方补齐可选字段', async t => {
   const f = fixture(t)
   const modelPatch = [{ name: '本地验收模型' }]
-  write(join(f.candidate, 'dsh/workspace/deployment.env.example'), '# 通知服务\nBUSINESS_NATS_URL=nats://notifications.test:4222\n')
+  write(join(f.candidate, 'deployment.env.example'), '# 通知服务\nBUSINESS_NATS_URL=nats://notifications.test:4222\n')
   const result = await packAgent({ ...f.input, seed: { modelPatch } })
   const extracted = join(f.root, 'model-only')
   zipExtract(result.archive, extracted)
@@ -367,7 +345,7 @@ test('仅配置模型的独立包生成可初始化的空 MCP 配置，不要求
 
 test('独立包命令行默认及 --seed-file 均绑定声明的分组，保留显式的目标地址', t => {
   const f = fixture(t)
-  const managed = join(f.candidate, 'dsh/managed/web-profile.seed.patch.yml')
+  const managed = join(f.candidate, 'dsh-home/profiles/web/cordis.patch.yml')
   const source = '- id: mcp-session-manager\n  config:\n    servers:\n      - { id: local, url: /mcp/groups/local/v2 }\n      - { id: inherited, url: /mcp/groups/inherited/v2 }\n      - { id: history, url: "https://legacy.invalid/hep/mcp/groups/history/v2" }\n'
   write(managed, source)
   write(join(f.data, 'config/sites.json'), '{"platform":"/current/"}')
@@ -398,7 +376,7 @@ test('独立包命令行默认及 --seed-file 均绑定声明的分组，保留�
     zipExtract(JSON.parse(result.stdout).archive, extracted)
     const mcp = JSON.parse(readFileSync(join(extracted, 'config/seed/standalone.json'), 'utf8')).mcp
     assert.deepEqual(Object.fromEntries(mcp.servers.map(server => [server.id, server.url])), expected)
-    assert.equal(readFileSync(join(extracted, 'harness/dsh/managed/web-profile.seed.patch.yml'), 'utf8'), source)
+    assert.equal(readFileSync(join(extracted, 'harness/dsh-home/profiles/web/cordis.patch.yml'), 'utf8'), source)
   }
 })
 
@@ -447,7 +425,7 @@ test('独立包复用平台原始归档，导出过程无需 Docker save', async
 
 test('普通独立出包继承已安装的插件原件及选装范围', async t => {
   const f = fixture(t), platform = join(f.root, 'installed-plugin-source')
-  useCurrentHarnessFixture(f)
+  writeFixtureNativeHarness(f)
   const bytes = Buffer.from('fixture runtime plugin bytes\n'), sha256 = sha256Text(bytes)
   const name = '@hep-business/fixture', plugin = { name, domain: 'business', version: '1.0.0', sha256, bytes: bytes.length, commit: 'a'.repeat(40) }
   const empty = { roots: [], packages: [] }, business = { roots: [name], packages: [name] }
@@ -487,7 +465,7 @@ test('控制仓指定证据目录后，独立包导出记录不回写数据仓',
 
 test('出包保留原生模型及环境表达式，显式投影覆盖对应配置', t => {
   const f = fixture(t)
-  write(join(f.candidate, 'dsh/managed/alpha.patch.yml'), '- id: llm-pi-ai\n  config:\n    providers:\n      local:\n        baseURL: !!js process.env.MODEL_URL\n- id: agent-default-model\n  config: {provider: local, model: qwen}\n')
+  write(join(f.candidate, 'dsh-home/profiles/web/harness-bundle/cordis.patch.yml'), '- id: llm-pi-ai\n  config:\n    providers:\n      local:\n        baseURL: !!js process.env.MODEL_URL\n- id: agent-default-model\n  config: {provider: local, model: qwen}\n')
   const source = inspectAgentSnapshot(f.input)
   const seed = agentSeed(source)
   assert.deepEqual(seed.modelPatch[0].config.providers.local.baseURL, { __dshExpression: 'process.env.MODEL_URL' })
@@ -521,38 +499,35 @@ test('命令行独立包种子只保留原生和显式业务凭据，跳过未�
     'business-authorized-fixture')
 })
 
-test('未承接的迁移运行声明在独立包预览和打包前明确拒绝，不能静默改变行为', async t => {
-  const f = fixture(t), harness = join(f.candidate, 'harness.yaml')
-  write(harness, readFileSync(harness, 'utf8') + '\nrole_instructions:\n  alpha-main: dsh/workspace/AGENTS.md\n')
-  assert.throws(() => previewAgentPackage(f.input), /需要原生 dsh-home Profile/)
-  await assert.rejects(packAgent(f.input), /需要原生 dsh-home Profile/)
-  assert.equal(existsSync(join(f.out, 'manifest.json')), false)
+test('旧 Harness 在独立程序检出的预览和出包入口均被拒绝', async t => {
+  const f = fixture(t, 'amd64', 'business:alpha', { legacy: true })
+  assert.throws(() => previewAgentPackage(f.input), /只交付使用 dsh-home 的 Harness v3/)
+  await assert.rejects(packAgent(f.input), /只交付使用 dsh-home 的 Harness v3/)
+  assert.equal(existsSync(f.out), false)
 })
 
 test('独立包冻结选定的原生 Profile、Bundle、项目和配置种子', async t => {
   const f = fixture(t)
-  const profile = 'dsh/profiles/web', bundle = `${profile}/harness-bundle`
+  const { directory: profile, bundle } = writeFixtureNativeHarness(f)
   const name = '@hep-business/alpha'
-  rmSync(join(f.candidate, 'dsh'), { recursive: true })
-  const provider = process.env.HARNESS_BUSINESS_AGENTS_ROOT
-    ?? fileURLToPath(new URL('../../../../../manager-workspace/business-agents/', import.meta.url))
-  write(join(f.business, nativeHarnessContractPath), readFileSync(join(provider, nativeHarnessContractPath)))
-  write(join(f.candidate, 'harness.yaml'), `schema_version: '2.0'
+  write(join(f.candidate, 'harness.yaml'), `schema_version: '3.0'
 agent: {id: alpha, name: 测试助手}
-loadable_assets: {home: dsh, profile: web, preset_id: alpha-main, guard: guard.mjs}
+loadable_assets: {home: dsh-home, profile: web, preset_id: alpha-main, guard: guard.mjs}
 project_workspace: {path: project}
 `)
-  write(join(f.candidate, 'dsh/AGENTS.md'), '# 独立测试助手\n')
-  write(join(f.candidate, 'dsh/skills/read/SKILL.md'), '# 本地资料查询\n')
-  write(join(f.candidate, 'dsh/profiles/sdk/unused.md'), '# 另一个 Profile\n')
+  write(join(f.candidate, 'dsh-home/AGENTS.md'), '# 独立测试助手\n')
+  write(join(f.candidate, 'dsh-home/skills/read/SKILL.md'), '# 本地资料查询\n')
+  write(join(f.candidate, 'dsh-home/profiles/sdk/unused.md'), '# 另一个 Profile\n')
   write(join(f.candidate, 'deployment.env.example'), 'EXAMPLE_ENDPOINT=http://127.0.0.1:18087\n')
   write(join(f.candidate, 'project/note.md'), '# 本地资料\n')
   write(join(f.candidate, profile, 'package.json'), JSON.stringify({ dependencies: { [name]: 'link:./harness-bundle' },
     dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', name] } } }))
   write(join(f.candidate, bundle, 'package.json'), JSON.stringify({ name, dsh: { bundle: { patch: './cordis.patch.yml' } } }))
-  write(join(f.candidate, profile, 'cordis.patch.yml'), '- id: mcp-session-manager\n  config:\n    servers: [{id: fixture, url: http://127.0.0.1:18087/mcp}]\n')
+  write(join(f.candidate, profile, 'cordis.patch.yml'), JSON.stringify([
+    { name: 'cordis:include', config: { path: './harness-bundle/presets/alpha-main/agent.cordis.yml' } },
+    { id: 'mcp-session-manager', config: { servers: [{ id: 'fixture', url: 'http://127.0.0.1:18087/mcp' }] } },
+  ]))
   write(join(f.candidate, bundle, 'cordis.patch.yml'), '- id: agent-default-model\n  config: {provider: fixture, model: example}\n')
-  write(join(f.candidate, bundle, 'presets/alpha-main/agent.cordis.yml'), '[]\n')
   write(join(f.candidate, bundle, 'plugins/guard.mjs'), 'export const fixture = true\n')
 
   const result = await packAgent(f.input)
@@ -561,17 +536,17 @@ project_workspace: {path: project}
   assert.equal(result.manifest.source.paths.profileManifest, `harness/${profile}/package.json`)
   assert.equal(result.manifest.source.paths.preset, `harness/${bundle}/presets/alpha-main/agent.cordis.yml`)
   assert.equal(result.manifest.source.paths.workspace, 'harness/project')
-  for (const file of ['dsh/AGENTS.md', 'dsh/skills/read/SKILL.md', `${bundle}/plugins/guard.mjs`, 'project/note.md']) {
+  for (const file of ['dsh-home/AGENTS.md', 'dsh-home/skills/read/SKILL.md', `${bundle}/plugins/guard.mjs`, 'project/note.md']) {
     assert.deepEqual(readFileSync(join(extracted, 'harness', file)), readFileSync(join(f.candidate, file)))
   }
-  assert.equal(existsSync(join(extracted, 'harness/dsh/profiles/sdk')), false)
+  assert.equal(existsSync(join(extracted, 'harness/dsh-home/profiles/sdk')), false)
   const deployed = parseEnv(readFileSync(join(extracted, 'config/deployment.env'), 'utf8'))
   assert.equal(deployed.EXAMPLE_ENDPOINT, 'http://127.0.0.1:18087')
   const seed = JSON.parse(readFileSync(join(extracted, 'config/seed/standalone.json'), 'utf8'))
   assert.equal(seed.mcp.servers[0].url, 'http://127.0.0.1:18087/mcp')
   assert.deepEqual(seed.modelPatch[0].config, { provider: 'fixture', model: 'example' })
   const runtime = exportedCompose(extracted).services.dsh
-  assert.ok(runtime.volumes.some(mount => mount.target === `/var/lib/dsh/${bundle.slice('dsh/'.length)}` && mount.read_only))
+  assert.ok(runtime.volumes.some(mount => mount.target === `/var/lib/dsh/${bundle.slice('dsh-home/'.length)}` && mount.read_only))
   assert.ok(runtime.volumes.some(mount => mount.target === '/var/lib/dsh/skills' && mount.read_only))
   assert.ok(!runtime.volumes.some(mount => mount.target === '/work/harness/workspace'))
   assert.ok(runtime.volumes.some(mount => mount.target === '/work/project' && !mount.read_only))
@@ -582,7 +557,6 @@ test('原生 Web 独立 ZIP 保留角色模型、指令和实际装配文件', a
   const plugin = `${bundle}/plugins/widget`, name = '@hep-business/alpha'
   const provider = process.env.HARNESS_BUSINESS_AGENTS_ROOT
     ?? fileURLToPath(new URL('../../../../../manager-workspace/business-agents/', import.meta.url))
-  rmSync(join(f.candidate, 'dsh'), { recursive: true })
   write(join(f.business, currentHarnessContractPath), readFileSync(join(provider, currentHarnessContractPath)))
   const model_bindings = { main: { provider: 'fixture', model: 'main-model' },
     presets: { reviewer: { provider: 'fixture', model: 'review-model' } } }
@@ -695,7 +669,7 @@ test('单 Agent 出包隔离其他依赖，保留校验回执且凭据不进入 
 `)
   for (const id of ['retired', 'other']) {
     write(join(f.business, 'agents', id, 'harness.yaml'), `agent: {id: ${id}}\n`)
-    write(join(f.business, 'agents', id, 'dsh/managed/package.json'), JSON.stringify({ dependencies: { 'fixture-missing-dependency': '1.0.0' } }))
+    write(join(f.business, 'agents', id, 'dsh-home/profiles/web/harness-bundle/plugins/package.json'), JSON.stringify({ dependencies: { 'fixture-missing-dependency': '1.0.0' } }))
   }
   const preview = previewAgentPackage(f.input)
   assert.equal(preview.resourceReady, true)
@@ -707,7 +681,7 @@ test('单 Agent 出包隔离其他依赖，保留校验回执且凭据不进入 
   assert.equal(result.sha256, sha256File(result.archive))
   assert.equal(result.manifest.kind, 'standalone-agent')
   assert.equal(result.manifest.source.dirty, true)
-  assert.equal(result.manifest.source.paths.preset, 'harness/dsh/presets/alpha-main/agent.cordis.yml')
+  assert.equal(result.manifest.source.paths.preset, 'harness/dsh-home/profiles/web/harness-bundle/presets/alpha-main/agent.cordis.yml')
   assert.equal(JSON.stringify(result.manifest).includes('private-package-fixture'), false)
   assert.equal(JSON.stringify(result.manifest).includes('mcp-fixture-token'), false)
   assert.ok(messages.includes('completed'))
@@ -716,7 +690,7 @@ test('单 Agent 出包隔离其他依赖，保留校验回执且凭据不进入 
   assert.ok(!readdirSync(join(f.input.assetRoot, '.tmp/work')).some(name => name.startsWith('operation-agent-pack-')))
   const extracted = join(f.root, 'extracted')
   zipExtract(result.archive, extracted)
-  assert.equal(readFileSync(join(extracted, 'harness/dsh/workspace/AGENTS.md'), 'utf8'), '# 当前已保存且未提交的业务规则\n')
+  assert.equal(readFileSync(join(extracted, 'harness/dsh-home/AGENTS.md'), 'utf8'), '# 当前已保存且未提交的业务规则\n')
   assert.equal(existsSync(join(extracted, 'install.sh')), false)
   assert.equal(existsSync(join(extracted, 'standalone_agent_launcher')), false)
   assert.equal(statSync(join(extracted, 'dsh-dev')).mode & 0o777, 0o755)
@@ -762,13 +736,13 @@ test('单 Agent 出包隔离其他依赖，保留校验回执且凭据不进入 
   assert.equal(checksum[1], basename(result.archive))
   assert.equal(JSON.parse(readFileSync(join(extracted, 'config/seed/environment.llm-api-key'), 'utf8')).TEST_MODEL_KEY, 'private-package-fixture')
   assert.equal(existsSync(join(extracted, '.gitignore')), false)
-  assert.equal(existsSync(join(extracted, 'harness/dsh/workspace/RuntimeHOME')), false)
+  assert.equal(existsSync(join(extracted, 'harness/dsh-home/RuntimeHOME')), false)
 })
 
 test('版本变化使用当前字节，真实归档损坏与取消不留下半包', async t => {
   const f = fixture(t)
   const preview = previewAgentPackage(f.input)
-  write(join(f.candidate, 'dsh/workspace/AGENTS.md'), '# 新输入\n')
+  write(join(f.candidate, 'dsh-home/AGENTS.md'), '# 新输入\n')
   const completed = await packAgent({ ...f.input, expectedCandidateSha256: preview.candidateSha256 })
   assert.ok(existsSync(completed.archive))
   const controller = new AbortController()
@@ -830,7 +804,7 @@ test('原生依赖区分目标架构，符号链接不得引用包外依赖', t 
 test('标准镜像覆盖的依赖不复制主机缓存，缓存变化不影响出包', async t => {
   const f = fixture(t)
   catalog(f, { fixture: '1.0.0' })
-  const packageFile = join(f.candidate, 'dsh/managed/local-provider/package.json')
+  const packageFile = join(f.candidate, 'dsh-home/profiles/web/harness-bundle/plugins/local-provider/package.json')
   write(packageFile, JSON.stringify({ name: 'local-provider', dependencies: { fixture: '1.0.0' } }))
   const modules = join(f.resources, 'dependencies/managed/local-provider/node_modules')
   write(join(modules, 'fixture/index.js'), 'export default "prepared-target-dependency"\n')
@@ -841,7 +815,7 @@ test('标准镜像覆盖的依赖不复制主机缓存，缓存变化不影响�
   const result = await packAgent(f.input)
   const extracted = join(f.root, 'prepared-dependencies')
   zipExtract(result.archive, extracted)
-  assert.equal(existsSync(join(extracted, 'harness/dsh/managed/local-provider/node_modules')), false)
+  assert.equal(existsSync(join(extracted, 'harness/dsh-home/profiles/web/harness-bundle/plugins/local-provider/node_modules')), false)
   write(join(modules, 'fixture/index.js'), '已发生变化')
   assert.ok((await packAgent(f.input)).archive)
 })
@@ -849,38 +823,38 @@ test('标准镜像覆盖的依赖不复制主机缓存，缓存变化不影响�
 test('离线包可使用已冻结的本地资料补齐必需 URL，不改源资产', async t => {
   const f = fixture(t)
   const url = 'https://docs.example.test/reference/guide.md'
-  write(join(f.candidate, 'dsh/workspace/AGENTS.md'), `# 业务\n\n## 参考资料\n\n[运行手册](${url})\n`)
-  write(join(f.candidate, 'dsh/workspace/knowledge/guide.md'), '# 固定手册\n\n离线应读取本地规则。\n')
-  const result = await packAgent({ ...f.input, mode: 'offline', knowledgeSources: [{ url, path: 'dsh/workspace/knowledge/guide.md' }] })
+  write(join(f.candidate, 'dsh-home/AGENTS.md'), `# 业务\n\n## 参考资料\n\n[运行手册](${url})\n`)
+  write(join(f.candidate, 'dsh-home/references/knowledge/guide.md'), '# 固定手册\n\n离线应读取本地规则。\n')
+  const result = await packAgent({ ...f.input, mode: 'offline', knowledgeSources: [{ url, path: 'dsh-home/references/knowledge/guide.md' }] })
   assert.equal(exportRecord(f, result).knowledge.sources.length, 1)
   assert.equal(exportRecord(f, result).knowledge.missing.length, 0)
-  assert.equal(existsSync(join(f.candidate, 'dsh/workspace/knowledge/offline')), false)
+  assert.equal(existsSync(join(f.candidate, 'knowledge/offline')), false)
   const extracted = join(f.root, 'offline')
   zipExtract(result.archive, extracted)
   const seed = JSON.parse(readFileSync(join(extracted, 'config/seed/standalone.json'), 'utf8'))
-  assert.equal(seed.offlineKnowledge.indexPath, '/work/harness/workspace/knowledge/offline/index.json')
+  assert.equal(seed.offlineKnowledge.indexPath, '/opt/standalone/harness/knowledge/offline/index.json')
   await assert.rejects(packAgent({ ...f.input, mode: 'offline', knowledgeSources: [{ url, path: '../other.md' }] }), /已冻结/)
 })
 
 test('插件研发文档随包归档，只有业务运行入口明确引用时才成为离线知识依赖', async t => {
   const f = fixture(t), url = 'https://docs.example.test/reference/development.md'
-  write(join(f.candidate, 'dsh/managed/integration.md'), `[开发实现参考](${url})\n`)
+  write(join(f.candidate, 'dsh-home/profiles/web/harness-bundle/plugins/integration.md'), `[开发实现参考](${url})\n`)
   assert.equal(previewAgentPackage({ ...f.input, mode: 'offline' }).knowledge.references.length, 0)
   const result = await packAgent({ ...f.input, mode: 'offline' })
   const extracted = join(f.root, 'runtime-knowledge')
   zipExtract(result.archive, extracted)
-  assert.equal(readFileSync(join(extracted, 'harness/dsh/managed/integration.md'), 'utf8'), `[开发实现参考](${url})\n`)
-  write(join(f.candidate, 'dsh/workspace/AGENTS.md'), '[运行必读](../managed/integration.md)\n')
+  assert.equal(readFileSync(join(extracted, 'harness/dsh-home/profiles/web/harness-bundle/plugins/integration.md'), 'utf8'), `[开发实现参考](${url})\n`)
+  write(join(f.candidate, 'dsh-home/AGENTS.md'), '[运行必读](profiles/web/harness-bundle/plugins/integration.md)\n')
   assert.equal(previewAgentPackage({ ...f.input, mode: 'offline' }).knowledge.references[0].url, url)
 })
 
-test('冻结后工作区环境变化终止整批导出，冻结前的本地变更可以进入新快照', async t => {
+test('冻结后的原生 Harness 变更终止出包，重新冻结保留本次声明环境', async t => {
   const f = fixture(t), original = previewAgentPackage(f.input)
   await assert.rejects(packAgent({ ...f.input, expectedCandidateSha256: original.candidateSha256 }, { onProgress(progress) {
-    if (progress.stage === 'knowledge') write(join(f.candidate, 'dsh/workspace/.env'), 'TEST_MODEL_KEY="later-fixture-value"\n')
+    if (progress.stage === 'knowledge') write(join(f.candidate, 'dsh-home/AGENTS.md'), '# 后续编辑\n')
   } }), /导出期间来源快照变化/)
   assert.notEqual(agentCandidateDigest(f.candidate), original.candidateSha256)
-  write(join(f.candidate, 'dsh/workspace/.env'), 'TEST_MODEL_KEY="changed-before-freeze"\n')
+  process.env.TEST_MODEL_KEY = 'changed-before-freeze'
   const changed = await packAgent(f.input)
   const extracted = join(f.root, 'frozen-environment')
   zipExtract(changed.archive, extracted)
@@ -899,15 +873,17 @@ test('命令取消会结束子进程而非仅忽略完成回执', async () => {
 
 test('Python 依赖由标准镜像提供，不复制宿主 venv 或 vendor', async t => {
   const f = fixture(t)
-  write(join(f.candidate, 'dsh/workspace/tools/requirements.txt'), 'fixture_lib==1.0.0\n')
+  const declarationFile = join(f.candidate, 'harness.yaml')
+  write(declarationFile, readFileSync(declarationFile, 'utf8') + '\nproject_workspace: {path: project}\n')
+  write(join(f.candidate, 'project/tools/requirements.txt'), 'fixture_lib==1.0.0\n')
   let preview = previewAgentPackage(f.input)
   assert.equal(preview.resourceReady, true)
   assert.ok(preview.dependencyPackages.some(item => item.kind === 'python' && !item.ready))
   assert.ok(preview.issues.some(item => item.code === 'dependencies_missing'))
-  write(join(f.candidate, 'dsh/workspace/tools/vendor/site-packages/fixture_lib/__init__.py'), 'VALUE = 1\n')
-  write(join(f.candidate, 'dsh/workspace/.venv/pyvenv.cfg'), '宿主解释器信息，不应部署\n')
+  write(join(f.candidate, 'project/tools/vendor/site-packages/fixture_lib/__init__.py'), 'VALUE = 1\n')
+  write(join(f.candidate, 'project/.venv/pyvenv.cfg'), '宿主解释器信息，不应部署\n')
   assert.ok(process.env.HEP_PYTHON, '通过统一环境入口加载 Python')
-  symlinkSync(process.env.HEP_PYTHON, join(f.candidate, 'dsh/workspace/.venv/python'))
+  symlinkSync(process.env.HEP_PYTHON, join(f.candidate, 'project/.venv/python'))
   assert.throws(() => candidateFiles(f.candidate), /符号链接/)
   assert.doesNotThrow(() => candidateFiles(f.candidate, ['.venv', 'venv']))
   catalog(f, {}, 'fixture_lib==1.0.0\n')
@@ -917,15 +893,15 @@ test('Python 依赖由标准镜像提供，不复制宿主 venv 或 vendor', asy
   const extracted = join(f.root, 'python-package')
   zipExtract(result.archive, extracted)
   assert.deepEqual(readdirSync(join(extracted, 'runtime')).sort(), ['adapter', 'bootstrap-docker.sh', 'dsh-dev.mjs', 'node', 'runtime-environment.mts'])
-  assert.equal(existsSync(join(extracted, 'harness/dsh/workspace/.venv')), false)
+  assert.equal(existsSync(join(extracted, 'harness/project/.venv')), false)
   const environment = JSON.parse(readFileSync(join(extracted, 'config/seed/environment.llm-api-key'), 'utf8'))
   assert.equal(environment.PYTHONPATH, undefined)
 })
 
 test('宿主原生 Python 扩展、glibc 或未知 pyproject 环境需明确准备目标依赖', t => {
   const f = fixture(t)
-  write(join(f.candidate, 'dsh/managed/decision/pyproject.toml'), '[project]\nname="decision"\ndependencies=["fixture-lib"]\n')
-  write(join(f.candidate, 'dsh/managed/decision/vendor/site-packages/native.so'), elf('amd64'))
+  write(join(f.candidate, 'dsh-home/profiles/web/harness-bundle/plugins/decision/pyproject.toml'), '[project]\nname="decision"\ndependencies=["fixture-lib"]\n')
+  write(join(f.candidate, 'dsh-home/profiles/web/harness-bundle/plugins/decision/vendor/site-packages/native.so'), elf('amd64'))
   const preview = previewAgentPackage(f.input)
   assert.equal(preview.resourceReady, true)
   assert.ok(preview.issues.some(item => item.code === 'dependencies_missing'))
@@ -936,9 +912,11 @@ test('宿主原生 Python 扩展、glibc 或未知 pyproject 环境需明确准�
 
 test('pyproject 的包 extras 不截断依赖名，动态环境声明不伪装成空依赖', t => {
   const f = fixture(t)
-  const declaration = join(f.candidate, 'dsh/workspace/python-task/pyproject.toml')
+  const declarationFile = join(f.candidate, 'harness.yaml')
+  write(declarationFile, readFileSync(declarationFile, 'utf8') + '\nproject_workspace: {path: project}\n')
+  const declaration = join(f.candidate, 'project/python-task/pyproject.toml')
   write(declaration, '[project]\nname="task"\ndependencies=["fixture-lib[extra]>=1.0"]\n')
-  write(join(f.candidate, 'dsh/workspace/python-task/vendor/site-packages/fixture_lib/__init__.py'), 'VALUE = 1\n')
+  write(join(f.candidate, 'project/python-task/vendor/site-packages/fixture_lib/__init__.py'), 'VALUE = 1\n')
   let preview = previewAgentPackage(f.input)
   assert.equal(preview.resourceReady, true)
   assert.deepEqual(preview.dependencyPackages.find(item => item.kind === 'python').dependencies, ['fixture-lib'])

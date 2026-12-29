@@ -205,21 +205,11 @@ async function agentRuntimeUpdateCommand(options: Options, _command: string) {
   const installed = resolve(prefix)
   const { readCurrentAgentPackage, updateAgentRuntime } = await import('./agent/runtime/update.mts')
   const manifest = readCurrentAgentPackage(installed)
-  const { expectedImage, findAvailableImage, verifySharedRuntimeImage } = await import('./image.mts')
-  const arch = manifest.package.arch
-  const available = (identity: { id?: string; tag?: string; fingerprint?: string }) => {
-    const local = findAvailableImage(identity)
-    if (!local) return undefined
-    const problems = verifySharedRuntimeImage(local, { id: identity.id, arch, fingerprint: identity.fingerprint ?? '' })
-    if (problems.length === 0) return local
-    for (const problem of problems) console.error(`hep-deploy warning: ${problem}`)
-    return undefined
-  }
-  let expected: ReturnType<typeof expectedImage> | undefined
-  try { expected = expectedImage(program, arch) }
-  catch (error) { console.error(`hep-deploy warning: 当前镜像来源无法读取：${error instanceof Error ? error.message : error}`) }
-  const image = (expected && available(expected)) ?? available(manifest.image)
-  if (!image) throw new Error('当前主机没有可用的共享标准 Runtime 镜像，请先导入所需镜像')
+  const { findAvailableImage, verifySharedRuntimeImage } = await import('./image.mts')
+  const image = findAvailableImage(manifest.image)
+  if (!image) throw new Error('当前主机缺少该独立包登记的平台标准 Runtime 镜像，请先导入原始归档')
+  const problems = verifySharedRuntimeImage(image, { ...manifest.image, arch: manifest.package.arch })
+  if (problems.length) throw new Error('当前镜像与独立包登记的标准 Runtime 不符：' + problems.join('；'))
   console.log(JSON.stringify(await updateAgentRuntime(installed, program, { tag: image.repoTags?.[0] ?? image.id, id: image.id, fingerprint: image.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'] ?? '' }), null, 2))
   return 0
 }

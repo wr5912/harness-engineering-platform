@@ -3,13 +3,14 @@ import { dirname, join, resolve } from 'node:path'
 import { isDeepStrictEqual, parseEnv } from 'node:util'
 import { openConfigLock, tryConfigLock } from '../../../../host/hep-context/contracts/config-lock.ts'
 import { ensureDirectory } from '../../../../host/hep-context/contracts/directory-layout.ts'
-import { collectEntries, writeChecksums } from '../../manifest.mts'
+import { assertCandidatePath } from '../../../../host/hep-assets/contracts/candidate-path.ts'
+import { collectEntries, sha256File, writeChecksums } from '../../manifest.mts'
 import type { AgentPackageManifest } from '../types.mts'
 import { writeRuntimeEntrypoint } from './compact.mts'
 import { standaloneSdkAdapterPath } from '../../../../runtime/hep-business-runtime/adapter/standalone-sdk-adapter.mts'
 
 import { stageStandalone } from '../../../../runtime/hep-business-runtime/adapter/stage-standalone.mts'
-import { standaloneRuntimeAdapterDigest, standaloneRuntimeAdapterPath } from '../../../../runtime/hep-business-runtime/adapter/standalone-runtime-adapter.mts'
+import { requireNativeStandaloneManifest, standaloneRuntimeAdapterDigest, standaloneRuntimeAdapterPath } from '../../../../runtime/hep-business-runtime/adapter/standalone-runtime-adapter.mts'
 
 interface RuntimeImageUpdate { tag: string; id: string; fingerprint?: string }
 
@@ -20,16 +21,18 @@ export function withAgentPackageUpdate<T>(root: string, action: (current: AgentP
   const lock = openConfigLock(join(state, 'package-update.lock'))
   try {
     if (!tryConfigLock(lock)) throw new Error('当前独立包正在更新')
-    return action(readCurrentAgentPackage(root))
+    const instance = openConfigLock(join(state, 'instance.lock'))
+    try {
+      if (!tryConfigLock(instance)) throw new Error('当前实例正在执行运维操作')
+      return action(readCurrentAgentPackage(root))
+    } finally { closeSync(instance) }
   } finally { closeSync(lock) }
 }
 
 export function readCurrentAgentPackage(root: string): AgentPackageManifest {
   const manifest = JSON.parse(readFileSync(join(root, 'manifest.json'), 'utf8')) as AgentPackageManifest
-  if (manifest.kind !== 'standalone-agent' || manifest.schemaVersion !== 3
-    || manifest.source?.paths?.home !== 'harness/dsh-home' || !Array.isArray(manifest.source.files)) {
-    throw new Error('此目录使用旧版独立运行包，请重新导出安装原生 dsh-home Harness')
-  }
+  requireNativeStandaloneManifest(manifest)
+  if (!Array.isArray(manifest.source.files)) throw new Error('原生独立包缺少已登记的 Harness 资产清单')
   return manifest
 }
 
@@ -39,6 +42,13 @@ export function refreshInstalledRuntime(root: string, programRoot: string, manif
     if (!isDeepStrictEqual(current, manifest)) throw new Error('安装清单已变化，请重新核对后更新运行器')
     return replaceInstalledRuntime(root, programRoot, manifest, image)
   })
+}
+
+export function rollbackAgentUpdate(root: string, backup: string | undefined, installed: string[], replaced: string[]) {
+  for (const name of installed.toReversed()) rmSync(join(root, name), { recursive: true, force: true })
+  if (!backup) return
+  for (const name of replaced.toReversed()) renameSync(join(backup, name), join(root, name))
+  rmSync(backup, { recursive: true, force: true })
 }
 
 function prepareDeploymentImage(root: string, prepared: string, image: RuntimeImageUpdate): string {
@@ -54,10 +64,23 @@ function prepareDeploymentImage(root: string, prepared: string, image: RuntimeIm
   return config
 }
 
+function verifyRetainedRuntimeArchive(root: string, manifest: AgentPackageManifest) {
+  const archive = manifest.image.archive
+  const expected = manifest.image.archiveSha256
+  if (expected === undefined && manifest.package.mode !== 'offline') return
+  const error = '独立包的 Runtime 原始归档缺失或摘要不符，请从原介质恢复'
+  if (archive !== 'images/dsh-runtime.tar' || !expected) throw new Error(error)
+  let file: string
+  try { file = assertCandidatePath(root, archive) }
+  catch (cause) { throw new Error(error, { cause }) }
+  if (sha256File(file) !== expected) throw new Error(error)
+}
+
 function replaceInstalledRuntime(root: string, programRoot: string, manifest: AgentPackageManifest, image?: RuntimeImageUpdate) {
   if (image && (image.id !== manifest.image.id || image.fingerprint !== manifest.image.fingerprint)) {
     throw new Error('更新运行入口须保留已安装实例登记的平台标准 Runtime 镜像')
   }
+  verifyRetainedRuntimeArchive(root, manifest)
   const temporary = ensureDirectory(root, 'state/.tmp/work', 'standalone')
   const backups = ensureDirectory(root, 'state/runtime-updates', 'standalone')
   const prepared = mkdtempSync(join(temporary, 'operation-agent-runtime-'))
@@ -102,19 +125,16 @@ function replaceInstalledRuntime(root: string, programRoot: string, manifest: Ag
     writeChecksums(root, manifest.files)
     return { backup, restartRequired: true }
   } catch (error) {
-    for (const name of installed.reverse()) rmSync(join(root, name), { recursive: true, force: true })
-    if (backup) {
-      for (const name of replaced.reverse()) renameSync(join(backup, name), join(root, name))
-      rmSync(backup, { recursive: true, force: true })
-    }
+    rollbackAgentUpdate(root, backup, installed, replaced)
     throw error
   } finally { rmSync(prepared, { recursive: true, force: true }) }
 }
 
 export function updateAgentRuntime(root: string, programRoot: string, image: RuntimeImageUpdate) {
-  const manifest = readCurrentAgentPackage(root)
-  const environment = parseEnv(readFileSync(join(root, 'config/deployment.env'), 'utf8'))
-  const harnessRoot = realpathSync(resolve(root, environment.AGENT_HARNESS_ROOT || 'harness'))
-  const updated = refreshInstalledRuntime(root, programRoot, manifest, image)
-  return { runtimeUpdated: root, harnessRoot, image: image.tag, ...updated }
+  return withAgentPackageUpdate(root, manifest => {
+    const environment = parseEnv(readFileSync(join(root, 'config/deployment.env'), 'utf8'))
+    const harnessRoot = realpathSync(resolve(root, environment.AGENT_HARNESS_ROOT || 'harness'))
+    const updated = replaceInstalledRuntime(root, programRoot, manifest, image)
+    return { runtimeUpdated: root, harnessRoot, image: image.tag, ...updated }
+  })
 }

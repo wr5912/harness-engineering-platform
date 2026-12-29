@@ -23,7 +23,7 @@ import { initializeWorkspace } from './instance-workspace.mts'
 import { compose, execute, ExecutionError, followCompose, startSdk, startWeb, type ComposeTarget } from './instance-execution.mts'
 import { taskTemporaryEnvironment } from './instance-compose.mts'
 import { parseSdkPromptInput, readSdkInput } from './sdk-input.mts'
-import { verifyStandaloneRuntimeAdapter } from './standalone-runtime-adapter.mts'
+import { requireNativeStandaloneManifest, verifyStandaloneRuntimeAdapter } from './standalone-runtime-adapter.mts'
 import { standaloneBootstrap, standaloneCompose, standaloneHostHome, standaloneHostProfile, standaloneHostWorkspace, standaloneUrl, type StandaloneLaunch } from './standalone-compose.mts'
 import { standaloneSdkAdapterPath, verifyStandaloneSdkAdapter, type StandaloneSdkAdapterRecord } from './standalone-sdk-adapter.mts'
 import { getVerifiedStandaloneSdkRegistration } from './standalone-sdk-registration.mts'
@@ -74,17 +74,22 @@ function runtimeUser(config: Record<string, string>) {
   }
 }
 
-function resolveHarnessLaunch(harness: string, profile: 'web' | 'sdk', currentPackage: boolean) {
+function currentHarnessProfile(harness: string, profile: 'web' | 'sdk') {
   const definition = readFileSync(assertCandidatePath(harness, 'harness.yaml'), 'utf8')
   const nativeHome = readNativeStandalonePaths(definition, profile)
-  if (currentPackage && (nativeHome?.home !== 'dsh-home' || lstatSync(join(harness, 'dsh'), { throwIfNoEntry: false }))) {
+  if (nativeHome?.home !== 'dsh-home' || lstatSync(join(harness, 'dsh'), { throwIfNoEntry: false })) {
     throw new Error('当前独立包只能运行使用 dsh-home 的 Harness v3')
   }
-  if (nativeHome) nativeStandaloneProfile(harness, nativeHome)
-  const directories = nativeHome
-    ? ['skills', 'references'].map(name => `${nativeHome.home}/${name}`).filter(path => existsSync(join(harness, path)))
-    : ['dsh/workspace', 'dsh/managed', 'dsh/presets']
-  for (const path of directories) assertCandidatePath(harness, path, true)
+  return { definition, nativeHome }
+}
+
+function resolveHarnessLaunch(harness: string, profile: 'web' | 'sdk') {
+  const { definition, nativeHome } = currentHarnessProfile(harness, profile)
+  nativeStandaloneProfile(harness, nativeHome)
+  for (const name of ['skills', 'references']) {
+    const path = `${nativeHome.home}/${name}`
+    if (existsSync(join(harness, path))) assertCandidatePath(harness, path, true)
+  }
   const seed = parseHarnessRuntime(definition)?.project_workspace?.path
   if (seed) assertCandidatePath(harness, seed, true)
   return { nativeHome, seed }
@@ -119,8 +124,9 @@ function readLaunch(root: string, args: Args): Launch & { sdkAdapterRecord?: unk
   const image = config.IMAGE_ID || config.IMAGE_TAG
   if (!image || /\s/.test(image)) throw Error('安装配置缺少有效的 Runtime 镜像')
   const manifest = readRuntimeManifest(root, config, image)
+  requireNativeStandaloneManifest(manifest)
   const profile = config.AGENT_PROFILE
-  const { nativeHome, seed } = resolveHarnessLaunch(harness, profile, manifest?.source?.paths?.home === 'harness/dsh-home')
+  const { nativeHome, seed } = resolveHarnessLaunch(harness, profile)
   const seedConfiguration = join(root, 'config/seed/standalone.json')
   const offlineKnowledge = profile === 'sdk' && existsSync(seedConfiguration)
     && Boolean(JSON.parse(readFileSync(seedConfiguration, 'utf8')).offlineKnowledge?.indexPath)
@@ -594,22 +600,26 @@ async function bootstrap(launch: Launch, args: string[], options: { input?: stri
 
 function installationTarget(root: string) {
   const manifest = JSON.parse(readFileSync(assertCandidatePath(root, 'manifest.json'), 'utf8'))
-  const agentId = manifest?.source?.agentId
-  if (manifest?.schemaVersion !== 3 || manifest?.kind !== 'standalone-agent' || typeof agentId !== 'string') {
-    throw new Error('安装需要 v3 独立智能体 manifest.json')
-  }
+  requireNativeStandaloneManifest(manifest)
+  const { agentId, profile = 'web' } = manifest.source
+  if (typeof agentId !== 'string' || profile !== 'web' && profile !== 'sdk') throw new Error('独立包清单缺少智能体身份或 Profile')
+  currentHarnessProfile(assertCandidatePath(root, 'harness', true), profile)
   const home = installationHome()
   const destination = standaloneInstallRoot(agentId, home)
   const deployment = parseEnv(readFileSync(assertCandidatePath(root, deploymentFile), 'utf8'))
   if (deployment.AGENT_ID !== agentId) throw new Error('安装配置 AGENT_ID 与 manifest.json 的 source.agentId 不一致')
-  if (deployment.AGENT_PROFILE !== (manifest.source.profile ?? 'web')) throw new Error('安装配置 AGENT_PROFILE 与 manifest.json 的 source.profile 不一致')
+  if (deployment.AGENT_PROFILE !== profile) throw new Error('安装配置 AGENT_PROFILE 与 manifest.json 的 source.profile 不一致')
   verifyPluginReleaseMedia(join(root, 'runtime'), manifest.pluginMedia, agentId)
   if (realpathSync(home) !== home) throw new Error('安装账户主目录必须为实体路径：' + home)
   return destination
 }
 
 function assertInstalled(root: string) {
-  if (!existsSync(join(root, recordFile)) && root !== installationTarget(root)) {
+  if (existsSync(join(root, recordFile))) {
+    requireNativeStandaloneManifest(JSON.parse(readFileSync(assertCandidatePath(root, 'manifest.json'), 'utf8')))
+    return
+  }
+  if (root !== installationTarget(root)) {
     throw new Error('当前目录尚未安装，请执行 ./dsh-dev install')
   }
 }

@@ -15,19 +15,21 @@ const { dump } = createRequire(new URL('../platform-support/plugin/package.json'
 const signal = () => new AbortController().signal
 const project = async () => ({ policy: { patch: [] }, environment: {} })
 function native(f, servers) {
-  write(join(f.candidate, 'dsh/managed/alpha.patch.yml'), dump([{ id: 'mcp-session-manager', config: { servers, groups: [] } }]))
+  write(join(f.candidate, 'dsh-home/profiles/web/harness-bundle/cordis.patch.yml'), dump([{ id: 'mcp-session-manager', config: { servers, groups: [] } }]))
 }
 const invoke = (f, projection = project, url) => createDeploymentSeed(f.data, projection, url)({ agent_id: 'alpha', experiment_id: f.id }, signal())
 
 test('独立种子按原生 Profile 顺序合并模型片段并保留 JS 表达式', t => {
   const f = fixture(t)
-  const managed = join(f.candidate, 'dsh/managed')
-  write(join(managed, 'web-profile.seed.patch.yml'), [
+  const profile = join(f.candidate, 'dsh-home/profiles/web')
+  write(join(profile, 'harness-bundle/cordis.patch.yml'), [
     '- id: llm-deepseek',
     '  config: {apiKey: seed-value}',
     '- insert: [{id: agent-default-model, config: {model: seed-model}}]',
   ].join('\n'))
-  write(join(managed, 'alpha.patch.yml'), [
+  write(join(profile, 'cordis.patch.yml'), [
+    '- name: cordis:include',
+    "  config: {path: './harness-bundle/presets/alpha-main/agent.cordis.yml'}",
     '- insert:',
     '    - insert:',
     '        - id: llm-deepseek',
@@ -47,7 +49,7 @@ test('独立种子只导出 Harness 原生连接与工具选择，不读取平�
   const server = { id: 'business', enabled: true, url: 'http://platform.test/hep/mcp/groups/business/v2', headers: [], tools: { mode: 'selected', names: ['run', 'get_composition_run'] } }
   native(f, [server])
   write(join(f.data, 'config/mcp-compositions.json'), 'not a composition catalog')
-  write(join(f.candidate, 'dsh/managed/binding.ts'), 'export const fixedCompositions = process.env.BINDING;')
+  write(join(f.candidate, 'dsh-home/profiles/web/harness-bundle/plugins/binding.ts'), 'export const fixedCompositions = process.env.BINDING;')
   const { seed, notices } = await invoke(f)
   assert.deepEqual(seed.mcp, { servers: [server], groups: [] })
   assert.deepEqual(notices, [])
@@ -125,8 +127,8 @@ test('未迁移的公开 MCP 配置仍可导出连接，普通导出不读取旧
 
 test('业务代码和 Profile 中的 JS 表达式只作为资产数据读取，不执行', async t => {
   const f = fixture(t), marker = join(f.root, 'must-not-execute')
-  write(join(f.candidate, 'dsh/managed/business.mjs'), `throw new Error('must not import business code')`)
-  write(join(f.candidate, 'dsh/managed/alpha.patch.yml'), `- id: unrelated\n  config:\n    value: !!js require('fs').writeFileSync('${marker}', 'bad')\n- id: mcp-session-manager\n  config: {servers: [], groups: []}\n`)
+  write(join(f.candidate, 'dsh-home/profiles/web/harness-bundle/plugins/business.mjs'), `throw new Error('must not import business code')`)
+  write(join(f.candidate, 'dsh-home/profiles/web/harness-bundle/cordis.patch.yml'), `- id: unrelated\n  config:\n    value: !!js require('fs').writeFileSync('${marker}', 'bad')\n- id: mcp-session-manager\n  config: {servers: [], groups: []}\n`)
   assert.deepEqual((await invoke(f)).seed.mcp, { servers: [], groups: [] })
   assert.equal(existsSync(marker), false)
 })
@@ -134,7 +136,15 @@ test('业务代码和 Profile 中的 JS 表达式只作为资产数据读取，�
 test('模型投影失败不阻塞原生连接导出，凭据来自业务环境声明', async t => {
   const f = fixture(t)
   native(f, [{ id: 'external', url: 'http://external.test/mcp' }])
-  write(join(f.candidate, 'dsh/workspace/.env'), 'BUSINESS_KEY=fixture\n')
+  const harness = join(f.candidate, 'harness.yaml')
+  write(harness, readFileSync(harness, 'utf8').replace('[TEST_MODEL_KEY]', '[TEST_MODEL_KEY, BUSINESS_KEY]'))
+  write(join(f.candidate, '.env'), 'BUSINESS_KEY=retired-value\n')
+  const previous = process.env.BUSINESS_KEY
+  process.env.BUSINESS_KEY = 'fixture'
+  t.after(() => {
+    if (previous === undefined) delete process.env.BUSINESS_KEY
+    else process.env.BUSINESS_KEY = previous
+  })
   const result = await invoke(f, async () => { throw new Error('model missing') })
   assert.equal(result.seed.environment.BUSINESS_KEY, 'fixture')
   assert.equal(result.seed.mcp.servers[0].url, 'http://external.test/mcp')
@@ -170,17 +180,18 @@ test('独立导出保留显式模型投影与原生环境，忽略平台启动�
   assert.equal(process.env[managed], 'platform-only-fixture')
 })
 
-test('旧布局的 Web 角色运行声明在独立部署生成投影前被拒绝', async t => {
-  const f = fixture(t), harness = join(f.candidate, 'harness.yaml')
-  write(harness, readFileSync(harness, 'utf8') + '\nrole_instructions:\n  alpha-main: dsh/workspace/AGENTS.md\n')
+test('旧布局在独立部署生成投影前被拒绝', async t => {
+  const f = fixture(t, 'amd64', 'business:alpha', { legacy: true })
   let projected = false
-  await assert.rejects(invoke(f, async () => { projected = true; return project() }), /需要原生 dsh-home Profile/)
+  await assert.rejects(invoke(f, async () => { projected = true; return project() }), /只交付使用 dsh-home 的 Harness v3/)
   assert.equal(projected, false)
 })
 
 test('SDK 使用所选 Candidate 的模型投影，保留原生资产', async t => {
-  const f = fixture(t), harness = join(f.candidate, 'harness.yaml')
-  const original = readFileSync(harness, 'utf8').replace('loadable_assets:\n', 'loadable_assets:\n  profile: sdk\n') + '\nrole_instructions:\n  alpha-main: dsh/workspace/AGENTS.md\n'
+  const f = fixture(t, 'amd64', 'business:alpha', { profile: 'sdk' }), harness = join(f.candidate, 'harness.yaml')
+  write(join(f.candidate, 'sdk/example.ts'), 'export {}\n')
+  write(join(f.candidate, 'sdk/README.md'), '# 测试 SDK\n')
+  const original = readFileSync(harness, 'utf8') + '\nrole_instructions:\n  alpha-main: dsh-home/AGENTS.md\n'
   write(harness, original)
   const selection = { provider: 'sdk-provider', model: 'sdk-model' }
   const patch = [{ id: 'sdk-model-binding', config: { selection } }]

@@ -16,8 +16,8 @@ export function nativeStandalonePaths(profile: unknown, home: 'dsh' | 'dsh-home'
 }
 
 export function standalonePathsForSource(source: { harness_schema_version?: unknown; profile?: unknown }) {
-  const home = nativeHarnessHome(source.harness_schema_version)
-  return home ? nativeStandalonePaths(source.profile, home) : undefined
+  if (source.harness_schema_version !== '3.0') throw new Error('独立包只交付使用 dsh-home 的 Harness v3')
+  return nativeStandalonePaths(source.profile ?? 'web', 'dsh-home')
 }
 
 export type NativeStandalonePaths = ReturnType<typeof nativeStandalonePaths>
@@ -32,9 +32,8 @@ export function readNativeStandalonePaths(harness: string, profile: string) {
   return nativeStandalonePaths(profile, home)
 }
 
-export function standaloneSourcePatches(root: string, managed: string, patch: string, native?: NativeStandalonePaths): string[] {
-  return native ? [join(root, native.bundlePatch), join(root, native.profilePatch)]
-    : [join(managed, 'web-profile.seed.patch.yml'), join(managed, patch)]
+export function standaloneSourcePatches(root: string, native: NativeStandalonePaths): string[] {
+  return [join(root, native.bundlePatch), join(root, native.profilePatch)]
 }
 
 export function nativeStandaloneProfile(root: string, native: NativeStandalonePaths, artifactPath?: (path: string) => string | undefined) {

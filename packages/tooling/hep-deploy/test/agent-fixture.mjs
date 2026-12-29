@@ -4,11 +4,13 @@ import { copyFileSync, cpSync, existsSync, readFileSync, readdirSync, mkdirSync,
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { collectEntries, writeChecksums } from '../manifest.mts'
 import { dockerResourceVersions } from '../docker-resources.mts'
 import { retainPlatformRuntimeArchive } from '../runtime-image-archive.mts'
 import { pluginCatalogSourcePath } from '../../../host/hep-context/contracts/plugin-catalog.ts'
+import { currentHarnessContractPath } from '../../../host/hep-assets/contracts/business-asset-contract.ts'
 import { nativeBusinessRuntimeEntry } from '../../../runtime/hep-business-runtime/contracts/boot.ts'
 
 const hash = value => createHash('sha256').update(value).digest('hex')
@@ -47,7 +49,35 @@ export function exportedCompose(root) {
     '--standalone-root', root, 'up', '--dry-run'])).compose
 }
 export function elf(arch) { const bytes = Buffer.alloc(64); bytes.set([0x7f, 0x45, 0x4c, 0x46, 2, 1]); bytes.writeUInt16LE(arch === 'arm64' ? 183 : 62, 18); return bytes }
-export function fixture(t, arch = 'amd64', id = 'business:alpha', { role, taglessArchive = false } = {}) {
+export function writeFixtureNativeHarness({ candidate, business }, profile = 'web') {
+  const home = 'dsh-home', directory = `${home}/profiles/${profile}`, bundle = `${directory}/harness-bundle`
+  const name = '@hep-business/alpha'
+  const repository = process.env.HARNESS_BUSINESS_AGENTS_ROOT
+    ?? fileURLToPath(new URL('../../../../../manager-workspace/business-agents/', import.meta.url))
+  write(join(business, currentHarnessContractPath), readFileSync(join(repository, currentHarnessContractPath)))
+  write(join(candidate, 'harness.yaml'), `schema_version: '3.0'
+agent: {id: alpha}
+loadable_assets:
+  home: dsh-home
+  profile: ${profile}
+  preset_id: alpha-main
+credential_environment_keys: [TEST_MODEL_KEY]
+`)
+  write(join(candidate, home, 'AGENTS.md'), '# 初版\n')
+  write(join(candidate, directory, 'package.json'), JSON.stringify({ dependencies: { [name]: 'link:./harness-bundle' },
+    dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', `@deepseek-ai/dsh-${profile}-app`, name] } } }))
+  write(join(candidate, bundle, 'package.json'), JSON.stringify({ name, dsh: { bundle: { patch: './cordis.patch.yml' } } }))
+  write(join(candidate, directory, 'cordis.patch.yml'), JSON.stringify([
+    { name: 'cordis:include', config: { path: './harness-bundle/presets/alpha-main/agent.cordis.yml' } },
+  ]))
+  write(join(candidate, bundle, 'cordis.patch.yml'), '[]\n')
+  write(join(candidate, bundle, 'presets/alpha-main/agent.cordis.yml'), JSON.stringify([
+    { name: '@deepseek-ai/dsh-agent-preset', config: { id: 'alpha-main' } },
+  ]))
+  return { home, directory, bundle }
+}
+
+export function fixture(t, arch = 'amd64', id = 'business:alpha', { role, taglessArchive = false, profile = 'web', legacy = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'standalone-pack-')), program = join(root, 'program'), data = join(root, 'data'), business = join(root, 'business'), resources = join(root, 'resources'), out = join(root, 'out')
   t.after(() => {
     rmSync(root, { recursive: true, force: true })
@@ -55,18 +85,27 @@ export function fixture(t, arch = 'amd64', id = 'business:alpha', { role, tagles
   const candidate = join(business, 'agents/alpha'), fingerprint = 'sha256:' + 'f'.repeat(64), tag = `dsh:fixture-${arch}`
   write(join(data, 'config/repositories.json'), JSON.stringify({ repositories: [{ id: 'business-agents', path: business }] }))
   write(join(business, 'manifest.yaml'), 'agents:\n- {agent_id: alpha, path: agents/alpha, status: active}\n')
-  write(join(candidate, 'harness.yaml'), 'agent: {id: alpha}\nloadable_assets:\n  workspace: dsh/workspace\n  preset_root: dsh/presets\n  managed_root: dsh/managed\n  preset_id: alpha-main\n  profile_patch: dsh/managed/alpha.patch.yml\ncredential_environment_keys: [TEST_MODEL_KEY]\n')
-  write(join(candidate, 'dsh/workspace/AGENTS.md'), '# 初版\n')
-  write(join(candidate, 'dsh/workspace/.env'), 'TEST_MODEL_KEY="synthetic-fixture-value"\n')
-  write(join(candidate, 'dsh/presets/alpha-main/agent.cordis.yml'), '[]\n')
-  write(join(candidate, 'dsh/managed/alpha.patch.yml'), '[]\n')
+  if (legacy) {
+    write(join(candidate, 'harness.yaml'), `agent: {id: alpha}
+loadable_assets:
+  workspace: dsh/workspace
+  preset_root: dsh/presets
+  managed_root: dsh/managed
+  preset_id: alpha-main
+  profile_patch: dsh/managed/alpha.patch.yml
+`)
+    write(join(candidate, 'dsh/workspace/AGENTS.md'), '# 旧资产\n')
+    write(join(candidate, 'dsh/presets/alpha-main/agent.cordis.yml'), '[]\n')
+    write(join(candidate, 'dsh/managed/alpha.patch.yml'), '[]\n')
+  } else writeFixtureNativeHarness({ candidate, business }, profile)
+  write(join(candidate, '.env'), 'UNDECLARED_TEST_KEY=excluded-fixture-value\n')
   write(join(data, 'agents/other/private.md'), '其他业务资料，不应进入包')
   write(join(candidate, 'RuntimeHOME/sessions/private.jsonl'), '旧会话，不应进入包')
   command('git', ['init', '-q'], business)
   command('git', ['add', '.'], business)
   command('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', '原始测试资产'], business)
   if (id.includes('@')) command('git', ['tag', decodeURIComponent(id.split('@')[1])], business)
-  write(join(candidate, 'dsh/workspace/AGENTS.md'), '# 当前已保存且未提交的业务规则\n')
+  if (!legacy) write(join(candidate, 'dsh-home/AGENTS.md'), '# 当前已保存且未提交的业务规则\n')
   write(join(program, 'packages/runtime/hep-business-runtime/adapter/source.lock.json'), JSON.stringify({ cli_version: '1.0.0' }))
   write(join(program, 'packages/runtime/hep-business-runtime/adapter/image-identity.mts'), `console.log(JSON.stringify(${JSON.stringify({ tag, fingerprint })}))\n`)
   symlinkSync(new URL('../../../runtime/hep-business-runtime/adapter/dsh-dev.mts', import.meta.url), join(program, 'packages/runtime/hep-business-runtime/adapter/dsh-dev.mts'))
@@ -173,8 +212,14 @@ if (args[0] === 'image' && args[1] === 'inspect') {
   process.exit(91)
 }
 `, 0o755)
+  const previousModelKey = process.env.TEST_MODEL_KEY
   process.env.PATH = bin + ':' + beforePath
-  t.after(() => { process.env.PATH = beforePath })
+  process.env.TEST_MODEL_KEY = 'synthetic-fixture-value'
+  t.after(() => {
+    process.env.PATH = beforePath
+    if (previousModelKey === undefined) delete process.env.TEST_MODEL_KEY
+    else process.env.TEST_MODEL_KEY = previousModelKey
+  })
   return { root, candidate, program, data, business, resources, out, id, trace, platformArchive,
     input: { programRoot: program, assetRoot: data, agentId: 'alpha', experimentId: id, arch, mode: 'online', resourcesDir: resources, out } }
 }

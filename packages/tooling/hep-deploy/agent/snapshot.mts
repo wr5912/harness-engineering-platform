@@ -7,8 +7,6 @@ import { spawnSync } from 'node:child_process'
 import { runtimeNodeDependencyNames, staticPythonDependencyArray } from '@harness-engineering-platform/hep-assets/dependency-declarations'
 import { runtimeSource } from '@harness-engineering-platform/hep-assets/source'
 import { businessAssetRootExclusions, businessGitPathspec, businessIdentity } from '@harness-engineering-platform/hep-assets/business-identity'
-import { hasPlatformInstallation } from '../../../host/hep-context/contracts/installed-workspace-identity.ts'
-import { isHepLabRoot } from '../../../host/hep-context/contracts/paths.ts'
 import { candidateFiles } from '../../../host/hep-assets/contracts/candidate-files.ts'
 import { assertStandaloneVersionSupported } from './standalone-source.mts'
 import { collectEntries, sha256File } from '../manifest.mts'
@@ -18,7 +16,6 @@ import { preparedBusinessOutputs } from '../business-build.mts'
 import { standalonePluginFiles } from './runtime-plugin-files.mts'
 import type { AgentPackageInput, AgentSourceSnapshot, DependencyPackage } from './types.mts'
 
-const allowedRoots = new Map([['dsh/workspace', 'workspace'], ['dsh/presets', 'presets'], ['dsh/managed', 'managed']])
 const omittedPart = new Set(['.local', '.hep', '.tmp', '.env', '.venv', 'venv', 'RuntimeHOME', 'sessions', 'cache', '.git', 'node_modules', '__pycache__'])
 const localArch = () => process.arch === 'arm64' ? 'arm64' : 'amd64'
 
@@ -219,57 +216,39 @@ export function dependencyPackages(candidate: string, input: AgentPackageInput, 
 type RuntimeSource = ReturnType<typeof runtimeSource>
 type NativePaths = ReturnType<typeof standalonePathsForSource>
 
-function verifyStandaloneProfile(candidate: string, source: RuntimeSource, native: NativePaths, artifacts: ReadonlyMap<string, BusinessArtifact>) {
-  if (native) return nativeStandaloneProfile(candidate, native, path => artifacts.get(path)?.sourcePath).runtimeReferences
-  if (source.profile !== 'sdk' || !source.profile_manifest) return
-  const profile = JSON.parse(readFileSync(join(source.repository_root, source.profile_manifest), 'utf8'))
-  const bundles = ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-sdk-app']
-  if (JSON.stringify(profile.dsh?.profile?.bundles) !== JSON.stringify(bundles)) {
-    throw new Error('当前 SDK 独立运行包只支持原生 dsh-base 与 dsh-sdk-app Profile；额外或不同的 bundle 尚未承接，请使用平台实例运行')
-  }
-  if (Object.keys(profile.dependencies ?? {}).some(name => !bundles.includes(name))) {
-    throw new Error('当前 SDK 独立运行包尚未承接额外的 Profile 插件依赖，请使用平台实例运行')
-  }
-}
-
 function snapshotTargetPath(path: string, source: RuntimeSource, native: NativePaths,
   roots: ReadonlyArray<readonly [string, string]>, extraRoots: string[]) {
   if (path.split('/').some(part => omittedPart.has(part)) || path.endsWith('.llm-api-key')) return
-  if (path === 'harness.yaml' || native && [`${native.home}/AGENTS.md`, 'deployment.env.example'].includes(path)) return `assets/${path}`
+  if (path === 'harness.yaml' || [`${native.home}/AGENTS.md`, 'deployment.env.example'].includes(path)) return `assets/${path}`
   if (source.profile === 'sdk' && path.startsWith('sdk/')) return path
   const root = roots.find(([prefix]) => path.startsWith(prefix + '/'))
   if (root) return `assets/${root[1]}/${path.slice(root[0].length + 1)}`
   if (extraRoots.some(root => path === root || path.startsWith(root + '/'))) return `assets/candidate/${path}`
 }
 
-function snapshotAssetFiles(candidate: string, source: RuntimeSource, native: NativePaths, entries: ReturnType<typeof candidateEntries>,
+function snapshotAssetFiles(source: RuntimeSource, native: NativePaths, entries: ReturnType<typeof candidateEntries>,
   pluginFiles?: ReadonlySet<string>) {
   const files: AgentSourceSnapshot['files'] = [], omitted: string[] = []
   const runtime = source.harness_runtime
   const projectDirectories = runtime?.project_workspace ? [runtime.project_workspace.path] : []
   const extraRoots = [...projectDirectories, ...Object.values(runtime?.role_instructions ?? {})]
-  const roots = native
-    ? [native.profileDirectory, `${native.home}/skills`, `${native.home}/references`].map(path => [path, path] as const)
-    : [...allowedRoots]
+  const roots = [native.profileDirectory, `${native.home}/skills`, `${native.home}/references`].map(path => [path, path] as const)
   for (const { path, mode, sha256 } of entries) {
     const target = snapshotTargetPath(path, source, native, roots, extraRoots)
-    if (!target || pluginFiles && native && path.startsWith(native.plugins + '/') && !pluginFiles.has(path)) {
+    if (!target || pluginFiles && path.startsWith(native.plugins + '/') && !pluginFiles.has(path)) {
       omitted.push(path); continue
     }
     files.push({ path: target, sourcePath: path, sha256, mode })
   }
-  verifySnapshotAssets(candidate, source, native, files, extraRoots)
+  verifySnapshotAssets(source, native, files, extraRoots)
   return { files, omitted }
 }
 
-function verifySnapshotAssets(candidate: string, source: RuntimeSource, native: NativePaths, files: AgentSourceSnapshot['files'], extraRoots: string[]) {
-  const missingDirectory = native ? undefined : [...allowedRoots.keys()].find(prefix =>
-    !lstatSync(join(candidate, prefix), { throwIfNoEntry: false })?.isDirectory())
-  if (missingDirectory) throw new Error(`来源缺少装载目录：${missingDirectory}`)
+function verifySnapshotAssets(source: RuntimeSource, native: NativePaths, files: AgentSourceSnapshot['files'], extraRoots: string[]) {
   const sourcePaths = new Set(files.map(file => file.sourcePath))
-  const required = [native?.bundlePatch ?? `dsh/managed/${source.patch}`, `${native?.presets ?? 'dsh/presets'}/${source.preset}`]
-  if (native) required.push(`${native.home}/AGENTS.md`, native.profileManifest, native.profilePatch, native.bundleManifest)
-  if (native && source.guard) required.push(`${native.plugins}/${source.guard}`)
+  const required = [native.bundlePatch, `${native.presets}/${source.preset}`, `${native.home}/AGENTS.md`,
+    native.profileManifest, native.profilePatch, native.bundleManifest]
+  if (source.guard) required.push(`${native.plugins}/${source.guard}`)
   const missingAsset = required.find(path => !sourcePaths.has(path))
   if (missingAsset) throw new Error('来源缺少独立包运行资产：' + missingAsset)
   const missingSdkAsset = source.profile === 'sdk' ? ['sdk/README.md', 'sdk/example.ts'].find(path => !sourcePaths.has(path)) : undefined
@@ -281,7 +260,7 @@ function verifySnapshotAssets(candidate: string, source: RuntimeSource, native: 
 function snapshotDependencies(candidate: string, source: RuntimeSource, input: AgentPackageInput, rootExclusions: string[],
   files: AgentSourceSnapshot['files'], targetImage?: { tag: string; id: string }) {
   const roots = runtimeDependencyRoots(source.harness_schema_version, source.profile, source.harness_runtime?.project_workspace?.path)
-  const selected = source.harness_schema_version === '3.0' ? new Set(files.map(file => file.sourcePath)) : undefined
+  const selected = new Set(files.map(file => file.sourcePath))
   const dependencies = [...dependencyPackages(candidate, input, roots, selected), ...pythonPackages(candidate, input, roots, rootExclusions, selected)]
   let image: { tag?: string; id?: string } = targetImage ?? {}
   if (!targetImage && input.resourcesDir) {
@@ -299,10 +278,6 @@ export function inspectAgentSnapshot(input: AgentPackageInput, targetImage?: { t
   if (!['amd64', 'arm64'].includes(input.arch) || !['online', 'offline'].includes(input.mode)) throw new Error('部署架构或模式无效')
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(input.agentId)) throw new Error('智能体身份无效')
   const source = runtimeSource(input.assetRoot, input.experimentId)
-  if (source.harness_schema_version !== '3.0'
-    && (input.pluginPublicationSnapshot || hasPlatformInstallation(input.programRoot) || isHepLabRoot(dirname(input.programRoot)))) {
-    throw new Error('当前工作区只交付使用 dsh-home 的 Harness v3')
-  }
   assertStandaloneVersionSupported(source)
   if (source.agent_id !== input.agentId) throw new Error('所选版本不属于当前智能体')
   if (source.variant_id && !source.source_commit) throw new Error('导出算力变体须选择固定 Git 提交')
@@ -318,14 +293,13 @@ export function inspectAgentSnapshot(input: AgentPackageInput, targetImage?: { t
     if (artifacts.has(path)) throw new Error(`业务插件构建输出不能同时是锁定制品：${path}`)
     artifacts.set(path, file)
   }
-  const references = verifyStandaloneProfile(candidate, source, native, artifacts)
+  const { runtimeReferences: references } = nativeStandaloneProfile(candidate, native, path => artifacts.get(path)?.sourcePath)
   const rootExclusions = businessAssetRootExclusions(source.variant_id)
   const entries = candidateEntries(candidate, artifacts, rootExclusions)
   const digest = entriesDigest(entries)
   verifyPreviewDigest(input.expectedCandidateSha256, digest, source.source_commit)
-  const pluginFiles = native?.home === 'dsh-home'
-    ? standalonePluginFiles(candidate, native, entries.map(file => file.path), artifacts, declaredArtifacts, references) : undefined
-  const { files, omitted } = snapshotAssetFiles(candidate, source, native, entries, pluginFiles)
+  const pluginFiles = standalonePluginFiles(candidate, native, entries.map(file => file.path), artifacts, declaredArtifacts, references)
+  const { files, omitted } = snapshotAssetFiles(source, native, entries, pluginFiles)
   const dependencies = snapshotDependencies(candidate, source, input, rootExclusions, files, targetImage)
   return { agentId: input.agentId, experimentId: input.experimentId, candidate, candidateSha256: digest, source, files, omitted, artifacts,
     dependencies, git }

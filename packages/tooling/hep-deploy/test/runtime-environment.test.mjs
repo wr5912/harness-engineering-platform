@@ -12,12 +12,12 @@ import { zipExtract } from '../fsutil.mts'
 import { fixture, write, command, exportedCompose } from './agent-fixture.mjs'
 
 function declare(f) {
-  write(join(f.candidate, 'dsh/workspace/deployment.env.example'), '# 现场台账入口\nINSPECTION_ASSET_URL=\n')
+  write(join(f.candidate, 'deployment.env.example'), '# 现场台账入口\nINSPECTION_ASSET_URL=\n')
 }
 
 test('公开模板单独声明参数和默认值，删除声明后不再从持久配置导出', t => {
   const f = fixture(t)
-  const path = join(f.candidate, 'dsh/workspace/deployment.env.example')
+  const path = join(f.candidate, 'deployment.env.example')
   write(path, 'NOTIFICATIONS_URL=nats://notifications.test:4222\nOPTIONAL_MODEL=\n')
   let snapshot = inspectAgentSnapshot(f.input)
   assert.ok(snapshot.source.optional_env_names.includes('NOTIFICATIONS_URL'))

@@ -55,6 +55,6 @@ test('复制到其他目录的 compiled worker 仍从显式程序根装载运行
   const manifest = JSON.parse(readFileSync(join(staging, 'manifest.json')))
   const backups = collectEntries(refreshed.backup).map(file => relative(staging, join(refreshed.backup, file.path)))
   assert.deepEqual(verifyEntries(staging, manifest.files, [
-    'manifest.json', 'SHA256SUMS', 'harness/dsh-home/sessions/session', 'state/package-update.lock', ...backups,
+    'manifest.json', 'SHA256SUMS', 'harness/dsh-home/sessions/session', 'state/package-update.lock', 'state/instance.lock', ...backups,
   ]), [])
 })

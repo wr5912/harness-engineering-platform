@@ -1,16 +1,18 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import fs, { closeSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseEnv } from 'node:util'
 import test from 'node:test'
+import { openConfigLock, tryConfigLock } from '../../../host/hep-context/contracts/config-lock.ts'
 import { authoredHarnessFiles, harnessDigest } from '../../../host/hep-assets/contracts/installed-harness-digest.ts'
 import { updateAgentRuntime } from '../agent/runtime/update.mts'
 import { writeCompactRuntime } from '../agent/runtime/compact.mts'
+import { expectedImage } from '../image.mts'
 
 const programRoot = fileURLToPath(new URL('../../../../', import.meta.url))
 const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
@@ -55,7 +57,51 @@ test('原生独立包刷新运行器保留标准 Runtime 归档摘要及会话',
   assert.equal(readFileSync(manifest, 'utf8'), savedManifest)
   assert.equal(readFileSync(join(root, previous.archive), 'utf8'), '上一个标准镜像归档')
   const observed = { tag: image.tag, id: previous.id, fingerprint: previous.fingerprint }
-  const result = await updateAgentRuntime(root, programRoot, observed)
+  const instance = openConfigLock(join(root, 'state/instance.lock'))
+  try {
+    assert.ok(tryConfigLock(instance))
+    assert.throws(() => updateAgentRuntime(root, programRoot, observed), /实例正在执行运维操作/)
+  } finally { closeSync(instance) }
+  assert.equal(readFileSync(configuration, 'utf8'), savedConfiguration)
+  const retained = join(root, previous.archive)
+  rmSync(retained)
+  assert.throws(() => updateAgentRuntime(root, programRoot, observed), /原始归档缺失或摘要不符/)
+  writeFileSync(retained, '其他字节')
+  assert.throws(() => updateAgentRuntime(root, programRoot, observed), /原始归档缺失或摘要不符/)
+  assert.equal(readFileSync(manifest, 'utf8'), savedManifest)
+  assert.equal(readFileSync(configuration, 'utf8'), savedConfiguration)
+  assert.equal(existsSync(join(root, 'state/runtime-updates')), false)
+  writeFileSync(retained, archive)
+  const platform = expectedImage(programRoot, arch)
+  assert.notEqual(platform.fingerprint, previous.fingerprint)
+  const docker = join(dirname(root), 'bin/docker')
+  const trace = join(dirname(root), 'image-requests.jsonl')
+  const probe = ({ id, tag, fingerprint }) => ({ Id: id, Architecture: arch, Os: 'linux', RepoTags: [tag],
+    Config: { Labels: { 'org.harness-engineering-platform.dsh.image-build-fingerprint': fingerprint } } })
+  mkdirSync(dirname(docker))
+  writeFileSync(docker, `#!${process.execPath}
+const { appendFileSync } = require('node:fs')
+const [command, action, target] = process.argv.slice(2)
+if (command !== 'image' || action !== 'inspect') process.exit(2)
+appendFileSync(${JSON.stringify(trace)}, JSON.stringify(target) + '\\n')
+if (target === ${JSON.stringify(previous.id)} && !process.env.FIXTURE_RUNTIME_MISSING) {
+  console.log(${JSON.stringify(JSON.stringify([probe(observed)]))})
+} else if (target === ${JSON.stringify(platform.tag)} || target === ${JSON.stringify(previous.tag)}) {
+  console.log(${JSON.stringify(JSON.stringify([probe({ ...platform, id: image.id })]))})
+} else process.exit(1)
+`, { mode: 0o700 })
+  const cli = new URL('../cli.mts', import.meta.url)
+  const run = (missing = false) => spawnSync(process.execPath, [fileURLToPath(cli), 'agent-runtime-update', '--prefix', root],
+    { env: { ...process.env, PATH: dirname(docker) + ':' + process.env.PATH, ...(missing && { FIXTURE_RUNTIME_MISSING: '1' }) }, encoding: 'utf8' })
+  const rejected = run(true)
+  assert.equal(rejected.status, 1, rejected.stderr)
+  assert.match(rejected.stderr, /与独立包登记的标准 Runtime 不符/)
+  assert.equal(readFileSync(manifest, 'utf8'), savedManifest)
+  writeFileSync(trace, '')
+  const refreshed = run()
+  assert.equal(refreshed.status, 0, refreshed.stderr || refreshed.stdout)
+  assert.deepEqual(readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line)), [previous.id])
+  const result = JSON.parse(refreshed.stdout)
   const config = parseEnv(readFileSync(configuration, 'utf8'))
   assert.equal(config.IMAGE_ID, previous.id)
   assert.equal(config.IMAGE_TAG, observed.tag)

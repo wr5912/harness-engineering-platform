@@ -81,7 +81,7 @@ async function fixture(t, profile = 'web', { legacy = false, seed = true } = {})
   writeRuntimeArchive(archivePath, join(parent, 'image-archive'), imageConfig)
   writeFileSync(join(root, 'manifest.json'), JSON.stringify({
     schemaVersion: 3, kind: 'standalone-agent', package: { arch },
-    source: { agentId: 'zz-test-node', profile, harnessSha256: harnessDigest(harness) },
+    source: { agentId: 'zz-test-node', profile, paths: { home: legacy ? 'harness/dsh' : 'harness/dsh-home' }, harnessSha256: harnessDigest(harness) },
     image: { archive, arch, fingerprint, id: imageId, archiveSha256: createHash('sha256').update(readFileSync(archivePath)).digest('hex') },
     runtimeAdapterSha256, ...(sdkAdapter ? { sdkAdapter } : {}),
   }))
@@ -370,15 +370,22 @@ test('独立安装拒绝不同前缀、部署身份冲突及占用目录，且�
   success(f.command(['install', '--prefix', f.installed]))
 })
 
-test('既有绝对路径上的登记实例可以在原目录继续启动和停止', async t => {
+test('旧 v3 介质被新独立安装入口拒绝，安装目录和 Docker 现场未写入', async t => {
   const f = await fixture(t, 'web', { legacy: true })
+  const result = f.command(['install'])
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /重新导出安装原生 dsh-home/)
+  assert.equal(existsSync(f.installed), false)
+  assert.deepEqual(f.calls(), [])
+})
+
+test('既有绝对路径上的原生登记实例可以在原目录继续启动和停止', async t => {
+  const f = await fixture(t)
   const owner = createHash('sha256').update(f.root).digest('hex')
   const record = { root: f.root, owner, project: 'hep-agent-zz-test-node-' + owner.slice(0, 12),
     name: 'zz-test-node', profile: 'web' }
   mkdirSync(join(f.root, 'state'))
   writeFileSync(join(f.root, 'state/instance.json'), JSON.stringify(record))
-  rmSync(join(f.root, 'manifest.json'))
-  rmSync(join(f.root, 'runtime/adapter'), { recursive: true })
   success(f.command(['up', '--host', 'localhost']))
   success(f.command(['stop']))
   const migrated = JSON.parse(readFileSync(join(f.root, 'state/instance.json'), 'utf8'))
