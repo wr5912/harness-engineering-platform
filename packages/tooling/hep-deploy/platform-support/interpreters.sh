@@ -18,6 +18,17 @@ hep_deployment_tools_directory() {
   printf '%s\n' "$HARNESS_PROGRAM_ROOT/.hep/state/deploy-platform-assets/$1"
 }
 
+hep_interpreter_path() (
+  case "$1" in
+    python3)
+      # 基础解释器的跨目录别名会导致 venv 记录错误的 home。
+      unset PYTHONHOME PYTHONPATH
+      "$2" -c 'import os, sys; print(sys.executable if sys.prefix != sys.base_prefix else os.path.realpath(sys.executable))'
+      ;;
+    *) printf '%s\n' "$2" ;;
+  esac
+)
+
 hep_find_interpreter() (
   hep_kind=$1
   case "$(uname -m)" in aarch64|arm64) hep_arch=arm64 ;; *) hep_arch=amd64 ;; esac
@@ -37,8 +48,8 @@ hep_find_interpreter() (
     for hep_name in $hep_names; do
       hep_candidate=$hep_directory/$hep_name
       if hep_interpreter_compatible "$hep_kind" "$hep_candidate"; then
-        case "$hep_candidate" in /*) printf '%s\n' "$hep_candidate" ;; *) printf '%s/%s\n' "$PWD" "$hep_candidate" ;; esac
-        exit 0
+        case "$hep_candidate" in /*) ;; *) hep_candidate=$PWD/$hep_candidate ;; esac
+        hep_interpreter_path "$hep_kind" "$hep_candidate" && exit 0
       fi
     done
     case "$hep_search_path" in *:*) hep_search_path=${hep_search_path#*:} ;; *) break ;; esac
