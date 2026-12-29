@@ -109,7 +109,6 @@ export function variantDeclarationReader(ErrorType: typeof AssetOperationError) 
 }
 
 const { readDeclaration, readCommittedDeclaration, variantGit } = variantDeclarationReader(AssetOperationError)
-export { readCommittedDeclaration as readCommittedBusinessVariant }
 
 export function readFixedBusinessHarness(repository: string, agent: string, fixed: string, variantId?: string) {
   if (!commit.test(fixed)) throw new AssetOperationError('invalid_request', '固定 Git 提交格式无效')
@@ -129,6 +128,12 @@ export function readFixedVariantHarness(repository: string, variant: Pick<Declar
   const target = readFixedBusinessHarness(repository, variant.agent_id, variant.source_commit, variant.id)
   readFixedBusinessHarness(repository, variant.agent_id, variant.parent_commit)
   return target
+}
+
+export function readCommittedBusinessVariant(repository: string, agent: string, id: string, revision?: string) {
+  const variant = readCommittedDeclaration(repository, agent, id, revision)
+  if (variant) readFixedVariantHarness(repository, variant)
+  return variant
 }
 
 function listedVariant(repository: string, agent: string, id: string, requireCommit: boolean) {

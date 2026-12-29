@@ -1,7 +1,7 @@
 import { businessGitPathspec, businessIdentityPath, BUSINESS_VARIANT_ID, type BusinessIdentity } from '../../host/hep-assets/contracts/business-identity.ts'
 import { readCommittedBusinessManifest } from '../../host/hep-assets/contracts/business-asset-contract.ts'
 import { businessAncestorRef, isBusinessAncestor, readBusinessAssetHistory, type BusinessAssetHistory } from '../../host/hep-assets/contracts/business-git-history.ts'
-import { readCommittedBusinessVariant, readFixedVariantHarness } from '../../host/hep-compute-variants/contracts/declarations.ts'
+import { readCommittedBusinessVariant } from '../../host/hep-compute-variants/contracts/declarations.ts'
 import { run } from './fsutil.mts'
 import type { SnapshotReference } from './repository.mts'
 
@@ -31,7 +31,6 @@ function requireVersion(repository: string, commit: string, identity: BusinessId
 function retainVariant(repository: string, commit: string, id: string, variantId: string, refs: Map<string, string>) {
   const variant = readCommittedBusinessVariant(repository, id, variantId, commit)
   if (!variant) return
-  readFixedVariantHarness(repository, variant)
   for (const fixed of [variant.source_commit, variant.parent_commit]) {
     if (fixed !== commit) refs.set(`refs/hep/versions/${fixed}`, fixed)
   }

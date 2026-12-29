@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { createBusinessAgentsHandler } from '../../../../../../apps/cli/agent-management.mts'
 import { businessSnapshotSelection } from '../../../business-snapshot.mts'
+import { assertStandaloneVersionSupported } from '../../../agent/standalone-source.mts'
 import { createComputeVariants, variantGenerationInput } from '@harness-engineering-platform/hep-compute-variants'
 import { assertRetiredActions, createBusinessRepository, isolateBusinessEnvironment, workspaceSnapshot,
   writeNativeHarnessFixture } from '../../../../../../tests/support/business-workspace.mjs'
@@ -88,6 +89,8 @@ test('当前变体列表、重试登记和生成拒绝旧合同并保留历史 G
   }, signal)
   assert.equal(retry.error?.code, 'invalid_asset')
   assert.throws(() => businessSnapshotSelection(f.business, head), /Harness v3/)
+  assert.throws(() => assertStandaloneVersionSupported({ profile: 'web', agent_id: 'alpha', variant_id: variantId,
+    business_repository: f.business, harness_schema_version: '3.0' }), /Harness v3/)
   const recordPath = join(variant, 'variant.json')
   const bytes = readFileSync(recordPath)
   const renamed = await handler('compute-variants/rename', {
