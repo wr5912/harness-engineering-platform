@@ -579,6 +579,7 @@ test('Managed和Workspace声明共用标准Runtime依赖锁，各自缺口明确
 })
 test('原生 Harness Bundle 与项目目录共享 Runtime 核对并忽略 DSH 原生链接', t => {
   const f = fixture(t), profile = 'dsh-home/profiles/web', bundle = profile + '/harness-bundle'
+  const retiredCommit = f.git('rev-parse', 'HEAD')
   write(f.root, `${base}/harness.yaml`, "schema_version: '3.0'\nagent: {id: alpha}\nloadable_assets: {home: dsh-home, profile: web, preset_id: alpha}\nproject_workspace: {path: project}\n")
   write(f.root, 'contract/asset-contract.v3.schema.json', JSON.stringify({
     $schema: 'https://json-schema.org/draft/2020-12/schema',
@@ -599,6 +600,9 @@ test('原生 Harness Bundle 与项目目录共享 Runtime 核对并忽略 DSH �
   assert.deepEqual(ready.mounts, [])
   assert.deepEqual(ready.environment, {})
   assert.match(ready.receipt.declarations_sha256, /^[a-f0-9]{64}$/)
+  const retired = resolvePreparedAssetDependencies(f.data, `${id}@${retiredCommit}`)
+  assert.equal(retired.status, 'pending')
+  assert.match(retired.reasons.join('\n'), /旧装载合同已退役/)
 })
 
 test('依赖核对只接受当前资产摘要，拒绝过时请求且不保留安装门闩', async t => {

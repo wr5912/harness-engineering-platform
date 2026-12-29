@@ -22,6 +22,8 @@ import { withPublicationScratch, publishStagedDirectory } from '@harness-enginee
 import { workspaceLocalRelativePath } from '@harness-engineering-platform/hep-context/paths'
 import { sha256File } from '@harness-engineering-platform/hep-context/sha256-file'
 import { businessAgentsRoot } from '@harness-engineering-platform/hep-context/workspace'
+import { defaultProgramRoot } from '@harness-engineering-platform/hep-context/paths'
+import { hasPlatformInstallation } from '@harness-engineering-platform/hep-context/installed-workspace-identity'
 export { businessIdentity }
 
 export function verifyBusinessCatalog(data: string, business: string) {
@@ -258,6 +260,9 @@ function resolveBusinessSource(root: string, selector: string, originOverride?: 
   const path = `${base}/harness.yaml`, text = read(path)!
   const assetContract = readBusinessAssetContract(origin, commit)
   const harness = parseBusinessHarness(id, text, origin, commit, `${sourcePath}/harness.yaml`)
+  if (harness.schema_version !== '3.0' && (hasPlatformInstallation(defaultProgramRoot()) || readBusinessAssetContract(origin, null, 3))) {
+    throw new Error(`${sourcePath}/harness.yaml 的旧装载合同已退役。请选择使用 dsh-home 的 Harness v3 业务版本。`)
+  }
   const source: Record<string, any> = { ...harnessSource(id, base, harness, read, text), source_kind: 'business',
     ...(harness.loadable_assets ? { preset_id: harness.loadable_assets.preset_id } : {}),
     ...(assetContract && harness.agent.retention === 'ephemeral' ? { retention: 'ephemeral' } : {}),

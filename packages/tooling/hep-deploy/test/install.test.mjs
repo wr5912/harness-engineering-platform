@@ -680,13 +680,19 @@ function snapshotPlatformRepositories(path, origin, businessHarness = 'new-busin
   const data = snapshotRepository(join(path, 'manager-workspace/harness-engineering-platform-data'), join(scratch, 'snapshot-data'), join(path, 'install/repositories/data.bundle'))
   rmSync(join(path, 'harness-engineering-platform/.git'), { recursive: true }); rmSync(join(path, 'manager-workspace/harness-engineering-platform-data/.git'), { recursive: true })
   const repositories = []
+  const contractPath = 'contract/asset-contract.v3.schema.json'
+  const harness = { schema_version: '3.0', agent: { id: 'example', name: businessHarness },
+    loadable_assets: { home: 'dsh-home', profile: 'web', preset_id: 'example' } }
   for (const [name, relative, files] of [
     ['control', '.', {
       'manager-workspace/.manager-workspace': '',
       '.gitignore': 'harness-engineering-platform/\nmanager-workspace/*\n!manager-workspace/.manager-workspace\nplatform-manager-dsh-home/\n',
     }],
     ['manager-home', 'platform-manager-dsh-home', { 'AGENTS.md': 'new-harness', '.gitignore': homeIgnore }],
-    ['business', 'manager-workspace/business-agents', { 'agents/example/harness.yaml': businessHarness }],
+    ['business', 'manager-workspace/business-agents', {
+      'agents/example/harness.yaml': JSON.stringify(harness),
+      [contractPath]: readFileSync(join(businessAgentsRoot(defaultAssetRoot()), contractPath)),
+    }],
   ]) {
     const source = join(scratch, 'five-repo-source-' + name), target = join(path, relative)
     repository(source, files)
@@ -781,7 +787,7 @@ test('全量更新缺少实例固定来源时，预检和应用均拒绝并保�
     await assert.rejects(updateBundle({ ...update, dryRun }), /缺少实例 zz-test-retired-upgrade 的固定业务来源/)
   }
   assert.equal(readFileSync(join(home, 'original-session.json'), 'utf8'), 'retired')
-  assert.equal(readFileSync(join(site, bundlePaths.business, 'agents/example/harness.yaml'), 'utf8'), 'original-harness')
+  assert.equal(JSON.parse(readFileSync(join(site, bundlePaths.business, 'agents/example/harness.yaml'), 'utf8')).agent.name, 'original-harness')
   assert.deepEqual((await sql`select id from hep.instances where workspace_id = ${workspace}`.execute(db)).rows, [{ id: instanceId }])
 })
 
@@ -842,6 +848,11 @@ test('当前离线介质的预检核对全部 Git 来源，并在不一致时保
   }
 
   write(manifestFile, JSON.stringify(candidate))
+  const retired = join(media, bundlePaths.business, 'agents/example/dsh/managed/old.patch.yml')
+  write(retired, '[]\n')
+  await assert.rejects(installDeployment(dryRun), /业务交付包含已退役的 Harness 目录/)
+  assert.equal(existsSync(site), false)
+  rmSync(join(media, bundlePaths.business, 'agents/example/dsh'), { recursive: true })
   await installDeployment(deployment)
   const oldRecord = readFileSync(workspaceLocalPath(prefix, 'installation.json'))
   const draft = join(site, bundlePaths.business, 'local-draft')
@@ -1110,7 +1121,7 @@ test('无系统 Git 的当前代际更新使用随包 Git 并保留原生会话�
     assert.equal(readFileSync(session, 'utf8'), '{"saved":true}')
     assert.equal(readFileSync(authorization, 'utf8'), '{"fixture":true}')
     assert.equal(statSync(authorization).mode & 0o777, 0o600)
-    assert.equal(readFileSync(join(result.businessRoot, 'agents/example/harness.yaml'), 'utf8'), 'after')
+    assert.equal(JSON.parse(readFileSync(join(result.businessRoot, 'agents/example/harness.yaml'), 'utf8')).agent.name, 'after')
   } finally { process.env.PATH = previousPath }
 })
 

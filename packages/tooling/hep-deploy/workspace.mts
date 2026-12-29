@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, globSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { copyTree, run, safeRelative } from './fsutil.mts'
 import { repositorySnapshotPolicy, snapshotRepository } from './repository.mts'
@@ -15,6 +15,9 @@ import { installationHome } from '../../runtime/hep-business-runtime/adapter/ins
 import { contract, workspaceDirectoryLayout } from '../../host/hep-context/contracts/directory-layout.ts'
 import { businessPluginRepositoryId, businessPluginRepositoryPath } from '../../host/hep-context/contracts/business-plugin-source.ts'
 import type { StateCopySource } from './state.mts'
+import { validateAuthoredBusinessHarness } from '../../host/hep-assets/contracts/business-asset-contract.ts'
+import { readHarnessDeclaration } from '../../host/hep-assets/contracts/harness-runtime-config.ts'
+import { assertCandidatePath } from '../../host/hep-assets/contracts/candidate-path.ts'
 
 export function workspaceInstallDataPath(layoutVersion?: number) {
   if (layoutVersion === undefined || layoutVersion === contract.schemaVersion) return bundlePaths.data
@@ -93,12 +96,22 @@ function businessRuntimeFile(file: string) {
 
 function workspaceSnapshotOptions(name: WorkspaceRepository['name'], root: string) {
   if (name === 'business') return { runtimeFile: businessRuntimeFile }
+  if (name === 'manager-home') return { includeWorkingFile: (file: string) =>
+    !managerRuntimeState.some(path => file === path || file.startsWith(path + '/')) }
   if (name === 'control') {
     const legacy = !existsSync(join(root, '.hep/sources.json'))
     return { includeWorkingFile: (file: string) => isControlWorkingFile(file) && (!isHepLabLocalFile(file)
       || legacy && /^\.hep-lab\/(?:sources\.json|workspace\.lock\.yaml|(?:PLAN|VALIDATION|history)\.md|plans\/[^/].+)$/.test(file)) }
   }
   return {}
+}
+
+export function verifyPackagedBusinessLayout(repository: string) {
+  const retired = globSync(['agents/*/dsh', 'agents/*/variants/*/dsh'], { cwd: repository })
+  if (retired.length) throw new Error(`业务交付包含已退役的 Harness 目录：${retired.join('、')}`)
+  for (const path of globSync(['agents/*/harness.yaml', 'agents/*/variants/*/harness.yaml'], { cwd: repository })) {
+    validateAuthoredBusinessHarness(repository, readHarnessDeclaration(readFileSync(assertCandidatePath(repository, path), 'utf8')), path)
+  }
 }
 
 /** 在标准 hep-lab 工作区打包时，四个独立资产仓与控制仓一起交付。 */
@@ -123,7 +136,10 @@ export function packWorkspace(program: string, data: string, staging: string, wo
       if (persisted) throw new Error(`管理 HOME 快照包含运行现场数据：${persisted}`)
       restrictManagerCredentialPermissions(target)
     }
-    if (name === 'business') copyWorkspaceBusinessOutputs(target, data, repository.commit, source, staging)
+    if (name === 'business') {
+      if (directoryLayoutVersion === 3) verifyPackagedBusinessLayout(target)
+      copyWorkspaceBusinessOutputs(target, data, repository.commit, source, staging)
+    }
     repositories.push({ name, source, path, ...repository })
   }
   packWorkspaceBusinessArtifacts(staging, data, businessRoot)

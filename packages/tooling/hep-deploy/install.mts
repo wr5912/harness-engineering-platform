@@ -20,7 +20,8 @@ import { initializeBusinessAccess } from '../../host/hep-business-control/contra
 import { platformAddressFromEnvironment } from './platform-lifecycle.mts'
 import { DEFAULT_BUSINESS_GATEWAY_PORT } from '../../host/hep-business-control/contracts/runtime-address.ts'
 import { copyDataState, initializeDeploymentInstanceState, programStateSource } from './state.mts'
-import { alignBusinessRepository, assertRealInstallationDirectory, copyManagerState, restrictManagerCredentialPermissions, workspaceTargets } from './workspace.mts'
+import { alignBusinessRepository, assertRealInstallationDirectory, copyManagerState, restrictManagerCredentialPermissions,
+  verifyPackagedBusinessLayout, workspaceTargets } from './workspace.mts'
 import { ensurePlatformEnvironment, loadEnvironment, platformEnvPath, readEnv, setEnvironment } from '../../host/hep-context/contracts/environment.ts'
 import { readBusinessDefault } from '../../host/hep-context/contracts/business-default.ts'
 import { bundlePaths, deployToolDirectory, legacyDeployToolDirectory, platformKnowledgeDirectory, programCliLayout, programDatabaseEntry, programDeployLayout } from './bundle-layout.mts'
@@ -126,7 +127,10 @@ export function inspectBundle(options: InstallOptions, updating = false) {
   const repositories = inspectInstallationRepositories(bundleRoot, manifest, { prefix, dataRoot, workspaceRoot: workspace?.root })
   if (workspace) assertRealInstallationDirectory(workspace.root, !updating)
   if (workspace && (bundleRoot === workspace.root || bundleRoot.startsWith(workspace.root + sep))) throw new Error('安装包解包目录须在平台安装目录之外')
-  if (workspace) assertBundledManagerWorkspace(bundleRoot)
+  if (workspace) {
+    assertBundledManagerWorkspace(bundleRoot)
+    verifyPackagedBusinessLayout(join(bundleRoot, bundlePaths.business))
+  }
   if (options.publicUrl && !options.host) throw new Error('--public-url 需要同时指定 --host')
   if (options.publicUrl) {
     if (new URL(options.publicUrl).hash) throw new Error('--public-url 不能包含片段')
