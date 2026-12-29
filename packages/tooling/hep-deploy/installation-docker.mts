@@ -8,6 +8,7 @@ import { readManifest, sha256File, sha256Text } from './manifest.mts'
 import { run } from './fsutil.mts'
 import { listInstanceRegistrations } from '@harness-engineering-platform/hep-persistence-postgres/instance-registration'
 import { workspaceIdentity } from '../../host/hep-context/contracts/workspace.ts'
+import { dockerProbeComponent } from '../../host/hep-context/contracts/docker-probe.ts'
 
 const owner = 'io.hep.workspace'
 const component = 'io.hep.component'
@@ -64,7 +65,7 @@ function scopedIds(kind: string, workspaceId: string, legacyProjects: string[]) 
 
 function ownsContainer(location: InstallationLocation, installations: Map<string, Registration>, container: Container) {
   const labels = container.labels ?? {}
-  if (labels[component] === 'postgres') return false
+  if (labels[component] === 'postgres' || labels[component] === dockerProbeComponent) return false
   if (labels[owner]) return labels[owner] === location.workspaceId
   const installation = installations.get(labels[projectLabel])
   if (!installation || labels[projectLabel] !== `dsh-dev-${installation.name}`) return false
@@ -192,7 +193,8 @@ export function purgeDocker(state: DockerState) {
 export function verifyDockerEmpty(location: InstallationLocation) {
   for (const [kind, format] of [['container', '{{json .Config.Labels}}'], ['volume', '{{json .Labels}}'], ['network', '{{json .Labels}}']]) {
     const labels = inspect<Labels>(kind, scopedIds(kind, location.workspaceId, []), format)
-    if (labels.some(row => row?.[owner] === location.workspaceId && row?.[component] !== 'postgres')) {
+    if (labels.some(row => row?.[owner] === location.workspaceId && row?.[component] !== 'postgres'
+      && !(kind === 'container' && row?.[component] === dockerProbeComponent))) {
       throw new Error('清除后仍有本工作区 Docker 资源，安装文件已保留')
     }
   }

@@ -8,9 +8,10 @@ import { dirname, join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { initInstanceWorkspace } from '../../../../host/hep-context/contracts/directory-layout.ts'
-import { setEnvironment } from '../../../../host/hep-context/contracts/environment.ts'
+import { runDockerProbe } from '../../../../host/hep-context/contracts/docker-probe.ts'
+import { platformEnvPath, setEnvironment } from '../../../../host/hep-context/contracts/environment.ts'
 import { workspaceLocalPath } from '../../../../host/hep-context/contracts/paths.ts'
-import { planDocker } from '../../gc-docker.mts'
+import { planDocker, removeDocker } from '../../gc-docker.mts'
 import { runGc, storageReport } from '@harness-engineering-platform/hep-deploy/storage-gc'
 import { corePostgresPaths, corePostgresResources, initializeCorePostgres, purgeCorePostgres, stopCorePostgres } from '@harness-engineering-platform/hep-deploy/postgres-core'
 import { createStore, readDatabaseUrl } from '@harness-engineering-platform/hep-persistence-postgres/postgres-store'
@@ -54,7 +55,7 @@ test('统一入口按类标注逻辑容量与安装阈值，并保留符号链�
   linkSync(operation, join(dirname(operation), 'duplicate-link'))
   symlinkSync(dirname(run), join(dirname(operation), 'foreign'))
   put(workspaceLocalPath(roots.dataRoot, 'artifacts', 'mcp-contracts', 'contract.json'), 'lkg')
-  setEnvironment({ root: roots.programRoot, entries: ['HEP_STORAGE_WARN_BYTES=10'] })
+  put(platformEnvPath(roots.programRoot), 'HEP_STORAGE_WARN_BYTES=10\n')
   const report = storageReport(roots)
   assert.deepEqual(report.classes.evidence, { files: 1, bytes: 8 })
   assert.deepEqual(report.classes.run, { files: 1, bytes: 3 })
@@ -73,6 +74,37 @@ test('统一入口按类标注逻辑容量与安装阈值，并保留符号链�
 })
 
 const docker = (...args: string[]) => execFileSync('docker', args, { encoding: 'utf8', timeout: 20_000, stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+
+test('探针客户端超时清理已创建的容器，遗留容器进入工作区 GC', { skip: !runtime, timeout: 90_000 }, t => {
+  const { dataRoot, workspace } = fixture(t)
+  const containers: string[] = []
+  const inspect = (id: string) => spawnSync('docker', ['container', 'inspect', id], { stdio: 'ignore', timeout: 20_000 })
+  t.after(() => {
+    for (const id of containers) if (inspect(id).status === 0) docker('container', 'rm', '--volumes', id)
+  })
+  const args = ['--pull', 'never', '--network', 'none', '--read-only', '--entrypoint', '/bin/true', runtime!]
+  const create = (runArgs: string[]) => {
+    const id = docker('create', ...runArgs.slice(1))
+    containers.push(id)
+    return id
+  }
+  const timeout = new Error('ETIMEDOUT')
+  assert.throws(() => runDockerProbe(dataRoot, args, runArgs => {
+    create(runArgs)
+    throw timeout
+  }), error => error === timeout)
+  assert.notEqual(inspect(containers[0]).status, 0)
+
+  const orphan = runDockerProbe(dataRoot, args, create)
+  const plan = { dataRoot, workspace, registrations: new Set<string>(), references: [], now: Date.now() }
+  assert.deepEqual(planDocker(plan), [])
+  plan.now += 2 * 86_400_000
+  assert.deepEqual(planDocker({ ...plan, references: [orphan] }), [])
+  const candidates = planDocker(plan)
+  assert.deepEqual(candidates.map(({ kind, id }) => [kind, id]), [['container', orphan]])
+  removeDocker(candidates[0], workspace)
+  assert.notEqual(inspect(orphan).status, 0)
+})
 
 test('GC 保留停止容器引用的无端点网络', t => {
   const roots = fixture(t)

@@ -585,7 +585,7 @@ async function prepareReleaseResources(programRoot: string, dataRoot: string, ki
           experimentId: 'business:' + agentId, resourcesDir, mode, platformUrl,
           currentRuntime: true, imageArchive: plan.platform.imageArchive, expectedImageId: shared.id, expectedArchiveSha256: archiveSha256 }, hooks)
       }
-      await prepareBrowserTools(programRoot, plan.arch, hooks)
+      await prepareBrowserTools(programRoot, dataRoot, plan.arch, hooks)
       await preparePlatformResources({ programRoot, dataRoot, ...plan.platform, arch: plan.arch, imageId: shared.id, archiveSha256 }, hooks)
     }
     if (kind !== 'platform') {

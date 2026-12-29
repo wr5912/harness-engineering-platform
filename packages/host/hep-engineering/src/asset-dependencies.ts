@@ -4,6 +4,7 @@ import { assetDependencyFailure, readAssetDependencyDeclarations, type PreparedA
 import { candidateDigest } from '@harness-engineering-platform/hep-assets/candidate-files'
 import { assetDependencySource, type AssetDependencyCandidate } from '@harness-engineering-platform/hep-assets/source'
 import { programRoot } from '@harness-engineering-platform/hep-context/workspace'
+import { runDockerProbe } from '@harness-engineering-platform/hep-context/docker-probe'
 import { pythonDependencyQuery, readRuntimeDependencyProbeReceipt, runtimeProbeCommand, standardDependencies, verifyPythonDependencyObservations } from '@harness-engineering-platform/hep-deploy/standard-dependencies'
 import { run } from '@harness-engineering-platform/hep-deploy/fsutil'
 
@@ -36,7 +37,7 @@ export function resolvePreparedAssetDependencies(assetRoot: string, experimentId
         .map(({ path, manifest }) => [path, Object.fromEntries(Object.entries(manifest.dependencies ?? {})
           .filter(([name]) => !Object.hasOwn(manifest.optionalDependencies ?? {}, name)))]))
       const python = [...new Set(declared.flatMap(item => item.requirements))]
-      checkImageDependencies(root, expected.image_id, node, python)
+      checkImageDependencies(root, assetRoot, expected.image_id, node, python)
     }
     const standard = expected.runtime ? undefined : standardDependencies(root)
     const missing = standard ? declared.flatMap(item => (item.manifest
@@ -48,14 +49,14 @@ export function resolvePreparedAssetDependencies(assetRoot: string, experimentId
   } catch (error) { return { status: 'pending', reasons: [assetDependencyFailure(experimentId, error)], mounts: [], environment: {} } }
 }
 
-function checkImageDependencies(root: string, imageId: string, node: Record<string, Record<string, unknown>>, python: string[]) {
+function checkImageDependencies(root: string, dataRoot: string, imageId: string, node: Record<string, Record<string, unknown>>, python: string[]) {
   if (!python.length && Object.values(node).every(deps => !Object.keys(deps).length)) return
   if (!/^sha256:[a-f0-9]{64}$/.test(imageId)) throw new Error('Runtime 镜像缺少有效的不可变 Image ID')
   const adapter = join(root, 'packages/runtime/hep-business-runtime/adapter')
-  const output = run('docker', ['run', '--pull', 'never', '--rm', '--interactive', '--network', 'none', '--read-only',
+  const output = runDockerProbe(dataRoot, ['--pull', 'never', '--interactive', '--network', 'none', '--read-only',
     '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--env', 'PYTHONDONTWRITEBYTECODE=1',
     '--mount', `type=bind,source=${adapter},target=/opt/dsh-adapter,readonly`,
-    '--entrypoint', 'node', imageId, '--input-type=module', '-'], { timeout: 120_000, input: `
+    '--entrypoint', 'node', imageId, '--input-type=module', '-'], args => run('docker', args, { timeout: 120_000, input: `
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { runtimeInstallationClosure } from '/opt/dsh-adapter/runtime-packages.mjs';
@@ -73,7 +74,7 @@ for (const [path, dependencies] of Object.entries(${JSON.stringify(node)})) {
 }
 ${pythonDependencyQuery(python)}
 console.log(JSON.stringify({ pythonObservations }));
-` })
+` }))
   if (python.length) verifyPythonDependencyObservations(python, readRuntimeDependencyProbeReceipt(output).pythonObservations)
 }
 
