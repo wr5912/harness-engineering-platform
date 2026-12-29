@@ -4,7 +4,7 @@ import { dataPath } from '../../host/hep-assets/contracts/asset-files.ts'
 import { businessSource } from '@harness-engineering-platform/hep-assets/source'
 import { businessVariantDeclarations } from '../../host/hep-compute-variants/contracts/declarations.ts'
 import { withPublicationScratch } from '../../host/hep-context/contracts/migration-file.ts'
-import { businessArtifactDeclaration, businessArtifactObject, businessArtifactStoreDirectory, copyBusinessArtifact,
+import { businessArtifactObject, copyBusinessArtifact,
   inspectBusinessArtifact, readBusinessArtifactLocks, type BusinessArtifact, type LockedBusinessArtifact } from './agent/artifact-groups.mts'
 import { bundlePaths } from './bundle-layout.mts'
 import { run } from './fsutil.mts'
@@ -12,16 +12,19 @@ import { sha256File, verifyEntries, type FileEntry, type Manifest } from './mani
 
 const mediaDirectory = `${bundlePaths.offline}/business-artifacts`
 const variantMediaDirectory = `${bundlePaths.offline}/business-variant-artifacts`
-const declarationsInAgent = [businessArtifactDeclaration, ...['dsh-home', 'dsh'].flatMap(home => ['web', 'sdk']
-  .map(profile => `${home}/profiles/${profile}/harness-bundle/plugins/artifacts.json`))]
+const currentArtifactDeclarations = ['web', 'sdk'].map(profile => `dsh-home/profiles/${profile}/harness-bundle/plugins/artifacts.json`)
+const retiredArtifactDeclarations = ['dsh/managed/artifacts.json', ...currentArtifactDeclarations.map(path => path.replace(/^dsh-home\//, 'dsh/'))]
+const artifactDeclarations = [...currentArtifactDeclarations, ...retiredArtifactDeclarations]
 
 function workspaceLocks(business: string, indexedDeclarations: string[] = [], includedFiles?: ReadonlySet<string>) {
-  const declarations = new Set([...declarationsInAgent.flatMap(path => globSync(`agents/*/${path}`, { cwd: business })), ...indexedDeclarations])
+  const declarations = new Set([...artifactDeclarations.flatMap(path => globSync(`agents/*/${path}`, { cwd: business })), ...indexedDeclarations])
   return [...declarations].sort().filter(path => !includedFiles || includedFiles.has(path)).map(path => {
+    const relative = path.split('/').slice(2).join('/')
+    if (retiredArtifactDeclarations.includes(relative)) throw new Error(`旧业务制品声明已退役：${path}`)
     const candidate = path.split('/').slice(0, 2).join('/')
     const metadata = new Map<string, BusinessArtifact>()
     const artifacts = readBusinessArtifactLocks(dataPath(business, candidate), metadata)
-    if (!artifacts.length || !metadata.has(path.split('/').slice(2).join('/'))) throw new Error(`业务制品声明与所选 Profile 不一致：${path}`)
+    if (!artifacts.length || !metadata.has(relative)) throw new Error(`业务制品声明与所选 Profile 不一致：${path}`)
     return { candidate, artifacts, metadata }
   })
 }
@@ -69,7 +72,7 @@ export function verifyWorkspaceBusinessArtifacts(business: string, dataRoot: str
   }
 }
 
-/** 旧 Git 快照继续携带原位文件；缺失的冻结字节按摘要单独写入介质。 */
+/** 原位文件随业务快照交付，缺失的冻结字节按摘要写入离线制品目录。 */
 export function packWorkspaceBusinessArtifacts(staging: string, dataRoot: string, repository?: string): void {
   const business = dataPath(staging, bundlePaths.business)
   for (const { artifact, source } of workspaceArtifactObjects(business, dataRoot)) {
@@ -111,7 +114,7 @@ export function inspectWorkspaceBusinessArtifacts(root: string, manifest: Manife
   const prefix = bundlePaths.business + '/'
   const declared = manifest.files.map(file => file.path).filter(path => path.startsWith(prefix))
     .map(path => path.slice(prefix.length))
-    .filter(path => /^agents\/[^/]+\//.test(path) && declarationsInAgent.includes(path.split('/').slice(2).join('/')))
+    .filter(path => /^agents\/[^/]+\//.test(path) && artifactDeclarations.includes(path.split('/').slice(2).join('/')))
   const expected = new Map<string, FileEntry>()
   for (const { candidate, artifacts, metadata } of workspaceLocks(business, declared)) {
     for (const [path, file] of metadata) {
@@ -121,10 +124,8 @@ export function inspectWorkspaceBusinessArtifacts(root: string, manifest: Manife
     for (const lock of artifacts) {
       const path = `${candidate}/${lock.path}`
       const offline = `${mediaDirectory}/${lock.sha256}`
-      const legacy = `${bundlePaths.data}/${businessArtifactStoreDirectory}/${lock.sha256}`
       const inline = prefix + path
-      const entryPath = manifestFiles.has(inline) || lstatSync(lock.inline, { throwIfNoEntry: false }) ? inline
-        : manifestFiles.has(offline) ? offline : legacy
+      const entryPath = manifestFiles.has(inline) || lstatSync(lock.inline, { throwIfNoEntry: false }) ? inline : offline
       const entry = verifyIndexedFile(manifestFiles, entryPath, lock.sha256)
       if (entryPath === offline) expected.set(offline, { ...entry, path: basename(offline) })
       const source = dataPath(root, entryPath)

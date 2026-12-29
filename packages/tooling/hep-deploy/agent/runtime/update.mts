@@ -1,7 +1,6 @@
-import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 import { isDeepStrictEqual, parseEnv } from 'node:util'
-import { openConfigLock, tryConfigLock } from '../../../../host/hep-context/contracts/config-lock.ts'
 import { ensureDirectory } from '../../../../host/hep-context/contracts/directory-layout.ts'
 import { assertCandidateFile } from '../../../../host/hep-assets/contracts/candidate-path.ts'
 import { collectEntries, sha256File, writeChecksums } from '../../manifest.mts'
@@ -11,25 +10,25 @@ import { standaloneSdkAdapterPath } from '../../../../runtime/hep-business-runti
 
 import { stageStandalone } from '../../../../runtime/hep-business-runtime/adapter/stage-standalone.mts'
 import { requireNativeStandaloneManifest, standaloneRuntimeAdapterDigest, standaloneRuntimeAdapterPath } from '../../../../runtime/hep-business-runtime/adapter/standalone-runtime-adapter.mts'
+import { beginRuntimeReplacement, finishRuntimeReplacement, publishRuntimeReplacement, recoverInterruptedStandaloneRuntime,
+  restorePendingRuntimeReplacement, withStandalonePackageLocks } from '../../../../runtime/hep-business-runtime/adapter/standalone/runtime-replacement.mts'
 
 interface RuntimeImageUpdate { tag: string; id: string; fingerprint?: string }
 
 export function withAgentPackageUpdate<T>(root: string, action: (current: AgentPackageManifest) => T): T {
   readCurrentAgentPackage(root)
-  const state = join(root, 'state')
-  mkdirSync(state, { recursive: true, mode: 0o700 })
-  const lock = openConfigLock(join(state, 'package-update.lock'))
-  try {
-    if (!tryConfigLock(lock)) throw new Error('当前独立包正在更新')
-    const instance = openConfigLock(join(state, 'instance.lock'))
-    try {
-      if (!tryConfigLock(instance)) throw new Error('当前实例正在执行运维操作')
-      return action(readCurrentAgentPackage(root))
-    } finally { closeSync(instance) }
-  } finally { closeSync(lock) }
+  return withStandalonePackageLocks(root, () => {
+    restorePendingRuntimeReplacement(root)
+    return action(readAgentPackageManifest(root))
+  })
 }
 
 export function readCurrentAgentPackage(root: string): AgentPackageManifest {
+  recoverInterruptedStandaloneRuntime(root)
+  return readAgentPackageManifest(root)
+}
+
+function readAgentPackageManifest(root: string): AgentPackageManifest {
   const manifest = JSON.parse(readFileSync(join(root, 'manifest.json'), 'utf8')) as AgentPackageManifest
   requireNativeStandaloneManifest(manifest)
   if (!Array.isArray(manifest.source.files)) throw new Error('原生独立包缺少已登记的 Harness 资产清单')
@@ -82,12 +81,8 @@ function replaceInstalledRuntime(root: string, programRoot: string, manifest: Ag
   }
   verifyRetainedRuntimeArchive(root, manifest)
   const temporary = ensureDirectory(root, 'state/.tmp/work', 'standalone')
-  const backups = ensureDirectory(root, 'state/runtime-updates', 'standalone')
   const prepared = mkdtempSync(join(temporary, 'operation-agent-runtime-'))
-  let backup: string | undefined
-  const replaced: string[] = []
-  const installed: string[] = []
-  const paths = ['dsh-dev', 'runtime/dsh-dev.mjs', 'runtime/runtime-environment.mts', 'runtime/node', 'config/README.md']
+  const paths = ['dsh-dev', 'runtime/dsh-dev.mjs', 'runtime/runtime-environment.mts', 'runtime/node/bin/node', 'config/README.md']
   try {
     const sdkAdapter = writeRuntimeEntrypoint(prepared, programRoot, manifest.package.arch, manifest.source?.profile)
     if (sdkAdapter) paths.push(standaloneSdkAdapterPath)
@@ -103,29 +98,20 @@ function replaceInstalledRuntime(root: string, programRoot: string, manifest: Ag
       paths.push(prepareDeploymentImage(root, prepared, image))
       manifest.image = { ...manifest.image, tag: image.tag, arch: manifest.package.arch }
     }
-    backup = mkdtempSync(join(backups, 'update-'))
-    for (const name of [...paths, 'manifest.json', 'SHA256SUMS']) {
-      if (!existsSync(join(root, name))) continue
-      mkdirSync(dirname(join(backup, name)), { recursive: true })
-      renameSync(join(root, name), join(backup, name))
-      replaced.push(name)
-    }
-    for (const name of paths) {
-      mkdirSync(dirname(join(root, name)), { recursive: true })
-      renameSync(join(prepared, name), join(root, name))
-      installed.push(name)
-    }
+    const backup = beginRuntimeReplacement(root, prepared, [...paths, 'manifest.json', 'SHA256SUMS'])
+    for (const name of paths) publishRuntimeReplacement(root, prepared, name)
     manifest.files = collectEntries(root, ['state', '.env', 'manifest.json', 'SHA256SUMS', 'project-workspace', 'harness'])
     manifest.files.push(...manifest.source.files.map(file => ({ path: 'harness/' + file.sourcePath,
       type: 'file' as const, sha256: file.sha256, mode: file.mode })))
     manifest.files.sort((a, b) => a.path.localeCompare(b.path))
     if (sdkAdapter) manifest.sdkAdapter = sdkAdapter
-    installed.push('manifest.json', 'SHA256SUMS')
-    writeFileSync(join(root, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n', { mode: 0o600 })
-    writeChecksums(root, manifest.files)
+    writeFileSync(join(prepared, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n', { mode: 0o600 })
+    writeChecksums(prepared, manifest.files)
+    for (const name of ['manifest.json', 'SHA256SUMS']) publishRuntimeReplacement(root, prepared, name)
+    finishRuntimeReplacement(root)
     return { backup, restartRequired: true }
   } catch (error) {
-    rollbackAgentUpdate(root, backup, installed, replaced)
+    restorePendingRuntimeReplacement(root)
     throw error
   } finally { rmSync(prepared, { recursive: true, force: true }) }
 }

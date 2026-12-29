@@ -15,23 +15,26 @@ import { collectKnowledge } from '../knowledge/index.mts'
 import { copyWorkspaceBusinessOutputs, preparePlatformBusinessBuilds, prepareSelectedBusinessBuilds, removeInstalledBusinessOutputCopies,
   restoreWorkspaceBusinessOutputs, runtimeBusinessOutputs, verifyWorkspaceBusinessOutputs } from '../business-build.mts'
 import { syncBusinessArtifacts } from '../agent/artifact-groups.mts'
-import { packWorkspaceBusinessArtifacts } from '../workspace-artifacts.mts'
+import { packWorkspaceBusinessArtifacts, verifyWorkspaceBusinessArtifacts } from '../workspace-artifacts.mts'
 import { bundlePaths } from '../bundle-layout.mts'
 import { managerProfileAssets, managerProfileProject, managerSkillAssets, managerSkillProject } from '../program-dependencies.mts'
 import { cleanTmp, inspectTemporaryRegistration } from '../layout/temporary-gc.mts'
 import { assertFixtureScratchCollected, createGitWorkspaceFixture } from '../../../../tests/support/testkit.mts'
 import { contract, temporaryGcRulesFor } from '../../../host/hep-context/contracts/directory-layout.ts'
 
+const currentPlugins = 'dsh-home/profiles/web/harness-bundle/plugins'
+const weatherPlugin = `${currentPlugins}/weather`
+
 test('预制业务制品核对实际介质输入，完整准备复用已安装回执并忽略无 Harness 的插件', async t => {
-  const f = fixture(t), packagePath = 'agents/alpha/dsh/managed/weather/package.json'
-  const plugin = join(f.candidate, 'dsh/managed/weather')
+  const f = fixture(t), packagedPlugin = `agents/alpha/${weatherPlugin}`
+  const plugin = join(f.candidate, weatherPlugin)
   const declaration = JSON.stringify({ scripts: { build: 'node build.mjs' }, hep: { build: {
     inputs: ['package.json', 'package-lock.json', 'build.mjs'], outputs: ['lib/client.js'],
   } } })
   write(join(plugin, 'package.json'), declaration)
   write(join(plugin, 'package-lock.json'), '{}')
   write(join(plugin, 'build.mjs'), 'process.exit(97)\n')
-  write(join(f.business, 'agents/orphan/dsh/managed/no-harness/package.json'), '{invalid')
+  write(join(f.business, 'agents/orphan', currentPlugins, 'no-harness/package.json'), '{invalid')
   command('git', ['add', '.'], f.business)
   command('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', '固定业务天气制品'], f.business)
   const commit = command('git', ['rev-parse', 'HEAD'], f.business)
@@ -42,10 +45,10 @@ test('预制业务制品核对实际介质输入，完整准备复用已安装�
   const mediaRoot = join(f.root, 'media'), media = join(mediaRoot, bundlePaths.business)
   const restore = (pkg, output) => {
     write(join(media, 'agents/alpha/harness.yaml'), readFileSync(join(f.candidate, 'harness.yaml')))
-    write(join(media, packagePath), pkg)
-    write(join(media, 'agents/alpha/dsh/managed/weather/package-lock.json'), '{}')
-    write(join(media, 'agents/alpha/dsh/managed/weather/build.mjs'), 'process.exit(97)\n')
-    write(join(media, 'agents/alpha/dsh/managed/weather/lib/client.js'), output)
+    write(join(media, packagedPlugin, 'package.json'), pkg)
+    write(join(media, packagedPlugin, 'package-lock.json'), '{}')
+    write(join(media, packagedPlugin, 'build.mjs'), 'process.exit(97)\n')
+    write(join(media, packagedPlugin, 'lib/client.js'), output)
     const manifest = { workspace: { repositories: [{ name: 'business' }] }, files: collectEntries(mediaRoot) }
     const outputs = verifyWorkspaceBusinessOutputs(mediaRoot, manifest)
     restoreWorkspaceBusinessOutputs(f.data, commit, outputs)
@@ -75,7 +78,7 @@ test('预制业务制品核对实际介质输入，完整准备复用已安装�
 })
 
 test('按输入编址的业务插件可跨无关提交复用，开发准备使用实际工作树', async t => {
-  const f = fixture(t), directory = 'dsh/managed/weather', plugin = join(f.candidate, directory)
+  const f = fixture(t), directory = weatherPlugin, plugin = join(f.candidate, directory)
   const pkg = { name: 'weather-fixture', version: '1.0.0' }
   write(join(plugin, 'package.json'), JSON.stringify({ ...pkg, scripts: { build: 'node build.mjs' }, hep: { build: {
     identity: 'inputs', inputs: ['package.json', 'package-lock.json', 'build.mjs', 'weather.txt'], outputs: ['lib/client.js'],
@@ -119,7 +122,7 @@ writeFileSync('lib/client.js', 'export default ' + JSON.stringify(readFileSync('
 })
 
 test('固定版本构建从业务制品库读取锁定输入并随全量介质核对摘要', async t => {
-  const f = fixture(t), directory = 'dsh/managed/weather', plugin = join(f.candidate, directory)
+  const f = fixture(t), directory = weatherPlugin, plugin = join(f.candidate, directory)
   const pkg = { name: 'weather-fixture', version: '1.0.0' }
   write(join(plugin, 'package.json'), JSON.stringify({ ...pkg, scripts: { build: 'node build.mjs' }, hep: { build: {
     identity: 'inputs', inputs: ['package.json', 'package-lock.json', 'build.mjs', 'src', 'city.txt'], outputs: ['lib/client.js'],
@@ -138,7 +141,7 @@ writeFileSync('lib/client.js', 'export default ' + JSON.stringify(summary))
     write(join(f.candidate, checksums), `${sha256File(join(plugin, parent, name))}  ${name}\n`)
     return { checksums, files: [name] }
   })
-  write(join(f.candidate, 'dsh/managed/artifacts.json'), JSON.stringify({ schemaVersion: 1, groups }))
+  write(join(f.candidate, currentPlugins, 'artifacts.json'), JSON.stringify({ schemaVersion: 1, groups }))
   const artifacts = syncBusinessArtifacts(f.data, f.input.experimentId, 'publish')
   rmSync(join(plugin, 'src/weather.txt'))
   rmSync(join(plugin, 'city.txt'))
@@ -163,6 +166,15 @@ writeFileSync('lib/client.js', 'export default ' + JSON.stringify(summary))
   rmSync(join(media, received.path))
   write(join(media, received.path), '无效制品')
   assert.throws(() => verifyWorkspaceBusinessOutputs(media, manifest), /业务制品摘要不符/)
+})
+
+test('旧制品声明不可写入当前制品库或进入业务介质', t => {
+  const f = fixture(t, 'amd64', 'business:alpha', { legacy: true })
+  write(join(f.candidate, 'dsh/managed/artifacts.json'), '{"schemaVersion":1,"groups":[]}')
+  assert.throws(() => syncBusinessArtifacts(f.data, f.input.experimentId, 'publish'), /使用 dsh-home 的 Harness v3/)
+  assert.throws(() => syncBusinessArtifacts(f.data, f.input.experimentId, 'prepare'), /使用 dsh-home 的 Harness v3/)
+  assert.throws(() => verifyWorkspaceBusinessArtifacts(f.business, f.data), /旧业务制品声明已退役/)
+  assert.equal(existsSync(join(f.data, '.hep/state/artifacts/business-assets')), false)
 })
 
 async function assertBusinessBuildLease(t, layoutVersion) {

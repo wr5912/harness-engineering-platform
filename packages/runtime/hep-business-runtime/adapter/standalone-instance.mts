@@ -19,12 +19,12 @@ import { parseHarnessRuntime } from '../../../host/hep-assets/contracts/harness-
 import { redactText } from '../../../host/hep-context/contracts/redaction.ts'
 import { composeProcessEnvironment } from '../../../host/hep-context/contracts/docker-process-environment.ts'
 import { installationHome, standaloneInstallRoot } from './install-location.mts'
-import { initializeWorkspace } from './instance-workspace.mts'
 import { compose, execute, ExecutionError, followCompose, startSdk, startWeb, type ComposeTarget } from './instance-execution.mts'
 import { taskTemporaryEnvironment } from './instance-compose.mts'
 import { parseSdkPromptInput, readSdkInput } from './sdk-input.mts'
 import { requireNativeStandaloneManifest, verifyStandaloneRuntimeAdapter } from './standalone-runtime-adapter.mts'
-import { standaloneBootstrap, standaloneCompose, standaloneHostHome, standaloneHostProfile, standaloneHostWorkspace, standaloneUrl, type StandaloneLaunch } from './standalone-compose.mts'
+import { recoverInterruptedStandaloneRuntime } from './standalone/runtime-replacement.mts'
+import { standaloneBootstrap, standaloneCompose, standaloneHostHome, standaloneHostProfile, standaloneUrl, type StandaloneLaunch } from './standalone-compose.mts'
 import { standaloneSdkAdapterPath, verifyStandaloneSdkAdapter, type StandaloneSdkAdapterRecord } from './standalone-sdk-adapter.mts'
 import { getVerifiedStandaloneSdkRegistration } from './standalone-sdk-registration.mts'
 import { allocateCommandScratch, autoClean } from '../../../tooling/hep-deploy/layout/temporary-gc.mts'
@@ -43,7 +43,7 @@ const actionOptions = {
 const flags = new Set(['replace', 'dry-run', 'all', 'follow', 'read-only'])
 type Action = keyof typeof actionOptions
 type Args = Record<string, boolean | string | undefined>
-type Launch = StandaloneLaunch & StandaloneImageLaunch & { name: string; seed?: string; sdkControlMode?: string;
+type Launch = StandaloneLaunch & StandaloneImageLaunch & { nativeHome: NativeStandalonePaths; name: string; seed?: string; sdkControlMode?: string;
   pluginSource?: StandalonePluginSource; pluginSelectionCleared?: boolean; pluginHarnessSha256?: string }
 type WebStartup = 'pending' | 'failed' | 'ready'
 type WebSwitchStage = 'prepare' | 'initialize' | 'start'
@@ -133,12 +133,11 @@ function readLaunch(root: string, args: Args): Launch & { sdkAdapterRecord?: unk
   const arch = config.AGENT_ARCH
   if (arch !== undefined && arch !== 'amd64' && arch !== 'arm64') throw new Error('独立安装的运行架构无效')
   const workspaceMode = config.AGENT_WORKSPACE_MODE
-  if (workspaceMode !== undefined && (profile !== 'web' || nativeHome?.home !== 'dsh-home'
+  if (workspaceMode !== undefined && (profile !== 'web'
     || !['workspace-write', 'read-only'].includes(workspaceMode))) {
     throw new Error('AGENT_WORKSPACE_MODE 仅支持 v4.4 Web 实例的 workspace-write 或 read-only')
   }
-  const writable = profile === 'web'
-    ? workspaceMode !== 'read-only' : nativeHome?.home === 'dsh-home' ? config.SDK_CONTROL_MODE !== 'local' : Boolean(seed)
+  const writable = profile === 'web' ? workspaceMode !== 'read-only' : config.SDK_CONTROL_MODE !== 'local'
   return { root, name, harness, project, image, arch, owner, host, profile, nativeHome, writable, seed, offlineKnowledge,
     ...readPluginProfile({ root, name, harness, profile, image, nativeHome }, args, manifest),
     archiveSha256: manifest?.image?.archiveSha256, imageFingerprint: manifest?.image?.fingerprint,
@@ -258,20 +257,10 @@ function initializeState(launch: Launch) {
   makeStateDirectory(home, launch)
   for (const directory of ['standalone', 'profiles', 'profiles/node_modules']) makeStateDirectory(join(home, directory), launch)
   const seed = launch.seed ? join(launch.harness, launch.seed) : undefined
-  const native = launch.nativeHome
-  if (native?.home === 'dsh-home') {
-    makeStateDirectory(join(home, 'standalone/native-bundle'), launch)
-    const { created, projectWorkspace } = initStandaloneWorkspace(launch.root, { seed })
-    if (created && process.getuid?.() === 0) setInstallationOwner(projectWorkspace, launch)
-    stageNativeProfile(launch, native)
-    return
-  }
-  const directories = native
-    ? ['standalone/native-bundle', `profiles/${launch.profile}`, `profiles/${launch.profile}/node_modules`]
-    : ['standalone/managed', 'standalone/presets']
-  for (const directory of directories) makeStateDirectory(join(home, directory), launch)
-  if (!launch.writable && !launch.nativeHome) return
-  initializeWorkspace(standaloneHostWorkspace(launch), seed, launch, join(launch.root, 'state'))
+  makeStateDirectory(join(home, 'standalone/native-bundle'), launch)
+  const { created, projectWorkspace } = initStandaloneWorkspace(launch.root, { seed })
+  if (created && process.getuid?.() === 0) setInstallationOwner(projectWorkspace, launch)
+  stageNativeProfile(launch, launch.nativeHome)
 }
 
 function setInstallationOwner(path: string, launch: Launch) {
@@ -824,6 +813,7 @@ export async function runStandaloneInstance(root: string, argv: string[]) {
   if (positionals.length > 1) throw new Error('sdk-example 只接受一个输入文本')
   const args = values as Args
   root = realpathSync(root)
+  if (recoverInterruptedStandaloneRuntime(root)) throw new Error('已恢复中断前的独立运行器，请重新执行命令')
   if (action === 'install') return runInstall(root, args)
   if (action === 'up') {
     if (!args['dry-run']) assertInstalled(root)

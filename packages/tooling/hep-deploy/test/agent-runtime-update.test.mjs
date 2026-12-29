@@ -156,7 +156,8 @@ test('原生 SDK 更新备份完整适配目录和清单，写入失败恢复原
   const deployment = join(root, 'config/deployment.env'), before = readFileSync(deployment)
   const oldManifest = readFileSync(path), write = fs.writeFileSync
   const failure = t.mock.method(fs, 'writeFileSync', (name, ...args) => {
-    if (name === path) throw new Error('模拟新运行器就位后的清单落盘异常')
+    if (typeof name === 'string' && name.startsWith(join(root, 'state/.tmp/work/operation-agent-runtime-'))
+      && name.endsWith('/manifest.json')) throw new Error('模拟新运行器就位后的清单落盘异常')
     return write(name, ...args)
   })
   syncBuiltinESMExports()
@@ -170,4 +171,40 @@ test('原生 SDK 更新备份完整适配目录和清单，写入失败恢复原
   assert.deepEqual(readFileSync(join(root, runner)), original)
   assert.deepEqual(readFileSync(path), oldManifest)
   assert.deepEqual(readFileSync(deployment), before)
+})
+
+test('运行器刷新进程强制终止后，独立入口恢复原清单、配置和会话', async t => {
+  const root = fixture(t)
+  await writeCompactRuntime(root, { programRoot, arch, agentId: 'alpha', imageTag: image.tag,
+    imageId: image.id, imageFingerprint: image.fingerprint, experimentId: 'business:alpha', presetId: 'alpha', profilePatch: 'alpha.yml' })
+  const manifest = join(root, 'manifest.json')
+  writeFileSync(manifest, JSON.stringify({ kind: 'standalone-agent', schemaVersion: 3, package: { arch }, image,
+    source: nativeSource(root) }))
+  const paths = ['manifest.json', 'config/deployment.env', 'runtime/dsh-dev.mjs', 'harness/dsh-home/sessions/session']
+  const before = paths.map(path => readFileSync(join(root, path)))
+  const worker = new URL('../agent/runtime/update.mts', import.meta.url)
+  const interrupted = spawnSync(process.execPath, ['--input-type=module', '-e', `
+import fs from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
+import { updateAgentRuntime } from ${JSON.stringify(worker.href)}
+const [root, program, config] = process.argv.slice(1)
+const rename = fs.renameSync
+fs.renameSync = (source, target) => {
+  rename(source, target)
+  if (target === root + '/manifest.json') process.kill(process.pid, 'SIGKILL')
+}
+syncBuiltinESMExports()
+updateAgentRuntime(root, program, JSON.parse(config))
+`, root, programRoot, JSON.stringify({ ...image, tag: 'dsh:interrupted' })], { encoding: 'utf8' })
+  assert.equal(interrupted.signal, 'SIGKILL', interrupted.stderr)
+  const pending = join(root, 'state/runtime-updates/pending.json')
+  assert.equal(existsSync(pending), true)
+  assert.notDeepEqual(readFileSync(manifest), before[0])
+  const launcher = join(root, 'dsh-dev')
+  const recovered = spawnSync(launcher, ['ps'], { encoding: 'utf8' })
+  assert.equal(recovered.status, 1, recovered.stderr)
+  assert.match(recovered.stderr, /已恢复中断前的独立运行器/)
+  assert.equal(existsSync(pending), false)
+  assert.deepEqual(paths.map(path => readFileSync(join(root, path))), before)
+  assert.equal(execFileSync(launcher, ['ps'], { encoding: 'utf8' }).trim(), '[]')
 })
