@@ -541,7 +541,7 @@ async function startBrowserInitialization(f) {
     for (let i = 0; i < 300 && child.exitCode === null; i++) {
       const found = /文件：(.+\/access-url)\r?\n/.exec(log)
       if (found && log.includes('初始化页面：')) {
-        return { child, port, origin, entry, flags, stop, log: () => log, accessFile: found[1] }
+        return { child, port, origin, entry, flags, stop, closed, log: () => log, accessFile: found[1] }
       }
       await delay(30)
     }
@@ -594,12 +594,18 @@ test('浏览器初始化提交后真实启动器沿用 PID、端口和同一分�
     const applied = await submit('apply', { ...selection, previewRevision: preview.revision })
     assert.deepEqual([applied.ok, applied.root], [true, selected])
     const readyBy = performance.now() + 15_000
-    while (child.exitCode === null && performance.now() < readyBy && !ownsPort(child.pid, '127.0.0.1', port)) await delay(30)
-    assert.ok(ownsPort(child.pid, '127.0.0.1', port), service.log())
-    const ready = await http('/hep/')
-    assert.equal(ready.status, 200)
-    assert.equal(ready.headers.has('x-harness-bootstrap'), false)
-    assert.equal(await ready.text(), 'fixture')
+    let ready = false
+    while (child.exitCode === null && child.signalCode === null && performance.now() < readyBy && !ready) {
+      try {
+        const response = await http('/hep/', { signal: AbortSignal.timeout(500) })
+        const body = await response.text()
+        ready = response.status === 200 && !response.headers.has('x-harness-bootstrap') && body === 'fixture'
+          && ownsPort(child.pid, '127.0.0.1', port)
+      } catch { /* 初始化子进程释放端口后，正常服务才会监听。 */ }
+      if (!ready) await delay(30)
+    }
+    if (child.exitCode !== null || child.signalCode !== null) await service.closed
+    assert.ok(ready, `进程退出状态 ${child.exitCode ?? child.signalCode ?? '仍运行'}\n${service.log()}`)
     assert.doesNotMatch(service.log(), /\?bootstrap=|admin123/)
     const state = JSON.parse(readFileSync(join(selected, stateName), 'utf8'))
     assert.deepEqual([state.pid, state.birth, state.programRoot, state.dataRoot], [child.pid, birth, f.repo, selected])
