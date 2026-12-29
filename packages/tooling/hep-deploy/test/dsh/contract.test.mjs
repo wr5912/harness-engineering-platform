@@ -11,10 +11,15 @@ import { installedBusinessBuildDirectory, restoreWorkspaceBusinessOutputs, verif
 import { bundlePaths } from '../../bundle-layout.mts'
 import { collectEntries } from '../../manifest.mts'
 import { pluginCatalogSourcePath, readProgramPluginCatalog } from '../../../../host/hep-context/contracts/plugin-catalog.ts'
+import { currentHarnessContractPath } from '../../../../host/hep-assets/contracts/business-asset-contract.ts'
+import { defaultAssetRoot } from '../../../../host/hep-context/contracts/paths.ts'
+import { businessAgentsRoot } from '../../../../host/hep-context/contracts/workspace.ts'
 
 const project = fileURLToPath(new URL('../../../../../', import.meta.url))
 const lockPath = 'packages/runtime/hep-business-runtime/adapter/source.lock.json'
 const cli = join(project, 'apps/cli/dsh.mts')
+const samplePluginDirectory = 'dsh-home/profiles/web/harness-bundle/plugins'
+const sampleSource = `agents/sample/${samplePluginDirectory}/hello.ts`
 
 function testSources(t, { historicalTypeProject = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'hep-dsh-contract-'))
@@ -69,7 +74,11 @@ function testSources(t, { historicalTypeProject = false } = {}) {
   }
   symlinkSync(join(project, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'), join(program, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'))
   write(program, 'packages/tooling/hep-deploy/platform-support/plugin/src/index.ts', 'export const platform = true\n')
-  write(business, 'agents/sample/dsh/managed/hello.ts', 'import { formatLabel } from "@deepseek-ai/dsh-contract-fixture"\nexport const label = formatLabel("item")\n')
+  const contractPath = join(businessAgentsRoot(defaultAssetRoot()), currentHarnessContractPath)
+  write(business, currentHarnessContractPath, readFileSync(contractPath, 'utf8'))
+  write(business, 'agents/sample/harness.yaml', { schema_version: '3.0', agent: { id: 'sample' },
+    loadable_assets: { home: 'dsh-home', profile: 'web', preset_id: 'sample' } })
+  write(business, sampleSource, 'import { formatLabel } from "@deepseek-ai/dsh-contract-fixture"\nexport const label = formatLabel("item")\n')
   write(native, 'packages/fixture/labels/package.json', {
     name: '@deepseek-ai/dsh-contract-fixture', exports: { '.': { types: './index.d.ts' } },
   })
@@ -93,31 +102,31 @@ test('C-EXT-02 从锁定声明读取签名，破坏性变化定位到业务插�
   const broken = run('check', '--declarations', native)
   assert.equal(broken.code, 1)
   assert.equal(broken.receipt.id, 'C-EXT-02')
-  const diagnostic = broken.receipt.findings.find(item => item.path.endsWith('agents/sample/dsh/managed/hello.ts'))
+  const diagnostic = broken.receipt.findings.find(item => item.path.endsWith(sampleSource))
   assert.ok(diagnostic)
   assert.equal(diagnostic.line, 2)
   assert.match(diagnostic.message, /TS2345/)
 })
 
-test('C-EXT-02 从 v4.4 Harness 声明定位原生 HOME 插件', t => {
+test('C-EXT-02 拒绝旧 Harness，即使旧插件源码仍在工作区', t => {
   const { business, native, write, run } = testSources(t)
-  const source = 'agents/sample/dsh-home/profiles/web/harness-bundle/plugins/labels/src/index.ts'
-  write(business, 'agents/sample/harness.yaml', { schema_version: '3.0', loadable_assets: { home: 'dsh-home', profile: 'web' } })
-  rmSync(join(business, 'agents/sample/dsh/managed/hello.ts'))
-  write(business, source, 'import { formatLabel } from "@deepseek-ai/dsh-contract-fixture"\nexport const label = formatLabel("item")\n')
-  const ready = run('check', '--declarations', native)
-  assert.equal(ready.code, 0, JSON.stringify(ready.receipt))
-  assert.equal(ready.receipt.sources.business, 1)
-  write(native, 'packages/fixture/labels/index.d.ts', 'export function formatLabel(value: number): string\n')
-  const broken = run('check', '--declarations', native)
-  assert.equal(broken.code, 1)
-  assert.ok(broken.receipt.findings.some(item => item.path === join(business, source) && item.line === 2 && /TS2345/.test(item.message)))
+  const retiredSource = 'agents/sample/dsh/managed/hello.ts'
+  write(business, retiredSource, readFileSync(join(business, sampleSource), 'utf8'))
+  rmSync(join(business, sampleSource))
+  write(business, 'agents/sample/harness.yaml', { schema_version: '2.0', loadable_assets: { home: 'dsh', profile: 'web' } })
+  const rejected = run('check', '--declarations', native)
+  assert.equal(rejected.code, 1)
+  assert.match(rejected.receipt.error, /agents\/sample\/harness\.yaml 必须使用 Harness v3 和 dsh-home/)
+  write(business, 'agents/sample/harness.yaml', 'fixture\n')
+  const invalid = run('check', '--declarations', native)
+  assert.equal(invalid.code, 1)
+  assert.match(invalid.receipt.error, /Harness 运行声明必须是对象/)
 })
 
 test('hep dsh check 使用 H05 工作流 SDK 源码并定位业务签名不兼容', t => {
   const { program, business, native, write, runPlatform } = testSources(t)
   const sdk = 'packages/host/hep-engineering/src/workflow-runtime.ts'
-  const source = 'agents/sample/dsh/managed/hello.ts'
+  const source = sampleSource
   const old = 'packages/tooling/hep-deploy/platform-support/plugin/src/workflows/runtime.ts'
   assert.equal(existsSync(join(program, old)), false)
   write(business, source, 'import { defineWorkflow } from "@harness-platform/workflow-runtime"\nexport const definition = defineWorkflow({ id: "catalog" })\n')
@@ -188,11 +197,12 @@ test('C-EXT-02 当前程序根缺少聚合 TypeScript 工程时给出诊断', t 
 
 test('C-EXT-02 使用工作区核验的业务导出及平台框架合同', t => {
   const { program, business, native, data, write, runBound } = testSources(t)
-  const path = 'agents/sample/dsh/managed/labels', module = 'export const label = "sample"\n'
+  const packagePath = `${samplePluginDirectory}/labels`
+  const path = `agents/sample/${packagePath}`, module = 'export const label = "sample"\n'
   write(business, join(path, 'package.json'), { exports: { './label': './label.mjs' } })
   write(business, join(path, 'label.mjs'), module)
   write(data, 'workspace.json', { extensions: [{ imports: { '@hep-extension/inspection-report': {
-    source: 'business:sample', package: 'dsh/managed/labels', export: './label',
+    source: 'business:sample', package: packagePath, export: './label',
     sha256: createHash('sha256').update(module).digest('hex'),
   } } }] })
   write(program, 'packages/tooling/hep-deploy/platform-support/plugin/src/mcp/formatter.ts', 'export function format(value: string): string { return value }\n')
@@ -212,12 +222,11 @@ test('C-EXT-02 使用工作区核验的业务导出及平台框架合同', t => 
 
 test('C-EXT-02 从当前业务回执装载声明并保留真实源码诊断', t => {
   const { root, business, native, version, data, write, git, runBound } = testSources(t)
-  const plugin = 'agents/sample/dsh/managed/label'
+  const plugin = `agents/sample/${samplePluginDirectory}/label`
   const declaration = 'lib/label.d.ts'
   const outputs = ['lib/label.js', declaration]
   const inputs = ['package.json', 'package-lock.json', 'src']
   write(business, '.gitignore', 'lib/\n')
-  write(business, 'agents/sample/harness.yaml', 'fixture\n')
   write(business, join(plugin, 'package.json'), { name: 'fixture-label', scripts: { build: 'node build.mjs' }, hep: { build: { inputs, outputs } } })
   write(business, join(plugin, 'package-lock.json'), { lockfileVersion: 3 })
   const source = join(plugin, 'src/index.ts')
@@ -298,7 +307,7 @@ test('C-EXT-02 拒绝候选源码中的未发布私有包，即使仓库内有�
   write(native, 'packages/fixture/public/index.d.ts', 'export const title: string\n')
   const result = run('check', '--declarations', native)
   assert.equal(result.code, 1)
-  assert.ok(result.receipt.findings.some(item => item.path.endsWith('managed/hello.ts') && item.message.includes('缺少锁定版公开类型声明')))
+  assert.ok(result.receipt.findings.some(item => item.path.endsWith(sampleSource) && item.message.includes('缺少锁定版公开类型声明')))
 })
 
 test('标准 Runtime 构建遇到 API 签名破坏时在调用 Docker 前失败', t => {
@@ -328,7 +337,7 @@ test('标准 Runtime 构建遇到 API 签名破坏时在调用 Docker 前失败'
   } })
   assert.equal(result.status, 1, result.stderr)
   assert.match(result.stderr, /C-EXT-02/)
-  assert.match(result.stderr, /managed\/hello\.ts/)
+  assert.ok(result.stderr.includes(sampleSource))
   assert.match(result.stderr, /"line": 2/)
   assert.ok(!existsSync(marker))
 })

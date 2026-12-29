@@ -4,7 +4,8 @@ import { createRequire } from 'node:module'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { standardNodeModulesRoot } from '../standard-dependencies.mts'
 import { businessBuilds, managedBusinessOutputs, workspaceCandidates } from '../business-build.mts'
-import { businessPluginDirectory } from '../../../host/hep-assets/contracts/harness-runtime-config.ts'
+import { nativeHarnessBundle, readHarnessDeclaration } from '../../../host/hep-assets/contracts/harness-runtime-config.ts'
+import { validateAuthoredBusinessHarness } from '../../../host/hep-assets/contracts/business-asset-contract.ts'
 import { preparedBuildNpm } from '../build/build-npm.mts'
 import { run } from '../fsutil.mts'
 import { sha256File } from '../manifest.mts'
@@ -69,9 +70,12 @@ function typedSources(root: string, patterns: string[]): string[] {
 }
 
 function businessPluginRoots(root: string) {
-  return workspaceCandidates(root).map(candidate => ({
-    candidate, plugins: join(candidate, businessPluginDirectory(join(root, candidate))),
-  }))
+  return workspaceCandidates(root).map(candidate => {
+    const path = join(candidate, 'harness.yaml')
+    const harness = readHarnessDeclaration(readFileSync(join(root, path), 'utf8'))
+    validateAuthoredBusinessHarness(root, harness, path, null)
+    return { candidate, plugins: join(candidate, nativeHarnessBundle(harness.loadable_assets.profile, harness.loadable_assets.home), 'plugins') }
+  })
 }
 
 function importedDsh(ts: typeof import('typescript'), input: string) {
