@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { closeSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
+import { tmpdir } from 'node:os'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
@@ -66,9 +67,7 @@ function writeHarness(root, profile, { legacy, seed }) {
 }
 
 async function fixture(t, profile = 'web', { legacy = false, seed = true } = {}) {
-  const scratch = join(programRoot, '.tmp/work')
-  mkdirSync(scratch, { recursive: true, mode: 0o700 })
-  const parent = mkdtempSync(join(scratch, 'test-agent-launcher-'))
+  const parent = mkdtempSync(join(tmpdir(), 'test-agent-launcher-'))
   t.after(() => rmSync(parent, { recursive: true, force: true }))
   const root = join(parent, 'source'), bin = join(parent, 'bin'), trace = join(parent, 'docker.jsonl')
   mkdirSync(bin)
@@ -242,7 +241,7 @@ test('启动、停机、配置和清理使用同一实例身份，重启保留�
 test('启动错误保留退出码和副本，SDK 安装仅准备环境并显式执行', async t => {
   const f = await fixture(t)
   const failed = f.command(['install'], { fail: 'up' })
-  assert.equal(failed.status, 37)
+  assert.equal(failed.status, 37, failed.stderr || failed.error?.message)
   assert.match(failed.stderr, /模拟 Compose 启动失败/)
   assert.ok(existsSync(join(f.installed, 'project-workspace/original.md')))
   success(f.runInstalled(['up']))

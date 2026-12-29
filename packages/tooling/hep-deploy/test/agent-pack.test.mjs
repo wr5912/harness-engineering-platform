@@ -37,8 +37,33 @@ import { retainPluginReleaseMedia, verifyPluginReleaseArchive } from '../plugin-
 
 import { fixture, write, elf, command, catalog, exportRecord, exportedCompose } from './agent-fixture.mjs'
 
+function useCurrentHarnessFixture(f) {
+  const home = 'dsh-home', profile = `${home}/profiles/web`, bundle = `${profile}/harness-bundle`
+  const packageName = '@hep-business/alpha'
+  rmSync(join(f.candidate, 'dsh'), { recursive: true, force: true })
+  const repository = process.env.HARNESS_BUSINESS_AGENTS_ROOT
+    ?? fileURLToPath(new URL('../../../../../manager-workspace/business-agents/', import.meta.url))
+  write(join(f.business, currentHarnessContractPath), readFileSync(join(repository, currentHarnessContractPath)))
+  write(join(f.candidate, 'harness.yaml'), "schema_version: '3.0'\nagent: {id: alpha}\nloadable_assets: {home: dsh-home, profile: web, preset_id: alpha-main}\n")
+  write(join(f.candidate, home, 'AGENTS.md'), '固定父智能体的指令\n')
+  write(join(f.candidate, profile, 'package.json'), JSON.stringify({ dependencies: { [packageName]: 'link:./harness-bundle' },
+    dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', packageName] } } }))
+  write(join(f.candidate, bundle, 'package.json'), JSON.stringify({ name: packageName, dsh: { bundle: { patch: './cordis.patch.yml' } } }))
+  write(join(f.candidate, profile, 'cordis.patch.yml'), JSON.stringify([
+    { name: 'cordis:include', config: { path: './harness-bundle/presets/alpha-main/agent.cordis.yml' } },
+  ]))
+  write(join(f.candidate, bundle, 'cordis.patch.yml'), '[]\n')
+  write(join(f.candidate, bundle, 'presets/alpha-main/agent.cordis.yml'), JSON.stringify([
+    { name: '@deepseek-ai/dsh-agent-preset', config: { id: 'alpha-main' } },
+  ]))
+  return { home, bundle }
+}
+
 test('固定变体的独立快照和离线介质使用登记前的提交，隔离后续草稿与兄弟变体', async t => {
   const f = fixture(t)
+  const { home, bundle } = useCurrentHarnessFixture(f)
+  command('git', ['add', '-A'], f.business)
+  command('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', '冻结原生父 Harness'], f.business)
   const parentCommit = command('git', ['rev-parse', 'HEAD'], f.business).trim()
   const parentDigest = inspectAgentSnapshot(f.input).candidateSha256
   const variants = ['VAR-one', 'VAR-two', 'VAR-without-main']
@@ -47,10 +72,10 @@ test('固定变体的独立快照和离线介质使用登记前的提交，隔�
     const target = join(f.candidate, 'variants', variant)
     const codeOnlyBinding = '\nmodel_bindings:\n  main: {provider: harness-code-only, model: workflow-v1, reasoningEffort: "off"}\n'
     write(join(target, 'harness.yaml'), harness + (variant === 'VAR-without-main' ? '' : codeOnlyBinding))
-    cpSync(join(f.candidate, 'dsh'), join(target, 'dsh'), { recursive: true })
-    write(join(target, 'dsh/workspace/AGENTS.md'), variant + '\n')
+    cpSync(join(f.candidate, home), join(target, home), { recursive: true })
+    write(join(target, home, 'AGENTS.md'), variant + '\n')
   }
-  const first = join(f.candidate, 'variants', variants[0]), plugin = 'dsh/managed/demo'
+  const first = join(f.candidate, 'variants', variants[0]), plugin = `${bundle}/plugins/demo`
   const pkg = { name: 'fixture-variant', version: '1.0.0' }, generated = `${plugin}/lib/client.js`
   write(join(first, plugin, 'package.json'), JSON.stringify({ ...pkg, scripts: { build: 'node build.mjs' },
     hep: { build: { inputs: ['package.json', 'package-lock.json', 'build.mjs'], outputs: ['lib/client.js'] } } }))
@@ -61,7 +86,7 @@ test('固定变体的独立快照和离线介质使用登记前的提交，隔�
   write(join(first, model), 'fixture model bytes')
   const modelSha = sha256File(join(first, model))
   write(join(first, plugin, 'SHA256SUMS'), `${modelSha}  model.bin\n`)
-  write(join(first, 'dsh/managed/artifacts.json'), JSON.stringify({ schemaVersion: 1, groups: [
+  write(join(first, bundle, 'plugins/artifacts.json'), JSON.stringify({ schemaVersion: 1, groups: [
     { checksums: `${plugin}/SHA256SUMS`, files: ['model.bin'] },
   ] }))
   syncBusinessArtifacts(f.data, 'business:alpha/variants/VAR-one', 'publish')
@@ -120,7 +145,7 @@ test('固定变体的独立快照和离线介质使用登记前的提交，隔�
   assert.equal(packed.manifest.source.variantId, 'VAR-one')
   assert.equal(packed.manifest.source.sourcePath, one.source.source_path)
   assert.equal(packed.manifest.source.commit, fixed)
-  assert.equal(readFileSync(join(standalone, 'harness/dsh/workspace/AGENTS.md'), 'utf8'), 'VAR-one\n')
+  assert.equal(readFileSync(join(standalone, 'harness', home, 'AGENTS.md'), 'utf8'), 'VAR-one\n')
   assert.equal(existsSync(join(standalone, 'harness/variant.json')), false)
 })
 
@@ -422,6 +447,7 @@ test('独立包复用平台原始归档，导出过程无需 Docker save', async
 
 test('普通独立出包继承已安装的插件原件及选装范围', async t => {
   const f = fixture(t), platform = join(f.root, 'installed-plugin-source')
+  useCurrentHarnessFixture(f)
   const bytes = Buffer.from('fixture runtime plugin bytes\n'), sha256 = sha256Text(bytes)
   const name = '@hep-business/fixture', plugin = { name, domain: 'business', version: '1.0.0', sha256, bytes: bytes.length, commit: 'a'.repeat(40) }
   const empty = { roots: [], packages: [] }, business = { roots: [name], packages: [name] }

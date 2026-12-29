@@ -7,11 +7,12 @@ import { bundlePaths } from '../bundle-layout.mts'
 import { packComponent, readAppliedComponents, updateComponent, validateAppliedDataExtensions } from '../component-update.mts'
 import { run, zipExtract, zipCreate } from '../fsutil.mts'
 import { sha256Text } from '../manifest.mts'
-import { assetContractPath } from '@harness-engineering-platform/hep-assets/business-asset-contract'
+import { assetContractPath, currentHarnessContractPath } from '@harness-engineering-platform/hep-assets/business-asset-contract'
 import { verifyBusinessCatalog, verifyBusinessImports } from '@harness-engineering-platform/hep-assets/source'
 import { businessAgentsRoot } from '../../../host/hep-context/contracts/workspace.ts'
 import { defaultAssetRoot } from '../../../host/hep-context/contracts/paths.ts'
 import { contract as directoryContract } from '../../../host/hep-context/contracts/directory-layout.ts'
+import { platformInstallationGeneration } from '../../../host/hep-context/contracts/installed-workspace-identity.ts'
 
 const businessId = 'business-agents'
 const dataId = 'harness-engineering-platform-data'
@@ -35,13 +36,13 @@ mkdirSync(output, { recursive: true })
 writeFileSync(join(output, 'plugin.js'), 'export default ' + JSON.stringify(readFileSync(join(root, 'mcp/revision.txt'), 'utf8')) + '\\n')
 process.stdout.write(output)
 `
-function fixture(t, { split = false, delivery, dataBranch, businessBranch } = {}) {
+function fixture(t, { delivery, dataBranch, businessBranch } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'hep-component-test-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const source = join(root, 'source'), install = join(root, 'installed')
-  const dataPath = split ? directoryContract.splitWorkspace.data : bundlePaths.data
+  const dataPath = directoryContract.splitWorkspace.data
   const program = join(source, bundlePaths.program), data = join(source, dataPath), business = join(source, bundlePaths.business)
-  if (split) json(join(source, '.hep/sources.json'), { directory_layout_version: directoryContract.splitWorkspace.version })
+  json(join(source, '.hep/sources.json'), { directory_layout_version: directoryContract.splitWorkspace.version })
   for (const [path, name, branch] of [[program, 'platform'], [data, dataId, dataBranch], [business, businessId, businessBranch]]) {
     mkdirSync(path, { recursive: true })
     git(path, 'init', '-b', branch ?? 'main')
@@ -83,10 +84,11 @@ function fixture(t, { split = false, delivery, dataBranch, businessBranch } = {}
     origin: git(business, 'remote', 'get-url', 'origin') },
   { name: 'control', path: '.', commit: programCommit, origin: 'https://example.invalid/control.git' },
   { name: 'manager-home', path: bundlePaths.managerHome, commit: programCommit, origin: 'https://example.invalid/manager-home.git' }]
-  json(installation, { schemaVersion: 1, package: { commit: programCommit, arch: 'amd64' }, files: [],
+  json(installation, { schemaVersion: 1, installationGeneration: platformInstallationGeneration,
+    package: { commit: programCommit, arch: 'amd64' }, files: [],
     source: { programOrigin: git(program, 'remote', 'get-url', 'origin'), dataOrigin: git(data, 'remote', 'get-url', 'origin') },
-    data: { commit: dataCommit, branch: dataBranch }, workspace: { repositories: installRepositories,
-      ...(split && { directoryLayoutVersion: directoryContract.splitWorkspace.version }) } })
+    data: { commit: dataCommit, branch: dataBranch, workspaceId: descriptor.id },
+    workspace: { repositories: installRepositories, directoryLayoutVersion: directoryContract.splitWorkspace.version } })
   const bootFile = join(prefix, '.hep/state/applied-platform.json')
   json(bootFile, { boot: 'original' })
   put(join(dataTarget, '.hep/state/postgres/sentinel'), 'runtime state')
@@ -102,7 +104,7 @@ test('分离数据根按安装目录合同更新和回滚固定提交的业务�
   const delivery = otherDevice?.isDirectory() && otherDevice.dev !== statSync(tmpdir()).dev
     ? mkdtempSync('/dev/shm/hep-split-component-') : undefined
   if (delivery) t.after(() => rmSync(delivery, { recursive: true, force: true }))
-  const f = fixture(t, { split: true, delivery, businessBranch: null })
+  const f = fixture(t, { delivery, businessBranch: null })
   put(join(f.business, 'README.md'), 'split workspace business update')
   const selected = commit(f.business, 'split workspace business update')
   const archive = await f.pack(businessId, selected)
@@ -123,7 +125,7 @@ test('分离数据根按安装目录合同更新和回滚固定提交的业务�
 
 test('分离数据仓在安装清单所列发布分支应用回滚，拒绝其他分支和错仓路径', async t => {
   const dataBranch = 'feat/PLATFORM-release-candidate'
-  const f = fixture(t, { split: true, dataBranch, businessBranch: dataBranch })
+  const f = fixture(t, { dataBranch, businessBranch: dataBranch })
   put(join(f.data, 'mcp/revision.txt'), 'split data update')
   const selected = commit(f.data, 'split workspace data update')
   const archive = await f.pack(dataId, selected)
@@ -146,11 +148,17 @@ test('分离数据仓在安装清单所列发布分支应用回滚，拒绝其�
 })
 
 test('分离布局中的业务候选核对读取候选 Harness 和导出', t => {
-  const f = fixture(t, { split: true })
-  const agent = 'fixture-agent', packagePath = 'dsh/managed/fixture-export', exportName = './payload'
+  const f = fixture(t)
+  const agent = 'fixture-agent', packagePath = 'dsh-home/profiles/web/harness-bundle/plugins/fixture-export', exportName = './payload'
   const source = 'business:' + agent, importName = '@hep-extension/fixture-export', payload = '{"candidate":true}\n'
+  const harness = { schema_version: '3.0', agent: { id: agent },
+    loadable_assets: { home: 'dsh-home', profile: 'web', preset_id: 'fixture' } }
+  const contract = join(businessAgentsRoot(defaultAssetRoot()), currentHarnessContractPath)
   for (const [repository, content] of [[f.business, '{"candidate":false}\n'], [f.businessTarget, payload]]) {
-    const plugin = join(repository, 'agents', agent, packagePath)
+    const candidate = join(repository, 'agents', agent)
+    json(join(candidate, 'harness.yaml'), harness)
+    put(join(repository, currentHarnessContractPath), readFileSync(contract))
+    const plugin = join(candidate, packagePath)
     json(join(plugin, 'package.json'), { exports: { [exportName]: './payload.json' } })
     put(join(plugin, 'payload.json'), content)
   }
@@ -163,6 +171,8 @@ test('分离布局中的业务候选核对读取候选 Harness 和导出', t => 
   json(join(f.businessTarget, 'manifest.yaml'), { schema_version: 1, agents: [
     { agent_id: agent, status: 'active', path: `agents/${agent}`, evaluation_path: `agents/${agent}/evaluation.md` },
   ] })
+  assert.doesNotThrow(() => verifyBusinessCatalog(f.data, f.businessTarget))
+  json(join(f.businessTarget, 'agents', agent, 'harness.yaml'), { ...harness, loadable_assets: { ...harness.loadable_assets, preset_id: 'INVALID' } })
   assert.throws(() => verifyBusinessCatalog(f.data, f.businessTarget), /业务 Harness 校验失败：fixture-agent/)
 })
 
