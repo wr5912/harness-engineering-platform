@@ -10,8 +10,9 @@ import { parseEnv } from 'node:util'
 import test from 'node:test'
 import { openConfigLock, tryConfigLock } from '../../../host/hep-context/contracts/config-lock.ts'
 import { authoredHarnessFiles, harnessDigest } from '../../../host/hep-assets/contracts/installed-harness-digest.ts'
-import { updateAgentRuntime } from '../agent/runtime/update.mts'
+import { readCurrentAgentPackage, updateAgentRuntime } from '../agent/runtime/update.mts'
 import { writeCompactRuntime } from '../agent/runtime/compact.mts'
+import { beginRuntimeReplacement } from '../../../runtime/hep-business-runtime/adapter/standalone/runtime-replacement.mts'
 import { expectedImage } from '../image.mts'
 
 const programRoot = fileURLToPath(new URL('../../../../', import.meta.url))
@@ -237,21 +238,45 @@ import { syncBuiltinESMExports } from 'node:module'
 const rename = fs.renameSync
 fs.renameSync = (source, target) => {
   rename(source, target)
-  if (target === ${JSON.stringify(manifest)}) process.kill(process.pid, 'SIGKILL')
+  if (target === process.env.FIXTURE_RECOVERY_KILL_PATH) process.kill(process.pid, 'SIGKILL')
 }
 syncBuiltinESMExports()
 `)
   const interruptedRecovery = spawnSync(launcher, ['ps'], { encoding: 'utf8',
-    env: { ...process.env, NODE_OPTIONS: '--import=' + hook } })
+    env: { ...process.env, NODE_OPTIONS: '--import=' + hook, FIXTURE_RECOVERY_KILL_PATH: manifest } })
   assert.equal(interruptedRecovery.signal, 'SIGKILL', interruptedRecovery.stderr)
   assert.equal(existsSync(pending), true)
   assert.notDeepEqual(readFileSync(priorRunner), before[2])
-  const recovered = spawnSync(launcher, ['ps'], { encoding: 'utf8' })
-  assert.equal(recovered.status, 1, recovered.stderr)
-  assert.match(recovered.stderr, /已恢复中断前的独立运行器/)
+  const interruptedCleanup = spawnSync(launcher, ['ps'], { encoding: 'utf8',
+    env: { ...process.env, NODE_OPTIONS: '--import=' + hook, FIXTURE_RECOVERY_KILL_PATH: priorRunner } })
+  assert.equal(interruptedCleanup.signal, 'SIGKILL', interruptedCleanup.stderr)
+  assert.equal(JSON.parse(readFileSync(pending, 'utf8')).phase, 'restored')
+  assert.deepEqual(paths.map(path => readFileSync(join(root, path))), before)
+  assert.equal(execFileSync(launcher, ['ps'], { encoding: 'utf8' }).trim(), '[]')
+  const deployment = join(root, 'config/deployment.env')
+  const edited = before[1].toString() + '\nAGENT_PORT=18517\n'
+  writeFileSync(deployment, edited)
+  assert.deepEqual(readCurrentAgentPackage(root).image, image)
   assert.equal(existsSync(pending), false)
   assert.deepEqual(readdirSync(join(root, 'state/runtime-updates')), [])
   assert.equal(readdirSync(join(root, 'state/.tmp/work')).some(name => name.startsWith('operation-agent-runtime-')), false)
-  assert.deepEqual(paths.map(path => readFileSync(join(root, path))), before)
-  assert.equal(execFileSync(launcher, ['ps'], { encoding: 'utf8' }).trim(), '[]')
+  assert.equal(readFileSync(deployment, 'utf8'), edited)
+})
+
+test('刷新准备阶段中断，重入保留前代运行器仍可修改的部署配置', t => {
+  const root = fixture(t), entrypoint = 'runtime/dsh-dev.mjs', deployment = 'config/deployment.env'
+  const work = join(root, 'state/.tmp/work')
+  for (const path of ['runtime', 'config', 'state/.tmp/work']) mkdirSync(join(root, path), { recursive: true })
+  writeFileSync(join(root, entrypoint), '原运行器')
+  writeFileSync(join(root, deployment), 'AGENT_PORT=18516\n')
+  writeFileSync(join(root, 'manifest.json'), JSON.stringify({ kind: 'standalone-agent', schemaVersion: 3, package: { arch }, image,
+    source: nativeSource(root) }))
+  const prepared = mkdtempSync(join(work, 'operation-agent-runtime-'))
+  beginRuntimeReplacement(root, prepared, [entrypoint, deployment, 'manifest.json'])
+  writeFileSync(join(root, deployment), 'AGENT_PORT=18517\n')
+  assert.deepEqual(readCurrentAgentPackage(root).image, image)
+  assert.equal(readFileSync(join(root, deployment), 'utf8'), 'AGENT_PORT=18517\n')
+  assert.equal(readFileSync(join(root, entrypoint), 'utf8'), '原运行器')
+  assert.deepEqual(readdirSync(join(root, 'state/runtime-updates')), [])
+  assert.equal(existsSync(prepared), false)
 })

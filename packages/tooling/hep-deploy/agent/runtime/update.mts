@@ -11,7 +11,8 @@ import { standaloneSdkAdapterPath } from '../../../../runtime/hep-business-runti
 import { stageStandalone } from '../../../../runtime/hep-business-runtime/adapter/stage-standalone.mts'
 import { requireNativeStandaloneManifest, standaloneRuntimeAdapterDigest, standaloneRuntimeAdapterPath } from '../../../../runtime/hep-business-runtime/adapter/standalone-runtime-adapter.mts'
 import { beginRuntimeReplacement, finishRuntimeReplacement, publishRuntimeReplacement, recoverInterruptedStandaloneRuntime,
-  restorePendingRuntimeReplacement, withStandalonePackageLocks } from '../../../../runtime/hep-business-runtime/adapter/standalone/runtime-replacement.mts'
+  restorePendingRuntimeReplacement, standaloneRuntimeProgram, startRuntimeReplacement,
+  withStandalonePackageLocks } from '../../../../runtime/hep-business-runtime/adapter/standalone/runtime-replacement.mts'
 
 interface RuntimeImageUpdate { tag: string; id: string; fingerprint?: string }
 
@@ -82,7 +83,7 @@ function replaceInstalledRuntime(root: string, programRoot: string, manifest: Ag
   verifyRetainedRuntimeArchive(root, manifest)
   const temporary = ensureDirectory(root, 'state/.tmp/work', 'standalone')
   const prepared = mkdtempSync(join(temporary, 'operation-agent-runtime-'))
-  const paths = ['dsh-dev', 'runtime/dsh-dev.mjs', 'runtime/runtime-environment.mts', 'runtime/node/bin/node', 'config/README.md']
+  const paths = ['dsh-dev', 'runtime/runtime-environment.mts', 'runtime/node/bin/node', 'config/README.md']
   try {
     const sdkAdapter = writeRuntimeEntrypoint(prepared, programRoot, manifest.package.arch, manifest.source?.profile)
     if (sdkAdapter) paths.push(standaloneSdkAdapterPath)
@@ -98,7 +99,9 @@ function replaceInstalledRuntime(root: string, programRoot: string, manifest: Ag
       paths.push(prepareDeploymentImage(root, prepared, image))
       manifest.image = { ...manifest.image, tag: image.tag, arch: manifest.package.arch }
     }
-    const backup = beginRuntimeReplacement(root, prepared, [...paths, 'manifest.json', 'SHA256SUMS'])
+    const backup = beginRuntimeReplacement(root, prepared, [standaloneRuntimeProgram, ...paths, 'manifest.json', 'SHA256SUMS'])
+    publishRuntimeReplacement(root, prepared, standaloneRuntimeProgram)
+    startRuntimeReplacement(root)
     for (const name of paths) publishRuntimeReplacement(root, prepared, name, backup)
     manifest.files = collectEntries(root, ['state', '.env', 'manifest.json', 'SHA256SUMS', 'project-workspace', 'harness'])
     manifest.files.push(...manifest.source.files.map(file => ({ path: 'harness/' + file.sourcePath,

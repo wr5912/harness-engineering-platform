@@ -1,4 +1,4 @@
-import { closeSync, cpSync, fsyncSync, linkSync, lstatSync, mkdirSync, mkdtempSync,
+import { closeSync, copyFileSync, fsyncSync, linkSync, lstatSync, mkdirSync, mkdtempSync,
   openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { openConfigLock, tryConfigLock } from '../../../../host/hep-context/contracts/config-lock.ts'
@@ -8,12 +8,14 @@ import { standaloneSdkAdapterPath } from '../standalone-sdk-adapter.mts'
 
 const updates = 'state/runtime-updates'
 const pending = updates + '/pending.json'
-const runtimeProgram = 'runtime/dsh-dev.mjs'
-const runtimePaths = new Set(['dsh-dev', 'runtime/node/bin/node', runtimeProgram,
+export const standaloneRuntimeProgram = 'runtime/dsh-dev.mjs'
+const runtimePaths = new Set(['dsh-dev', 'runtime/node/bin/node', standaloneRuntimeProgram,
   'runtime/runtime-environment.mts', standaloneRuntimeAdapterPath, standaloneSdkAdapterPath,
   'config/README.md', 'config/deployment.env', 'manifest.json', 'SHA256SUMS'])
 
-type Replacement = { backup: string; staged: string; paths: string[]; original: string[]; directories: string[] }
+type ReplacementPhase = 'prepared' | 'applying' | 'restored'
+type Replacement = { phase: ReplacementPhase; backup: string; staged: string;
+  paths: string[]; original: string[]; directories: string[] }
 
 function syncPath(path: string) {
   const fd = openSync(path, 'r')
@@ -27,28 +29,52 @@ function syncTree(path: string) {
   syncPath(path)
 }
 
-function preserve(source: string, target: string, path: string) {
+function preserve(source: string, target: string, link: boolean) {
   const entry = lstatSync(source, { throwIfNoEntry: false })
   if (!entry) return false
-  if (realpathSync(source) !== source) throw new Error('独立运行器更新路径须为实体文件或目录：' + source)
+  if (!entry.isFile() || realpathSync(source) !== source) throw new Error('独立运行器更新路径须为实体文件：' + source)
   mkdirSync(dirname(target), { recursive: true, mode: 0o700 })
-  if (!entry.isDirectory() && !entry.isFile()) throw new Error('独立运行器更新路径须为实体文件或目录：' + source)
-  if (path === 'runtime/node/bin/node') linkSync(source, target)
-  else cpSync(source, target, { recursive: true, verbatimSymlinks: true })
+  if (link) linkSync(source, target)
+  else copyFileSync(source, target)
   return true
 }
 
 function validate(value: Replacement) {
-  if (!value || !/^update-[a-zA-Z0-9]+$/.test(value.backup)
+  if (!value || !['prepared', 'applying', 'restored'].includes(value.phase) || !/^update-[a-zA-Z0-9]+$/.test(value.backup)
     || !/^operation-agent-runtime-[a-zA-Z0-9]+$/.test(value.staged) || !Array.isArray(value.paths)
     || new Set(value.paths).size !== value.paths.length || !value.paths.includes('manifest.json')
     || !value.paths.every(path => runtimePaths.has(path)) || !Array.isArray(value.original)
-    || !value.original.includes('manifest.json') || !value.original.every(path => value.paths.includes(path))
+    || !value.original.includes('manifest.json') || !value.original.includes(standaloneRuntimeProgram)
+    || !value.original.every(path => value.paths.includes(path))
     || !Array.isArray(value.directories) || !value.directories.every(path => value.original.includes(path)
       && [standaloneRuntimeAdapterPath, standaloneSdkAdapterPath].includes(path))) {
     throw new Error('独立运行器更新回执无效')
   }
   return value
+}
+
+function readReplacement(root: string) {
+  const journal = join(root, pending)
+  const entry = lstatSync(journal, { throwIfNoEntry: false })
+  if (!entry) return undefined
+  if (!entry.isFile() || realpathSync(journal) !== journal) throw new Error('独立运行器更新回执须为实体文件')
+  return validate(JSON.parse(readFileSync(journal, 'utf8')))
+}
+
+function writeReplacement(root: string, record: Replacement) {
+  const directory = join(root, updates)
+  const journal = join(directory, record.backup, '.pending.json')
+  rmSync(journal, { force: true })
+  writeFileSync(journal, JSON.stringify(record) + '\n', { mode: 0o600, flag: 'wx' })
+  syncPath(journal)
+  renameSync(journal, join(root, pending))
+  syncPath(directory)
+}
+
+export function startRuntimeReplacement(root: string) {
+  const record = readReplacement(root)
+  if (record?.phase !== 'prepared') throw new Error('独立运行器未完成刷新准备')
+  writeReplacement(root, { ...record, phase: 'applying' })
 }
 
 export function withStandalonePackageLocks<T>(root: string, action: () => T): T {
@@ -69,15 +95,14 @@ export function beginRuntimeReplacement(root: string, staged: string, paths: str
   const directory = ensureDirectory(root, updates, 'standalone')
   syncPath(dirname(directory))
   const backup = mkdtempSync(join(directory, 'update-'))
-  const journal = join(backup, '.pending.json')
   try {
     const directories = paths.filter(path => lstatSync(join(root, path), { throwIfNoEntry: false })?.isDirectory())
-    const files = paths.filter(path => !directories.includes(path) && preserve(join(root, path), join(backup, path), path))
-    const record = validate({ backup: basename(backup), staged: basename(staged), paths, original: [...files, ...directories], directories })
-    writeFileSync(journal, JSON.stringify(record) + '\n', { mode: 0o600, flag: 'wx' })
+    const files = paths.filter(path => !directories.includes(path)
+      && preserve(join(root, path), join(backup, path), path === 'runtime/node/bin/node'))
+    const record = validate({ phase: 'prepared', backup: basename(backup), staged: basename(staged),
+      paths, original: [...files, ...directories], directories })
     syncTree(backup)
-    renameSync(journal, join(root, pending))
-    syncPath(directory)
+    writeReplacement(root, record)
     return backup
   } catch (error) {
     if (!lstatSync(join(root, pending), { throwIfNoEntry: false })) rmSync(backup, { recursive: true, force: true })
@@ -129,10 +154,8 @@ export function finishRuntimeReplacement(root: string) {
 }
 
 export function restorePendingRuntimeReplacement(root: string): boolean {
-  const journal = join(root, pending)
-  if (!lstatSync(journal, { throwIfNoEntry: false })) return false
-  if (!lstatSync(journal).isFile() || realpathSync(journal) !== journal) throw new Error('独立运行器更新回执须为实体文件')
-  const record = validate(JSON.parse(readFileSync(journal, 'utf8')))
+  const record = readReplacement(root)
+  if (!record) return false
   const backup = join(root, updates, record.backup)
   if (!lstatSync(backup, { throwIfNoEntry: false })?.isDirectory() || realpathSync(backup) !== backup) throw new Error('缺少独立运行器更新回退资料')
   const directory = ensureDirectory(root, 'state/.tmp/work', 'standalone')
@@ -140,17 +163,20 @@ export function restorePendingRuntimeReplacement(root: string): boolean {
   rmSync(staging, { recursive: true, force: true })
   mkdirSync(staging, { mode: 0o700 })
   try {
-    for (const path of record.original.filter(path => !record.directories.includes(path))) {
-      if (!preserve(join(backup, path), join(staging, path), path)) throw new Error('独立运行器更新回退资料不完整：' + path)
+    const restoring = record.phase === 'applying'
+    const paths = restoring ? record.paths.filter(path => path !== standaloneRuntimeProgram) : []
+    const files = [...paths, standaloneRuntimeProgram].filter(path => record.original.includes(path) && !record.directories.includes(path))
+    for (const path of files) {
+      if (!preserve(join(backup, path), join(staging, path), true)) throw new Error('独立运行器更新回退资料不完整：' + path)
     }
-    // 保留能接管此次回执的启动代码，直到其他文件全部恢复。
-    const paths = record.paths.filter(path => path !== runtimeProgram)
-    if (record.paths.includes(runtimeProgram)) paths.push(runtimeProgram)
     for (const path of paths) {
       if (record.directories.includes(path)) restoreRuntimeDirectory(root, backup, path)
       else if (record.original.includes(path)) publishRuntimeReplacement(root, staging, path)
       else removeNewRuntimePath(root, path)
     }
+    // 切回前代入口后，重入只需完成入口恢复，已恢复的现场配置可继续修改。
+    if (restoring) writeReplacement(root, { ...record, phase: 'restored' })
+    publishRuntimeReplacement(root, staging, standaloneRuntimeProgram)
     rmSync(join(directory, record.staged), { recursive: true, force: true })
     finishRuntimeReplacement(root)
     rmSync(backup, { recursive: true, force: true })

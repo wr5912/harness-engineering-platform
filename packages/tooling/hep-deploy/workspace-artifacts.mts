@@ -93,6 +93,16 @@ function verifyIndexedFile(files: Map<string, FileEntry>, path: string, sha256: 
   return entry
 }
 
+function inspectWorkspaceArtifact(root: string, files: Map<string, FileEntry>, path: string, lock: LockedBusinessArtifact) {
+  const inline = `${bundlePaths.business}/${path}`
+  const offline = `${mediaDirectory}/${lock.sha256}`
+  const entryPath = files.has(inline) || lstatSync(lock.inline, { throwIfNoEntry: false }) ? inline : offline
+  const entry = verifyIndexedFile(files, entryPath, lock.sha256)
+  const source = dataPath(root, entryPath)
+  if (!inspectBusinessArtifact(source, lock)) throw new Error(`安装介质业务制品缺失：${entryPath}`)
+  return { artifact: { path, source, lock }, offlineEntry: entryPath === offline ? entry : undefined }
+}
+
 interface VerifiedWorkspaceArtifacts {
   metadata: Array<{ path: string; sha256: string }>
   artifacts: Array<{ path: string; source: string; lock: LockedBusinessArtifact }>
@@ -112,6 +122,15 @@ function verifyFrozenVariantObjects(root: string, files: FileEntry[]) {
     if (problems.length) throw new Error(`固定变体离线制品校验失败：${problems.join('、')}`)
   } else if (files.length) throw new Error('固定变体离线制品目录缺失')
   return objects
+}
+
+function verifyWorkspaceArtifactStore(directory: string, count: number, expected: Map<string, FileEntry>) {
+  const store = lstatSync(directory, { throwIfNoEntry: false })
+  if (count !== expected.size || (store && !store.isDirectory())
+    || (!store && expected.size)) throw new Error('安装介质业务制品离线目录与文件清单不符')
+  if (!store) return
+  const problems = verifyEntries(directory, [...expected.values()])
+  if (problems.length) throw new Error(`业务制品离线目录校验失败：${problems.join('、')}`)
 }
 
 /** 安装前同时核验同一 Git 快照锁、介质文件清单和实体字节。 */
@@ -137,24 +156,12 @@ export function inspectWorkspaceBusinessArtifacts(root: string, manifest: Manife
       result.metadata.push({ path: `${candidate}/${path}`, sha256: file.sha256 })
     }
     for (const lock of artifacts) {
-      const path = `${candidate}/${lock.path}`
-      const offline = `${mediaDirectory}/${lock.sha256}`
-      const inline = prefix + path
-      const entryPath = manifestFiles.has(inline) || lstatSync(lock.inline, { throwIfNoEntry: false }) ? inline : offline
-      const entry = verifyIndexedFile(manifestFiles, entryPath, lock.sha256)
-      if (entryPath === offline) expected.set(offline, { ...entry, path: basename(offline) })
-      const source = dataPath(root, entryPath)
-      if (!inspectBusinessArtifact(source, lock)) throw new Error(`安装介质业务制品缺失：${entryPath}`)
-      result.artifacts.push({ path, source, lock })
+      const { artifact, offlineEntry } = inspectWorkspaceArtifact(root, manifestFiles, `${candidate}/${lock.path}`, lock)
+      if (offlineEntry) expected.set(offlineEntry.path, { ...offlineEntry, path: basename(offlineEntry.path) })
+      result.artifacts.push(artifact)
     }
   }
-  const store = lstatSync(media, { throwIfNoEntry: false })
-  if (mediaFiles.length !== expected.size || (store && !store.isDirectory())
-    || (!store && expected.size)) throw new Error('安装介质业务制品离线目录与文件清单不符')
-  if (store) {
-    const problems = verifyEntries(media, [...expected.values()])
-    if (problems.length) throw new Error(`业务制品离线目录校验失败：${problems.join('、')}`)
-  }
+  verifyWorkspaceArtifactStore(media, mediaFiles.length, expected)
   result.variantObjects = verifyFrozenVariantObjects(root, variantFiles)
   return result
 }

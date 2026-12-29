@@ -709,8 +709,6 @@ async function sdk(root: string, action: Action, args: Args, input?: string) {
       const previous = saved(root)
       assertLaunchIdentity(selected, previous)
       assertPluginProfileSwitch(selected, previous)
-      const native = selected.nativeHome?.home === 'dsh-home'
-      if (readOnly && !native) throw new Error('--read-only 需要 v4.4 的独立 SDK 实例')
       const mode = selected.sdkControlMode
       if (mode !== undefined && mode !== 'local') throw new Error('独立 SDK 控制模式无效')
       const enrollment = getVerifiedStandaloneSdkRegistration(root, {
@@ -718,7 +716,7 @@ async function sdk(root: string, action: Action, args: Args, input?: string) {
         sdkAdapterPath: selected.sdkAdapterPath, image: selected.image, uid: selected.uid, gid: selected.gid,
       })
       if (mode === 'local' && !enrollment) throw new Error('独立 SDK 启动要求宿主受控安装登记')
-      if (native && enrollment) selected.writable = false
+      if (enrollment) selected.writable = false
       return { launch: selected, enrollment }
     })
     const initialize = () => withLock(root, 'instance', () => {
@@ -830,6 +828,10 @@ export async function runStandaloneInstance(root: string, argv: string[]) {
     // 分开 SDK 任务锁与生命周期锁，使 stop 能终止正在执行的任务。
     return sdk(root, action, args, positionals[0])
   }
+  return runSavedStandaloneAction(root, action, args)
+}
+
+function runSavedStandaloneAction(root: string, action: Action, args: Args) {
   const launch = requireSaved(root)
   if (action === 'url') {
     if (launch.profile === 'sdk') throw new Error('SDK 实例没有 Web 地址')
