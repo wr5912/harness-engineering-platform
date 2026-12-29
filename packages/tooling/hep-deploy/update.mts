@@ -595,8 +595,7 @@ export async function updatePlatform(input: UpdateOptions, services: UpdateServi
     return report
   }
   const lock = acquireUpdateLock(options.programRoot)
-  if (!lock) return updatePlatform(input, services)
-  const record = join(dirname(lock), randomUUID())
+  const record = join(lock.directory, randomUUID())
   let scratch: string | undefined
   let stopped = false, applied = false
   let previousWorkspaceExtension: string | undefined, candidateWorkspaceExtension: string | undefined

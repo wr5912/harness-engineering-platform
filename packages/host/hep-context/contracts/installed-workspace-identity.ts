@@ -80,7 +80,7 @@ export function assertPlatformInstallationGeneration(generation: unknown): asser
 export function hasPlatformInstallation(programRoot: string) {
   return ['installation.json', 'installation-resources.json'].some(name =>
     lstatSync(workspaceLocalPath(programRoot, name), { throwIfNoEntry: false }))
-    || Boolean(lstatSync(join(programRoot, '.hep/toolchain/installed'), { throwIfNoEntry: false }))
+    || Boolean(lstatSync(join(programRoot, '.hep/toolchain/installed/bin/hep-env.sh'), { throwIfNoEntry: false }))
 }
 
 export function requireInstalledPlatformGeneration(programRoot: string, dataRoot: string) {

@@ -111,20 +111,18 @@
         "packages/provider",
         "packages/client",
         "packages/runtime",
-        ".codex",
-        ".hep/state/platform-updates/update.lock"
+        ".codex"
       ],
       "strictFiles": [
         ".codex",
-        ".hep/state/platform-updates",
-        ".hep/state/platform-updates/update.lock"
+        ".hep/state/platform-updates"
       ],
       "forbiddenChildren": {
         ".hep/state": ["sdk-control"]
       },
       "files": [
         ".codex/config.toml",
-        ".hep/state/platform-updates/update.lock/owner.json"
+        ".hep/state/platform-updates/update.lock"
       ]
     },
     "managerHome": {

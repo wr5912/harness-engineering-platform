@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { basename, dirname, join, relative } from 'node:path'
 import { createServer } from 'node:http'
@@ -15,6 +15,8 @@ import { managedState, processBirth, restoreManagedProcess, waitForPlatformModul
 import { createCompositionExecutionStore } from '@harness-engineering-platform/hep-mcp/execution-receipts'
 import { workspaceIdentity } from '../../../host/hep-context/contracts/workspace.ts'
 import { workspaceScratchDirectory } from '../../../host/hep-context/contracts/paths.ts'
+import { openConfigLock, tryConfigLock } from '../../../host/hep-context/contracts/config-lock.ts'
+import { acquireUpdateLock } from '../platform-update-lock.mts'
 import { mcpLocalPath } from '../../../host/hep-mcp/contracts/local-state-path.ts'
 import { codexPatchForUpdate } from '../profile/codex-retirement.mts'
 import { linkProfile } from '../profile/program-links.mts'
@@ -1054,7 +1056,7 @@ test('业务 Runtime CLI 仅在受管源码平台上使用本地文件，不发�
   const artifact = ['--business-runtime-artifact', f.artifact.path, '--business-runtime-base-sha256', f.artifact.baseSha256]
   for (const [args, message] of [
     [artifact.slice(0, 2), /须同时指定/],
-    [[...artifact, '--prefix', f.programRoot, '--remote-data-root', f.options.dataRoot], /仅适用于当前本机源码平台/],
+    [[...artifact, '--remote-data-root', f.options.dataRoot], /不支持的选项：--remote-data-root/],
     [[...artifact, '--mcp-manager-artifact', f.artifact.path, '--mcp-manager-base-sha256', f.artifact.baseSha256], /每次只能更新一个指定制品/],
   ]) {
     const rejected = invoke(...args); assert.equal(rejected.status, 1, rejected.stderr); assert.match(rejected.stderr, message)
@@ -1081,8 +1083,9 @@ test('业务 Runtime CLI 仅在受管源码平台上使用本地文件，不发�
   assert.equal(report.artifact.appliedSha256, f.sha(readFileSync(f.live)))
   assert.equal(readFileSync(record, 'utf8'), JSON.stringify(state)); assert.deepEqual(received, [])
   assert.equal(existsSync(join(f.options.dataRoot, '.hep/state/credentials')), false)
-  const lock = join(stageRoot, 'update.lock'); assert.equal(existsSync(lock), false)
-  mkdirSync(lock); writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: process.pid, birth: processBirth(process.pid) }))
+  const lock = openConfigLock(join(stageRoot, 'update.lock'), false)
+  t.after(() => closeSync(lock))
+  assert.equal(tryConfigLock(lock), true)
   const blocked = invoke(...artifact.slice(0, -1), report.artifact.appliedSha256)
   assert.equal(blocked.status, 1, blocked.stderr); assert.match(blocked.stderr, /另一个平台更新仍在执行/)
   assert.equal(readFileSync(f.live, 'utf8'), 'export const revision = 2\n')
@@ -1274,7 +1277,7 @@ test('更新成功或回滚已经核验后只回收本批派生目录，保留�
       assert.equal(readFileSync(join(record, 'backup/0'), 'utf8'), 'old-code')
     }
     assert.deepEqual(JSON.parse(readFileSync(keep, 'utf8')), { keep: true })
-    assert.equal(existsSync(join(record, '../update.lock')), false)
+    acquireUpdateLock(f.programRoot).release()
   }
 })
 

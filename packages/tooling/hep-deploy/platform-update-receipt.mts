@@ -15,6 +15,13 @@ const activeStatuses = new Set(['queued', 'checking-activation', 'stopping', 'sw
   'verifying', 'finalizing', 'recovering', 'starting-restored', 'recovery-required'])
 export const switchInProgress = (status: string) => activeStatuses.has(status)
 
+export const platformUpdateBootId = () => readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim()
+
+export function platformUpdateWorkerRunning(worker?: { pid: number; birth: string; bootId?: string }) {
+  return Boolean(worker && Number.isSafeInteger(worker.pid) && worker.pid > 0
+    && typeof worker.birth === 'string' && worker.bootId === platformUpdateBootId() && processBirth(worker.pid) === worker.birth)
+}
+
 export function updateLocation({ programRoot, dataRoot }: UpdateRoots, id: string) {
   if (!uuid.test(id)) throw new Error('平台升级事务须使用 UUID')
   const home = managerHome(dataRoot), root = requirePlatformLayout(programRoot, dataRoot, home)
@@ -54,23 +61,35 @@ export function assertNoPendingPlatformSwitch(programRoot: string, except?: stri
   if (id) throw new Error(`须先查询或恢复未结束的平台升级事务：${id}`)
 }
 
-/** 重启时只允许持有事务的执行器启动已完成切换或恢复的程序。 */
-export function assertPlatformLaunchReady(roots: UpdateRoots) {
+function platformSwitchAtLaunch(roots: UpdateRoots) {
   const pending = pendingPlatformSwitches(roots.programRoot)
   if (!pending.length) return
+  if (pending.length !== 1) throw new Error('存在多个未完成的平台升级事务，无法判断可恢复的安装版本')
   const [id] = pending
-  const receipt = pending.length === 1 ? readUpdateReceipt(updateLocation(roots, id)) : undefined
-  const worker = receipt?.worker
-  const compatibility = receipt?.release?.compatibility
-  const expected = receipt?.status === 'starting' ? receipt.release.components.program.commit
-    : receipt?.status === 'starting-restored' ? compatibility?.programCommit : undefined
-  if (expected && compatibility?.installationGeneration === platformInstallationGeneration
-    && Number.isSafeInteger(worker?.pid) && worker.pid > 0 && typeof worker.birth === 'string'
-    && processBirth(worker.pid) === worker.birth) {
+  const receipt = readUpdateReceipt(updateLocation(roots, id))
+  // 发布终态可能与目录检查并行完成。
+  if (!receipt || !switchInProgress(receipt.status)) return
+  const running = platformUpdateWorkerRunning(receipt.worker)
+  const compatibility = receipt.release.compatibility
+  const expected = receipt.status === 'starting' ? receipt.release.components.program.commit
+    : receipt.status === 'starting-restored' ? compatibility?.programCommit : undefined
+  if (running && expected && compatibility?.installationGeneration === platformInstallationGeneration) {
     const head = spawnSync('git', ['-C', roots.programRoot, 'rev-parse', 'HEAD'], { encoding: 'utf8', timeout: 3000 })
-    if (head.status === 0 && head.stdout.trim() === expected) return
+    if (head.status === 0 && head.stdout.trim() === expected) return { id, running, receipt, ready: true }
   }
-  throw new Error(`平台升级事务 ${id} 尚未完成。请通过 dsh-deploy recover-platform-update 安全恢复后重试启动。`)
+  return { id, running, receipt, ready: false }
+}
+
+export function blockingPlatformSwitch(roots: UpdateRoots) {
+  const pending = platformSwitchAtLaunch(roots)
+  if (pending && !pending.ready) return pending
+}
+
+/** 到达合法启动阶段后，只接受所属的 systemd 单元或该事务的父进程。 */
+export function assertPlatformLaunchReady(roots: UpdateRoots, activation?: { systemd: boolean; parent: number }) {
+  const pending = platformSwitchAtLaunch(roots)
+  if (!pending || pending.ready && activation && (activation.systemd || pending.receipt.worker.pid === activation.parent)) return
+  throw new Error(`平台升级事务 ${pending.id} 尚未完成。请通过 dsh-deploy recover-platform-update 安全恢复后重试启动。`)
 }
 
 export function readUpdateReceipt(location: Location) {

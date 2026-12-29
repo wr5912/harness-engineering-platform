@@ -19,6 +19,8 @@ import { managedSourcePlatformState, pendingSourceBootstrap, platformReadyState,
   sourceDataRoot, sourcePlatformServiceDataRoot } from './bootstrap/source-layout.mts'
 
 import { assertPlatformLaunchReady } from './platform-update-receipt.mts'
+import { buildPlatformUpdateExecutable } from './platform-update-executable.mts'
+import { acquireUpdateLock } from './platform-update-lock.mts'
 import { hasPlatformInstallation, requireInstalledPlatformGeneration } from '../../host/hep-context/contracts/installed-workspace-identity.ts'
 import { existingHttpPhase, foregroundReadyTimeoutMs, formatPlatformStatus, httpPhase, preflightSummary, printReady, ReadyTimeoutError, remainingReadyTime, startupDiagnostic,
   stripLauncherPrefix, waitForDirectHttp, waitForPlatformHttp, waitForPlatformModules } from './platform-readiness.mts'
@@ -179,13 +181,16 @@ function systemdQuote(value: string) {
 function systemdPath(value: string) {
   return value.replaceAll('\\', '\\\\').replaceAll('%', '%%').replaceAll(/\s/g, character => `\\x${character.charCodeAt(0).toString(16).padStart(2, '0')}`)
 }
-export function renderAutostartUnit(root = programRoot, dataRoot = defaultAssetRoot(), runtimePath = [dirname(process.execPath), process.env.PATH].filter(Boolean).join(':')) {
+export function renderAutostartUnit(root = programRoot, dataRoot = defaultAssetRoot(), runtimePath = [dirname(process.execPath), process.env.PATH].filter(Boolean).join(':'), installedBoot?: string) {
+  const start = installedBoot
+    ? [process.execPath, installedBoot, root, dataRoot].map(systemdQuote).join(' ')
+    : systemdQuote(join(root, 'packages/tooling/hep-deploy/platform-support/dsh-platform')) + ' start --foreground --recover'
   return [autostartMarker, '[Unit]', 'Description=Harness Engineering Platform', '', '[Service]', 'Type=simple',
     `WorkingDirectory=${systemdPath(root)}`, `Environment=${systemdQuote(`HARNESS_PROGRAM_ROOT=${root}`)}`,
     `Environment=${systemdQuote(`HARNESS_ASSET_ROOT=${dataRoot}`)}`, `Environment=${systemdQuote(`PATH=${runtimePath}`)}`,
     `Environment=${systemdQuote(`HARNESS_MANAGER_DSH_HOME=${managerHome(dataRoot)}`)}`,
     `EnvironmentFile=-${systemdPath(platformEnvPath(root))}`,
-    `ExecStart=${systemdQuote(join(root, 'packages/tooling/hep-deploy/platform-support/dsh-platform'))} start --foreground --recover`, 'Restart=always', 'RestartPreventExitStatus=78', 'RestartSec=500ms',
+    `ExecStart=${start}`, 'Restart=always', 'RestartPreventExitStatus=78', 'RestartSec=500ms',
     `TimeoutStartSec=${foregroundReadyTimeoutMs / 60_000}min`, 'TimeoutStopSec=45s', 'KillMode=control-group', '', '[Install]', 'WantedBy=default.target', ''].join('\n')
 }
 function commandEnvironment(command: string, args: string[]) {
@@ -304,14 +309,21 @@ function manageAutostart(subcommand: string, dataRoot: string, asJson: boolean) 
     systemctl(['disable', autostartService])
     console.log('平台自启动已停用（未停止当前平台进程）'); return 0
   }
-  ensurePlatformEnvironment(programRoot)
-  ensureLinger(); systemctl(['show-environment']); mkdirSync(directory, { recursive: true, mode: 0o700 })
-  writeMigrationFile(userHome(), unitPath, renderAutostartUnit(programRoot, dataRoot))
-  try { systemctl(['daemon-reload']); systemctl(['enable', autostartService]) }
-  catch (error) {
-    restoreAutostartUnit(unitPath, existing)
-    throw error
-  }
+  const installed = hasPlatformInstallation(programRoot)
+  if (installed) requireInstalledPlatformGeneration(programRoot, dataRoot)
+  const guard = installed ? acquireUpdateLock(programRoot) : undefined
+  try {
+    const boot = installed ? workspaceLocalPath(programRoot, 'platform-update-boot.mjs') : undefined
+    if (boot) writeMigrationFile(programRoot, boot, buildPlatformUpdateExecutable('platform-update-boot'), 0o600)
+    ensurePlatformEnvironment(programRoot)
+    ensureLinger(); systemctl(['show-environment']); mkdirSync(directory, { recursive: true, mode: 0o700 })
+    writeMigrationFile(userHome(), unitPath, renderAutostartUnit(programRoot, dataRoot, undefined, boot))
+    try { systemctl(['daemon-reload']); systemctl(['enable', autostartService]) }
+    catch (error) {
+      restoreAutostartUnit(unitPath, existing)
+      throw error
+    }
+  } finally { guard?.release() }
   console.log(`平台自启动已启用：${unitPath}\n数据根：${resolve(dataRoot)}\n当前进程不会被重启`); return 0
 }
 
@@ -351,11 +363,15 @@ async function lock(dataRoot: string, directory: string): Promise<() => void> {
   throw new Error('另一个启停操作仍在执行，请稍后重试')
 }
 
-async function lockForLaunch(dataRoot: string, directory: string, recover: boolean) {
-  if (!recover) return { unlock: await lock(dataRoot, directory), environment: undefined }
+export function lockPlatformServiceOperation(dataRoot: string) {
+  return lock(dataRoot, workspaceLocalPath(dataRoot, 'platform-service', 'operation.lock'))
+}
+
+async function lockForLaunch(dataRoot: string, recover: boolean) {
+  if (!recover) return { unlock: await lockPlatformServiceOperation(dataRoot), environment: undefined }
   const tools = await import('./build/build-env.mts')
   const runtime = nativePlatformRuntimeEnvironment(programRoot, process.env, false, tools)
-  const [guard, recovery] = await Promise.allSettled([lock(dataRoot, directory), runtime])
+  const [guard, recovery] = await Promise.allSettled([lockPlatformServiceOperation(dataRoot), runtime])
   if (guard.status === 'rejected') throw guard.reason
   if (recovery.status === 'rejected') {
     guard.value()
@@ -718,9 +734,10 @@ async function prepareRestart(input: Launch) {
 }
 
 async function launchDirect(input: Launch) {
-  const { command, dataRoot, service, recover } = input
-  const { unlock, environment: recoveryEnvironment } = await lockForLaunch(dataRoot, join(service, 'operation.lock'), recover)
+  const { command, dataRoot, recover } = input
+  const { unlock, environment: recoveryEnvironment } = await lockForLaunch(dataRoot, recover)
   try {
+    checkInstalledLaunch(command, dataRoot, recover)
     const startup = command === 'restart' ? await prepareRestart(input) : undefined
     if (command === 'restart') await stop(dataRoot)
     if (command === 'stop') {
@@ -843,6 +860,15 @@ function unusedBootstrapStop(command: string, requested: string, dataRoot: strin
     && !managedSourcePlatformState(programRoot, dataRoot) && pendingSourceBootstrap(programRoot)
 }
 
+function checkInstalledLaunch(command: string, dataRoot: string, recover: boolean) {
+  if (!['start', 'restart', 'prepare'].includes(command) || !hasPlatformInstallation(programRoot)) return
+  requireInstalledPlatformGeneration(programRoot, dataRoot)
+  if (command === 'start' || command === 'restart') {
+    const authorized = command === 'start' ? { systemd: recover && insidePlatformAutostartService(dataRoot, programRoot), parent: process.ppid } : undefined
+    assertPlatformLaunchReady({ programRoot, dataRoot }, authorized)
+  }
+}
+
 export async function main(args = process.argv.slice(2)): Promise<number> {
   const [command, ...rest] = args
   const help = ['-h', '--help']
@@ -855,15 +881,12 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
   const { flags, overrides, readyTimeoutMs } = options
   const initial = launchConfiguration(command, overrides)
   const { requested, dataRoot } = selectCommandRoot(initial, command, flags)
-  if (['start', 'restart', 'prepare'].includes(command) && hasPlatformInstallation(programRoot)) {
-    requireInstalledPlatformGeneration(programRoot, dataRoot)
-    if (command === 'start' || command === 'restart') assertPlatformLaunchReady({ programRoot, dataRoot })
-  }
+  const recover = flags.has('--recover')
+  checkInstalledLaunch(command, dataRoot, recover)
   if (unusedBootstrapStop(command, requested, dataRoot)) { console.log('平台已停止'); return 0 }
   const autostartService = selectedAutostartService(dataRoot)
   const service = workspaceLocalPath(dataRoot, 'platform-service')
   const requestPath = join(dataRoot, '.tmp/work/operation-platform-start/next-start-env.json')
-  const recover = flags.has('--recover')
   const configuration = recover ? recoveryConfiguration(autostartService, requestPath, flags.has('--foreground')) ?? initial : initial
   if (command === 'autostart') return autostartCommand(dataRoot, rest)
   if (readyTimeoutMs !== undefined) validateReadyTimeout(readyTimeoutMs)

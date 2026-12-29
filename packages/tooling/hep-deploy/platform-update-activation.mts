@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { lstatSync, readdirSync, realpathSync, rmdirSync, rmSync, unlinkSync } from 'node:fs'
+import { lstatSync, readdirSync, realpathSync, rmdirSync, unlinkSync } from 'node:fs'
 import { basename, join, relative } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { readAppliedPlatform } from '../../host/hep-context/contracts/applied-platform.ts'
@@ -12,7 +12,7 @@ import { releaseCommandScratchReference } from './layout/temporary-gc.mts'
 import { foregroundReadyTimeoutMs } from './platform-readiness.mts'
 import { managedState, waitForPlatformModuleReadiness, type PlatformServiceState } from './platform-service-state.mts'
 import { acquireUpdateLock } from './platform-update-lock.mts'
-import { persistUpdateReceipt, readUpdateReceipt, readUpdateRecord, type updateLocation } from './platform-update-receipt.mts'
+import { persistUpdateReceipt, platformUpdateBootId, readUpdateReceipt, readUpdateRecord, type updateLocation } from './platform-update-receipt.mts'
 import { assertPlatformSwitch, type PlatformSwitch } from './platform-update-switch.mts'
 import { connectUpdateRpc, nativeUpdateReadTimeoutMs } from './update-activity.mts'
 
@@ -105,17 +105,16 @@ export async function withPlatformActivationLock<T>(location: Location, action: 
   const { programRoot, dataRoot } = location.binding
   const lease = acquireInstallationLease(installationLockRoot(programRoot, dataRoot), 'platform-update', true)
   try {
-    const lock = acquireUpdateLock(programRoot, location.id) ?? acquireUpdateLock(programRoot, location.id)
-    if (!lock) throw new Error('平台更新锁已变化，请重试原事务')
+    const lock = acquireUpdateLock(programRoot, location.id)
     try { return await action(lease.fd) }
-    finally { rmSync(lock, { recursive: true, force: true }) }
+    finally { lock.release() }
   } finally { lease.release() }
 }
 
 export function activationWorkerIdentity() {
   const birth = processBirth(process.pid)
   if (!birth) throw new Error('无法识别平台升级执行器进程')
-  return { pid: process.pid, birth }
+  return { pid: process.pid, birth, bootId: platformUpdateBootId() }
 }
 
 /** 完成后使用 GC 合同回收制品和回退用的备份。 */

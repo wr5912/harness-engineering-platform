@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
 import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
-import { dirname, join, relative } from 'node:path'
+import { join, relative } from 'node:path'
 import { allocatePublicationScratch } from '../../host/hep-context/contracts/migration-file.ts'
 import { dshExecutable, profileName } from './profile/manager-context.mts'
 import { overlayName, profileSourcesName, readManagementProjection } from './profile/management-projection.mts'
@@ -157,11 +157,10 @@ export async function updatePublishedHostPlugins(input: UpdateOptions, services:
   if (before.busy.length) { report.status = 'busy'; return report }
   if (options.dryRun || !report.changed.length) return report
   const lock = acquireUpdateLock(plan.program)
-  if (!lock) return updatePublishedHostPlugins(options, services, request)
   let scratch: ReturnType<typeof allocatePublicationScratch> | undefined
   try {
     verifyHostPluginSource(plan)
-    const record = join(dirname(lock), randomUUID())
+    const record = join(lock.directory, randomUUID())
     mkdirSync(record, { mode: 0o700 })
     report.stage = record
     scratch = allocatePublicationScratch(plan.data)

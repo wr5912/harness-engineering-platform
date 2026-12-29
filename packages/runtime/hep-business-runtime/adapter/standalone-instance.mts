@@ -74,9 +74,12 @@ function runtimeUser(config: Record<string, string>) {
   }
 }
 
-function resolveHarnessLaunch(harness: string, profile: 'web' | 'sdk') {
+function resolveHarnessLaunch(harness: string, profile: 'web' | 'sdk', currentPackage: boolean) {
   const definition = readFileSync(assertCandidatePath(harness, 'harness.yaml'), 'utf8')
   const nativeHome = readNativeStandalonePaths(definition, profile)
+  if (currentPackage && (nativeHome?.home !== 'dsh-home' || lstatSync(join(harness, 'dsh'), { throwIfNoEntry: false }))) {
+    throw new Error('当前独立包只能运行使用 dsh-home 的 Harness v3')
+  }
   if (nativeHome) nativeStandaloneProfile(harness, nativeHome)
   const directories = nativeHome
     ? ['skills', 'references'].map(name => `${nativeHome.home}/${name}`).filter(path => existsSync(join(harness, path)))
@@ -107,7 +110,6 @@ function readLaunch(root: string, args: Args): Launch & { sdkAdapterRecord?: unk
   if (config.AGENT_PROFILE !== 'web' && config.AGENT_PROFILE !== 'sdk') throw new Error('AGENT_PROFILE 必须是 web 或 sdk')
   const localHarness = option(args, 'harness-root')
   const harness = realpathSync(localHarness ? resolve(localHarness) : resolve(root, config.AGENT_HARNESS_ROOT || 'harness'))
-  const { nativeHome, seed } = resolveHarnessLaunch(harness, config.AGENT_PROFILE)
   const owner = createHash('sha256').update(root).digest('hex')
   const project = config.COMPOSE_PROJECT_NAME || 'hep-agent-' + name + '-' + owner.slice(0, 12)
   if (!/^[a-z0-9][a-z0-9_-]*$/.test(project)) throw new Error('COMPOSE_PROJECT_NAME 无效')
@@ -118,6 +120,7 @@ function readLaunch(root: string, args: Args): Launch & { sdkAdapterRecord?: unk
   if (!image || /\s/.test(image)) throw Error('安装配置缺少有效的 Runtime 镜像')
   const manifest = readRuntimeManifest(root, config, image)
   const profile = config.AGENT_PROFILE
+  const { nativeHome, seed } = resolveHarnessLaunch(harness, profile, manifest?.source?.paths?.home === 'harness/dsh-home')
   const seedConfiguration = join(root, 'config/seed/standalone.json')
   const offlineKnowledge = profile === 'sdk' && existsSync(seedConfiguration)
     && Boolean(JSON.parse(readFileSync(seedConfiguration, 'utf8')).offlineKnowledge?.indexPath)

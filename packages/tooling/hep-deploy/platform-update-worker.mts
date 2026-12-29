@@ -6,7 +6,7 @@ import { readAppliedPlatform } from '../../host/hep-context/contracts/applied-pl
 import { requireLayout } from '../../host/hep-context/contracts/directory-layout.ts'
 import { platformAddressArgs } from '../../host/hep-context/contracts/platform-entry.ts'
 import { allocateCommandScratch } from './layout/temporary-gc.mts'
-import { serviceOwner } from './platform-lifecycle.mts'
+import { lockPlatformServiceOperation, serviceOwner } from './platform-lifecycle.mts'
 import { foregroundReadyTimeoutMs } from './platform-readiness.mts'
 import { ownsPort, type PlatformServiceState } from './platform-service-state.mts'
 import { activationError, activationService, activationWorkerIdentity, developmentBinding, finalizePlatformActivation,
@@ -19,6 +19,7 @@ import { connectUpdateRpc, nativeUpdateReadTimeoutMs, readUpdateActivity, type B
 
 type Location = ReturnType<typeof updateLocation>
 type Service = PlatformServiceState | undefined
+type Mode = 'apply' | 'recover' | 'recover-at-boot'
 
 const lifecycleMarginMs = 120_000
 // HTTP 等待覆盖前台服务就绪窗口及 systemd 注册受管进程前的准备。
@@ -85,7 +86,6 @@ function publishSwitch(location: Location, candidate: string, transaction: Platf
 
 async function activateFiles(location: Location, candidate: string, transaction: PlatformSwitch, original: OriginalActivation, guard: number, phase: ActivationPhase) {
   const service = original.service ?? undefined
-  phase('stopping', { original, busy: [] })
   if (service) stop(location, guard)
   phase('switching')
   if (!lstatSync(candidate).isDirectory() || realpathSync(candidate) !== candidate) throw new Error('签名制品暂存位置已变化')
@@ -98,9 +98,10 @@ async function activateFiles(location: Location, candidate: string, transaction:
   return { checked, commit: transaction.after, wasStopped: !service }
 }
 
-async function restoreFiles(location: Location, candidate: string, transaction: PlatformSwitch, original: OriginalActivation, guard: number, phase: ActivationPhase) {
+async function restoreFiles(location: Location, candidate: string, transaction: PlatformSwitch, original: OriginalActivation, guard: number, phase: ActivationPhase, waitingAtBoot: boolean) {
   // systemd 可能已派发进程而尚未登记，必须先停止使用候选文件的所属单元。
-  if (activationService(location) || serviceOwner(location.binding.dataRoot)) stop(location, guard)
+  // 从停服状态开始的事务在开机恢复时，所属单元正在等待回执即可继续原版启动。
+  if (activationService(location) || (!waitingAtBoot || original.service) && serviceOwner(location.binding.dataRoot)) stop(location, guard)
   publishSwitch(location, candidate, transaction, 'before')
   requireLayout(location.root)
   const before = original.service
@@ -108,7 +109,7 @@ async function restoreFiles(location: Location, candidate: string, transaction: 
   return before ? verifyActivationService(location, start(location, before, guard), original) : { stopped: true }
 }
 
-async function runWorker(location: Location, mode: 'apply' | 'recover', guard: number) {
+async function runWorker(location: Location, mode: Mode, guard: number) {
   let receipt = readUpdateReceipt(location)
   if (!receipt || !switchInProgress(receipt.status) || mode === 'apply' && receipt.status !== 'queued') return
   const { transaction, candidate } = loadPlatformActivation(location, receipt)
@@ -120,20 +121,27 @@ async function runWorker(location: Location, mode: 'apply' | 'recover', guard: n
     if (!original) return finalize('activation-failed', { failure: { phase: receipt.status, message: '切换尚未开始，已关闭原请求' } })
     phase('recovering')
     try {
-      const restored = await restoreFiles(location, candidate, transaction, original, guard, phase)
+      const restored = await restoreFiles(location, candidate, transaction, original, guard, phase, mode === 'recover-at-boot')
       return finalize('rolled-back', { restored, recoveryError: undefined })
     } catch (error) { phase('recovery-required', { recoveryError: activationError(error) }) }
   }
-  if (mode === 'recover') {
+  if (mode !== 'apply') {
     if (receipt.status === 'finalizing') return finalize(receipt.outcome)
     return rollback()
   }
   try {
     phase('checking-activation')
-    const inspected = await inspectActivation(location, receipt.release, transaction)
+    const unlock = await lockPlatformServiceOperation(location.binding.dataRoot)
+    let inspected: Inspection
+    try {
+      inspected = await inspectActivation(location, receipt.release, transaction)
+      if (inspected.original) {
+        original = inspected.original
+        phase('stopping', { original, busy: [] })
+      }
+    } finally { unlock() }
     if (inspected.busy) return finalize('deferred', { busy: inspected.busy })
-    original = inspected.original
-    const result = await activateFiles(location, candidate, transaction, original, guard, phase)
+    const result = await activateFiles(location, candidate, transaction, inspected.original, guard, phase)
     return finalize('applied', result)
   } catch (error) {
     const failure = { phase: receipt.status, message: activationError(error) }
@@ -144,7 +152,7 @@ async function runWorker(location: Location, mode: 'apply' | 'recover', guard: n
 }
 
 const [mode, programRoot, dataRoot, id] = process.argv.slice(2)
-if (mode !== 'apply' && mode !== 'recover') throw new Error('平台升级执行器模式无效')
+if (mode !== 'apply' && mode !== 'recover' && mode !== 'recover-at-boot') throw new Error('平台升级执行器模式无效')
 const location = updateLocation({ programRoot, dataRoot }, id)
 await withPlatformActivationLock(location, guard => runWorker(location, mode, guard)).then(publishTerminal => {
   publishTerminal?.()

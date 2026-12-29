@@ -329,17 +329,16 @@ test('普通暂存入口只建立目录合同中的工作区和缓存根', t => 
 test('程序更新状态只接受 UUID 回执与固定的更新锁', t => {
   const root = workspace(t), base = `${contract.repositories.program}/.hep/state/platform-updates`
   const receipt = ensureDirectory(root, `${base}/11111111-2222-4333-8444-555555555555`)
-  const lock = ensureDirectory(root, `${base}/update.lock`)
   writeFileSync(join(receipt, 'receipt.json'), '{}')
-  writeFileSync(join(lock, 'owner.json'), '{}')
+  writeFileSync(join(root, base, 'update.lock'), '')
   assert.deepEqual(inspectLayout(root).issues, [])
   const unregistered = join(root, base, 'next')
   assert.throws(() => ensurePublicationParent(join(unregistered, 'receipt.json'), join(root, contract.repositories.program)),
     /目录未在工作区合同登记/)
   assert.equal(existsSync(unregistered), false)
   mkdirSync(unregistered)
-  writeFileSync(join(lock, 'stray.tmp'), 'fixture')
-  assert.deepEqual(inspectLayout(root).issues.map(issue => issue.path).sort(), [`${base}/next`, `${base}/update.lock/stray.tmp`])
+  writeFileSync(join(root, base, 'stray.tmp'), 'fixture')
+  assert.deepEqual(inspectLayout(root).issues.map(issue => issue.path).sort(), [`${base}/next`, `${base}/stray.tmp`])
 })
 
 test('原子写入和制品复制只在数据仓登记暂存，目标目录仅收到正式文件', async t => {

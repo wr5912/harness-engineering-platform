@@ -7,6 +7,8 @@ import { spawnSync } from 'node:child_process'
 import { runtimeNodeDependencyNames, staticPythonDependencyArray } from '@harness-engineering-platform/hep-assets/dependency-declarations'
 import { runtimeSource } from '@harness-engineering-platform/hep-assets/source'
 import { businessAssetRootExclusions, businessGitPathspec, businessIdentity } from '@harness-engineering-platform/hep-assets/business-identity'
+import { hasPlatformInstallation } from '../../../host/hep-context/contracts/installed-workspace-identity.ts'
+import { isHepLabRoot } from '../../../host/hep-context/contracts/paths.ts'
 import { candidateFiles } from '../../../host/hep-assets/contracts/candidate-files.ts'
 import { assertStandaloneVersionSupported } from './standalone-source.mts'
 import { collectEntries, sha256File } from '../manifest.mts'
@@ -297,6 +299,10 @@ export function inspectAgentSnapshot(input: AgentPackageInput, targetImage?: { t
   if (!['amd64', 'arm64'].includes(input.arch) || !['online', 'offline'].includes(input.mode)) throw new Error('部署架构或模式无效')
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(input.agentId)) throw new Error('智能体身份无效')
   const source = runtimeSource(input.assetRoot, input.experimentId)
+  if (source.harness_schema_version !== '3.0'
+    && (input.pluginPublicationSnapshot || hasPlatformInstallation(input.programRoot) || isHepLabRoot(dirname(input.programRoot)))) {
+    throw new Error('当前工作区只交付使用 dsh-home 的 Harness v3')
+  }
   assertStandaloneVersionSupported(source)
   if (source.agent_id !== input.agentId) throw new Error('所选版本不属于当前智能体')
   if (source.variant_id && !source.source_commit) throw new Error('导出算力变体须选择固定 Git 提交')

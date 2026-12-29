@@ -11,6 +11,7 @@ import { platformPluginTypeSources } from '@harness-engineering-platform/hep-con
 import { syncBusinessArtifacts } from '@harness-engineering-platform/hep-deploy/agent-artifacts'
 import { standardNodeModulesRoot } from '@harness-engineering-platform/hep-deploy/standard-dependencies'
 import { overrideProgramRoot } from '../../support/testkit.mts'
+import { writeNativeHarnessFixture } from '../../support/business-workspace.mjs'
 
 const programRoot = fileURLToPath(new URL('../../../', import.meta.url))
 const pluginRoot = join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin')
@@ -580,12 +581,8 @@ test('Managed和Workspace声明共用标准Runtime依赖锁，各自缺口明确
 test('原生 Harness Bundle 与项目目录共享 Runtime 核对并忽略 DSH 原生链接', t => {
   const f = fixture(t), profile = 'dsh-home/profiles/web', bundle = profile + '/harness-bundle'
   const retiredCommit = f.git('rev-parse', 'HEAD')
+  writeNativeHarnessFixture(f.root, f.candidate, 'alpha')
   write(f.root, `${base}/harness.yaml`, "schema_version: '3.0'\nagent: {id: alpha}\nloadable_assets: {home: dsh-home, profile: web, preset_id: alpha}\nproject_workspace: {path: project}\n")
-  write(f.root, 'contract/asset-contract.v3.schema.json', JSON.stringify({
-    $schema: 'https://json-schema.org/draft/2020-12/schema',
-    $id: 'https://schemas.hep-lab.invalid/business/asset-contract/3.0.0/schema.json',
-    $defs: { harness: { type: 'object', properties: { schema_version: { const: '3.0' } }, required: ['schema_version'] } },
-  }))
   write(f.root, `${base}/${profile}/package.json`, '{"dependencies":{"@hep-business/local":"link:./harness-bundle","@deepseek-ai/dsh-web-app":"0.4.0-rc.1"}}')
   write(f.root, `${base}/${bundle}/plugins/native/package.json`, JSON.stringify({
     dependencies: { zod: runtimeDependencies.zod }, peerDependencies: { '@deepseek-ai/dsh-agent': '0.4.0-rc.1' },
@@ -736,7 +733,7 @@ test('标准编译资源缺失或错版明确pending，不回退平台自身不�
   for (const actual of [undefined, '999.0.0']) {
     if (actual) write(program, '.hep/toolchain/installed/standard-node/node_modules/zod/package.json', JSON.stringify({ name: 'zod', version: actual }))
     const result = await handler('preview', { experiment_id: id, entry_path: entry })
-    assert.equal(result.ok, false); assert.equal(result.error.code, 'dependency_pending')
+    assert.equal(result.ok, false); assert.equal(result.error.code, 'dependency_pending', JSON.stringify(result))
     assert.match(result.error.message, actual ? /实际 999.0.0/ : /未准备/)
     assert.match(result.error.message, /release-prepare/)
     assert.equal(existsSync(join(f.candidate, entry.replace('.ts', '.mjs'))), false)

@@ -9,7 +9,7 @@ import { atomicWrite, dataPath, sha256 } from '@harness-engineering-platform/hep
 import { assertAssetPath, candidateDigest, candidateFiles, candidateSnapshotAsync } from '@harness-engineering-platform/hep-assets/candidate-files'
 import { businessAssetRootExclusions, businessGitPathspec, businessIdentity, businessIdentityPath, businessSelector,
   BUSINESS_AGENT_ID as AGENT_ID, BUSINESS_VARIANT_ID, type BusinessIdentity } from '@harness-engineering-platform/hep-assets/business-identity'
-import { nativeHarnessHome, parseHarnessRuntime } from '@harness-engineering-platform/hep-assets/harness-runtime-config'
+import { nativeHarnessHome, parseHarnessRuntime, readHarnessDeclaration } from '@harness-engineering-platform/hep-assets/harness-runtime-config'
 import { AssetOperationError } from '@harness-engineering-platform/hep-assets/asset-error'
 import { readBusinessAssetContract, readBusinessManifest, validateAuthoredBusinessHarness,
   validateBusinessAsset, validateBusinessHarness, verifyBusinessAssetCatalog } from '@harness-engineering-platform/hep-assets/business-asset-contract'
@@ -19,10 +19,9 @@ import { readBusinessAssetHistory } from '../contracts/business-git-history.ts'
 import { validateAssetSyntax } from './asset-syntax.ts'
 import { tryConfigLock } from '@harness-engineering-platform/hep-context/config-lock'
 import { withPublicationScratch, publishStagedDirectory } from '@harness-engineering-platform/hep-context/migration-file'
-import { workspaceLocalRelativePath } from '@harness-engineering-platform/hep-context/paths'
+import { defaultProgramRoot, workspaceLocalRelativePath } from '@harness-engineering-platform/hep-context/paths'
 import { sha256File } from '@harness-engineering-platform/hep-context/sha256-file'
 import { businessAgentsRoot } from '@harness-engineering-platform/hep-context/workspace'
-import { defaultProgramRoot } from '@harness-engineering-platform/hep-context/paths'
 import { hasPlatformInstallation } from '@harness-engineering-platform/hep-context/installed-workspace-identity'
 export { businessIdentity }
 
@@ -139,8 +138,14 @@ export function businessSourceSelector(root: string, selector: string, candidate
 export function businessVersions(root: string, id: string) {
   if (!AGENT_ID.test(id)) throw new Error('业务智能体 ID 无效')
   const repository = businessAgentsRoot(root)
+  const current = usesCurrentBusinessContract(repository)
   return git(repository, ['for-each-ref', '--sort=-creatordate', '--format=%(refname:strip=2)', 'refs/tags']).split('\n').filter(Boolean).flatMap(tag => {
-    const result = spawnSync('git', ['cat-file', '-e', `refs/tags/${tag}:agents/${id}/harness.yaml`], { cwd: repository })
+    const path = `refs/tags/${tag}:agents/${id}/harness.yaml`
+    const result = spawnSync('git', ['--no-replace-objects', 'cat-file', current ? '-p' : '-e', path], { cwd: repository, encoding: 'utf8' })
+    if (current && result.status === 0) {
+      try { if (readHarnessDeclaration(result.stdout).schema_version !== '3.0') return [] }
+      catch { return [] }
+    }
     return result.status === 0 ? [{ tag, source_id: `business:${id}@${encodeURIComponent(tag)}`, commit: git(repository, ['rev-parse', `refs/tags/${tag}^{commit}`]) }] : []
   })
 }
@@ -242,14 +247,27 @@ function fixedBusinessSnapshot(root: string, origin: string, identity: BusinessI
   return repository
 }
 
+function usesCurrentBusinessContract(repository: string) {
+  return hasPlatformInstallation(defaultProgramRoot()) || Boolean(readBusinessAssetContract(repository, null, 3))
+}
+
+function assertCurrentBusinessVersion(path: string, version: unknown) {
+  if (version !== '3.0') throw new Error(`${path} 的旧装载合同已退役。请选择使用 dsh-home 的 Harness v3 业务版本。`)
+}
+
 function resolveBusinessSource(root: string, selector: string, originOverride?: string) {
   const identity = businessIdentity(selector), { id, tag, variantId } = identity
   const origin = originOverride ?? businessAgentsRoot(root), sourcePath = businessIdentityPath(identity)
+  const declaration = `${sourcePath}/harness.yaml`, current = usesCurrentBusinessContract(origin)
   let repository = origin, base = sourcePath, commit: string | undefined
   if (tag !== undefined) {
     if (!tag) throw new Error('Git tag 不能为空')
     const pinnedCommit = /^[0-9a-f]{40}$/.test(tag)
     commit = git(origin, ['--no-replace-objects', 'rev-parse', '--verify', pinnedCommit ? `${tag}^{commit}` : `refs/tags/${tag}^{commit}`])
+    if (current) {
+      const text = git(origin, ['--no-replace-objects', 'cat-file', '-p', `${commit}:${declaration}`])
+      assertCurrentBusinessVersion(declaration, readHarnessDeclaration(text).schema_version)
+    }
     repository = fixedBusinessSnapshot(root, origin, identity, commit)
     base = `agents/${id}`
   }
@@ -260,9 +278,7 @@ function resolveBusinessSource(root: string, selector: string, originOverride?: 
   const path = `${base}/harness.yaml`, text = read(path)!
   const assetContract = readBusinessAssetContract(origin, commit)
   const harness = parseBusinessHarness(id, text, origin, commit, `${sourcePath}/harness.yaml`)
-  if (harness.schema_version !== '3.0' && (hasPlatformInstallation(defaultProgramRoot()) || readBusinessAssetContract(origin, null, 3))) {
-    throw new Error(`${sourcePath}/harness.yaml 的旧装载合同已退役。请选择使用 dsh-home 的 Harness v3 业务版本。`)
-  }
+  if (current) assertCurrentBusinessVersion(declaration, harness.schema_version)
   const source: Record<string, any> = { ...harnessSource(id, base, harness, read, text), source_kind: 'business',
     ...(harness.loadable_assets ? { preset_id: harness.loadable_assets.preset_id } : {}),
     ...(assetContract && harness.agent.retention === 'ephemeral' ? { retention: 'ephemeral' } : {}),

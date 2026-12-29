@@ -11,7 +11,7 @@ import { promisify } from 'node:util'
 import test from 'node:test'
 import { contract } from '../../../host/hep-context/contracts/directory-layout.ts'
 import { processBirth } from '../../../host/hep-context/contracts/platform-entry.ts'
-import { assertPlatformLaunchReady } from '../platform-update-receipt.mts'
+import { assertPlatformLaunchReady, blockingPlatformSwitch, platformUpdateBootId } from '../platform-update-receipt.mts'
 import { platformInstallationGeneration } from '../../../host/hep-context/contracts/installed-workspace-identity.ts'
 import { dshSourceLockFile } from '../../../host/hep-context/contracts/source-lock.ts'
 import { bundlePaths, deployToolLayout } from '../bundle-layout.mts'
@@ -152,9 +152,10 @@ test('签名事务中断后禁止混合启动，活跃执行器可启动已核�
     binding: { programRoot, dataRoot, workspaceId: record.data.workspaceId },
     release: { compatibility: target, manifestSha256: 'e'.repeat(64), components: { program: { commit: 'f'.repeat(40) } } },
   }
-  const accept = () => assertPlatformLaunchReady({ programRoot, dataRoot })
-  const saved = (status, birth) => write(programRoot, `.hep/state/platform-updates/${id}/receipt.json`,
-    JSON.stringify({ ...receipt, status, worker: { pid: process.pid, birth } }))
+  const roots = { programRoot, dataRoot }, bootId = platformUpdateBootId()
+  const accept = () => assertPlatformLaunchReady(roots)
+  const saved = (status, birth, boot = bootId) => write(programRoot, `.hep/state/platform-updates/${id}/receipt.json`,
+    JSON.stringify({ ...receipt, status, worker: { pid: process.pid, birth, bootId: boot } }))
   const birth = processBirth(process.pid)
   assert.ok(birth)
   saved('switching', birth)
@@ -163,7 +164,14 @@ test('签名事务中断后禁止混合启动，活跃执行器可启动已核�
   assert.throws(accept, /尚未完成/)
   saved('starting-restored', 'stale')
   assert.throws(accept, /尚未完成/)
+  saved('starting-restored', birth, 'other-boot')
+  assert.equal(blockingPlatformSwitch(roots)?.running, false)
+  assert.throws(accept, /尚未完成/)
   saved('starting-restored', birth)
+  assert.throws(accept, /尚未完成/)
+  assert.doesNotThrow(() => assertPlatformLaunchReady(roots, { systemd: false, parent: process.pid }))
+  assert.doesNotThrow(() => assertPlatformLaunchReady(roots, { systemd: true, parent: 0 }))
+  saved('rolled-back', birth, 'other-boot')
   assert.doesNotThrow(accept)
 })
 

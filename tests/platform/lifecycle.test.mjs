@@ -108,6 +108,10 @@ test('自启动单元固定程序根、数据根和用户服务入口', t => {
   assert.ok(unit.includes(`ExecStart="${program}/packages/tooling/hep-deploy/platform-support/dsh-platform" start --foreground --recover`))
   assert.match(unit, /WantedBy=default\.target/)
   assert.match(unit, /TimeoutStartSec=10min/)
+  const boot = join(program, '.hep/state/platform-update-boot.mjs')
+  const installed = renderAutostartUnit(program, data, '/opt/node/bin:/usr/bin', boot)
+  assert.ok(installed.includes(`ExecStart="${process.execPath}" "${boot}" "${program}" "${data}"`))
+  assert.match(installed, /RestartPreventExitStatus=78/)
 })
 
 test('无交互 SSH 使用目标用户总线，保留显式会话环境', () => {

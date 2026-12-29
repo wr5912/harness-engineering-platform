@@ -1,9 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { closeSync, constants, fstatSync, openSync, rmSync } from 'node:fs'
-import { createRequire } from 'node:module'
 import { basename, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { processBirth } from '../../host/hep-context/contracts/platform-entry.ts'
 import { assertPlatformInstallationGeneration, requireInstalledPlatformGeneration } from '../../host/hep-context/contracts/installed-workspace-identity.ts'
 import { platformUpdateControllerKey } from '../../host/hep-context/contracts/runtime-environment.ts'
 import { insidePlatformAutostartService, insideService } from './platform-lifecycle.mts'
@@ -11,27 +8,14 @@ import { activationService, activationWorkerIdentity, finalizePlatformActivation
   recordActivationPhase, stagedDirectory, updateDigest, updateReference, verifyActivationService, withPlatformActivationLock,
   type ActivationPhase, type OriginalActivation } from './platform-update-activation.mts'
 import { type PlatformUpdateSource, withVerifiedPlatformUpdate } from './platform-update-media.mts'
-import { persistUpdateRecord, readUpdateReceipt, switchInProgress, updateLocation, type UpdateRoots } from './platform-update-receipt.mts'
+import { buildPlatformUpdateExecutable } from './platform-update-executable.mts'
+import { persistUpdateRecord, platformUpdateWorkerRunning, readUpdateReceipt, switchInProgress, updateLocation, type UpdateRoots } from './platform-update-receipt.mts'
 import { stagePlatformUpdate } from './platform-update-stage.mts'
 import { preparePlatformSwitch, verifyPlatformSwitch, type PlatformSwitch } from './platform-update-switch.mts'
 import { startUpdateWorker } from './platform-update-worker-launch.mts'
 
 type Location = ReturnType<typeof updateLocation>
-type Mode = 'apply' | 'recover'
-
-function compileWorker() {
-  const require = createRequire(new URL('./platform-support/plugin/package.json', import.meta.url))
-  const esbuild: typeof import('esbuild') = require('esbuild')
-  const result = esbuild.buildSync({
-    entryPoints: [fileURLToPath(new URL('./platform-update-worker.mts', import.meta.url))],
-    bundle: true, platform: 'node', format: 'esm', target: 'node24', write: false, logLevel: 'silent',
-    define: { 'import.meta.main': 'false' },
-    external: ['pg-native', '*.node'],
-    banner: { js: "import { createRequire as requireForUpdate } from 'node:module'; const require = requireForUpdate(import.meta.url);" },
-    legalComments: 'inline',
-  })
-  return result.outputFiles[0].text
-}
+type Mode = 'apply' | 'recover' | 'recover-at-boot'
 
 async function launchWorker(location: Location, mode: Mode) {
   const { programRoot, dataRoot } = location.binding
@@ -76,7 +60,7 @@ export async function applyPlatformUpdate(source: PlatformUpdateSource, key: str
         stage = { name: staging, receipt: recordActivationPhase(location, { ...input, pendingStage: staging }, 'preparing-activation') }
         scratch.setReferences([updateReference(location)])
         const payload = stagePlatformUpdate(media, verified, scratch.path, programRoot, dataRoot, location.home)
-        const executable = compileWorker()
+        const executable = buildPlatformUpdateExecutable('platform-update-worker')
         const transaction = preparePlatformSwitch(location, scratch.path, payload, verified.programCommit,
           verified.components.program.commit, activationAttempt)
         const plan = JSON.stringify(transaction)
@@ -109,7 +93,7 @@ export async function applyPlatformUpdate(source: PlatformUpdateSource, key: str
 function recoverableReceipt(location: Location) {
   const receipt = readUpdateReceipt(location)
   if (!receipt || !switchInProgress(receipt.status)) throw new Error('没有需要恢复的平台切换事务')
-  if (receipt.worker?.birth && processBirth(receipt.worker.pid) === receipt.worker.birth) throw new Error('平台升级执行器仍在运行，请查询原事务')
+  if (platformUpdateWorkerRunning(receipt.worker)) throw new Error('平台升级执行器仍在运行，请查询原事务')
   return receipt
 }
 
@@ -118,7 +102,7 @@ function filesAlreadyRestored(location: Location, transaction: PlatformSwitch) {
   catch { return false }
 }
 
-export async function recoverPlatformUpdate(roots: UpdateRoots, id: string) {
+export async function recoverPlatformUpdate(roots: UpdateRoots, id: string, mode: 'recover' | 'recover-at-boot' = 'recover') {
   requireInstalledPlatformGeneration(roots.programRoot, roots.dataRoot)
   const location = updateLocation(roots, id)
   recoverableReceipt(location)
@@ -141,6 +125,6 @@ export async function recoverPlatformUpdate(roots: UpdateRoots, id: string) {
     return { receipt, publish }
   })
   if ('publish' in recovery) return recovery.publish?.() ?? recovery.receipt
-  await launchWorker(location, 'recover')
+  await launchWorker(location, mode)
   return recovery.receipt
 }

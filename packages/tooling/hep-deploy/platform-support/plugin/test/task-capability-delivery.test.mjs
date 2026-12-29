@@ -12,7 +12,7 @@ import { applyTaskAssembly, previewTaskAssembly } from '../../../../../host/hep-
 import { discoverTaskCapabilities } from '../../../../../host/hep-assets/src/task-capabilities.ts'
 import { sha256 } from '../../../../../host/hep-assets/contracts/asset-files.ts'
 import { candidateDigest } from '../../../../../host/hep-assets/contracts/candidate-files.ts'
-import { isolateBusinessEnvironment, workspaceSnapshot } from '../../../../../../tests/support/business-workspace.mjs'
+import { isolateBusinessEnvironment, workspaceSnapshot, writeNativeHarnessFixture } from '../../../../../../tests/support/business-workspace.mjs'
 
 isolateBusinessEnvironment(test)
 
@@ -36,13 +36,9 @@ function fixture(t) {
   write(root, 'workspace.json', JSON.stringify({ schemaVersion: 1, id: 'workspace-task-test' }))
   write(root, 'config/repositories.json', JSON.stringify({ repositories: [{ id: 'business-agents', path: business }] }))
   write(business, 'manifest.yaml', `agents:\n- {agent_id: ${sourceId}, path: agents/${sourceId}, status: active}\n- {agent_id: ${targetId}, path: agents/${targetId}, status: active}\n- {agent_id: archived, path: agents/archived, status: archived}\n`)
-  write(business, 'contract/asset-contract.v3.schema.json', JSON.stringify({
-    $schema: 'https://json-schema.org/draft/2020-12/schema',
-    $id: 'https://schemas.hep-lab.invalid/business/asset-contract/3.0.0/schema.json',
-    $defs: { harness: { type: 'object', properties: { schema_version: { const: '3.0' } }, required: ['schema_version'] } },
-  }))
   for (const id of [sourceId, targetId]) {
     const base = candidate(root, id)
+    writeNativeHarnessFixture(business, base, id)
     write(base, 'dsh-home/AGENTS.md', '只读巡检测试资产。')
     write(base, profile + '/package.json', '{"name":"fixture-profile"}')
     write(base, profile + '/cordis.patch.yml', '[]\n')

@@ -66,7 +66,7 @@ function cleanupUpdateStage(stage: string): NonNullable<UpdateReport['cleanupWar
   }
 }
 
-export function finishUpdate(programRoot: string, stage: string | undefined, lock: string, report: UpdateReport) {
+export function finishUpdate(programRoot: string, stage: string | undefined, lock: { release(): void }, report: UpdateReport) {
   try {
     if (!report.stage) return
     if (stage) report.scratch = stage
@@ -77,7 +77,7 @@ export function finishUpdate(programRoot: string, stage: string | undefined, loc
     }
     report.receipt = join(report.stage, 'receipt.json')
     writeMigrationFile(programRoot, report.receipt, JSON.stringify(report, null, 2) + '\n', 0o600, true)
-  } finally { rmSync(lock, { recursive: true, force: true }) }
+  } finally { lock.release() }
 }
 
 const digest = (value: Uint8Array | string) => createHash('sha256').update(value).digest('hex')

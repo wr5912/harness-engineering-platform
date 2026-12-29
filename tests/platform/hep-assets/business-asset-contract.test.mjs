@@ -102,7 +102,7 @@ test('目录、详情和发布使用业务合同，编辑拒绝类型错误与�
   assert.throws(() => verifyBusinessAssetCatalog(f.business), /release-manifest\.yaml.*业务资产合同/)
 })
 
-test('编辑只写入 v3，固定 v2 和 v3 分别沿用原合同和目录', async t => {
+test('进入 v3 资产目录后拒绝旧工作树和固定 v2，原生编辑沿用业务合同', async t => {
   const f = workspace(t)
   const agentId = 'sample-agent'
   writeNativeHarnessFixture(f.business, f.agent, agentId, { version: '2.0' })
@@ -115,22 +115,28 @@ test('编辑只写入 v3，固定 v2 和 v3 分别沿用原合同和目录', asy
   const wrongHome = load(current)
   wrongHome.loadable_assets.home = 'dsh'
   writeFileSync(f.harness, legacy)
-  const edits = content => [{ path: 'harness.yaml', content, expected_sha256: sha256(legacy) }]
+  assert.throws(() => businessSource(f.root, f.source), /旧装载合同已退役/)
+  assert.throws(() => businessSource(f.root, legacySource), /旧装载合同已退役/)
+  await assert.rejects(businessEdit(f.root, f.source, [{ path: 'harness.yaml', content: current, expected_sha256: sha256(legacy) }]), /旧装载合同已退役/)
+  assert.equal(readFileSync(f.harness, 'utf8'), legacy)
+  writeFileSync(f.harness, current)
+  const edits = content => [{ path: 'harness.yaml', content, expected_sha256: sha256(current) }]
   for (const preview of [true, false]) {
     await assert.rejects(businessEdit(f.root, f.source, edits(legacy), preview), /Harness v3 和 dsh-home\//)
     await assert.rejects(businessEdit(f.root, f.source, edits(dump(wrongHome)), preview), /3\.0\.0 不符.*loadable_assets\/home/)
-    assert.equal(readFileSync(f.harness, 'utf8'), legacy)
+    assert.equal(readFileSync(f.harness, 'utf8'), current)
   }
-  assert.equal((await businessEdit(f.root, f.source, edits(current), true)).dry_run, true)
-  assert.equal(readFileSync(f.harness, 'utf8'), legacy)
-  await businessEdit(f.root, f.source, edits(current))
+  const changed = dump({ ...load(current), agent: { id: agentId, name: '新名称' } })
+  assert.equal((await businessEdit(f.root, f.source, edits(changed), true)).dry_run, true)
   assert.equal(readFileSync(f.harness, 'utf8'), current)
+  await businessEdit(f.root, f.source, edits(changed))
+  assert.equal(readFileSync(f.harness, 'utf8'), changed)
   f.git(['add', '.'])
   f.git(['commit', '-m', '迁移到 v3 资产'])
   const currentSource = `${f.source}@${f.git(['rev-parse', 'HEAD'])}`
-  assert.equal(businessSource(f.root, legacySource).candidate_root, 'agents/sample-agent/dsh')
+  assert.throws(() => businessSource(f.root, legacySource), /旧装载合同已退役/)
   assert.equal(businessSource(f.root, currentSource).candidate_root, 'agents/sample-agent/dsh-home')
-  await assert.rejects(businessEdit(f.root, legacySource, edits(current)), /只读/)
+  await assert.rejects(businessEdit(f.root, currentSource, edits(current)), /只读/)
 })
 
 test('仅修改业务仓扩展兼容字段，固定提交继承自己的合同', t => {

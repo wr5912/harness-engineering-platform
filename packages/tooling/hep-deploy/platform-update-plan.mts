@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto'
-import { rmSync } from 'node:fs'
 import { workspaceIdentity } from '../../host/hep-context/contracts/workspace.ts'
 import { managedState } from './platform-service-state.mts'
 import { platformUpdateTarget, platformUpdateTargetMatches } from './platform-update-manifest.mts'
@@ -38,8 +37,7 @@ export async function preparePlatformUpdate(source: PlatformUpdateSource, key: s
   const { binding } = location
   const verified = await verifyPlatformUpdateMedia(source, key, roots.programRoot, roots.dataRoot, true)
   if (!('preview' in verified)) throw new Error('平台独立升级缺少变更预览')
-  const lock = acquireUpdateLock(roots.programRoot, id) ?? acquireUpdateLock(roots.programRoot, id)
-  if (!lock) throw new Error('平台更新锁已变化，请重试原事务')
+  const lock = acquireUpdateLock(roots.programRoot, id)
   try {
     const previous = readUpdateReceipt(location)
     checkRequest(previous, verified.manifestSha256)
@@ -66,5 +64,5 @@ export async function preparePlatformUpdate(source: PlatformUpdateSource, key: s
       persist('preflight-failed')
       throw error
     }
-  } finally { rmSync(lock, { recursive: true, force: true }) }
+  } finally { lock.release() }
 }
