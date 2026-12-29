@@ -88,7 +88,8 @@ export function blockingPlatformSwitch(roots: UpdateRoots) {
 /** 到达合法启动阶段后，只接受所属的 systemd 单元或该事务的父进程。 */
 export function assertPlatformLaunchReady(roots: UpdateRoots, activation?: { systemd: boolean; parent: number }) {
   const pending = platformSwitchAtLaunch(roots)
-  if (!pending || pending.ready && activation && (activation.systemd || pending.receipt.worker.pid === activation.parent)) return
+  if (!pending) return
+  if (pending.ready && activation && (activation.systemd || pending.receipt.worker.pid === activation.parent)) return pending.id
   throw new Error(`平台升级事务 ${pending.id} 尚未完成。请通过 dsh-deploy recover-platform-update 安全恢复后重试启动。`)
 }
 

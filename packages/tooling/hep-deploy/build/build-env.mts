@@ -109,6 +109,7 @@ function collectablePnpm(executable: string, version: string): string | undefine
 }
 
 function nativePnpmCandidates(root: string, version: string, environment: NodeJS.ProcessEnv, collect: boolean) {
+  const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
   const selected = environment.HEP_PNPM
   const explicit = selected && isAbsolute(selected) ? (collect ? collectablePnpm(selected, version) : selected) : undefined
   const corepackHome = environment.COREPACK_HOME || join(environment.XDG_CACHE_HOME || join(userHome(environment), '.cache'), 'node/corepack')
@@ -116,6 +117,7 @@ function nativePnpmCandidates(root: string, version: string, environment: NodeJS
     .map(directory => join(directory, 'pnpm')).filter(existsSync)
   return new Set([
     installedPnpm(join(root, '.hep/toolchain/installed/pnpm/lib/node_modules/pnpm'), version),
+    installedPnpm(workspaceLocalPath(root, 'deploy-platform-assets', arch, 'pnpm/lib/node_modules/pnpm'), version),
     privatePnpm(root, version),
     explicit,
     installedPnpm(join(corepackHome, 'v1/pnpm', version), version),

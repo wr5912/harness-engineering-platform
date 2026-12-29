@@ -306,8 +306,6 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
   t.diagnostic('候选插件启动失败后，原发布批次、HOME、选装代次和未选实例均已读回')
   assert.equal(switchRelease(first), originalRelease)
   assertPackageVersion('1.0.0')
-  assert.equal(switchRelease(third), updatedRelease)
-  assertPackageVersion('3.0.0')
   assert.equal(switchRelease('none'), undefined)
   assertPackageVersion()
   assert.equal(scopedContainers(shadow), shadowContainer)

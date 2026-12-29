@@ -1,5 +1,5 @@
 import { execFile, spawn, spawnSync, type ExecFileException } from 'node:child_process'
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { networkInterfaces } from 'node:os'
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -16,7 +16,9 @@ import { checkSourceWorkspaceDataRoot, lockSourceWorkspaceLayout, sourceWorkspac
 import { managedSourcePlatformState, pendingSourceBootstrap, platformReadyState, sourceBootstrapHandoff, sourceBootstrapServicePath,
   sourceDataRoot, sourcePlatformServiceDataRoot } from './bootstrap/source-layout.mts'
 
-import { assertPlatformLaunchReady } from './platform-update-receipt.mts'
+import { tryConfigLock } from '../../host/hep-context/contracts/config-lock.ts'
+import { ensurePublicationParent } from '../../host/hep-context/contracts/migration-file.ts'
+import { assertNoPendingPlatformSwitch, assertPlatformLaunchReady } from './platform-update-receipt.mts'
 import { hasPlatformInstallation, requireInstalledPlatformGeneration } from '../../host/hep-context/contracts/installed-workspace-identity.ts'
 import { existingHttpPhase, formatPlatformStatus, httpPhase, preflightSummary, printReady, ReadyTimeoutError, remainingReadyTime, startupDiagnostic,
   stripLauncherPrefix, waitForDirectHttp, waitForPlatformHttp, waitForPlatformModules } from './platform-readiness.mts'
@@ -198,69 +200,45 @@ async function checkStart(args: string[]) {
   if (environment.status === 'rejected') throw environment.reason
   return { checked: application.value.checked, environment: environment.value }
 }
-function releaseStaleLock(directory: string): boolean {
-  const ownerPath = join(directory, 'owner.json')
+export async function lockPlatformServiceOperation(dataRoot: string): Promise<() => void> {
+  const directory = workspaceLocalPath(dataRoot, 'platform-service')
+  if (!existsSync(directory)) ensurePublicationParent(join(directory, 'state.json'), dataRoot, 0o700)
+  const fd = openSync(directory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
   try {
-    const owner = json(ownerPath)
-    if (processBirth(owner.pid) === owner.birth) return false
-    rmSync(directory, { recursive: true, force: true })
-    return true
-  } catch {
-    if (existsSync(directory) && Date.now() - statSync(directory).mtimeMs > 5000 && !existsSync(ownerPath)) {
-      rmSync(directory, { recursive: true, force: true })
+    for (let attempt = 1; !tryConfigLock(fd); attempt++) {
+      if (attempt === 600) throw new Error('另一个启停操作仍在执行，请稍后重试')
+      await delay(100)
     }
-    return false
-  }
-}
-
-async function lock(dataRoot: string, directory: string): Promise<() => void> {
-  mkdirSync(dirname(directory), { recursive: true })
-  for (let attempt = 0; attempt < 600; attempt++) {
-    try {
-      mkdirSync(directory)
-      writePlatformServiceRecord(dataRoot, join(directory, 'owner.json'), { pid: process.pid, birth: processBirth(process.pid) })
-      let released = false
-      return () => {
-        if (released) return
-        released = true
-        rmSync(directory, { recursive: true, force: true })
-      }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-      if (releaseStaleLock(directory)) continue
+    if (realpathSync(`/proc/self/fd/${fd}`) !== directory) throw new Error('平台服务目录已变化')
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      closeSync(fd)
     }
-    await delay(100)
+  } catch (error) {
+    closeSync(fd)
+    throw error
   }
-  throw new Error('另一个启停操作仍在执行，请稍后重试')
-}
-
-export function lockPlatformServiceOperation(dataRoot: string) {
-  return lock(dataRoot, workspaceLocalPath(dataRoot, 'platform-service', 'operation.lock'))
-}
-
-async function lockForLaunch(dataRoot: string, recover: boolean) {
-  if (!recover) return { unlock: await lockPlatformServiceOperation(dataRoot), environment: undefined }
-  const tools = await import('./build/build-env.mts')
-  const runtime = nativePlatformRuntimeEnvironment(programRoot, process.env, false, tools)
-  const [guard, recovery] = await Promise.allSettled([lockPlatformServiceOperation(dataRoot), runtime])
-  if (guard.status === 'rejected') throw guard.reason
-  if (recovery.status === 'rejected') {
-    guard.value()
-    throw recovery.reason
-  }
-  return { unlock: guard.value, environment: recovery.value }
 }
 
 function acceptsHttpPhase(phase: Awaited<ReturnType<typeof httpPhase>>, full: boolean): phase is 'running' | 'initializing' {
   return phase === 'running' || !full && phase === 'initializing'
 }
 
+function systemdServiceState(service: string, timeout: number) {
+  const unit = probe('systemctl', ['--user', 'show', '-p', 'ActiveState', '-p', 'SubState', '-p', 'Result',
+    '-p', 'ExecMainStatus', '-p', 'Job', '-p', 'MainPID', service], timeout)
+  if (unit.timedOut) return
+  if (!unit.available || unit.status !== 0) throw new Error(`无法核对 systemd 平台启动状态；请运行 journalctl --user -u ${service}`)
+  return Object.fromEntries(unit.output.split('\n').map(line => line.split('=', 2)))
+}
+
 function checkSystemdStartup(service: string, timeout: number, logs: string) {
   // Type=simple 的 start 成功只表示进程已交给 systemd，进程可能随后进入自动重启。
-  const unit = probe('systemctl', ['--user', 'show', '-p', 'ActiveState', '-p', 'SubState', '-p', 'Result', '-p', 'ExecMainStatus', service], timeout)
-  if (unit.timedOut) return
-  if (!unit.available || unit.status !== 0) throw new Error(`无法核对 systemd 平台启动状态；请运行 ${logs}`)
-  const fields = Object.fromEntries(unit.output.split('\n').map(line => line.split('=', 2)))
+  const fields = systemdServiceState(service, timeout)
+  if (!fields) return
+  if (fields.ActiveState === 'inactive' && Number(fields.Job) > 0) return
   if (['failed', 'inactive'].includes(fields.ActiveState) || fields.SubState?.startsWith('auto-restart')) {
     const detail = `systemd 平台启动失败（${fields.ActiveState}/${fields.SubState}，Result=${fields.Result ?? 'unknown'}，ExecMainStatus=${fields.ExecMainStatus ?? 'unknown'}）；请运行 ${logs}`
     if (fields.Result === 'exit-code' && fields.ExecMainStatus === '78') throw new ConfigurationError(detail)
@@ -298,11 +276,10 @@ async function waitForManagedHttp(state: State, timeoutMs: number, checkProcess:
 
 async function stop(dataRoot: string) {
   const state = managedSourcePlatformState(programRoot, dataRoot)
-  if (!state) { rmSync(platformEntryProjectionPath(dataRoot), { force: true }); return dataRoot }
+  if (!state) { rmSync(platformEntryProjectionPath(dataRoot), { force: true }); return }
   await stopPlatformProcess(state)
   const finalRoot = sourceBootstrapHandoff(state, false)?.dataRoot ?? state.dataRoot
   rmSync(platformEntryProjectionPath(finalRoot), { force: true })
-  return finalRoot
 }
 
 /** 恢复更新前已验证的运行命令；旧制品可能与当前源码的缓存路径不同，不能重新渲染Profile。 */
@@ -319,7 +296,8 @@ export async function restoreManagedProcess(original: State, command: string[], 
     systemctl(['reset-failed', autostartService]); systemctl(['start', autostartService])
     return waitForService(original.dataRoot, timeout, timeoutMs !== undefined)
   }
-  const service = workspaceLocalPath(original.dataRoot, 'platform-service'), unlock = await lock(original.dataRoot, join(service, 'operation.lock'))
+  const service = workspaceLocalPath(original.dataRoot, 'platform-service')
+  const unlock = await lockPlatformServiceOperation(original.dataRoot)
   try {
     if (managedState(original.dataRoot, original.programRoot)) throw new Error('平台已有受管进程，未覆盖恢复')
     const fd = openSync(original.log, 'a', 0o600)
@@ -444,13 +422,15 @@ function launchConfiguration(command: string, overrides: string[]): PlatformConf
   }
 }
 
-function recoveryConfiguration(autostartService: string, requestPath: string, foreground: boolean) {
-  if (!insideService(autostartService) || !foreground) throw new ConfigurationError('--recover 仅供平台 systemd 服务恢复已应用制品')
+function recoveryConfiguration(requestPath: string, activation: string | undefined) {
   if (!existsSync(requestPath)) return
-  const submitted: unknown = json(requestPath)
+  const submitted = json(requestPath)
   rmSync(requestPath, { force: true })
-  if (!Array.isArray(submitted) || submitted.some(value => typeof value !== 'string')) throw new Error('systemd 启动的临时配置格式无效')
-  return launchConfiguration('start', submitted)
+  if (!Array.isArray(submitted?.overrides) || submitted.overrides.some((value: unknown) => typeof value !== 'string')) {
+    throw new Error('systemd 启动的临时配置格式无效')
+  }
+  if (submitted.activation !== activation || !submitted.overrides.length) return
+  return launchConfiguration('start', submitted.overrides)
 }
 
 async function prepareCommand(dataRoot: string, flags: Set<string>) {
@@ -529,33 +509,38 @@ type Launch = ReturnType<typeof startSettings> & ReturnType<typeof parsePlatform
   recover: boolean
 }
 
-function explicitStop(dataRoot: string) {
-  writeFileSync(workspaceLocalPath(dataRoot, 'platform-service', 'explicit-stop'), new Date().toISOString(), { mode: 0o600 })
-}
-
 async function launchWithSystemd(input: Launch) {
-  const { command, dataRoot, service, autostartService, readyTimeoutMs, overrides, flags, requestPath } = input
+  const { command, dataRoot, autostartService, readyTimeoutMs, overrides, flags, requestPath } = input
   // 已应用制品由所属单元在启动时校验。手动 restart 保留停旧进程前的只读预检。
   if (command === 'restart' || command === 'start' && !managedState(dataRoot) && !appliedPlatform(dataRoot)) await checkStart(input.startArgs)
-  if (command === 'stop') {
-    mkdirSync(service, { recursive: true })
-    explicitStop(dataRoot)
-    systemctl(['stop', autostartService]); await stop(dataRoot)
-    console.log('平台已停止（systemd）')
-    return 0
-  }
-  const existing = command === 'start' ? managedState(dataRoot) : undefined
-  if (existing) return reportRunningSystemd(existing, input)
-  if (command === 'restart') { systemctl(['stop', autostartService]); await stop(dataRoot) }
-  mkdirSync(service, { recursive: true })
-  if (overrides.length && !flags.has('--save')) {
+  const unlock = await lockPlatformServiceOperation(dataRoot)
+  try {
+    const activation = checkInstalledLaunch(command, dataRoot, input.recover)
+    const existing = command === 'start' ? managedState(dataRoot) : undefined
+    if (command === 'start' && !existing && !activation && existsSync(requestPath)) {
+      const fields = systemdServiceState(autostartService, 3000)
+      if (!fields || Number(fields.Job) > 0 || Number(fields.MainPID) > 0) {
+        throw new Error('已有 systemd 平台启动请求，请等待就绪或使用 restart 重新启动')
+      }
+    }
+    if (flags.has('--save')) setEnvironment({ root: programRoot, entries: overrides })
+    if (command === 'stop' || command === 'restart') {
+      systemctl(['stop', autostartService])
+      await stop(dataRoot)
+      rmSync(requestPath, { force: true })
+    }
+    if (command === 'stop') {
+      console.log('平台已停止（systemd）')
+      return 0
+    }
+    if (existing) return reportRunningSystemd(existing, input)
     const scratch = workspaceScratchDirectory(dataRoot, 'work')
     mkdirSync(join(scratch, 'operation-platform-start'), { recursive: true, mode: 0o700 })
-    writePlatformServiceRecord(dataRoot, requestPath, overrides)
-  } else rmSync(requestPath, { force: true })
-  rmSync(join(service, 'explicit-stop'), { force: true })
-  try { systemctl(['reset-failed', autostartService]); systemctl(['start', autostartService]) }
-  catch (error) { rmSync(requestPath, { force: true }); throw error }
+    writePlatformServiceRecord(dataRoot, requestPath, { activation, overrides: flags.has('--save') ? [] : overrides })
+    // 前台启动也会持有服务锁。这里只在锁内提交 systemd 请求，释放后再等就绪。
+    try { systemctl(['reset-failed', autostartService]); systemctl(['start', autostartService, '--no-block']) }
+    catch (error) { rmSync(requestPath, { force: true }); throw error }
+  } finally { unlock() }
   const state = await waitForService(dataRoot, readyTimeoutMs, readyTimeoutMs !== undefined)
   console.log(`平台已启动（systemd）：${state.publicUrl ?? state.url}\nPID：${state.pid}\n日志：journalctl --user -u ${autostartService}`)
   return 0
@@ -595,21 +580,25 @@ async function prepareRestart(input: Launch) {
 }
 
 async function launchDirect(input: Launch) {
-  const { command, dataRoot, recover } = input
-  const { unlock, environment: recoveryEnvironment } = await lockForLaunch(dataRoot, recover)
+  const { command, dataRoot, recover, flags, overrides, requestPath } = input
+  const unlock = await lockPlatformServiceOperation(dataRoot)
   try {
-    checkInstalledLaunch(command, dataRoot, recover)
+    const activation = checkInstalledLaunch(command, dataRoot, recover)
+    const configuration = recover ? recoveryConfiguration(requestPath, activation) : undefined
+    if (configuration) input = { ...input, ...startSettings(command, dataRoot, configuration, recover), configuration }
+    if (flags.has('--save')) setEnvironment({ root: programRoot, entries: overrides })
     const startup = command === 'restart' ? await prepareRestart(input) : undefined
     if (command === 'restart') await stop(dataRoot)
     if (command === 'stop') {
-      explicitStop(await stop(dataRoot))
+      await stop(dataRoot)
+      rmSync(requestPath, { force: true })
       console.log('平台已停止')
       return 0
     }
     const existing = managedSourcePlatformState(programRoot, dataRoot)
     if (existing) return await reportRunningDirect(existing, input)
-    // systemd 恢复直接执行已应用制品的启动校验。
-    const launch = startup ?? (recoveryEnvironment ? { environment: recoveryEnvironment, checked: undefined } : await checkStart(input.startArgs))
+    // systemd 恢复由管理进程并行校验已应用制品和锁定工具。
+    const launch = startup ?? (recover ? { environment: platformRuntimeEnvironment() } : await checkStart(input.startArgs))
     return await startDirectProcess(input, launch, unlock)
   } finally { unlock() }
 }
@@ -654,7 +643,6 @@ function trackPlatformProcess(child: ReturnType<typeof spawn>, dataRoot: string,
 
 async function startDirectProcess(input: Launch, launch: { environment: NodeJS.ProcessEnv; checked?: string }, unlock: () => void) {
   const { dataRoot, service, flags, address, explicitPublicUrl, nodeHeapMb, autostartService } = input
-  rmSync(join(service, 'explicit-stop'), { force: true })
   if (launch.checked) console.log(preflightSummary(launch.checked, dataRoot, programRoot))
   rmSync(platformEntryProjectionPath(dataRoot), { force: true })
   const log = join(service, 'platform.log')
@@ -690,10 +678,15 @@ async function startDirectProcess(input: Launch, launch: { environment: NodeJS.P
   } finally { process.off('SIGINT', sigint); process.off('SIGTERM', sigterm) }
 }
 
-function autostartCommand(dataRoot: string, rest: string[]) {
+async function autostartCommand(dataRoot: string, rest: string[]) {
   const [command = 'status', ...flags] = rest
   if (flags.length > 1 || flags.some(flag => flag !== '--json')) throw new Error('自启动仅支持一次 --json')
-  return manageAutostart(command, dataRoot, flags.includes('--json'))
+  if (command === 'status') return manageAutostart(command, dataRoot, flags.includes('--json'))
+  const unlock = await lockPlatformServiceOperation(dataRoot)
+  try {
+    assertNoPendingPlatformSwitch(programRoot)
+    return manageAutostart(command, dataRoot, flags.includes('--json'))
+  } finally { unlock() }
 }
 
 function selectCommandRoot(configuration: PlatformConfiguration, command: string, flags: Set<string>) {
@@ -711,7 +704,6 @@ async function dispatchLaunch(input: Launch) {
     console.log(JSON.stringify({ ...JSON.parse(checked), node_heap_mb: input.nodeHeapMb }, null, 2))
     return 0
   }
-  if (input.flags.has('--save')) setEnvironment({ root: programRoot, entries: input.overrides })
   if (serviceOwner(input.dataRoot) && !insideService(input.autostartService)) return launchWithSystemd(input)
   return launchDirect(input)
 }
@@ -722,11 +714,13 @@ function unusedBootstrapStop(command: string, requested: string, dataRoot: strin
 }
 
 function checkInstalledLaunch(command: string, dataRoot: string, recover: boolean) {
-  if (!['start', 'restart', 'prepare'].includes(command) || !hasPlatformInstallation(programRoot)) return
+  if (!hasPlatformInstallation(programRoot)) return
+  if (command === 'stop') return assertNoPendingPlatformSwitch(programRoot)
+  if (!['start', 'restart', 'prepare'].includes(command)) return
   requireInstalledPlatformGeneration(programRoot, dataRoot)
   if (command === 'start' || command === 'restart') {
     const authorized = command === 'start' ? { systemd: recover && insidePlatformAutostartService(dataRoot), parent: process.ppid } : undefined
-    assertPlatformLaunchReady({ programRoot, dataRoot }, authorized)
+    return assertPlatformLaunchReady({ programRoot, dataRoot }, authorized)
   }
 }
 
@@ -749,7 +743,10 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
   const autostartService = workspaceAutostartService(dataRoot)
   const service = workspaceLocalPath(dataRoot, 'platform-service')
   const requestPath = join(dataRoot, '.tmp/work/operation-platform-start/next-start-env.json')
-  const configuration = recover ? recoveryConfiguration(autostartService, requestPath, flags.has('--foreground')) ?? initial : initial
+  if (recover && (!insideService(autostartService) || !flags.has('--foreground'))) {
+    throw new ConfigurationError('--recover 仅供平台 systemd 服务恢复已应用制品')
+  }
+  const configuration = initial
   if (command === 'autostart') return autostartCommand(dataRoot, rest)
   if (readyTimeoutMs !== undefined) validateReadyTimeout(readyTimeoutMs)
   if (command === 'prepare') return prepareCommand(dataRoot, flags)

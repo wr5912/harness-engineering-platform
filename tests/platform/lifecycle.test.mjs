@@ -9,7 +9,7 @@ import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { automaticPublicIPv4, launchAddress, managedState, ownsPort, platformNodeOptions, platformRuntimeEnvironment, processBirth, processHeapMb, renderAutostartUnit, systemdUserEnvironment } from '../../packages/tooling/hep-deploy/platform-lifecycle.mts'
+import { automaticPublicIPv4, launchAddress, lockPlatformServiceOperation, managedState, ownsPort, platformNodeOptions, platformRuntimeEnvironment, processBirth, processHeapMb, renderAutostartUnit, systemdUserEnvironment } from '../../packages/tooling/hep-deploy/platform-lifecycle.mts'
 import { handoffService } from '../../packages/tooling/hep-deploy/bootstrap/server.mts'
 import { managementHostBundleInputs } from '../../packages/tooling/hep-deploy/profile/management-host-bundle.mts'
 import { linkNativeManagementPackagePeers } from '../../packages/tooling/hep-deploy/profile/native-package-links.mts'
@@ -17,7 +17,7 @@ import { pluginCatalogSourcePath, readProgramPluginCatalog } from '../../package
 import { lfxRuntimeDirectory } from '../../packages/host/hep-mcp/contracts/lfx-runtime-layout.ts'
 import { installedToolBin } from '../../packages/tooling/hep-deploy/bundle-layout.mts'
 import { inspectLayout, workspaceDirectoryLayout } from '../../packages/host/hep-context/contracts/directory-layout.ts'
-import { initializeTestWorkspace, prepareResilienceProgram, prepareResilienceWorkspace, resilienceWorkspacePaths } from '../support/resilience-program.mts'
+import { initializeTestWorkspace, prepareResilienceProgram, prepareResilienceWorkspace, resilienceWorkspacePaths, useInstallationFixtureIdentity } from '../support/resilience-program.mts'
 
 const sourceProgram = fileURLToPath(new URL('../../', import.meta.url))
 
@@ -1444,6 +1444,7 @@ if (action === 'show') {
   if (mode === 'failed') console.log('ActiveState=failed\\nSubState=failed\\nResult=exit-code')
   else if (mode === 'configuration') console.log('ActiveState=failed\\nSubState=failed\\nResult=exit-code\\nExecMainStatus=78')
   else if (mode === 'auto-restart') console.log('ActiveState=activating\\nSubState=auto-restart\\nResult=exit-code')
+  else if (mode === 'queued') console.log('ActiveState=inactive\\nJob=12\\nMainPID=0')
   else console.log('ActiveState=active\\nSubState=running\\nResult=success')
 }
 if (action === 'start' && mode === 'http') {
@@ -1504,6 +1505,85 @@ test('已应用平台冷启动交给所属服务校验，重启前仍执行只�
   assert.equal(restarted.status, 78, restarted.stderr)
   assert.match(restarted.stderr, /扩展尚未按当前来源构建/)
   assert.equal(readFileSync(calls, 'utf8'), beforeRestart)
+})
+
+test('启停跨进程共享服务锁，持锁进程异常退出后可继续', { timeout: 10_000 }, async t => {
+  const root = mkdtempSync(join(tmpdir(), 'hep-service-lock-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const lifecycle = new URL('../../packages/tooling/hep-deploy/platform-lifecycle.mts', import.meta.url)
+  const child = spawn(process.execPath, ['--input-type=module', '--eval', `
+    import { lockPlatformServiceOperation } from ${JSON.stringify(lifecycle.href)}
+    await lockPlatformServiceOperation(process.argv[1])
+    process.send('locked')
+    setInterval(() => {}, 1000)
+  `, root], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] })
+  const closed = once(child, 'close')
+  try {
+    assert.equal(await Promise.race([once(child, 'message').then(([value]) => value), closed]), 'locked')
+    const next = lockPlatformServiceOperation(root)
+    assert.equal(await Promise.race([next.then(() => true), delay(180, false)]), false)
+    child.kill('SIGKILL')
+    await closed
+    const unlock = await next
+    unlock()
+  } finally {
+    child.kill('SIGKILL')
+    await closed
+  }
+})
+
+test('systemd 在切换回执出现后拒绝重启及停机，保留启动请求和配置', async t => {
+  const f = await lifecycleFixture(t), { mode, calls } = installSystemdFixture(f)
+  const root = dirname(f.repo)
+  useInstallationFixtureIdentity(root)
+  writeFileSync(mode, 'queued')
+  const request = join(f.data, '.tmp/work/operation-platform-start/next-start-env.json')
+  const existing = JSON.stringify({ overrides: ['HEP_PLATFORM_PORT=18125'] })
+  mkdirSync(dirname(request), { recursive: true })
+  writeFileSync(request, existing)
+  const previous = readFileSync(f.platformEnv, 'utf8')
+
+  // pnpm 版本探测发生在应用只读预检中，模拟此时发布签名升级回执。
+  rmSync(join(f.repo, '.hep/state/deploy-platform-assets'), { force: true })
+  const id = '00000000-0000-4000-8000-000000000001'
+  const path = join(f.repo, '.hep/state/platform-updates', id, 'receipt.json')
+  mkdirSync(dirname(path), { recursive: true })
+  const receipt = {
+    schemaVersion: 1, kind: 'platform-update-preflight', id, attempts: 1, status: 'switching',
+    binding: { programRoot: f.repo, dataRoot: f.data, workspaceId: 'workspace-lifecycle-probe' },
+    release: { manifestSha256: 'c'.repeat(64) },
+  }
+  const { package_manager } = JSON.parse(readFileSync(join(f.repo, 'packages/runtime/hep-business-runtime/adapter/source.lock.json'), 'utf8'))
+  writeFileSync(f.env.HEP_PNPM, `#!${process.execPath}
+const { writeFileSync } = require('node:fs')
+writeFileSync(${JSON.stringify(path)}, ${JSON.stringify(JSON.stringify(receipt))})
+console.log(${JSON.stringify(package_manager.slice(5))})
+`, { mode: 0o700 })
+  const restarted = f.cliWithEnv(f.serviceEnv, 'restart', '--set', 'HEP_PLATFORM_PORT=18124', '--save')
+  assert.equal(restarted.status, 1, restarted.stderr)
+  assert.match(restarted.stderr, /升级事务.*尚未完成/)
+  assert.ok(existsSync(path))
+  writeFileSync(path, JSON.stringify({ ...receipt, status: 'starting' }))
+  const stopped = f.cliWithEnv(f.serviceEnv, 'stop')
+  assert.equal(stopped.status, 1, stopped.stderr)
+  assert.match(stopped.stderr, /须先查询或恢复/)
+  assert.equal(readFileSync(request, 'utf8'), existing)
+  assert.equal(readFileSync(f.platformEnv, 'utf8'), previous)
+  assert.equal(existsSync(calls), false)
+})
+
+test('systemd 有待消费的启动请求时，另一个 start 不得覆盖临时启动设置', async t => {
+  const f = await lifecycleFixture(t), { mode, calls } = installSystemdFixture(f)
+  writeFileSync(mode, 'queued')
+  const first = f.cliWithEnv(f.serviceEnv, 'start', '--set', 'HEP_PLATFORM_PORT=18124', '--ready-timeout-ms', '275')
+  assert.equal(first.status, 124, first.stderr)
+  const request = join(f.data, '.tmp/work/operation-platform-start/next-start-env.json')
+  assert.deepEqual(JSON.parse(readFileSync(request, 'utf8')).overrides, ['HEP_PLATFORM_PORT=18124'])
+  const second = f.cliWithEnv(f.serviceEnv, 'start', '--set', 'HEP_PLATFORM_PORT=18125')
+  assert.equal(second.status, 1, second.stderr)
+  assert.match(second.stderr, /已有 systemd 平台启动请求/)
+  assert.deepEqual(JSON.parse(readFileSync(request, 'utf8')).overrides, ['HEP_PLATFORM_PORT=18124'])
+  assert.equal(readFileSync(calls, 'utf8').split('\n').filter(action => action === 'start').length, 1)
 })
 
 async function restoreFixture(t) {

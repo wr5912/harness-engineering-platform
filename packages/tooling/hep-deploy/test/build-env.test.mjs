@@ -64,7 +64,7 @@ fs.writeFileSync(path.join(root,'package.json'),JSON.stringify({name:'pnpm',vers
 fs.writeFileSync(path.join(root,entry),${JSON.stringify(pnpm)},{mode:0o755});
 `
   write(join(bin, 'npm'), npm, 0o755)
-  const env = { ...process.env, HOME: join(directory, 'home'), XDG_CACHE_HOME: undefined, COREPACK_HOME: undefined, HEP_NODE: join(bin, 'node'), HEP_PNPM: shim, HEP_OFFLINE: undefined, PATH: bin + ':' + process.env.PATH }
+  const env = { ...process.env, HOME: join(directory, 'home'), XDG_CACHE_HOME: undefined, COREPACK_HOME: undefined, HEP_NODE: join(bin, 'node'), HEP_PNPM: shim, HEP_OFFLINE: undefined, PATH: `${bin}:/usr/bin:/bin` }
   const rows = () => existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : []
   return { directory, root, plugin, web, bin, shim, env, rows, lock, log, pnpm, webLock, webPackage }
 }
@@ -301,9 +301,11 @@ function installedPnpm(directory, version = lockedVersion, entry = 'bin/pnpm.mjs
   return executable
 }
 
-test('原生 pnpm 按来源锁使用包内、项目私有、显式工具和 Corepack，兼容旧平台 pnpm 保持独立', async t => {
+test('原生 pnpm 按来源锁使用安装包、已准备资产、项目私有、显式工具和 Corepack', async t => {
   const f = fixture(t)
+  const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
   const packaged = join(f.root, '.hep/toolchain/installed/pnpm/lib/node_modules/pnpm')
+  const prepared = join(f.root, '.hep/state/deploy-platform-assets', arch, 'pnpm/lib/node_modules/pnpm')
   const privateStore = join(f.root, '.hep/state/toolchain/pnpm', lockedVersion, 'node_modules/pnpm')
   const explicit = join(f.bin, 'pnpm-explicit')
   write(explicit, `#!${process.execPath}
@@ -322,10 +324,14 @@ console.log('${lockedVersion}')
   assert.equal(preparedNativePnpm(f.root, env), cached)
   installedPnpm(packaged, '10.30.3')
   assert.equal(preparedNativePnpm(f.root, env), cached)
+  const collected = installedPnpm(prepared)
+  assert.equal(await prepareNativePnpm(f.root, { ...env, HEP_OFFLINE: '1' }), collected)
   const bundled = installedPnpm(packaged)
   assert.equal(preparedNativePnpm(f.root, env), bundled)
   assert.equal(await preparedNativePnpmAsync(f.root, env), bundled)
   write(bundled, `#!${process.execPath}\nconsole.log('10.30.3')\n`, 0o755)
+  assert.equal(await preparedNativePnpmAsync(f.root, env), collected)
+  write(collected, `#!${process.execPath}\nconsole.log('10.30.3')\n`, 0o755)
   assert.equal(await preparedNativePnpmAsync(f.root, env), cached)
   assert.deepEqual(f.rows(), [])
 })

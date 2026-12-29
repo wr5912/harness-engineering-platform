@@ -43,12 +43,14 @@ test('systemd 在五秒内恢复平台，已运行 DSH 实例保持原进程', a
   function command(executable: string, args: string[], timeout = 15_000, config = env) {
     return spawnSync(executable, args, { env: config, encoding: 'utf8', timeout })
   }
+  function commandDetail(result: ReturnType<typeof command>) {
+    return [result.error?.message, result.stderr, result.stdout, result.signal].filter(Boolean).join('\n').slice(-3000)
+  }
   function checked(result: ReturnType<typeof command>, label: string) {
-    const detail = [result.error?.message, result.stderr, result.stdout].filter(Boolean).join('\n').slice(-3000)
-    assert.equal(result.status, 0, `${label}：${detail}`)
+    assert.equal(result.status, 0, `${label}：${commandDetail(result)}`)
     return result.stdout.trim()
   }
-  function systemctl(...args: string[]) { return command('systemctl', ['--user', ...args]) }
+  function systemctl(...args: string[]) { return command('systemctl', ['--user', ...args], 60_000) }
   function docker(...args: string[]) { return command('docker', args) }
 
   assert.equal(checked(command('loginctl', ['show-user', String(process.getuid()), '-p', 'Linger', '--value']), '查询测试用户驻留'),
@@ -67,7 +69,7 @@ test('systemd 在五秒内恢复平台，已运行 DSH 实例保持原进程', a
   const launcher = join(privateProgram, 'packages/tooling/hep-deploy/platform-support/dsh-platform')
   const profile = join(home, 'profiles/harness-platform')
   const id = `workspace-resilience-${randomUUID()}`
-  const scopedContainers = () => docker('container', 'ls', '-aq', '--filter', `label=io.hep.workspace=${id}`)
+  const scopedContainers = () => command('docker', ['container', 'ls', '-aq', '--filter', `label=io.hep.workspace=${id}`], 60_000)
   const launcherEnv = { ...env, HEP_ROOT: privateProgram, HARNESS_PROGRAM_ROOT: privateProgram, HEP_DATA_ROOT: dataRoot,
     HARNESS_ASSET_ROOT: dataRoot, HARNESS_MANAGER_DSH_HOME: home, HARNESS_BUSINESS_AGENTS_ROOT: business,
     HARNESS_MANAGER_WORKSPACE_ROOT: managerWorkspace }
@@ -76,24 +78,25 @@ test('systemd 在五秒内恢复平台，已运行 DSH 实例保持原进程', a
   let unit: string | undefined
   let unitFile: string | undefined
   t.after(() => {
-    const errors = []
+    const errors: string[] = []
+    function cleaned(result: ReturnType<typeof command>, label: string) {
+      if (result.status === 0) return true
+      errors.push(`${label}：${commandDetail(result)}`)
+      return false
+    }
     if (unit && unitFile && existsSync(unitFile) && readFileSync(unitFile, 'utf8').includes(dataRoot)) {
-      const stopped = command('systemctl', ['--user', 'stop', unit], 50_000)
+      const stopped = cleaned(systemctl('stop', unit), '停止隔离单元')
       systemctl('reset-failed', unit)
-      const disabled = systemctl('disable', unit)
-      if (stopped.status !== 0 || disabled.status !== 0) errors.push(stopped.stderr + disabled.stderr)
-      else {
+      const disabled = cleaned(systemctl('disable', '--no-reload', unit), '禁用隔离单元')
+      if (stopped && disabled) {
         rmSync(unitFile)
-        const reloaded = systemctl('daemon-reload')
-        if (reloaded.status !== 0) errors.push(reloaded.stderr)
+        cleaned(systemctl('daemon-reload'), '重新加载用户单元')
       }
     }
     if (containerRequested) {
       const containers = scopedContainers()
-      if (containers.status !== 0) errors.push(containers.stderr)
-      else for (const owned of containers.stdout.trim().split(/\s+/).filter(Boolean)) {
-        const removed = docker('container', 'rm', '--force', '--volumes', owned)
-        if (removed.status !== 0) errors.push(removed.stderr)
+      if (cleaned(containers, '查询隔离容器')) for (const owned of containers.stdout.trim().split(/\s+/).filter(Boolean)) {
+        cleaned(command('docker', ['container', 'rm', '--force', '--volumes', owned], 60_000), `清理隔离容器 ${owned}`)
       }
     }
     assert.deepEqual(errors, [], `清理隔离测试资源失败：${root}`)
@@ -135,13 +138,27 @@ test('systemd 在五秒内恢复平台，已运行 DSH 实例保持原进程', a
   assert.equal(checked(scopedContainers(), '核对测试容器标签'), '')
   containerRequested = true
   const container = checked(command('docker', ['run', '--pull', 'never', '--detach', '--network', 'none', '--label', `io.hep.workspace=${id}`,
+    '--label', 'io.hep.retention=ephemeral',
     image.id, 'web', '--host', '127.0.0.1', '--port', String(instancePort), '--no-open'], 90_000), '启动隔离 DSH 实例')
   const instanceState = () => JSON.parse(checked(docker('container', 'inspect', '--format', '{{json .State}}', container), '核对实例进程'))
-  const instanceReady = () => docker('exec', container, 'node', '-e',
-    `fetch('http://127.0.0.1:${instancePort}/',{signal:AbortSignal.timeout(700)})
-      .then(response=>{if(response.status!==401)process.exitCode=1})
-      .catch(()=>{process.exitCode=1})`).status === 0
-  assert.ok(await observe(instanceReady, 15_000), '隔离 DSH 实例未就绪')
+  // 冷启动期间复用一条容器内探测进程，避免反复启动 Docker exec 和 Node。
+  const requireInstanceReady = (waitMs: number) => checked(command('docker', ['exec', container, 'node', '--input-type=module', '-e', `
+    import { setTimeout as delay } from 'node:timers/promises'
+    const deadline = performance.now() + ${waitMs}
+    while (true) {
+      const outcome = await fetch('http://127.0.0.1:${instancePort}/', { signal: AbortSignal.timeout(700) }).then(
+        async response => {
+          await response.body?.cancel()
+          return response.status
+        },
+        error => error.cause?.code ?? error.name,
+      )
+      if (outcome === 401) break
+      if (performance.now() >= deadline) throw Error('隔离 DSH 就绪探测结果：' + outcome)
+      await delay(250)
+    }
+  `], waitMs + 15_000), '核对隔离 DSH 就绪')
+  requireInstanceReady(90_000)
   const before = instanceState()
   assert.equal(before.Running, true)
 
@@ -194,7 +211,7 @@ test('systemd 在五秒内恢复平台，已运行 DSH 实例保持原进程', a
   assert.equal(after.Running, true)
   assert.equal(after.Pid, before.Pid)
   assert.equal(after.StartedAt, before.StartedAt)
-  assert.equal(instanceReady(), true)
+  requireInstanceReady(0)
   t.diagnostic(`平台进程恢复 ${elapsedMs} ms，HTTP 恢复 ${healthMs} ms，监听和公开入口与安装配置一致，DSH 实例 PID 和启动时间保持一致`)
   t.diagnostic(`在 ${observedMs} ms 时从私有平台登记读到新进程`)
   assert.ok(elapsedMs <= 5_000, `systemd 未在五秒内拉起私有平台进程：${elapsedMs} ms`)

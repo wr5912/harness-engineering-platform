@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { basename, dirname, join, relative } from 'node:path'
 import { createServer } from 'node:http'
@@ -1835,7 +1835,9 @@ test('受管恢复直接复用原命令、HOME与地址，不依赖当前源码�
     const response = await fetch(restored.url), runtime = await response.json()
     assert.equal(runtime.cwd, f.options.dataRoot); assert.equal(runtime.home, environment.HOME); assert.equal(runtime.dshHome, environment.DSH_HOME)
     assert.deepEqual(runtime.args, command.slice(2)); assert.equal(managedState(f.options.dataRoot, f.programRoot).pid, restored.pid)
-    assert.equal(existsSync(join(service, 'operation.lock')), false)
+    const lock = openSync(service, constants.O_RDONLY | constants.O_DIRECTORY)
+    try { assert.equal(tryConfigLock(lock), true) }
+    finally { closeSync(lock) }
     await assert.rejects(restoreManagedProcess(state, command, environment, 5000), /已有受管进程/)
   } finally {
     const child = managedState(f.options.dataRoot, f.programRoot)
