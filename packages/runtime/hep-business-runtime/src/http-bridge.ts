@@ -271,11 +271,11 @@ async function ownedWorkspaceResponse(response: Response, control: BusinessContr
   return new Response(JSON.stringify(result), { status: response.status, headers })
 }
 
-async function bindCreatedSession(ctx: Context, bridge: ApiBridgeOptions, response: Response, admission: Admission,
+async function confirmCreatedSession(ctx: Context, bridge: ApiBridgeOptions, response: Response, admission: Admission,
   trace: SessionTrace) {
   const result = await response.clone().json() as { result?: { ok?: boolean; value?: { sessionId?: string } } }
   if (!result.result?.ok || !result.result.value?.sessionId) return
-  bridge.control.bindSession(admission.context, result.result.value.sessionId)
+  bridge.control.sessionContext(admission.context, result.result.value.sessionId)
   ;(ctx as any).remoteAccess.invalidate(admission.peer.principal)
   await bridge.connection.synchronizeNewSession().catch(error => logBusinessSessionFailure(trace, 'runtime-session-sync', 503, error))
 }
@@ -318,7 +318,7 @@ async function forwardNativeRpc(bridge: ApiBridge, req: IncomingMessage, res: Se
   if (endpoint === 'workspace/create') response = await ownedWorkspaceResponse(response, control, admission.context)
   if (endpoint === 'session/create' || endpoint === 'session/fork') {
     request.stage = 'runtime-session-binding'
-    await bindCreatedSession(ctx, bridge, response, admission, trace)
+    await confirmCreatedSession(ctx, bridge, response, admission, trace)
   }
   request.stage = 'runtime-response'
   await sendFetch(res, response)

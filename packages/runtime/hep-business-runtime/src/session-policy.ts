@@ -123,20 +123,24 @@ export function trustedNativeChild(ctx: Context, control: BusinessControl, bindi
 }
 
 export function registerBusinessInboxChecks(ctx: Context, control: BusinessControl, binding: InstanceBinding,
-  mountNativeMcp?: (agent: BusinessAgent, signal: AbortSignal) => Promise<void>): void {
+  confirmSessionAuthority: (signal: AbortSignal) => Promise<void>, mountNativeMcp?: (agent: BusinessAgent, signal: AbortSignal) => Promise<void>): void {
   ;(ctx as any).on('agent/created', async ({ agent, signal }: { agent: BusinessAgent; signal?: AbortSignal }) => {
     let context = control.contextForSession(agent.session.id)
     const header = agent.session.header
+    const lifetime = signal || new AbortController().signal
     if (header?.origin === 'subagent') {
       const parent = parentForNativeChild(ctx, control, binding, agent)
       if (!parent) throw new Error('子 Session 缺少受信原生父归属')
+      await confirmSessionAuthority(lifetime)
       context = control.bindSession(parent, agent.session.id, header!.parentSession)
     } else {
       if (header?.origin !== undefined || (header?.delegationDepth !== undefined && header.delegationDepth !== 0)) throw new Error('Session 来源元数据无效')
       const creator = currentBusinessContext()
-      if (!context && creator && !control.isManagement(creator)) context = control.bindSession(creator, agent.session.id)
+      if (!context && creator && !control.isManagement(creator)) {
+        await confirmSessionAuthority(lifetime)
+        context = control.bindSession(creator, agent.session.id)
+      }
     }
-    const lifetime = signal || new AbortController().signal
     await checkPendingBusinessInbox(control, agent, context, lifetime)
     if (context) await mountNativeMcp?.(agent, lifetime)
   })

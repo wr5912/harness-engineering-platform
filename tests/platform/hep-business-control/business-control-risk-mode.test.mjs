@@ -153,7 +153,8 @@ test('共享实例按各自绑定执行风险评估，空绑定不调用同工�
 test('关闭评估时真实 Inbox 接缝不运行自动检测，基础拒绝仍生效；重新开启按第三方拒绝', async t => {
   const f = await fixture(t)
   let checkInbox
-  registerBusinessInboxChecks({ on(event, callback) { assert.equal(event, 'agent/created'); checkInbox = callback } }, f.control, binding)
+  registerBusinessInboxChecks({ on(event, callback) { assert.equal(event, 'agent/created'); checkInbox = callback } }, f.control, binding,
+    () => assert.fail('恢复已归属的会话无需重新登记'))
   const event = { agent: { session: { id: 'session-a' }, inbox: { nextTurn: [{ content: [{ type: 'text', text: 'INPUT-MARKER' }] }], nextStep: [] } } }
   await checkInbox(event)
   assert.equal(f.remote.riskCalls, 0)
@@ -164,6 +165,32 @@ test('关闭评估时真实 Inbox 接缝不运行自动检测，基础拒绝仍�
   f.remote.denyMarked = true
   await assert.rejects(checkInbox(event), { code: 'risk_restricted' })
   assert.equal(f.control.status().riskFacts[0].source, f.origin + '/risk')
+})
+
+test('原生会话先确认授权再登记归属，授权中断和权限撤销都不留下归属', async t => {
+  const f = await fixture(t)
+  let created, available = false
+  const mounted = []
+  const signal = new AbortController().signal
+  const { agentStatus } = f.control.issueSnapshot(binding.instanceId)
+  registerBusinessInboxChecks({ on(_event, callback) { created = callback } }, f.control, binding, async lifetime => {
+    assert.equal(lifetime, signal)
+    if (!available) throw new Error('控制服务不可用')
+    assert.equal(f.control.acceptSnapshot({ ...f.control.issueSnapshot(binding.instanceId), agentStatus }), true)
+  }, async agent => { mounted.push(f.control.sessionContext(f.context, agent.session.id).scope.sessionId) })
+  f.control.requireSnapshot(binding.instanceId)
+  const create = id => withBusinessContext(f.context, () => created({ signal, agent: { session: { id }, inbox: { nextTurn: [], nextStep: [] } } }))
+
+  await assert.rejects(create('interrupted'), /控制服务不可用/)
+  assert.equal(f.control.contextForSession('interrupted'), undefined)
+  available = true
+  await create('owned')
+  assert.deepEqual(mounted, ['owned'])
+  f.config.agents[0].actions = ['read']
+  writeFileSync(join(f.root, 'config', 'business-access.json'), JSON.stringify(f.config))
+  await assert.rejects(create('revoked'), { code: 'action_forbidden' })
+  assert.equal(f.control.contextForSession('revoked'), undefined)
+  assert.deepEqual(mounted, ['owned'])
 })
 
 test('关闭评估时真实报告下载按基础与手工限制执行，重新开启后第三方拒绝正文', async t => {
