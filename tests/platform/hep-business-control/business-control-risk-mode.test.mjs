@@ -18,14 +18,15 @@ try {
   await build({ stdin: { contents: `export * from '@harness-engineering-platform/hep-business-control/management';
     export * from '@harness-engineering-platform/hep-business-control/runtime-control';
     export * from '@harness-engineering-platform/hep-business-control/runtime-reports';
-    export { registerBusinessInboxChecks } from '../../packages/runtime/hep-business-runtime/src/index.ts';
-    export { managedDispatch } from '@harness-engineering-platform/hep-business-control/mcp-operation'`, resolveDir: fileURLToPath(pluginDirectory), loader: 'ts' },
+    export { registerBusinessInboxChecks } from './packages/runtime/hep-business-runtime/src/index.ts';
+    export { registerBusinessApiBridge } from './packages/runtime/hep-business-runtime/src/http-bridge.ts';
+    export { managedDispatch } from '@harness-engineering-platform/hep-business-control/mcp-operation'`, resolveDir: program, loader: 'ts' },
     outfile: join(buildRoot, 'control.mjs'), bundle: true, platform: 'node', format: 'esm', alias: businessPackageSources(program), plugins: [managerSources], logLevel: 'silent' })
 } catch (error) {
   rmSync(buildRoot, { recursive: true, force: true })
   throw error
 }
-const { createBusinessControlHandler, getBusinessControl, sharedInstanceIdentity, withBusinessContext, registerBusinessInboxChecks, registerBusinessReport, readBusinessReport, setBusinessReportHeaderResolver, managedDispatch } = await import(`file://${join(buildRoot, 'control.mjs')}`)
+const { createBusinessControlHandler, getBusinessControl, sharedInstanceIdentity, withBusinessContext, registerBusinessApiBridge, registerBusinessInboxChecks, registerBusinessReport, readBusinessReport, setBusinessReportHeaderResolver, managedDispatch } = await import(`file://${join(buildRoot, 'control.mjs')}`)
 test.after(() => rmSync(buildRoot, { recursive: true, force: true }))
 const owner = { principal: { kind: 'owner' } }
 const future = () => new Date(Date.now() + 60000).toISOString()
@@ -78,6 +79,37 @@ async function fixture(t) {
     call(endpoint, payload) { return handler(endpoint, payload, new AbortController().signal, owner) },
     release(restriction) { return handler('release', { restrictionId: restriction.id, sessionId: 'session-a', action: 'write' }, new AbortController().signal, owner) } }
 }
+
+test('日程版本过期时通过 DSH RPC 信封返回冲突，且不提交编辑', async t => {
+  const f = await fixture(t)
+  const task = { id: 'schedule-00000000-0000-0000-0000-000000000001', updatedAt: future(),
+    target: { kind: 'session', sessionId: 'session-a' } }
+  const fail = () => assert.fail('过期修改不能提交或变更日程登记')
+  let handler
+  registerBusinessApiBridge({
+    effect(register) { register() },
+    webServer: { register(route) { handler = route.handler } },
+  }, { binding }, f.root, {
+    control: f.control,
+    connection: {
+      admit: () => ({ context: f.context, release() {} }),
+      refresh: fail,
+      createSharedFetchHandler: () => ({ requestBodyMode: () => 'buffered', fetch: fail }),
+    },
+    apiRoutes: new Map(), schedule: () => ({ view: async () => task, edit: fail }), scheduleAuthority: fail,
+  })
+  const server = createServer(handler)
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const response = await fetch(`http://127.0.0.1:${server.address().port}/api/schedule/edit`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ type: 'client-request', rpcId: 'edit-stale', method: 'schedule/edit',
+      payload: { args: { request: { id: task.id, action: 'update', expectedUpdatedAt: null, patch: { active: false } } } } }),
+  })
+  assert.equal(response.status, 200)
+  assert.deepEqual(await response.json(), { type: 'server-response', rpcId: 'edit-stale',
+    result: { ok: true, value: { id: task.id, code: 'schedule_conflict' } } })
+})
 
 test('关闭风险评估后可显式解除所选手工限制，其他限制仍有效且不重放业务', async t => {
   const f = await fixture(t), first = f.restrict('first'), second = f.restrict('second')

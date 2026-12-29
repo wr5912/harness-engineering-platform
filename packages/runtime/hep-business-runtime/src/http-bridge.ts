@@ -201,7 +201,7 @@ async function writeScheduleResponse(bridge: ApiBridge, base: BusinessContext, e
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('缺少日程操作参数')
   const previous = edit ? (await readOwnedSchedule(bridge, base, input.id, 'session:prompt')).task : undefined
   if (previous && !prepareScheduleEdit(input, previous))
-    return Response.json({ rpcId: envelope.rpcId, result: { ok: true, value: { id: previous.id, code: 'schedule_conflict' } } })
+    return Response.json({ type: 'server-response', rpcId: envelope.rpcId, result: { ok: true, value: { id: previous.id, code: 'schedule_conflict' } } })
   const target = previous?.target ?? input.target
   if (target?.kind !== 'session' || typeof target.sessionId !== 'string') throw new Error('自动化任务须选择本人已有会话')
   const sessionId = target.sessionId, owner = bridge.control.sessionContext(base, sessionId)
