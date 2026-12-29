@@ -233,8 +233,13 @@ export function registerBusinessToolPolicy(ctx: Context, config: BusinessRuntime
       },
       subject(exec) {
         const context = scoped(exec)
-        return {subject:controlDigest({ id:context.subject.id, evidence:context.identity?.evidence ?? null }), scope:context.scope.sessionId!, restrictionVersion:control.currentRestrictionVersion(),
-          expiresAt:context.identity ? Date.parse(context.identity.expiresAt) : Date.now() + binding.requestTimeoutMs}
+        const evidence = context.identity?.evidence
+        const credential = evidence ? { issuer: evidence.issuer, externalSubject: evidence.externalSubject,
+          method: evidence.method, credentialRef: evidence.credentialRef ?? null } : null
+        // 同一凭据的复验时间可以更新，派发句柄仍受签发时的有效期约束。
+        return { subject: controlDigest({ subject: context.subject, credential }), scope: context.scope.sessionId!,
+          restrictionVersion: control.currentRestrictionVersion(),
+          expiresAt: context.identity ? Date.parse(context.identity.expiresAt) : Date.now() + binding.requestTimeoutMs }
       },
       async inspect(exec, signal) {
         const context = scoped(exec)
