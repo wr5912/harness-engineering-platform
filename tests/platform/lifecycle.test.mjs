@@ -1431,6 +1431,15 @@ test('显式启动窗口等待完整 HTTP、区分失败和超时，普通启动
 
 // 只替换外部 systemctl，真实外层进程仍按 serviceOwner 选择 systemd 并等待本机 HTTP。
 function installSystemdFixture(f) {
+  const autostart = join(f.repo, 'packages/tooling/hep-deploy/platform-autostart.mts')
+  const unitName = f.unit.split('/').at(-1)
+  const source = readFileSync(autostart, 'utf8').replace(
+    "export function insideService(autostartService: string, pid: number | 'self' = 'self'): boolean {",
+    "export function insideService(autostartService: string, pid: number | 'self' = 'self'): boolean {\n" +
+    "  if (pid === 'self' && process.env.FIXTURE_MANAGED_UNIT === autostartService) return true",
+  )
+  rmSync(autostart)
+  writeFileSync(autostart, source)
   const mode = join(f.root, 'service-mode'), calls = join(f.root, 'service-calls')
   mkdirSync(dirname(f.unit), { recursive: true })
   writeFileSync(f.unit, renderAutostartUnit(f.repo, f.data, f.env.PATH))
@@ -1444,12 +1453,16 @@ if (action === 'show') {
   if (mode === 'failed') console.log('ActiveState=failed\\nSubState=failed\\nResult=exit-code')
   else if (mode === 'configuration') console.log('ActiveState=failed\\nSubState=failed\\nResult=exit-code\\nExecMainStatus=78')
   else if (mode === 'auto-restart') console.log('ActiveState=activating\\nSubState=auto-restart\\nResult=exit-code')
-  else if (mode === 'queued') console.log('ActiveState=inactive\\nJob=12\\nMainPID=0')
+  else if (mode === 'queued') {
+    const started = fs.readFileSync(${JSON.stringify(calls)}, 'utf8').includes('start\\n')
+    console.log('ActiveState=inactive\\nJob=' + (started ? '12' : '0') + '\\nMainPID=0')
+  }
   else console.log('ActiveState=active\\nSubState=running\\nResult=success')
 }
 if (action === 'start' && mode === 'http') {
   fs.renameSync(unit, unit + '.disabled')
-  const child = spawn(${JSON.stringify(process.execPath)}, [${JSON.stringify(f.platform)}, 'start'], { env: process.env, detached: true, stdio: 'ignore' })
+  const child = spawn(${JSON.stringify(process.execPath)}, [${JSON.stringify(f.platform)}, 'start', '--foreground', '--recover'],
+    { env: { ...process.env, FIXTURE_MANAGED_UNIT: ${JSON.stringify(unitName)} }, detached: true, stdio: 'ignore' })
   child.unref()
 }
 `, { mode: 0o755 })
@@ -1584,6 +1597,21 @@ test('systemd 有待消费的启动请求时，另一个 start 不得覆盖临�
   assert.match(second.stderr, /已有 systemd 平台启动请求/)
   assert.deepEqual(JSON.parse(readFileSync(request, 'utf8')).overrides, ['HEP_PLATFORM_PORT=18124'])
   assert.equal(readFileSync(calls, 'utf8').split('\n').filter(action => action === 'start').length, 1)
+})
+
+test('systemd 的二次重启不能让先前的启动请求误报成功', async t => {
+  const f = await lifecycleFixture(t), { mode, calls } = installSystemdFixture(f)
+  writeFileSync(mode, 'queued')
+  const first = f.start(f.serviceEnv, ['start', '--ready-timeout-ms', '10000'])
+  const deadline = performance.now() + 6000
+  while (performance.now() < deadline && (!existsSync(calls) || !readFileSync(calls, 'utf8').includes('start\n'))) await delay(20)
+  assert.match(readFileSync(calls, 'utf8'), /reset-failed\nstart\n/)
+  writeFileSync(mode, 'http')
+  const second = await f.start(f.serviceEnv, ['restart'])
+  const original = await first
+  assert.equal(second.status, 0, second.stderr || second.stdout)
+  assert.equal(original.status, 1, original.stderr || original.stdout)
+  assert.match(original.stderr, /已由另一启停操作替代/)
 })
 
 async function restoreFixture(t) {

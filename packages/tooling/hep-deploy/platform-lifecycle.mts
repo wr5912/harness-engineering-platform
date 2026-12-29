@@ -1,4 +1,5 @@
 import { execFile, spawn, spawnSync, type ExecFileException } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { networkInterfaces } from 'node:os'
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
@@ -252,12 +253,16 @@ async function readyManagedService(state: State | undefined, deadline: number, f
   if (acceptsHttpPhase(phase, full) && processBirth(state.pid) === state.birth) return full ? { ...state, phase } : state
 }
 
-async function waitForService(dataRoot: string, timeoutMs = defaultReadyTimeoutMs, full = false): Promise<State> {
+async function waitForService(dataRoot: string, timeoutMs = defaultReadyTimeoutMs, full = false, requestId?: string): Promise<State> {
   const autostartService = workspaceAutostartService(dataRoot)
   const systemdLogs = `journalctl --user -u ${autostartService}`
   const deadline = performance.now() + timeoutMs
   while (remainingReadyTime(deadline)) {
-    const state = await readyManagedService(managedState(dataRoot), deadline, full)
+    const registered = managedState(dataRoot)
+    if (registered && requestId && registered.startRequestId !== requestId) {
+      throw new Error('本次 systemd 启动请求已由另一启停操作替代')
+    }
+    const state = await readyManagedService(registered, deadline, full)
     if (state) return state
     const remaining = remainingReadyTime(deadline)
     if (!remaining) break
@@ -422,15 +427,26 @@ function launchConfiguration(command: string, overrides: string[]): PlatformConf
   }
 }
 
-function recoveryConfiguration(requestPath: string, activation: string | undefined) {
+function systemdStartRequestPath(dataRoot: string) {
+  return join(dataRoot, '.tmp/work/operation-platform-start/next-start-env.json')
+}
+
+export function hasPendingSystemdStart(service: string) {
+  const fields = systemdServiceState(service, 3000)
+  return !fields || Number(fields.Job) > 0 || Number(fields.MainPID) > 0
+}
+
+function consumeSystemdStart(requestPath: string, activation: string | undefined) {
   if (!existsSync(requestPath)) return
   const submitted = json(requestPath)
   rmSync(requestPath, { force: true })
-  if (!Array.isArray(submitted?.overrides) || submitted.overrides.some((value: unknown) => typeof value !== 'string')) {
+  if (typeof submitted?.id !== 'string' || !Array.isArray(submitted.overrides)
+    || submitted.overrides.some((value: unknown) => typeof value !== 'string')) {
     throw new Error('systemd 启动的临时配置格式无效')
   }
-  if (submitted.activation !== activation || !submitted.overrides.length) return
-  return launchConfiguration('start', submitted.overrides)
+  if (submitted.activation !== activation) return
+  const configuration = submitted.overrides.length ? launchConfiguration('start', submitted.overrides) : undefined
+  return { id: submitted.id as string, configuration }
 }
 
 async function prepareCommand(dataRoot: string, flags: Set<string>) {
@@ -505,6 +521,7 @@ type Launch = ReturnType<typeof startSettings> & ReturnType<typeof parsePlatform
   service: string
   autostartService: string
   requestPath: string
+  startRequestId?: string
   configuration: PlatformConfiguration
   recover: boolean
 }
@@ -513,15 +530,13 @@ async function launchWithSystemd(input: Launch) {
   const { command, dataRoot, autostartService, readyTimeoutMs, overrides, flags, requestPath } = input
   // 已应用制品由所属单元在启动时校验。手动 restart 保留停旧进程前的只读预检。
   if (command === 'restart' || command === 'start' && !managedState(dataRoot) && !appliedPlatform(dataRoot)) await checkStart(input.startArgs)
+  const requestId = randomUUID()
   const unlock = await lockPlatformServiceOperation(dataRoot)
   try {
     const activation = checkInstalledLaunch(command, dataRoot, input.recover)
     const existing = command === 'start' ? managedState(dataRoot) : undefined
-    if (command === 'start' && !existing && !activation && existsSync(requestPath)) {
-      const fields = systemdServiceState(autostartService, 3000)
-      if (!fields || Number(fields.Job) > 0 || Number(fields.MainPID) > 0) {
-        throw new Error('已有 systemd 平台启动请求，请等待就绪或使用 restart 重新启动')
-      }
+    if (command === 'start' && !existing && !activation && hasPendingSystemdStart(autostartService)) {
+      throw new Error('已有 systemd 平台启动请求，请等待就绪或使用 restart 重新启动')
     }
     if (flags.has('--save')) setEnvironment({ root: programRoot, entries: overrides })
     if (command === 'stop' || command === 'restart') {
@@ -536,12 +551,12 @@ async function launchWithSystemd(input: Launch) {
     if (existing) return reportRunningSystemd(existing, input)
     const scratch = workspaceScratchDirectory(dataRoot, 'work')
     mkdirSync(join(scratch, 'operation-platform-start'), { recursive: true, mode: 0o700 })
-    writePlatformServiceRecord(dataRoot, requestPath, { activation, overrides: flags.has('--save') ? [] : overrides })
+    writePlatformServiceRecord(dataRoot, requestPath, { id: requestId, activation, overrides: flags.has('--save') ? [] : overrides })
     // 前台启动也会持有服务锁。这里只在锁内提交 systemd 请求，释放后再等就绪。
     try { systemctl(['reset-failed', autostartService]); systemctl(['start', autostartService, '--no-block']) }
     catch (error) { rmSync(requestPath, { force: true }); throw error }
   } finally { unlock() }
-  const state = await waitForService(dataRoot, readyTimeoutMs, readyTimeoutMs !== undefined)
+  const state = await waitForService(dataRoot, readyTimeoutMs, readyTimeoutMs !== undefined, requestId)
   console.log(`平台已启动（systemd）：${state.publicUrl ?? state.url}\nPID：${state.pid}\n日志：journalctl --user -u ${autostartService}`)
   return 0
 }
@@ -584,7 +599,9 @@ async function launchDirect(input: Launch) {
   const unlock = await lockPlatformServiceOperation(dataRoot)
   try {
     const activation = checkInstalledLaunch(command, dataRoot, recover)
-    const configuration = recover ? recoveryConfiguration(requestPath, activation) : undefined
+    const request = recover ? consumeSystemdStart(requestPath, activation) : undefined
+    const configuration = request?.configuration
+    if (request) input = { ...input, startRequestId: request.id }
     if (configuration) input = { ...input, ...startSettings(command, dataRoot, configuration, recover), configuration }
     if (flags.has('--save')) setEnvironment({ root: programRoot, entries: overrides })
     const startup = command === 'restart' ? await prepareRestart(input) : undefined
@@ -655,7 +672,7 @@ async function startDirectProcess(input: Launch, launch: { environment: NodeJS.P
   if (!birth) return await tracked.failStart()
   const bootstrapTarget = dataRoot === sourceBootstrapServicePath(programRoot) ? sourceDataRoot(programRoot) : undefined
   const state: State = { pid: child.pid, birth, programRoot, dataRoot, ...address!, publicUrlExplicit: explicitPublicUrl, log,
-    phase: bootstrapTarget ? 'initializing' : 'starting', detached: true, nodeHeapMb, bootstrapTarget }
+    phase: bootstrapTarget ? 'initializing' : 'starting', detached: true, nodeHeapMb, bootstrapTarget, startRequestId: input.startRequestId }
   tracked.started(state)
   writePlatformServiceRecord(dataRoot, join(service, 'state.json'), state)
   const forward = (signal: NodeJS.Signals) => { if (processBirth(state.pid) === state.birth) process.kill(-state.pid, signal) }
@@ -742,7 +759,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
   if (unusedBootstrapStop(command, requested, dataRoot)) { console.log('平台已停止'); return 0 }
   const autostartService = workspaceAutostartService(dataRoot)
   const service = workspaceLocalPath(dataRoot, 'platform-service')
-  const requestPath = join(dataRoot, '.tmp/work/operation-platform-start/next-start-env.json')
+  const requestPath = systemdStartRequestPath(dataRoot)
   if (recover && (!insideService(autostartService) || !flags.has('--foreground'))) {
     throw new ConfigurationError('--recover 仅供平台 systemd 服务恢复已应用制品')
   }

@@ -3,7 +3,8 @@ import { closeSync, constants, fstatSync, openSync, rmSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { assertPlatformInstallationGeneration, requireInstalledPlatformGeneration } from '../../host/hep-context/contracts/installed-workspace-identity.ts'
 import { platformUpdateControllerKey } from '../../host/hep-context/contracts/runtime-environment.ts'
-import { insidePlatformAutostartService, insideService } from './platform-autostart.mts'
+import { insidePlatformAutostartService, insideService, serviceOwner, workspaceAutostartService } from './platform-autostart.mts'
+import { hasPendingSystemdStart, lockPlatformServiceOperation } from './platform-lifecycle.mts'
 import { activationService, activationWorkerIdentity, finalizePlatformActivation, finishPlatformActivation, loadPlatformActivation,
   recordActivationPhase, stagedDirectory, updateDigest, updateReference, verifyActivationService, withPlatformActivationLock,
   type ActivationPhase, type OriginalActivation } from './platform-update-activation.mts'
@@ -54,7 +55,7 @@ export async function applyPlatformUpdate(source: PlatformUpdateSource, key: str
     const input = { ...prior, activationAttempt }
     let stage: { name: string; receipt: ReturnType<typeof recordActivationPhase> } | undefined
     try {
-      return await withVerifiedPlatformUpdate(source, key, programRoot, dataRoot, (media, verified, scratch) => {
+      return await withVerifiedPlatformUpdate(source, key, programRoot, dataRoot, async (media, verified, scratch) => {
         if (verified.manifestSha256 !== previous.release.manifestSha256) throw new Error('同一平台升级事务须使用原签名制品')
         const staging = basename(scratch.path)
         stage = { name: staging, receipt: recordActivationPhase(location, { ...input, pendingStage: staging }, 'preparing-activation') }
@@ -70,7 +71,14 @@ export async function applyPlatformUpdate(source: PlatformUpdateSource, key: str
           rmSync(join(scratch.path, name), { recursive: true, force: true })
         }
         const activation = { planSha256: updateDigest(plan), workerSha256: updateDigest(executable), staging }
-        return recordActivationPhase(location, stage.receipt, 'queued', { pendingStage: undefined, activation, preview: payload.preview })
+        const unlock = await lockPlatformServiceOperation(dataRoot)
+        try {
+          if (serviceOwner(dataRoot, programRoot) && !activationService(location)
+            && hasPendingSystemdStart(workspaceAutostartService(dataRoot))) {
+            throw new Error('平台正在启动，请在服务就绪后重试升级')
+          }
+          return recordActivationPhase(location, stage.receipt, 'queued', { pendingStage: undefined, activation, preview: payload.preview })
+        } finally { unlock() }
       })
     } catch (error) {
       if (stage) {

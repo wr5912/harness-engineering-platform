@@ -29,6 +29,7 @@ import { verifyPlatformUpdateMedia } from '../platform-update-media.mts'
 import { manifestName, platformUpdateTarget, signatureName, writePlatformUpdateManifest } from '../platform-update-manifest.mts'
 import { inventoryName, writeUpdateInventory } from '../platform-update-preview.mts'
 import { preparePlatformUpdate, readPlatformUpdatePlan } from '../platform-update-plan.mts'
+import { renderAutostartUnit, workspaceAutostartService } from '../platform-autostart.mts'
 import { allocateCommandScratch } from '../layout/temporary-gc.mts'
 import { programDependencyProjects } from '../program-dependencies.mts'
 import { dockerResourceVersions, verifyDockerResourceFiles } from '../docker-resources.mts'
@@ -1424,9 +1425,9 @@ async function checkPlatformActivation(t, roots, archive, key, signingKey, git) 
   const marker = name => join(controls.path, 'fixture-' + name)
   const id = randomUUID()
   const cli = fileURLToPath(new URL('../cli.mts', import.meta.url))
-  const spawnCli = (transaction, action, args, nodeArgs = []) => spawnSync('/bin/sh', ['-c', 'umask 077; exec "$@"', 'platform-update-fixture',
+  const spawnCli = (transaction, action, args, nodeArgs = [], commandEnv = env) => spawnSync('/bin/sh', ['-c', 'umask 077; exec "$@"', 'platform-update-fixture',
     process.execPath, ...nodeArgs, cli, action, '--program-root', programRoot, '--data-root', dataRoot, '--transaction-id', transaction, ...args],
-    { encoding: 'utf8', env, timeout: 60_000 })
+    { encoding: 'utf8', env: commandEnv, timeout: 60_000 })
   const runCli = (action, ...args) => {
     const result = spawnCli(id, action, args)
     assert.equal(result.status, 0, result.stderr + result.stdout)
@@ -1470,6 +1471,30 @@ async function checkPlatformActivation(t, roots, archive, key, signingKey, git) 
   }
   write(accountPath, '{"username":"fixture","password":"fixture"}')
   chmodSync(accountPath, 0o600)
+  const systemdHome = join(controls.path, 'systemd-home')
+  const systemd = workspaceAutostartService(dataRoot)
+  const systemctl = join(controls.path, 'bin/systemctl')
+  write(join(systemdHome, '.config/systemd/user', systemd), renderAutostartUnit(programRoot, dataRoot))
+  write(systemctl, '#!/bin/sh\ntest "$1 $2" = "--user show" || exit 9\nprintf "%s\\n" ActiveState=inactive Job=12 MainPID=0\n')
+  chmodSync(systemctl, 0o700)
+  const request = join(dataRoot, '.tmp/work/operation-platform-start/next-start-env.json')
+  const overrides = JSON.stringify({ id: randomUUID(), overrides: ['HEP_PLATFORM_PORT=18125'] })
+  write(request, overrides)
+  const waiting = randomUUID()
+  const args = ['--bundle', archive, '--trusted-key', key]
+  const testEnv = { ...env, HOME: systemdHome, PATH: dirname(systemctl) + ':' + env.PATH }
+  const planned = spawnCli(waiting, 'prepare-platform-update', args, [], testEnv)
+  assert.equal(planned.status, 0, planned.stderr || planned.stdout)
+  const blocked = spawnCli(waiting, 'apply-platform-update', args, [], testEnv)
+  assert.equal(blocked.status, 1, blocked.stderr || blocked.stdout)
+  assert.match(blocked.stderr, /平台正在启动/)
+  const deferred = readPlatformUpdatePlan(waiting, roots)
+  assert.equal(deferred.status, 'activation-failed')
+  assert.equal(deferred.worker, undefined)
+  assert.equal(deferred.pendingStage, undefined)
+  assert.equal(readFileSync(request, 'utf8'), overrides)
+  assert.equal(git(programRoot, 'rev-parse', 'HEAD'), oldCommit)
+  rmSync(request)
   launch('start')
   const old = JSON.parse(readFileSync(statePath, 'utf8'))
   try {
