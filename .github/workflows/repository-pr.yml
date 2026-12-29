@@ -1,0 +1,14 @@
+name: 保护主线
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    uses: wr5912/hep-lab/.github/workflows/repository-pr.yml@6750483ca99a2685c41dc536c9e50e91a48fd420
+    with:
+      domain: program
