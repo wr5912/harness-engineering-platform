@@ -4,7 +4,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
-import { assetContractPath, nativeHarnessContractPath, readBusinessAssetContract, validateBusinessAsset, verifyBusinessAssetCatalog } from '@harness-engineering-platform/hep-assets/business-asset-contract'
+import { assetContractPath, currentHarnessContractPath, readBusinessAssetContract, validateBusinessAsset, verifyBusinessAssetCatalog } from '@harness-engineering-platform/hep-assets/business-asset-contract'
 import { sha256 } from '@harness-engineering-platform/hep-assets/asset-files'
 import { createBusinessRepository, isolateBusinessEnvironment, writeNativeHarnessFixture } from '../../support/business-workspace.mjs'
 import { registerProgramPluginSources } from '../../support/program-plugin-sources.mjs'
@@ -12,7 +12,7 @@ import { registerProgramPluginSources } from '../../support/program-plugin-sourc
 const program = new URL('../../../', import.meta.url)
 const sources = registerProgramPluginSources(program)
 test.after(() => sources.deregister())
-const { businessAgentIdentities, businessDetail, businessEdit, businessSource, businessSources } = await import('@harness-engineering-platform/hep-assets/source')
+const { businessAgentIdentities, businessCatalogAsync, businessVersions, businessDetail, businessEdit, businessSource, businessSources } = await import('@harness-engineering-platform/hep-assets/source')
 const { dump, load } = createRequire(new URL('packages/host/hep-assets/package.json', program))('js-yaml')
 
 const provider = process.env.HARNESS_BUSINESS_AGENTS_ROOT
@@ -33,7 +33,7 @@ for (const [definition, name, invalid] of [
   ['releaseManifest', 'release-manifest-invalid-path.yaml', /include/],
 ]) {
   test(`消费业务合同样例 ${name}`, () => {
-    const contract = readBusinessAssetContract(provider)
+    const contract = readBusinessAssetContract(provider, null, definition === 'harness' ? 3 : 1)
     assert.ok(contract, '业务合同必须由业务仓提供')
     const validate = () => validateBusinessAsset(contract, definition, load(sample(name)), name)
     if (invalid) assert.throws(validate, invalid)
@@ -49,34 +49,33 @@ function workspace(t) {
   const harness = join(f.agent, 'harness.yaml')
   mkdirSync(dirname(schema), { recursive: true })
   copyFileSync(join(provider, assetContractPath), schema)
-  writeFileSync(harness, sample('harness.yaml'))
+  writeNativeHarnessFixture(f.business, f.agent, 'sample-agent', { name: '示例助手' })
   writeFileSync(join(f.business, 'manifest.yaml'), sample('manifest.yaml'))
   writeFileSync(join(f.business, 'release-manifest.yaml'), sample('release-manifest.yaml'))
   return { ...f, schema, harness }
 }
 
-test('原生 HOME 按 Harness 版本和固定提交选择合同', t => {
+test('原生 HOME 按工作树和固定提交选择各自的当前合同', t => {
   const f = workspace(t)
-  writeFileSync(f.harness, sample('harness-native-home.yaml'))
-  assert.throws(() => businessSource(f.root, f.source), /缺少同版本业务资产合同/)
-  f.git(['add', '.'])
+  const schema = join(f.business, currentHarnessContractPath)
+  f.git(['rm', '--', currentHarnessContractPath])
+  assert.throws(() => businessSource(f.root, f.source), /合同在工作树中缺失/)
   f.git(['commit', '-m', '提交缺少原生 HOME 合同的来源'])
   const incomplete = f.git(['rev-parse', 'HEAD'])
-  const schema = join(f.business, nativeHarnessContractPath)
-  copyFileSync(join(provider, nativeHarnessContractPath), schema)
+  assert.throws(() => businessSource(f.root, f.source), /缺少同版本业务资产合同/)
+  copyFileSync(join(provider, currentHarnessContractPath), schema)
   assert.throws(() => businessSource(f.root, `${f.source}@${incomplete}`), /缺少同版本业务资产合同/)
   writeFileSync(join(f.agent, 'deployment.env.example'), 'EXAMPLE_DEFAULT=project\n')
   const source = businessSource(f.root, f.source)
-  assert.equal(source.harness_schema_version, '2.0')
-  assert.equal(source.profile_manifest, 'agents/sample-agent/dsh/profiles/web/package.json')
+  assert.equal(source.harness_schema_version, '3.0')
+  assert.equal(source.profile_manifest, 'agents/sample-agent/dsh-home/profiles/web/package.json')
   assert.deepEqual(source.environment_defaults, { EXAMPLE_DEFAULT: 'project' })
   f.git(['add', '.'])
   f.git(['commit', '-m', '补齐原生 HOME 合同'])
   const pinned = f.git(['rev-parse', 'HEAD'])
   rmSync(schema)
   assert.throws(() => businessSource(f.root, f.source), /合同在工作树中缺失/)
-  assert.equal(businessSource(f.root, `${f.source}@${pinned}`).harness_schema_version, '2.0')
-  assert.equal(businessSource(f.root, `${f.source}@${f.commit}`).harness_schema_version, undefined)
+  assert.equal(businessSource(f.root, `${f.source}@${pinned}`).harness_schema_version, '3.0')
 })
 
 test('目录、详情和发布使用业务合同，编辑拒绝类型错误与合同外字段', async t => {
@@ -102,16 +101,20 @@ test('目录、详情和发布使用业务合同，编辑拒绝类型错误与�
   assert.throws(() => verifyBusinessAssetCatalog(f.business), /release-manifest\.yaml.*业务资产合同/)
 })
 
-test('进入 v3 资产目录后拒绝旧工作树和固定 v2，原生编辑沿用业务合同', async t => {
+test('旧工作树和固定 v2 统一拒绝，版本目录只列原生候选', async t => {
   const f = workspace(t)
   const agentId = 'sample-agent'
-  writeNativeHarnessFixture(f.business, f.agent, agentId, { version: '2.0' })
-  const legacy = readFileSync(f.harness, 'utf8')
-  f.git(['add', '.'])
-  f.git(['commit', '-m', '固定 v2 资产'])
-  const legacySource = `${f.source}@${f.git(['rev-parse', 'HEAD'])}`
-  writeNativeHarnessFixture(f.business, f.agent, agentId)
   const current = readFileSync(f.harness, 'utf8')
+  const old = load(current)
+  old.schema_version = '2.0'
+  old.loadable_assets.home = 'dsh'
+  const legacy = dump(old)
+  writeFileSync(f.harness, legacy)
+  f.git(['rm', '--', currentHarnessContractPath])
+  f.git(['add', '.'])
+  f.git(['commit', '-m', '固定缺少当前合同的旧资产'])
+  f.git(['tag', 'legacy-v2'])
+  const legacySource = `${f.source}@${f.git(['rev-parse', 'HEAD'])}`
   const wrongHome = load(current)
   wrongHome.loadable_assets.home = 'dsh'
   writeFileSync(f.harness, legacy)
@@ -123,7 +126,8 @@ test('进入 v3 资产目录后拒绝旧工作树和固定 v2，原生编辑沿�
   assert.throws(() => businessSource(f.root, legacySource), /旧装载合同已退役/)
   await assert.rejects(businessEdit(f.root, f.source, [{ path: 'harness.yaml', content: current, expected_sha256: sha256(legacy) }]), /旧装载合同已退役/)
   assert.equal(readFileSync(f.harness, 'utf8'), legacy)
-  writeFileSync(f.harness, current)
+  writeNativeHarnessFixture(f.business, f.agent, agentId, { name: '示例助手' })
+  assert.equal(readFileSync(f.harness, 'utf8'), current)
   assert.deepEqual(businessAgentIdentities(f.root, signal).agents.map(agent => agent.id), [agentId])
   const edits = content => [{ path: 'harness.yaml', content, expected_sha256: sha256(current) }]
   for (const preview of [true, false]) {
@@ -141,6 +145,9 @@ test('进入 v3 资产目录后拒绝旧工作树和固定 v2，原生编辑沿�
   const currentSource = `${f.source}@${f.git(['rev-parse', 'HEAD'])}`
   assert.throws(() => businessSource(f.root, legacySource), /旧装载合同已退役/)
   assert.equal(businessSource(f.root, currentSource).candidate_root, 'agents/sample-agent/dsh-home')
+  f.git(['tag', '-a', 'current-v3', '-m', '当前原生版本'])
+  assert.deepEqual(businessVersions(f.root, agentId).map(version => version.tag), ['current-v3'])
+  assert.deepEqual((await businessCatalogAsync(f.root)).agents[0].versions, businessVersions(f.root, agentId))
   await assert.rejects(businessEdit(f.root, currentSource, edits(current)), /只读/)
 })
 
@@ -149,25 +156,26 @@ test('仅修改业务仓扩展兼容字段，固定提交继承自己的合同',
   f.git(['add', '.'])
   f.git(['commit', '-m', '引入资产合同'])
   const pinned = f.git(['rev-parse', 'HEAD'])
-  const schema = JSON.parse(readFileSync(f.schema, 'utf8'))
-  const current = readBusinessAssetContract(f.business).version
+  const harnessSchema = join(f.business, currentHarnessContractPath)
+  const schema = JSON.parse(readFileSync(harnessSchema, 'utf8'))
+  const current = readBusinessAssetContract(f.business, null, 3).version
   const [major, minor] = current.split('.')
   const compatible = `${major}.${Number(minor) + 1}.0`
   schema.$id = schema.$id.replace(`/${current}/`, `/${compatible}/`)
   schema.$defs.agent.properties.display_hint = { type: 'string' }
-  writeFileSync(f.schema, JSON.stringify(schema))
-  const harness = load(sample('harness.yaml'))
+  writeFileSync(harnessSchema, JSON.stringify(schema))
+  const harness = load(readFileSync(f.harness, 'utf8'))
   harness.agent.display_hint = '业务仓新增的展示信息'
   writeFileSync(f.harness, dump(harness))
   assert.equal(businessDetail(f.root, f.source).harness.agent.display_hint, harness.agent.display_hint)
-  assert.equal(readBusinessAssetContract(f.business).version, compatible)
+  assert.equal(readBusinessAssetContract(f.business, null, 3).version, compatible)
   assert.equal(businessDetail(f.root, `${f.source}@${pinned}`).harness.agent.display_hint, undefined)
   assert.equal(businessSource(f.root, `${f.source}@${f.commit}`).source_commit, f.commit)
 
   schema.$id = schema.$id.replace(`/${compatible}/`, `/${Number(major) + 1}.0.0/`)
-  writeFileSync(f.schema, JSON.stringify(schema))
+  writeFileSync(harnessSchema, JSON.stringify(schema))
   assert.throws(() => businessSource(f.root, f.source), /合同版本不兼容/)
   assert.equal(businessDetail(f.root, `${f.source}@${pinned}`).name, '示例助手')
-  rmSync(f.schema)
+  rmSync(harnessSchema)
   assert.throws(() => businessSource(f.root, f.source), /合同在工作树中缺失/)
 })

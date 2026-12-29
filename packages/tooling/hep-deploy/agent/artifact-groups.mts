@@ -134,7 +134,7 @@ export function copyBusinessArtifact(artifact: LockedBusinessArtifact, source: s
 
 export function syncBusinessArtifacts(dataRoot: string, selector: string, mode: 'publish' | 'prepare') {
   if (mode === 'prepare' && selector.includes('@')) throw new Error('制品工作区准备需要当前业务检出')
-  const source = runtimeSource(dataRoot, selector, undefined, { requireCurrentContract: true })
+  const source = runtimeSource(dataRoot, selector)
   const candidate = resolve(source.repository_root, source.candidate_root, '..')
   const entries = verifiedArtifacts(candidate, dataRoot)
   if (!entries.length) throw new Error('当前智能体没有业务制品组声明')

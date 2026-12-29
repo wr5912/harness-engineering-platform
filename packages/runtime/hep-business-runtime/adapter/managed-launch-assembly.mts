@@ -366,8 +366,9 @@ function prepareManagedNativeTask(program: string, { directory, repository, name
 export function materializeManagedInstance(program: string, input: ManagedLaunchAssemblyInput) {
   if (input.lanAccess && input.analysis) throw new Error('归因实例只允许监听 127.0.0.1，不能启用 --lan-access')
   const { directory, analysis, contract } = input
+  if (contract.harness_schema_version !== '3.0') throw new Error('托管实例要求使用 dsh-home 的 Harness v3')
   const home = currentLaunchInput(program, input)
-  if (analysis || contract.harness_schema_version !== '3.0') {
+  if (analysis) {
     mkdirSync(directory, { recursive: true })
     return publishLaunch(program, input, home)
   }

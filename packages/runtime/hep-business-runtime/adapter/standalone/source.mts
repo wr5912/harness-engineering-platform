@@ -5,7 +5,7 @@ import { validateNativeWiring } from './native-wiring.mts'
 import { assertCandidatePath } from '@harness-engineering-platform/hep-assets/candidate-path'
 import { nativeHarnessBundle, nativeHarnessHome, readHarnessDeclaration } from '@harness-engineering-platform/hep-assets/harness-runtime-config'
 
-export function nativeStandalonePaths(profile: unknown, home: 'dsh' | 'dsh-home' = 'dsh') {
+export function nativeStandalonePaths(profile: unknown, home: 'dsh-home' = 'dsh-home') {
   const bundle = nativeHarnessBundle(profile, home)
   const profileDirectory = dirname(bundle)
   return {
@@ -39,7 +39,7 @@ export function standaloneSourcePatches(root: string, native: NativeStandalonePa
 export function nativeStandaloneProfile(root: string, native: NativeStandalonePaths, artifactPath?: (path: string) => string | undefined) {
   for (const path of [`${native.home}/AGENTS.md`, native.profilePatch, native.bundlePatch]) assertCandidatePath(root, path)
   const retired = ['workspace', 'presets', 'managed'].map(name => `${native.home}/${name}`)
-  if (native.home === 'dsh-home') retired.push('dsh')
+  retired.push('dsh')
   const legacy = retired.find(path => existsSync(join(root, path)))
   if (legacy) throw new Error(`原生 Harness 包含旧装载目录：${legacy}`)
   const manifest = JSON.parse(readFileSync(assertCandidatePath(root, native.profileManifest), 'utf8'))

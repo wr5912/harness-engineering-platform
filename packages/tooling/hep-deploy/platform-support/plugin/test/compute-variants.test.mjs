@@ -22,8 +22,9 @@ test('新登记拒绝 v2 并核对 v3 的原生装载入口', async t => {
   const variantId = 'VAR-native-fixture'
   const variant = join(f.agent, 'variants', variantId)
   const harness = join(variant, 'harness.yaml')
-  writeNativeHarnessFixture(f.business, variant, 'alpha', { version: '2.0' })
-  writeFileSync(harness, readFileSync(harness, 'utf8') + codeOnlyBinding)
+  writeNativeHarnessFixture(f.business, variant, 'alpha')
+  const current = readFileSync(harness, 'utf8')
+  writeFileSync(harness, current.replace("'3.0'", "'2.0'").replace('home: dsh-home', 'home: dsh') + codeOnlyBinding)
   f.git(['add', 'agents/alpha/variants'])
   f.git(['commit', '-m', '固定 v2 变体'])
   const handler = createBusinessAgentsHandler(root)
@@ -40,9 +41,7 @@ test('新登记拒绝 v2 并核对 v3 的原生装载入口', async t => {
   assert.match(rejected.error?.message ?? '', /Harness v3 和 dsh-home\//)
   assert.equal(existsSync(join(variant, 'variant.json')), false)
 
-  rmSync(join(variant, 'dsh'), { recursive: true })
-  writeNativeHarnessFixture(f.business, variant, 'alpha')
-  writeFileSync(harness, readFileSync(harness, 'utf8') + codeOnlyBinding)
+  writeFileSync(harness, current + codeOnlyBinding)
   const preset = 'dsh-home/profiles/web/harness-bundle/presets/alpha/agent.cordis.yml'
   rmSync(join(variant, preset))
   f.git(['add', '.'])
@@ -62,7 +61,7 @@ test('新登记拒绝 v2 并核对 v3 的原生装载入口', async t => {
 test('当前变体列表、重试登记和生成拒绝旧合同并保留历史 Git', async t => {
   const root = mkdtempSync(join(tmpdir(), 'compute-variant-historical-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const f = createBusinessRepository(root, { nativeVersion: '2.0' })
+  const f = createBusinessRepository(root, { nativeVersion: '1.0' })
   const variantId = 'VAR-historical'
   const variant = join(f.agent, 'variants', variantId)
   writeNativeHarnessFixture(f.business, variant, 'alpha')

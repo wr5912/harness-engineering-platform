@@ -9,9 +9,9 @@ import { atomicWrite, dataPath, sha256 } from '@harness-engineering-platform/hep
 import { assertAssetPath, candidateDigest, candidateFiles, candidateSnapshotAsync } from '@harness-engineering-platform/hep-assets/candidate-files'
 import { businessAssetRootExclusions, businessGitPathspec, businessIdentity, businessIdentityPath, businessSelector,
   BUSINESS_AGENT_ID as AGENT_ID, BUSINESS_VARIANT_ID, type BusinessIdentity } from '@harness-engineering-platform/hep-assets/business-identity'
-import { nativeHarnessHome, parseHarnessRuntime, readHarnessDeclaration } from '@harness-engineering-platform/hep-assets/harness-runtime-config'
+import { nativeHarnessBundle, parseHarnessRuntime, readHarnessDeclaration } from '@harness-engineering-platform/hep-assets/harness-runtime-config'
 import { AssetOperationError } from '@harness-engineering-platform/hep-assets/asset-error'
-import { readBusinessAssetContract, readBusinessManifest, validateAuthoredBusinessHarness,
+import { assertCurrentBusinessVersion, readBusinessAssetContract, readBusinessManifest, validateAuthoredBusinessHarness,
   validateBusinessAsset, validateBusinessHarness, verifyBusinessAssetCatalog } from '@harness-engineering-platform/hep-assets/business-asset-contract'
 import { businessExport } from '@harness-engineering-platform/hep-assets/business-module'
 import { assetText } from './asset-text.ts'
@@ -19,10 +19,9 @@ import { readBusinessAssetHistory } from '../contracts/business-git-history.ts'
 import { validateAssetSyntax } from './asset-syntax.ts'
 import { tryConfigLock } from '@harness-engineering-platform/hep-context/config-lock'
 import { withPublicationScratch, publishStagedDirectory } from '@harness-engineering-platform/hep-context/migration-file'
-import { defaultProgramRoot, workspaceLocalRelativePath } from '@harness-engineering-platform/hep-context/paths'
+import { workspaceLocalRelativePath } from '@harness-engineering-platform/hep-context/paths'
 import { sha256File } from '@harness-engineering-platform/hep-context/sha256-file'
 import { businessAgentsRoot } from '@harness-engineering-platform/hep-context/workspace'
-import { hasPlatformInstallation } from '@harness-engineering-platform/hep-context/installed-workspace-identity'
 export { businessIdentity }
 
 export function verifyBusinessCatalog(data: string, business: string) {
@@ -64,39 +63,25 @@ function relativeHarnessAsset(value: unknown): string {
 
 type ReadAsset = (path: string, optional?: boolean) => string | undefined
 
-function harnessProfile(base: string, harness: MapValue, read: ReadAsset) {
+function harnessProfile(base: string, harness: MapValue) {
+  assertCurrentBusinessVersion(`${base}/harness.yaml`, harness.schema_version)
   const assets = harness.loadable_assets
   if (!assets) throw new Error('业务 Harness 缺少 loadable_assets 装载声明')
-  const home = nativeHarnessHome(harness.schema_version)
-  const runtimeProfile = assets.profile ?? 'web'
+  const home = 'dsh-home'
+  if (assets.home !== home) throw new Error('原生装载须使用 dsh-home')
+  const runtimeProfile = assets.profile
   if (runtimeProfile !== 'web' && runtimeProfile !== 'sdk') throw new Error('loadable_assets.profile 只支持 web 或 sdk')
   const presetId = assets.preset_id
   if (typeof presetId !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(presetId)) throw new Error('preset_id 格式无效')
-  if (home) {
-    if (assets.home !== home || assets.profile !== runtimeProfile) throw new Error('原生装载须声明与合同版本匹配的 DSH HOME 和 Profile')
-    return { assets, home, runtimeProfile, presetId, patch: 'cordis.patch.yml', profile: `${home}/profiles/${runtimeProfile}/package.json` }
-  }
-  return { assets, home, runtimeProfile, presetId, ...archivedHarnessProfile(base, assets, runtimeProfile, read) }
+  return { assets, home, runtimeProfile, presetId, profile: `${home}/profiles/${runtimeProfile}/package.json` }
 }
 
-function archivedHarnessProfile(base: string, assets: MapValue, runtimeProfile: string, read: ReadAsset) {
-  if (assets.workspace !== 'dsh/workspace' || assets.preset_root !== 'dsh/presets' || assets.managed_root !== 'dsh/managed') {
-    throw new Error('装载目录必须位于 Candidate 的 dsh/workspace、dsh/presets 和 dsh/managed')
-  }
-  const patch = relativeHarnessAsset(assets.profile_patch)
-  if (!patch.startsWith('dsh/managed/')) throw new Error('profile_patch 必须位于 dsh/managed')
-  const conventional = `dsh/managed/${runtimeProfile}-profile.package.json`
-  const profile = Object.hasOwn(assets, 'profile_manifest') ? relativeHarnessAsset(assets.profile_manifest)
-    : read(`${base}/${conventional}`, true) === undefined ? undefined : conventional
-  return { patch: patch.slice('dsh/managed/'.length), profile }
-}
-
-function harnessEnvironment(base: string, harness: MapValue, home: string | undefined, read: ReadAsset) {
+function harnessEnvironment(base: string, harness: MapValue, read: ReadAsset) {
   const names = harness.credential_environment_keys ?? []
   if (!Array.isArray(names) || names.some(name => typeof name !== 'string' || !/^[A-Z][A-Z0-9_]*$/.test(name))) {
     throw new Error('credential_environment_keys 必须是环境变量名称列表')
   }
-  const path = `${base}/${home ? '' : 'dsh/workspace/'}deployment.env.example`
+  const path = `${base}/deployment.env.example`
   const text = read(path, true)
   const defaults = text === undefined ? {} : parseEnv(text)
   const invalid = Object.keys(defaults).find(name => !/^[A-Z][A-Z0-9_]*$/.test(name))
@@ -105,18 +90,18 @@ function harnessEnvironment(base: string, harness: MapValue, home: string | unde
 }
 
 export function harnessSource(agentId: string, base: string, harness: MapValue, read: ReadAsset, text: string): MapValue {
-  const { assets, home, runtimeProfile, presetId, patch, profile } = harnessProfile(base, harness, read)
+  const { assets, home, runtimeProfile, presetId, profile } = harnessProfile(base, harness)
   const runtime = parseHarnessRuntime(text)
   return {
-    agent_id: agentId, candidate_root: `${base}/${home ?? 'dsh'}`, profile: runtimeProfile,
+    agent_id: agentId, candidate_root: `${base}/${home}`, profile: runtimeProfile,
     ...(runtime ? { harness_runtime: runtime } : {}),
-    ...(home ? { harness_schema_version: harness.schema_version } : {}),
-    patch, preset: relativeHarnessAsset(assets.preset_file ?? `${presetId}/agent.cordis.yml`),
+    harness_schema_version: harness.schema_version,
+    patch: 'cordis.patch.yml', preset: relativeHarnessAsset(assets.preset_file ?? `${presetId}/agent.cordis.yml`),
     guard: assets.guard ? relativeHarnessAsset(assets.guard) : null,
-    config_markers: [home ? `/var/lib/dsh/profiles/${runtimeProfile}/harness-bundle/presets` : '/opt/dsh-presets'],
+    config_markers: ['/var/lib/dsh/' + nativeHarnessBundle(runtimeProfile, home).slice(home.length + 1) + '/presets'],
     ...(harness.business_entry === undefined ? {} : { business_entry: businessEntry(harness.business_entry) }),
-    required_env_names: [], ...harnessEnvironment(base, harness, home, read),
-    ...(profile ? { profile_manifest: `${base}/${relativeHarnessAsset(profile)}` } : {}),
+    required_env_names: [], ...harnessEnvironment(base, harness, read),
+    profile_manifest: `${base}/${profile}`,
   }
 }
 
@@ -152,16 +137,11 @@ export function businessSourceSelector(root: string, selector: string, candidate
 export function businessVersions(root: string, id: string) {
   if (!AGENT_ID.test(id)) throw new Error('业务智能体 ID 无效')
   const repository = businessAgentsRoot(root)
-  const current = usesCurrentBusinessContract(repository)
-  return git(repository, ['for-each-ref', '--sort=-creatordate', '--format=%(refname:strip=2)', 'refs/tags']).split('\n').filter(Boolean).flatMap(tag => {
-    const path = `refs/tags/${tag}:agents/${id}/harness.yaml`
-    const result = spawnSync('git', ['--no-replace-objects', 'cat-file', current ? '-p' : '-e', path], { cwd: repository, encoding: 'utf8' })
-    if (current && result.status === 0) {
-      try { if (readHarnessDeclaration(result.stdout).schema_version !== '3.0') return [] }
-      catch { return [] }
-    }
-    return result.status === 0 ? [{ tag, source_id: `business:${id}@${encodeURIComponent(tag)}`, commit: git(repository, ['rev-parse', `refs/tags/${tag}^{commit}`]) }] : []
-  })
+  const queries = businessVersionQueries(git(repository, businessTagRefs), [id])
+  if (!queries.length) return []
+  const result = spawnSync('git', gitReadVersionObjects, { cwd: repository, maxBuffer: businessVersionReadLimit, input: versionQueryInput(queries) })
+  if (result.status !== 0) throw new Error(result.stderr.toString().trim() || result.error?.message || '业务仓 Git 对象读取失败')
+  return parseBusinessVersionObjects([id], queries, result.stdout)[id]!
 }
 
 export function businessSource(root: string, selector: string, originOverride?: string): Record<string, any> {
@@ -169,9 +149,9 @@ export function businessSource(root: string, selector: string, originOverride?: 
 }
 
 function parseBusinessHarness(id: string, text: string, repository: string, commit?: string | null, path = `agents/${id}/harness.yaml`) {
-  const harness = load(text) as Record<string, any>
+  const harness = readHarnessDeclaration(text)
   validateBusinessHarness(repository, harness, path, commit)
-  if (harness?.agent?.id !== id) throw new Error('业务 Harness 与智能体 ID 不一致')
+  if (harness.agent?.id !== id) throw new Error('业务 Harness 与智能体 ID 不一致')
   return harness
 }
 
@@ -261,27 +241,24 @@ function fixedBusinessSnapshot(root: string, origin: string, identity: BusinessI
   return repository
 }
 
-function usesCurrentBusinessContract(repository: string) {
-  return hasPlatformInstallation(defaultProgramRoot()) || Boolean(readBusinessAssetContract(repository, null, 3))
+function isCurrentHarnessDeclaration(text: string) {
+  try {
+    const harness = readHarnessDeclaration(text)
+    return harness.schema_version === '3.0' && harness.loadable_assets?.home === 'dsh-home'
+  } catch { return false }
 }
 
-function assertCurrentBusinessVersion(path: string, version: unknown) {
-  if (version !== '3.0') throw new Error(`${path} 的旧装载合同已退役。请选择使用 dsh-home 的 Harness v3 业务版本。`)
-}
-
-function resolveBusinessSource(root: string, selector: string, originOverride?: string, requireCurrentContract = false) {
+function resolveBusinessSource(root: string, selector: string, originOverride?: string) {
   const identity = businessIdentity(selector), { id, tag, variantId } = identity
   const origin = originOverride ?? businessAgentsRoot(root), sourcePath = businessIdentityPath(identity)
-  const declaration = `${sourcePath}/harness.yaml`, current = requireCurrentContract || usesCurrentBusinessContract(origin)
+  const declaration = `${sourcePath}/harness.yaml`
   let repository = origin, base = sourcePath, commit: string | undefined
   if (tag !== undefined) {
     if (!tag) throw new Error('Git tag 不能为空')
     const pinnedCommit = /^[0-9a-f]{40}$/.test(tag)
     commit = git(origin, ['--no-replace-objects', 'rev-parse', '--verify', pinnedCommit ? `${tag}^{commit}` : `refs/tags/${tag}^{commit}`])
-    if (current) {
-      const text = git(origin, ['--no-replace-objects', 'cat-file', '-p', `${commit}:${declaration}`])
-      assertCurrentBusinessVersion(declaration, readHarnessDeclaration(text).schema_version)
-    }
+    const text = git(origin, ['--no-replace-objects', 'cat-file', '-p', `${commit}:${declaration}`])
+    parseBusinessHarness(id, text, origin, commit, declaration)
     repository = fixedBusinessSnapshot(root, origin, identity, commit)
     base = `agents/${id}`
   }
@@ -292,7 +269,6 @@ function resolveBusinessSource(root: string, selector: string, originOverride?: 
   const path = `${base}/harness.yaml`, text = read(path)!
   const assetContract = readBusinessAssetContract(origin, commit)
   const harness = parseBusinessHarness(id, text, origin, commit, `${sourcePath}/harness.yaml`)
-  if (current) assertCurrentBusinessVersion(declaration, harness.schema_version)
   const source: Record<string, any> = { ...harnessSource(id, base, harness, read, text), source_kind: 'business',
     ...(harness.loadable_assets ? { preset_id: harness.loadable_assets.preset_id } : {}),
     ...(assetContract && harness.agent.retention === 'ephemeral' ? { retention: 'ephemeral' } : {}),
@@ -302,9 +278,9 @@ function resolveBusinessSource(root: string, selector: string, originOverride?: 
   return { source, harness }
 }
 
-export function runtimeSource(root: string, selector: string, commit?: string, { requireCurrentContract = false } = {}): Record<string, any> {
+export function runtimeSource(root: string, selector: string, commit?: string): Record<string, any> {
   if (selector.startsWith('business:')) {
-    const { source } = resolveBusinessSource(root, selector, undefined, requireCurrentContract)
+    const { source } = resolveBusinessSource(root, selector)
     if (commit && source.source_commit !== commit.replace(/^git:/, '')) {
       throw new Error(source.variant_id ? '算力变体的固定 Git 提交不一致' : '固定提交与业务 Git tag 不一致；当前工作树不接受 source_ref')
     }
@@ -350,14 +326,12 @@ export function businessSources(root: string, repository = businessAgentsRoot(ro
 export function businessAgentIdentities(root: string, signal: AbortSignal) {
   const repository = businessAgentsRoot(root)
   const contract = readBusinessAssetContract(repository, null)
-  const current = usesCurrentBusinessContract(repository)
   const { entries, errors } = activeBusinessAgents(readBusinessManifest(repository, contract ?? null), id => {
     signal.throwIfAborted()
     const path = dataPath(repository, `agents/${id}/harness.yaml`)
     const stat = lstatSync(path)
     if (!stat.isFile() || stat.size > 1024 * 1024) throw new Error('Harness 须为不超过 1 MiB 的普通文件')
     const harness = parseBusinessHarness(id, readFileSync(path, 'utf8'), repository, null)
-    if (current) assertCurrentBusinessVersion(`agents/${id}/harness.yaml`, harness.schema_version)
     const name = typeof harness.agent.name === 'string' ? harness.agent.name : id
     return { id, name }
   })
@@ -402,31 +376,64 @@ export function businessList(root: string) {
     agents: Object.keys(catalog.sources).sort().map(id => businessDetail(root, id)) }
 }
 
-function gitAsync(repository: string, args: string[], signal?: AbortSignal, input?: string): Promise<string> {
+function gitAsync(repository: string, args: string[], signal?: AbortSignal): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = execFile('git', args, { cwd: repository, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, signal },
+    const child = execFile('git', args, { cwd: repository, encoding: 'utf8', maxBuffer: businessVersionReadLimit, signal },
       (error, stdout, stderr) => error ? reject(new Error(stderr.trim() || error.message)) : resolve(stdout.trim()))
-    child.stdin?.end(input)
+    child.stdin?.end()
   })
+}
+
+const businessVersionReadLimit = 8 * 1024 * 1024
+const businessTagRefs = ['--no-replace-objects', 'for-each-ref', '--sort=-creatordate', '--format=%(refname:strip=2)%09%(objectname)%09%(*objectname)', 'refs/tags']
+const gitReadVersionObjects = ['--no-replace-objects', 'cat-file', '--batch']
+type BusinessVersion = { tag: string; commit: string; source_id: string }
+
+function businessVersionQueries(refs: string, ids: string[]) {
+  const tags = refs.split('\n').filter(Boolean).map(row => {
+    const [tag, object, peeled] = row.split('\t')
+    return { tag: tag!, commit: peeled || object! }
+  })
+  return ids.flatMap(id => tags.map(tag => ({ id, ...tag, object: `${tag.commit}:agents/${id}/harness.yaml` })))
+}
+
+function versionQueryInput(queries: ReturnType<typeof businessVersionQueries>) {
+  return queries.map(query => query.object).join('\n') + '\n'
+}
+
+function parseBusinessVersionObjects(ids: string[], queries: ReturnType<typeof businessVersionQueries>, payload: Buffer) {
+  const result = Object.fromEntries(ids.map(id => [id, [] as BusinessVersion[]]))
+  let offset = 0
+  for (const row of queries) {
+    const lineEnd = payload.indexOf(10, offset)
+    if (lineEnd < 0) throw new Error('业务仓 Git tag 对象读取不完整')
+    const header = payload.toString('ascii', offset, lineEnd)
+    offset = lineEnd + 1
+    if (header === `${row.object} missing`) continue
+    const object = /^[a-f0-9]{40} (\w+) (\d+)$/.exec(header)
+    const size = Number(object?.[2])
+    const end = offset + size
+    if (!Number.isSafeInteger(size) || payload[end] !== 10) throw new Error('业务仓 Git tag 对象读取不完整')
+    if (object?.[1] === 'blob' && isCurrentHarnessDeclaration(payload.toString('utf8', offset, end))) {
+      result[row.id]!.push({ tag: row.tag, commit: row.commit, source_id: businessSelector({ id: row.id, tag: row.tag }) })
+    }
+    offset = end + 1
+  }
+  if (offset !== payload.length) throw new Error('业务仓 Git tag 对象读取不完整')
+  return result
 }
 
 export async function businessVersionCatalogAsync(root: string, ids: string[], signal?: AbortSignal) {
   for (const id of ids) if (!AGENT_ID.test(id)) throw new Error('业务智能体 ID 无效')
   const repository = businessAgentsRoot(root)
-  const rows = await gitAsync(repository, ['for-each-ref', '--sort=-creatordate', '--format=%(refname:strip=2)%09%(objectname)%09%(*objectname)', 'refs/tags'], signal)
-  const tags = rows.split('\n').filter(Boolean).map(row => {
-    const [tag, object, peeled] = row.split('\t')
-    return { tag: tag!, commit: peeled || object! }
-  })
-  const queries = ids.flatMap(id => tags.map(tag => ({ id, ...tag, object: `refs/tags/${tag.tag}:agents/${id}/harness.yaml` })))
-  const result = Object.fromEntries(ids.map(id => [id, [] as ReturnType<typeof businessVersions>]))
-  if (!queries.length) return result
-  const checked = (await gitAsync(repository, ['cat-file', '--batch-check=%(objecttype)'], signal, queries.map(row => row.object).join('\n') + '\n')).split('\n')
-  if (checked.length !== queries.length) throw new Error('业务仓 Git tag 对象读取不完整')
-  queries.forEach((row, index) => {
-    if (checked[index] === 'blob') result[row.id]!.push({ tag: row.tag, commit: row.commit, source_id: `business:${row.id}@${encodeURIComponent(row.tag)}` })
-  })
-  return result
+  const queries = businessVersionQueries(await gitAsync(repository, businessTagRefs, signal), ids)
+  const payload = queries.length ? await new Promise<Buffer>((resolve, reject) => {
+    const child = execFile('git', gitReadVersionObjects, { cwd: repository, encoding: 'buffer', maxBuffer: businessVersionReadLimit, signal },
+      (error, stdout, stderr) => error ? reject(new Error(stderr.toString().trim() || error.message)) : resolve(stdout))
+    child.stdin?.on('error', () => {})
+    child.stdin?.end(versionQueryInput(queries))
+  }) : Buffer.alloc(0)
+  return parseBusinessVersionObjects(ids, queries, payload)
 }
 
 export async function businessCatalogAsync(root: string, signal?: AbortSignal, worktreeStatus = false) {

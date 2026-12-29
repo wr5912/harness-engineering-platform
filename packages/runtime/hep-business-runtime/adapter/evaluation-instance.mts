@@ -509,11 +509,8 @@ function privateRuntimeMounts(repo: string, contract: Json, analysis?: string) {
 }
 
 function prepareEvaluationDirectory(repo: string, name: string, directory: string, contract: Json, analysis?: string) {
+  if (contract.harness_schema_version !== '3.0') throw new Error('评测实例要求使用 dsh-home 的 Harness v3')
   requireDirectory(directory)
-  if (contract.harness_schema_version !== '3.0') {
-    mkdirSync(directory, { recursive: true, mode: 0o755 })
-    return
-  }
   const root = requirePlatformLayout(PROGRAM_ROOT, repo)
   if (directory !== join(repo, '.hep/state/instances', name)) throw new Error('原生评测实例必须使用目录合同中的实例根')
   const seedPath = analysis ? undefined : contract.harness_runtime?.project_workspace?.path
@@ -547,8 +544,8 @@ async function provision(repo: string, registry: InstanceRegistry, name: string,
   const layout = prepareEvaluationDirectory(repo, name, directory, contract, analysis)
   writeJson(repo, join(directory, ownerFile), { schema_version: '1.0', name, project, workspace_id: workspace, asset_root: repo,
     instance_id: instanceId, ...(analysis ? { analysis_workspace: analysis } : {}),
-    ...(layout ? { harness_schema_version: contract.harness_schema_version } : {}) })
-  const temporary = layout && allocateTaskTemporaryDirectory(layout.root, relative(layout.root, join(layout.projectWorkspace, '.tmp')),
+    harness_schema_version: contract.harness_schema_version })
+  const temporary = allocateTaskTemporaryDirectory(layout.root, relative(layout.root, join(layout.projectWorkspace, '.tmp')),
     'workspace', undefined, user)
   try {
     return await launchPreparedEvaluation(repo, registry, directory, contract, policy, image, {

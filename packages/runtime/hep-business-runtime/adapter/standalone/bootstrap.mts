@@ -16,7 +16,7 @@ import { projectHarnessPresets } from '../../../../host/hep-assets/contracts/har
 import { runtimeInstallationClosure, projectRuntimePackages } from '../runtime-packages.mjs'
 import { redactText } from '../../../../host/hep-context/contracts/redaction.ts'
 import { nativeStandaloneProfile, readNativeStandalonePaths, standaloneSourcePatches, type NativeStandalonePaths } from './source.mts'
-import { compatibleProfileBundles, linkManagedProfileBundles, linkProfileBundle, managedProfileBundles } from '../profile-bundles.mts'
+import { linkManagedProfileBundles, linkProfileBundle, managedProfileBundles } from '../profile-bundles.mts'
 
 const patchSchema = DEFAULT_SCHEMA.extend(new (Type as any)('tag:yaml.org,2002:js', { kind: 'scalar', construct: (value: string) => ({ __dshExpression: value }), represent: (value: any) => value.__dshExpression, predicate: (value: any) => Boolean(value && typeof value === 'object' && typeof value.__dshExpression === 'string') }))
 const forbidden = /(?:harness-platform|harness-business-runtime|harness-model-runtime|business-runtime\.js|platform-mcp-manager|business\/mcp-manager|\/business-control\/)/
@@ -198,11 +198,7 @@ export function generateProfile(config: StandaloneConfig, home: string, root: st
     { id: 'web', config: { fetchProvider: 'harness-offline-knowledge' } } as any,
   )
   write(join(home, 'standalone/runtime.patch.yml'), dump([...sdkBase, ...business, ...runtimePatch], { schema: patchSchema, noRefs: true, lineWidth: -1 } as any))
-  if (native?.home === 'dsh') {
-    const { manifest } = nativeStandaloneProfile(nativeRoot(root), native)
-    manifest.dsh.profile.bundles = compatibleProfileBundles(manifest.dsh.profile.bundles)
-    write(join(profileDir, 'package.json'), JSON.stringify(manifest, null, 2) + '\n')
-  } else if (!native) {
+  if (!native) {
     writeProfileManifest(profileDir, join(nativeDsh(root, 'managed'), 'web-profile.package.json'), sdk)
   }
   if (updateModel) write(modelPatchPath(root, home, config.profile), dump(config.modelPatch, { schema: patchSchema, noRefs: true, lineWidth: -1 } as any))

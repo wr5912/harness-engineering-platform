@@ -10,12 +10,11 @@ import { AssetOperationError } from './asset-error.ts'
 import { dataPath, sha256 } from './asset-files.ts'
 
 export const assetContractPath = metadata.hepAssetContractPath
-export const nativeHarnessContractPath = 'contract/asset-contract.v2.schema.json'
 export const currentHarnessContractPath = metadata.hepHarnessAssetContractPath
-const contractPaths = { 1: assetContractPath, 2: nativeHarnessContractPath, 3: currentHarnessContractPath } as const
-export type AssetContractMajor = keyof typeof contractPaths
-const definitions = ['harness', 'manifest', 'releaseManifest'] as const
-type Definition = typeof definitions[number] | 'variantRegistration'
+const contractPaths = { 1: assetContractPath, 3: currentHarnessContractPath } as const
+type AssetContractMajor = keyof typeof contractPaths
+const definitions = ['manifest', 'releaseManifest'] as const
+type Definition = typeof definitions[number] | 'harness' | 'variantRegistration'
 type Contract = {
   version: string
   range: string
@@ -78,20 +77,18 @@ export function readBusinessAssetContract(repository: string, commit?: string | 
   return contract
 }
 
+export function assertCurrentBusinessVersion(path: string, version: unknown) {
+  if (version !== '3.0') throw new AssetOperationError('invalid_asset', `${path} 的旧装载合同已退役。请选择使用 dsh-home 的 Harness v3 业务版本。`)
+}
+
 export function validateBusinessHarness(repository: string, value: unknown, path: string, commit?: string | null): void {
-  const version = (value as { schema_version?: string } | null)?.schema_version
-  if (version !== '2.0' && version !== '3.0') {
-    validateBusinessAsset(readBusinessAssetContract(repository, commit), 'harness', value, path)
-    if (version !== undefined && version !== '1.0') throw Error(`${path} 的 Harness 版本不受支持`)
-    return
-  }
-  const contractMajor = version === '3.0' ? 3 : 2
-  const contract = readBusinessAssetContract(repository, commit, contractMajor)
-  if (!contract) throw Error(`${path} 缺少同版本业务资产合同：${contractPaths[contractMajor]}`)
+  assertCurrentBusinessVersion(path, (value as { schema_version?: string } | null)?.schema_version)
+  const contract = readBusinessAssetContract(repository, commit, 3)
+  if (!contract) throw Error(`${path} 缺少同版本业务资产合同：${currentHarnessContractPath}`)
   validateBusinessAsset(contract, 'harness', value, path)
 }
 
-/** 研发写入使用当前合同。固定 Git 来源的读取仍按其声明的历史合同。 */
+/** 研发写入及固定 Git 来源都使用各自版本声明的 Harness v3 合同。 */
 export function validateAuthoredBusinessHarness(repository: string, value: unknown, path: string, commit?: string | null): void {
   if ((value as { schema_version?: string } | null)?.schema_version !== '3.0') {
     throw new AssetOperationError('invalid_asset', `${path} 必须使用 Harness v3 和 dsh-home/`)

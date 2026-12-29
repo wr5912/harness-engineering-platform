@@ -6,10 +6,11 @@ import { isBuiltin } from 'node:module'
 import { isDeepStrictEqual } from 'node:util'
 import { dump, load } from 'js-yaml'
 import { atomicWrite, dataPath } from '@harness-engineering-platform/hep-assets/asset-files'
+import { AssetOperationError } from '@harness-engineering-platform/hep-assets/asset-error'
 import { candidateDigest } from '@harness-engineering-platform/hep-assets/candidate-files'
 import { businessSource } from '@harness-engineering-platform/hep-assets/source'
 import { businessAssetRootExclusions } from '@harness-engineering-platform/hep-assets/business-identity'
-import { readBusinessAssetContract, validateBusinessAsset, type AssetContractMajor } from '@harness-engineering-platform/hep-assets/business-asset-contract'
+import { readBusinessAssetContract, validateBusinessAsset } from '@harness-engineering-platform/hep-assets/business-asset-contract'
 import { programRoot } from '@harness-engineering-platform/hep-context/workspace'
 import { businessArtifacts } from '@harness-engineering-platform/hep-deploy/agent-artifacts'
 import { assetCompiler, AssetCompileError, compileManagedAsset, protectedBuildSource, recordedBuildSource } from '@harness-engineering-platform/hep-engineering/asset-compiler'
@@ -32,7 +33,7 @@ class BuildError extends Error {
 }
 function buildFailure(error: unknown, signal?: AbortSignal): Result {
   if (signal?.aborted) return { ok: false, error: { code: 'aborted', message: '构建已取消' } }
-  if (error instanceof BuildError || error instanceof AssetCompileError) {
+  if (error instanceof BuildError || error instanceof AssetCompileError || error instanceof AssetOperationError) {
     return { ok: false, error: { code: error.code, message: error.message } }
   }
   return { ok: false, error: { code: 'build_failed', message: '资产构建失败，请核对 Managed 入口和已准备依赖' } }
@@ -157,8 +158,8 @@ export function createAssetBuildHandler(assetRoot: string, standardDependencies:
     if (typeof entryPath !== 'string' || !entryPath.startsWith(source.pluginDirectory + '/') || !entryPath.endsWith('.ts') || entryPath.endsWith('.d.ts')) throw new BuildError('invalid_request', '入口必须是 Harness Managed 中的 TypeScript 文件')
     const entry = dataPath(source.candidate, entryPath), outputPath = entryPath.replace(/\.ts$/, '.mjs'), output = dataPath(source.candidate, outputPath)
     const changeFile = source.manifest, changeText = readFileSync(changeFile, 'utf8'), change = load(changeText) as Body
-    const contractMajor: AssetContractMajor = change.schema_version === '3.0' ? 3 : change.schema_version === '2.0' ? 2 : 1
-    const contract = readBusinessAssetContract(source.repository, source.commit, contractMajor)
+    const contract = readBusinessAssetContract(source.repository, source.commit, 3)
+    if (!contract) throw new BuildError('invalid_request', '缺少当前 Harness v3 业务资产合同，请重新预览')
     const program = programRoot(), compilerReceipt = assetCompiler(program).receipt
     let receipts!: Body, buildDigest!: string
     const built = await compileManagedAsset({ program, candidate: source.candidate, entry, output,
@@ -177,9 +178,9 @@ export function createAssetBuildHandler(assetRoot: string, standardDependencies:
       try { validateBusinessAsset(contract, 'harness', updated, 'harness.yaml') }
       catch (error) { throw new BuildError('invalid_request', (error as Error).message) }
     }
-    const value = { experiment_id: source.id, candidate_sha256: before, ...receipt, asset_contract_sha256: contract?.sha256 ?? null,
+    const value = { experiment_id: source.id, candidate_sha256: before, ...receipt, asset_contract_sha256: contract.sha256,
       notes: ['仅完成固定编译和类型检查；未装载插件、启动实例或验证业务行为。'] }
-    return { source, before, updated, changeFile, changeText, output, artifact: built.artifact, receipt, contractMajor,
+    return { source, before, updated, changeFile, changeText, output, artifact: built.artifact, receipt,
       value: { ...value, preview_sha256: hash(JSON.stringify(value)) } }
   }
   function publish(prepared: Awaited<ReturnType<typeof prepare>>) {
@@ -197,11 +198,11 @@ export function createAssetBuildHandler(assetRoot: string, standardDependencies:
     }
   }
   function assertPublishable(prepared: Awaited<ReturnType<typeof prepare>>, body: Body) {
-    const { source, before, changeFile, changeText, contractMajor, value } = prepared
+    const { source, before, changeFile, changeText, value } = prepared
     if (source.readonly) throw new BuildError('invalid_request', 'Git tag 或固定提交的 Harness 只读；请在当前工作树构建后再创建版本')
     if (!body.expected_candidate_sha256 || body.expected_preview_sha256 !== value.preview_sha256) throw new BuildError('conflict', '请先预览并构建同一份资产')
     if (sourceDigest(source) !== before || readFileSync(changeFile, 'utf8') !== changeText) throw new BuildError('conflict', '保存前 Harness 已变化')
-    const contractSha256 = readBusinessAssetContract(source.repository, undefined, contractMajor)?.sha256 ?? null
+    const contractSha256 = readBusinessAssetContract(source.repository, undefined, 3)?.sha256
     if (contractSha256 !== value.asset_contract_sha256) throw new BuildError('conflict', '保存前业务资产合同已变化，请重新预览')
   }
   return async (method: string, body: Body, signal?: AbortSignal): Promise<Result> => {

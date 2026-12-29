@@ -55,21 +55,17 @@ test('已声明业务仓的评测文件不能替代 Harness 描述', t => {
   assert.throws(() => resolveSource(source, { repo }), /harness\.yaml/)
 })
 
-test('声明的 managed patch 拒绝符号链接', t => {
+test('原生 Preset 拒绝符号链接和额外硬链接', t => {
   const repo = directory(t), { agent, source } = createBusinessRepository(repo)
-  const external = join(repo, 'external.patch.yml')
-  writeFileSync(external, '[]\n')
-  const manifest = join(agent, 'harness.yaml')
-  writeFileSync(manifest, readFileSync(manifest, 'utf8').replace('main.patch.yml', 'linked.patch.yml'))
-  symlinkSync(external, join(agent, 'dsh/managed/linked.patch.yml'))
-  assert.throws(() => resolveSource(source, { repo }), /source file/)
-})
-
-test('声明的 managed patch 有第二个硬链接时拒绝加载', t => {
-  const repo = directory(t), { agent, source } = createBusinessRepository(repo)
-  const managed = join(agent, 'dsh/managed')
-  linkSync(join(managed, 'main.patch.yml'), join(managed, 'shared.patch.yml'))
-  assert.throws(() => resolveSource(source, { repo }), /source file/)
+  const preset = join(agent, 'dsh-home/profiles/web/harness-bundle/presets/alpha/agent.cordis.yml')
+  const external = join(repo, 'external-preset.yml')
+  writeFileSync(external, readFileSync(preset))
+  rmSync(preset)
+  symlinkSync(external, preset)
+  assert.throws(() => resolveSource(source, { repo }), /符号链接|unsafe native Harness file/)
+  rmSync(preset)
+  linkSync(external, preset)
+  assert.throws(() => resolveSource(source, { repo }), /unsafe native Harness file/)
 })
 
 test('固定原生业务来源从摘要制品库核对 Preset 的插件入口', t => {
@@ -83,7 +79,6 @@ test('固定原生业务来源从摘要制品库核对 Preset 的插件入口', 
   const bytes = 'export const name = "fixed-fixture"\n'
   const digest = createHash('sha256').update(bytes).digest('hex')
   const name = '@fixture/alpha'
-  rmSync(join(agent, 'dsh'), { recursive: true })
   put(join(business, currentHarnessContractPath), readFileSync(join(businessContractOwner, currentHarnessContractPath)))
   put(join(agent, 'harness.yaml'), { schema_version: '3.0', agent: { id: 'alpha' },
     loadable_assets: { home: 'dsh-home', profile: 'web', preset_id: 'alpha' } })

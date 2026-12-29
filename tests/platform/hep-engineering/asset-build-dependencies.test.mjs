@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { platformPluginTypeSources } from '@harness-engineering-platform/hep-context/plugin-catalog'
@@ -59,17 +59,20 @@ test('依赖命令区分超时、输出超限、终止信号与退出码，不�
     assert.doesNotMatch(error.message, /unknown|private-installer-output/); return true
   })
 })
-const id = 'business:alpha', base = 'agents/alpha', entry = 'dsh/managed/plugin/index.ts'
+const id = 'business:alpha', base = 'agents/alpha', entry = 'dsh-home/profiles/web/harness-bundle/plugins/plugin/index.ts'
 const write = (root, path, value) => { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), value) }
 function fixture(t) {
   const directory = mkdtempSync(join(tmpdir(), 'asset-build-')), root = join(directory, 'business'), data = join(directory, 'data')
   t.after(() => rmSync(directory, { recursive: true, force: true }))
   write(data, 'config/repositories.json', JSON.stringify({ repositories: [{ id: 'business-agents', path: root }] }))
   write(root, 'manifest.yaml', 'agents:\n- {agent_id: alpha, path: agents/alpha, status: active}\n')
-  write(root, `${base}/harness.yaml`, 'agent: {id: alpha, name: Alpha}\nmarker: 保留原合同\nloadable_assets:\n  workspace: dsh/workspace\n  preset_root: dsh/presets\n  managed_root: dsh/managed\n  preset_id: alpha\n  profile_patch: dsh/managed/alpha.patch.yml\n')
-  write(root, `${base}/dsh/workspace/AGENTS.md`, '遵循输入规则。\n')
-  write(root, `${base}/dsh/presets/alpha/agent.cordis.yml`, '[]\n')
-  write(root, `${base}/dsh/managed/alpha.patch.yml`, '[]\n')
+  writeNativeHarnessFixture(root, join(root, base), 'alpha', { name: 'Alpha' })
+  const declaration = `${base}/harness.yaml`
+  const harness = load(readFileSync(join(root, declaration), 'utf8'))
+  harness.agent.notes = '保留原合同'
+  harness.project_workspace = { path: 'project' }
+  write(root, declaration, dump(harness))
+  write(root, `${base}/project/README.md`, '遵循输入规则。\n')
   write(root, `${base}/${entry}`, "export const name='alpha'; export const inject=[]; export function apply(ctx:any){ctx.value=1}\n")
   const git = (...args) => {
     const result = spawnSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgSign=false', ...args], { cwd: root, encoding: 'utf8' })
@@ -79,15 +82,12 @@ function fixture(t) {
   git('add', '.'); git('commit', '-m', 'business fixture')
   return { root, data, git, candidate: join(root, base), change: () => load(readFileSync(join(root, `${base}/harness.yaml`), 'utf8')) }
 }
-test('受控构建绑定业务合同，旧合同阻止写入，兼容合同的制品可重新装载', async t => {
+test('受控构建绑定业务合同，缺少构建字段时阻止写入，兼容合同的制品可重新装载', async t => {
   const f = fixture(t), handler = createAssetBuildHandler(f.data)
   const provider = process.env.HARNESS_BUSINESS_AGENTS_ROOT
     ?? join(programRoot, '../manager-workspace/business-agents')
-  const contractPath = 'contract/asset-contract.v1.schema.json'
+  const contractPath = 'contract/asset-contract.v3.schema.json'
   const schema = readFileSync(join(provider, contractPath), 'utf8')
-  const harness = { ...f.change(), schema_version: '1.0' }
-  delete harness.marker
-  write(f.root, `${base}/harness.yaml`, dump(harness))
   write(f.root, contractPath, schema)
   const request = { experiment_id: id, entry_path: entry }
   const preview = await handler('preview', request)
@@ -96,12 +96,12 @@ test('受控构建绑定业务合同，旧合同阻止写入，兼容合同的�
   const confirmed = { ...request, expected_candidate_sha256: preview.value.candidate_sha256,
     expected_preview_sha256: preview.value.preview_sha256 }
   const older = JSON.parse(schema)
-  older.$id = older.$id.replace(/\/\d+\.\d+\.\d+\//, '/1.1.0/')
+  older.$id = older.$id.replace(/\/\d+\.\d+\.\d+\//, '/3.1.0/')
   delete older.$defs.harness.properties.asset_builds
   write(f.root, contractPath, JSON.stringify(older))
   const rejected = await handler('build', confirmed)
   assert.equal(rejected.ok, false, JSON.stringify(rejected))
-  assert.match(rejected.error.message, /1\.1\.0.*asset_builds/)
+  assert.match(rejected.error.message, /3\.1\.0.*asset_builds/)
   assert.equal(f.change().asset_builds, undefined)
   assert.equal(existsSync(join(f.candidate, entry.replace('.ts', '.mjs'))), false)
   write(f.root, contractPath, schema)
@@ -109,6 +109,21 @@ test('受控构建绑定业务合同，旧合同阻止写入，兼容合同的�
   assert.equal(built.ok, true, JSON.stringify(built))
   assert.equal(f.change().asset_builds[entry].esm_sha256, built.value.esm_sha256)
   assert.equal(businessSource(f.data, id).source_id, id)
+})
+test('资产构建在写入前拒绝没有当前合同的旧业务工作树', async t => {
+  const f = fixture(t)
+  const declaration = `${base}/harness.yaml`
+  write(f.root, declaration, dump({ ...f.change(), schema_version: '1.0' }))
+  rmSync(join(f.root, 'contract/asset-contract.v3.schema.json'))
+  const before = candidateDigest(f.candidate)
+  const handler = createAssetBuildHandler(f.data)
+  for (const action of ['preview', 'build']) {
+    const result = await handler(action, { experiment_id: id, entry_path: entry })
+    assert.equal(result.error?.code, 'invalid_asset')
+    assert.match(result.error?.message ?? '', /旧装载合同已退役/)
+  }
+  assert.equal(candidateDigest(f.candidate), before)
+  assert.equal(existsSync(join(f.candidate, entry.replace('.ts', '.mjs'))), false)
 })
 test('业务Harness构建不执行模块或package scripts，保留DSH原生共享模块引用', async t => {
   const f = fixture(t), marker = join(f.root, 'executed'), handler = createAssetBuildHandler(f.data)
@@ -128,20 +143,20 @@ test('业务Harness构建不执行模块或package scripts，保留DSH原生共�
   assert.ok(evidence.sources.some(item => item.origin === 'candidate' && item.path === entry && item.content.includes('writeFileSync')))
   assert.ok(evidence.sources.some(item => item.origin === 'platform' && item.path === 'packages/host/hep-context/contracts/dsh-runtime.ts'))
   assert.equal(existsSync(marker), false)
-  assert.equal(f.change().marker, '保留原合同'); assert.equal(f.change().compute_variant_build, undefined)
+  assert.equal(f.change().agent.notes, '保留原合同'); assert.equal(f.change().compute_variant_build, undefined)
   write(f.root, `${base}/${entry}`, 'export const value=2\n')
   assert.equal(inspectAssetBuild(f.data, id, entry).verified, false)
   assert.deepEqual(assetBuildReviewEvidence(f.data, id).generated, [])
 })
 test('固定 Harness 审读使用该 Git 版本声明的制品输入', async t => {
   const f = fixture(t)
-  const helper = 'dsh/managed/plugin/shared.mjs', checksums = 'dsh/managed/plugin/SHA256SUMS'
+  const helper = 'dsh-home/profiles/web/harness-bundle/plugins/plugin/shared.mjs', checksums = 'dsh-home/profiles/web/harness-bundle/plugins/plugin/SHA256SUMS'
   const content = 'export const shared = 42\n', sha256 = createHash('sha256').update(content).digest('hex')
   write(f.root, '.gitignore', `/${base}/${helper}\n`)
   write(f.candidate, helper, content)
   write(f.candidate, helper.replace('.mjs', '.d.mts'), 'export const shared: number\n')
   write(f.candidate, checksums, `${sha256}  shared.mjs\n`)
-  write(f.candidate, 'dsh/managed/artifacts.json', JSON.stringify({ schemaVersion: 1, groups: [{ checksums, files: ['shared.mjs'] }] }))
+  write(f.candidate, 'dsh-home/profiles/web/harness-bundle/plugins/artifacts.json', JSON.stringify({ schemaVersion: 1, groups: [{ checksums, files: ['shared.mjs'] }] }))
   write(f.candidate, entry, "import { shared } from './shared.mjs'; export const value = shared\n")
   const handler = createAssetBuildHandler(f.data), request = { experiment_id: id, entry_path: entry }
   const preview = await handler('preview', request)
@@ -197,7 +212,7 @@ test('受控构建的预览和制品字节与调用目录无关', t => {
 test('审读分类复用实际构建核验，陈旧制品、依赖与回执回退全文', async t => {
   const f = fixture(t), handler = createAssetBuildHandler(f.data)
   write(f.root, `${base}/${entry}`, readFileSync(join(f.candidate, entry), 'utf8') + `/*${'x'.repeat(16_384)}*/\n`)
-  write(f.root, `${base}/dsh/managed/handwritten.mjs`, 'export const handwritten=true\n')
+  write(f.root, `${base}/dsh-home/profiles/web/harness-bundle/plugins/handwritten.mjs`, 'export const handwritten=true\n')
   const preview = await handler('preview', { experiment_id: id, entry_path: entry })
   assert.equal(preview.ok, true, JSON.stringify(preview))
   const result = await handler('build', { experiment_id: id, entry_path: entry, expected_candidate_sha256: preview.value.candidate_sha256, expected_preview_sha256: preview.value.preview_sha256 })
@@ -250,7 +265,7 @@ sys.exit(child.returncode)
     assert.deepEqual(assetBuildReviewEvidence(f.data, id).generated, [], mutation)
     writeFileSync(output, artifact)
     writeFileSync(changePath, change)
-    rmSync(join(f.candidate, 'dsh/managed/plugin/package.json'), { force: true })
+    rmSync(join(f.candidate, 'dsh-home/profiles/web/harness-bundle/plugins/plugin/package.json'), { force: true })
   }
   assert.equal(candidateDigest(f.candidate), before)
   const legacy = load(change), receipt = legacy.asset_builds[entry]
@@ -274,7 +289,7 @@ sys.exit(child.returncode)
 })
 test('仅使用原生模块的入口不被其他插件未准备的依赖阻塞', async t => {
   const f = fixture(t), handler = createAssetBuildHandler(f.data)
-  write(f.root, `${base}/dsh/managed/other/package.json`, '{"dependencies":{"unprepared":"1.0.0"}}')
+  write(f.root, `${base}/dsh-home/profiles/web/harness-bundle/plugins/other/package.json`, '{"dependencies":{"unprepared":"1.0.0"}}')
   write(f.root, `${base}/${entry}`, "import {hasSpillNotice} from '@deepseek-ai/dsh-spill-policy/notice'; export function apply(text:string){return hasSpillNotice(text)}\n")
   assert.equal(resolvePreparedAssetDependencies(f.data, id).status, 'pending')
   const preview = await handler('preview', { experiment_id: id, entry_path: entry })
@@ -299,7 +314,8 @@ test('完整构建输入包含声明文件背后的实际JS和JSON，不执行�
   write(f.root, `${base}/support/helper.mjs`, helperSource)
   write(f.root, `${base}/support/helper.d.mts`, 'export declare const business:number\n')
   write(f.root, `${base}/support/data.json`, '{"route":"bulk"}\n')
-  write(f.root, `${base}/${entry}`, "import {business} from '../../../support/helper.mjs'; import data from '../../../support/data.json'; export function apply(){return {business,data}}\n")
+  const support = relative(dirname(entry), 'support')
+  write(f.root, `${base}/${entry}`, `import {business} from '${support}/helper.mjs'; import data from '${support}/data.json'; export function apply(){return {business,data}}\n`)
   const preview = await handler('preview', { experiment_id: id, entry_path: entry })
   assert.equal(preview.ok, true, JSON.stringify(preview))
   assert.equal(preview.value.source_inputs_version, 1)
@@ -316,7 +332,7 @@ test('完整构建输入包含声明文件背后的实际JS和JSON，不执行�
 })
 test('编译首次发现凭据输入即拒绝，不生成会在全文审读中泄露正文的制品', async t => {
   const f = fixture(t), handler = createAssetBuildHandler(f.data)
-  write(f.root, `${base}/dsh/managed/plugin/.env.json`, '{"test":"fixture-only"}\n')
+  write(f.root, `${base}/dsh-home/profiles/web/harness-bundle/plugins/plugin/.env.json`, '{"test":"fixture-only"}\n')
   write(f.root, `${base}/${entry}`, "import data from './.env.json'; export function apply(){return data}\n")
   const preview = await handler('preview', { experiment_id: id, entry_path: entry })
   assert.equal(preview.ok, false, JSON.stringify(preview))
@@ -420,7 +436,7 @@ test('旧 SDK 回执可按原字节复验，新编译拒绝旧目录中的源码
   assert.deepEqual(inspectAssetBuild(f.data, id, entry).reasons, ['共享运行器已变化'])
   assert.deepEqual(assetBuildReviewEvidence(f.data, id).generated, [])
 
-  const output = join(f.candidate, 'dsh/managed/plugin/blocked.mjs')
+  const output = join(f.candidate, 'dsh-home/profiles/web/harness-bundle/plugins/plugin/blocked.mjs')
   for (const [legacyWorkflow, source] of [
     [false, `export {value} from ${JSON.stringify(join(program, extra))}\n`],
     [true, `export type {Fixture} from ${JSON.stringify(join(program, extra))}; export const name='alpha'; export const inject=[]; export function apply(){}\n`],
@@ -450,7 +466,7 @@ test('旧工作流编译模式使用当前 SDK 并保留 DSH 插件导出校验'
   assert.equal(existsSync(join(program, 'packages/tooling/hep-deploy/platform-support/plugin/src/workflows')), false)
 
   const source = join(f.candidate, entry)
-  const output = join(f.candidate, 'dsh/managed/plugin/legacy.mjs')
+  const output = join(f.candidate, 'dsh-home/profiles/web/harness-bundle/plugins/plugin/legacy.mjs')
   const input = { program, candidate: f.candidate, entry: source, output, legacyWorkflow: true, standardDependencyIssues: () => [] }
   write(f.root, `${base}/${entry}`, "import {defineWorkflow} from '@harness-platform/workflow-runtime'; export const name='alpha'; export const inject=[]; export function apply(){return typeof defineWorkflow}\n")
   const result = await compileManagedAsset(input)
@@ -543,43 +559,47 @@ test('业务Harness无附加依赖时直接ready，不运行安装器或生成�
 })
 test('标准Runtime内兼容Node声明ready，保留原锁和scripts而不执行', async t => {
   const f = fixture(t), marker = join(f.root, 'install-script-ran')
-  write(f.root, `${base}/dsh/managed/plugin/package.json`, JSON.stringify({ dependencies: { zod: runtimeDependencies.zod }, optionalDependencies: { ws: runtimeDependencies.ws }, peerDependencies: { 'native-peer': '1.0.0' }, peerDependenciesMeta: { 'native-peer': { optional: true } }, scripts: { install: `touch ${marker}` } }))
+  write(f.root, `${base}/dsh-home/profiles/web/harness-bundle/plugins/plugin/package.json`, JSON.stringify({ dependencies: { zod: runtimeDependencies.zod }, optionalDependencies: { ws: runtimeDependencies.ws }, peerDependencies: { 'native-peer': '1.0.0' }, peerDependenciesMeta: { 'native-peer': { optional: true } }, scripts: { install: `touch ${marker}` } }))
   const lock = '{"lockfileVersion":3,"packages":{}}\n'
-  write(f.root, `${base}/dsh/managed/plugin/package-lock.json`, lock)
+  write(f.root, `${base}/dsh-home/profiles/web/harness-bundle/plugins/plugin/package-lock.json`, lock)
   const { calls, handler } = dependencyHandler(f), before = candidateDigest(f.candidate)
   const result = await handler({ experiment_id: id, expected_candidate_sha256: before })
   assert.equal(result.ok, true, JSON.stringify(result)); assert.equal(result.value.status, 'ready')
   assert.match(result.value.receipt.declarations_sha256, /^[a-f0-9]{64}$/)
   assert.deepEqual(result.value.mounts, []); assert.deepEqual(result.value.environment, {})
-  assert.equal(readFileSync(join(f.candidate, 'dsh/managed/plugin/package-lock.json'), 'utf8'), lock)
+  assert.equal(readFileSync(join(f.candidate, 'dsh-home/profiles/web/harness-bundle/plugins/plugin/package-lock.json'), 'utf8'), lock)
   assert.equal(candidateDigest(f.candidate), before); assert.equal(existsSync(marker), false); assert.deepEqual(calls, [])
 })
 test('标准Runtime未包含或版本不兼容的Node依赖保持pending，不下载或重写声明', async t => {
   const f = fixture(t), { calls, handler } = dependencyHandler(f)
   for (const dependencies of [{ 'missing-runtime-module': '1.0.0' }, { zod: '999.0.0' }]) {
-    write(f.root, `${base}/dsh/managed/plugin/package.json`, JSON.stringify({ dependencies }))
+    write(f.root, `${base}/dsh-home/profiles/web/harness-bundle/plugins/plugin/package.json`, JSON.stringify({ dependencies }))
     const before = candidateDigest(f.candidate), result = await handler({ experiment_id: id })
     assert.equal(result.ok, false); assert.equal(result.error.code, 'dependency_pending')
     assert.match(result.error.message, /标准 Runtime 镜像尚未包含兼容依赖/)
     assert.match(result.error.message, new RegExp(Object.keys(dependencies)[0]))
     assert.equal(candidateDigest(f.candidate), before)
-    assert.equal(existsSync(join(f.candidate, 'dsh/managed/plugin/node_modules')), false)
-    assert.equal(existsSync(join(f.candidate, 'dsh/managed/plugin/package-lock.json')), false)
+    assert.equal(existsSync(join(f.candidate, 'dsh-home/profiles/web/harness-bundle/plugins/plugin/node_modules')), false)
+    assert.equal(existsSync(join(f.candidate, 'dsh-home/profiles/web/harness-bundle/plugins/plugin/package-lock.json')), false)
   }
   assert.deepEqual(calls, [])
 })
 test('Managed和Workspace声明共用标准Runtime依赖锁，各自缺口明确定位', async t => {
   const f = fixture(t)
-  write(f.root, `${base}/dsh/managed/package.json`, JSON.stringify({ dependencies: { zod: runtimeDependencies.zod } }))
-  write(f.root, `${base}/dsh/workspace/package.json`, JSON.stringify({ dependencies: { ws: runtimeDependencies.ws } }))
+  write(f.root, `${base}/dsh-home/profiles/web/harness-bundle/plugins/package.json`, JSON.stringify({ dependencies: { zod: runtimeDependencies.zod } }))
+  write(f.root, `${base}/project/package.json`, JSON.stringify({ dependencies: { ws: runtimeDependencies.ws } }))
   const ready = resolvePreparedAssetDependencies(f.data, id)
   assert.equal(ready.status, 'ready', JSON.stringify(ready)); assert.deepEqual(ready.mounts, [])
-  write(f.root, `${base}/dsh/workspace/package.json`, '{"dependencies":{"missing-runtime-module":"1.0.0"}}')
+  write(f.root, `${base}/project/package.json`, '{"dependencies":{"missing-runtime-module":"1.0.0"}}')
   const pending = resolvePreparedAssetDependencies(f.data, id)
-  assert.equal(pending.status, 'pending'); assert.match(pending.reasons.join('\n'), /dsh\/workspace\/package.json/)
+  assert.equal(pending.status, 'pending'); assert.match(pending.reasons.join('\n'), /project\/package.json/)
 })
 test('原生 Harness Bundle 与项目目录共享 Runtime 核对并忽略 DSH 原生链接', t => {
   const f = fixture(t), profile = 'dsh-home/profiles/web', bundle = profile + '/harness-bundle'
+  const readyHarness = readFileSync(join(f.candidate, 'harness.yaml'), 'utf8')
+  write(f.candidate, 'harness.yaml', dump({ ...load(readyHarness), schema_version: '2.0' }))
+  f.git('add', '--', `${base}/harness.yaml`)
+  f.git('commit', '-m', '冻结退役测试来源')
   const retiredCommit = f.git('rev-parse', 'HEAD')
   writeNativeHarnessFixture(f.root, f.candidate, 'alpha')
   write(f.root, `${base}/harness.yaml`, "schema_version: '3.0'\nagent: {id: alpha}\nloadable_assets: {home: dsh-home, profile: web, preset_id: alpha}\nproject_workspace: {path: project}\n")
@@ -605,7 +625,7 @@ test('原生 Harness Bundle 与项目目录共享 Runtime 核对并忽略 DSH �
 test('依赖核对只接受当前资产摘要，拒绝过时请求且不保留安装门闩', async t => {
   const f = fixture(t), { calls, handler } = dependencyHandler(f), before = candidateDigest(f.candidate)
   assert.equal((await handler({ experiment_id: id, expected_candidate_sha256: before })).ok, true)
-  write(f.root, `${base}/dsh/managed/plugin/package.json`, JSON.stringify({ dependencies: { zod: runtimeDependencies.zod } }))
+  write(f.root, `${base}/dsh-home/profiles/web/harness-bundle/plugins/plugin/package.json`, JSON.stringify({ dependencies: { zod: runtimeDependencies.zod } }))
   const changed = candidateDigest(f.candidate), conflict = await handler({ experiment_id: id, expected_candidate_sha256: before })
   assert.equal(conflict.ok, false); assert.equal(conflict.error.code, 'conflict')
   assert.equal(candidateDigest(f.candidate), changed)
@@ -621,9 +641,9 @@ test('取消依赖核对返回aborted，后续正常请求仍可继续且从不�
   assert.deepEqual(calls, [])
 })
 test('Python静态声明和现有hash锁由标准Runtime核对，不产生wheel或PYTHONPATH', async t => {
-  const f = fixture(t), { calls, handler } = dependencyHandler(f), declaration = 'dsh/managed/python/requirements.txt'
+  const f = fixture(t), { calls, handler } = dependencyHandler(f), declaration = 'dsh-home/profiles/web/harness-bundle/plugins/python/requirements.txt'
   write(f.root, `${base}/${declaration}`, pythonLock.split(' --hash=')[0] + '\n')
-  write(f.root, `${base}/dsh/managed/python/requirements.lock.txt`, pythonLock + '\n')
+  write(f.root, `${base}/dsh-home/profiles/web/harness-bundle/plugins/python/requirements.lock.txt`, pythonLock + '\n')
   const before = candidateDigest(f.candidate), ready = await handler({ experiment_id: id })
   assert.equal(ready.ok, true, JSON.stringify(ready)); assert.equal(ready.value.status, 'ready')
   assert.deepEqual(ready.value.mounts, []); assert.deepEqual(ready.value.environment, {})
@@ -637,19 +657,19 @@ test('Python静态声明和现有hash锁由标准Runtime核对，不产生wheel�
 test('Python项目只读取静态dependencies，本地安装来源保持pending且不执行构建后端', async t => {
   const f = fixture(t), { calls, handler } = dependencyHandler(f)
   const requirement = pythonLock.split(' --hash=')[0], marker = join(f.root, 'backend-ran')
-  write(f.root, `${base}/dsh/managed/python/pyproject.toml`, `[project]\nname="python-tool"\nversion="1.0.0"\ndependencies = ["${requirement}"]\n[build-system]\nbuild-backend="must-not-execute"\n`)
-  write(f.root, `${base}/dsh/managed/python/backend.py`, `open(${JSON.stringify(marker)},'w').write('bad')\n`)
+  write(f.root, `${base}/dsh-home/profiles/web/harness-bundle/plugins/python/pyproject.toml`, `[project]\nname="python-tool"\nversion="1.0.0"\ndependencies = ["${requirement}"]\n[build-system]\nbuild-backend="must-not-execute"\n`)
+  write(f.root, `${base}/dsh-home/profiles/web/harness-bundle/plugins/python/backend.py`, `open(${JSON.stringify(marker)},'w').write('bad')\n`)
   assert.equal((await handler({ experiment_id: id })).ok, true)
-  write(f.root, `${base}/dsh/managed/python/pyproject.toml`, '[project]\ndependencies = ["quote-tool @ file:///untrusted/project"]\n')
+  write(f.root, `${base}/dsh-home/profiles/web/harness-bundle/plugins/python/pyproject.toml`, '[project]\ndependencies = ["quote-tool @ file:///untrusted/project"]\n')
   const pending = await handler({ experiment_id: id })
   assert.equal(pending.ok, false); assert.match(pending.error.message, /Python 依赖/)
   assert.equal(existsSync(marker), false); assert.deepEqual(calls, [])
 })
 test('Git tag固定依赖来源，当前dirty声明不会污染所选历史Harness', async t => {
   const f = fixture(t)
-  write(f.root, `${base}/dsh/managed/plugin/package.json`, JSON.stringify({ dependencies: { zod: runtimeDependencies.zod } }))
+  write(f.root, `${base}/dsh-home/profiles/web/harness-bundle/plugins/plugin/package.json`, JSON.stringify({ dependencies: { zod: runtimeDependencies.zod } }))
   f.git('add', '.'); f.git('commit', '-m', 'standard dependencies'); f.git('tag', 'release/v1')
-  write(f.root, `${base}/dsh/managed/plugin/package.json`, '{"dependencies":{"missing-runtime-module":"1.0.0"}}')
+  write(f.root, `${base}/dsh-home/profiles/web/harness-bundle/plugins/plugin/package.json`, '{"dependencies":{"missing-runtime-module":"1.0.0"}}')
   assert.equal(resolvePreparedAssetDependencies(f.data, id).status, 'pending')
   const fixed = resolvePreparedAssetDependencies(f.data, 'business:alpha@release%2Fv1')
   assert.equal(fixed.status, 'ready', JSON.stringify(fixed)); assert.deepEqual(fixed.mounts, [])
@@ -665,7 +685,7 @@ test('模型投影只提供 Agent 和已验目录时，按固定变体核对依�
   const sha = f.git('rev-parse', 'HEAD')
   const source = businessSource(f.data, draft + '@' + sha)
   const fixed = join(source.repository_root, source.asset_root)
-  write(f.root, `${base}/variants/VAR-deps/dsh/managed/plugin/package.json`, '{"dependencies":{"missing-runtime-module":"1.0.0"}}')
+  write(f.root, `${base}/variants/VAR-deps/dsh-home/profiles/web/harness-bundle/plugins/plugin/package.json`, '{"dependencies":{"missing-runtime-module":"1.0.0"}}')
   const selected = { path: fixed, assertOrigin: assertRuntimeCandidateOrigin }
   assert.equal(resolvePreparedAssetDependencies(f.data, id, {}, selected).status, 'ready')
   assert.equal(resolvePreparedAssetDependencies(f.data, id, {}, { ...selected, path: directory }).status, 'pending')
@@ -698,12 +718,12 @@ test('真实标准镜像zod依赖从准备资源编译和装载，声明变化�
   const f = fixture(t), handler = createAssetBuildHandler(f.data)
   const modules = standardNodeModulesRoot(process.env.HARNESS_PROGRAM_ROOT, process.arch === 'arm64' ? 'arm64' : 'amd64')
   assert.equal(JSON.parse(readFileSync(join(modules, 'zod/package.json'), 'utf8')).version, runtimeDependencies.zod)
-  write(f.root, `${base}/dsh/managed/plugin/package.json`, JSON.stringify({ dependencies: { zod: runtimeDependencies.zod } }))
+  write(f.root, `${base}/dsh-home/profiles/web/harness-bundle/plugins/plugin/package.json`, JSON.stringify({ dependencies: { zod: runtimeDependencies.zod } }))
   write(f.root, `${base}/${entry}`, "import {z} from 'zod'; export function apply(value:unknown){return z.string().parse(value)}\n")
   assert.equal(resolvePreparedAssetDependencies(f.data, id).status, 'ready')
   const preview = await handler('preview', { experiment_id: id, entry_path: entry })
   assert.equal(preview.ok, true, JSON.stringify(preview))
-  assert.ok(preview.value.source_files.some(item => item.path === 'dsh/managed/plugin/package.json'))
+  assert.ok(preview.value.source_files.some(item => item.path === 'dsh-home/profiles/web/harness-bundle/plugins/plugin/package.json'))
   assert.match(preview.value.compiler.standard_lock_sha256, /^[a-f0-9]{64}$/)
   const result = await handler('build', { experiment_id: id, entry_path: entry, expected_candidate_sha256: preview.value.candidate_sha256, expected_preview_sha256: preview.value.preview_sha256 })
   assert.equal(result.ok, true, JSON.stringify(result))
@@ -714,7 +734,7 @@ test('真实标准镜像zod依赖从准备资源编译和装载，声明变化�
   const typeError = await handler('preview', { experiment_id: id, entry_path: entry })
   assert.equal(typeError.ok, false); assert.equal(typeError.error.code, 'build_failed')
   assert.match(typeError.error.message, /TypeScript 检查失败/)
-  write(f.root, `${base}/dsh/managed/plugin/package.json`, '{"dependencies":{"zod":"999.0.0"}}')
+  write(f.root, `${base}/dsh-home/profiles/web/harness-bundle/plugins/plugin/package.json`, '{"dependencies":{"zod":"999.0.0"}}')
   assert.equal(inspectAssetBuild(f.data, id, entry).verified, false)
   assert.deepEqual(assetBuildReviewEvidence(f.data, id).generated, [])
   const incompatible = await handler('preview', { experiment_id: id, entry_path: entry })
@@ -727,7 +747,7 @@ test('标准编译资源缺失或错版明确pending，不回退平台自身不�
   }
   symlinkSync(join(originalProgram, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'), join(program, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'), 'dir')
   t.after(overrideProgramRoot(program))
-  write(f.root, `${base}/dsh/managed/plugin/package.json`, JSON.stringify({ dependencies: { zod: runtimeDependencies.zod } }))
+  write(f.root, `${base}/dsh-home/profiles/web/harness-bundle/plugins/plugin/package.json`, JSON.stringify({ dependencies: { zod: runtimeDependencies.zod } }))
   write(f.root, `${base}/${entry}`, "import {z} from 'zod'; export function apply(value:unknown){return z.string().parse(value)}\n")
   const handler = createAssetBuildHandler(f.data)
   for (const actual of [undefined, '999.0.0']) {

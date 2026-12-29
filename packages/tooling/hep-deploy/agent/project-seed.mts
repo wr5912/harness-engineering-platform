@@ -99,7 +99,7 @@ export function createDeploymentSeed(assetRoot: string, modelProjection: ModelPr
   options: { targetEntry?: string; programRoot?: string } = {}) {
   return async (input: { agent_id: string; experiment_id: string }, signal: AbortSignal) => {
     signal.throwIfAborted()
-    const source = runtimeSource(assetRoot, input.experiment_id, undefined, { requireCurrentContract: true })
+    const source = runtimeSource(assetRoot, input.experiment_id)
     const code = assertStandaloneVersionSupported(source)
     if (source.agent_id !== input.agent_id) throw new Error('所选版本不属于当前智能体')
     const candidate = join(source.repository_root, source.candidate_root)

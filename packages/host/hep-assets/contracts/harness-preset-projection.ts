@@ -25,7 +25,8 @@ export function projectHarnessPresets(candidate: string, destination: string, ru
   modelBindingPath = MODEL_BINDING_CONTAINER): void {
   const harness = readHarnessDeclaration(readFileSync(assertCandidatePath(candidate, 'harness.yaml'), 'utf8'))
   const home = nativeHarnessHome(harness.schema_version)
-  const presetsRoot = home ? nativeHarnessBundle(harness.loadable_assets?.profile, home) + '/presets' : 'dsh/presets'
+  if (!home || harness.loadable_assets?.home !== home) throw new Error('Preset 投影要求使用 dsh-home 的 Harness v3')
+  const presetsRoot = nativeHarnessBundle(harness.loadable_assets.profile, home) + '/presets'
   const source = assertCandidatePath(candidate, presetsRoot, true)
   assertPlainTree(source)
   if (existsSync(destination)) throw new Error('Preset 投影目标已存在')

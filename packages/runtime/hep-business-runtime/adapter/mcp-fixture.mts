@@ -16,11 +16,10 @@ export function readMcpFixtureServers(candidate: string) {
   const harness = yaml.load(readFileSync(join(candidate, 'harness.yaml'), 'utf8'))
   const assets = harness.loadable_assets
   const home = nativeHarnessHome(harness.schema_version)
-  const paths = home
-    ? [`${nativeHarnessBundle(assets.profile, home)}/cordis.patch.yml`, `${home}/profiles/${assets.profile}/cordis.patch.yml`]
-    : ['dsh/managed/web-profile.seed.patch.yml', assets.profile_patch]
+  if (!home || assets?.home !== home) throw new Error('MCP fixture 要求使用 dsh-home 的 Harness v3')
+  const paths = [`${nativeHarnessBundle(assets.profile, home)}/cordis.patch.yml`, `${home}/profiles/${assets.profile}/cordis.patch.yml`]
   let servers: any[] | undefined
-  for (const path of [...new Set(paths)]) {
+  for (const path of paths) {
     const file = dataPath(candidate, path)
     if (!existsSync(file)) continue
     const rows = yaml.load(readFileSync(file, 'utf8'), { schema })
