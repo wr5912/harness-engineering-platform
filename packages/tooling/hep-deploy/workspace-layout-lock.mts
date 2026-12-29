@@ -23,7 +23,7 @@ export function lockSourceWorkspaceLayout(root: string, operation: 'use' | 'insp
     if (realpathSync(`/proc/self/fd/${fd}`) !== directory) throw new Error('控制仓 .hep 目录已变化')
     if (!tryConfigLock(fd, operation !== 'migrate')) throw new Error('源码工作区正在执行其他操作或迁移数据根，请稍后重试')
     if (operation === 'use' && lstatSync(join(root, workspaceLayoutJournal), { throwIfNoEntry: false })) {
-      throw new Error('源码工作区数据根迁移待恢复，请先执行 dsh-deploy relocate --workspace --resume')
+      throw new Error('源码工作区留有旧版迁移回执。请保全原目录，初始化独立的当前工作区。')
     }
     return () => closeSync(fd)
   } catch (error) {

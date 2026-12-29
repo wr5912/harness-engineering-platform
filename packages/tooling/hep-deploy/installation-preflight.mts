@@ -84,7 +84,7 @@ function preservedStateDemands(previous: PreservedState | undefined, bundled: bo
   }))
   if (program) demands.push({ ...program, root: 'program', replacedMedia: join(bundlePaths.program, program.path), bundledBytes: 0 })
   if (bundled && previous.managerHome) {
-    demands.push(...managerStateSources(previous.managerHome, 'update').map(entry => ({ ...entry, root: 'workspace' as const, bundledBytes: 0 })))
+    demands.push(...managerStateSources(previous.managerHome).map(entry => ({ ...entry, root: 'workspace' as const, bundledBytes: 0 })))
   }
   if (bundled && previous.managerWorkspace) demands.push({
     root: 'workspace', path: managerTasksRelativePath, source: join(previous.managerWorkspace, managerTasksRelativePath), bundledBytes: 0,

@@ -1,16 +1,15 @@
 import { randomUUID } from 'node:crypto'
-import { dirname, join } from 'node:path'
+import { dirname } from 'node:path'
 import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
 import {
   businessRepositoryInfo, businessRepositoryLocation, businessRepositoryReceipt, prepareBusinessCheckout, previewBusinessRepository,
-  publishBusinessCheckout, type BusinessRepositoryId, type BusinessRepositoryRequest, type BusinessRepositoryPlan,
+  publishBusinessCheckout, withBusinessCheckoutScratch, type BusinessRepositoryId, type BusinessRepositoryRequest, type BusinessRepositoryPlan,
 } from '@harness-engineering-platform/hep-assets/business-repository'
 import { verifyBusinessCatalog, verifyBusinessImports } from '@harness-engineering-platform/hep-assets/source'
 import { authenticatedDeveloper, authenticatedManagementUser, authenticatedPrimaryAdministrator } from '@harness-engineering-platform/hep-context/authenticated-peer'
 import { developerRepositoryCommand } from '@harness-engineering-platform/hep-assets/developer-repositories'
 import { platformDeveloper } from '@harness-engineering-platform/hep-context/platform-account-store'
 import { businessPluginRepositoryId } from '@harness-engineering-platform/hep-context/business-plugin-source'
-import { allocatePublicationScratch } from '@harness-engineering-platform/hep-context/migration-file'
 import { failure } from '@harness-engineering-platform/hep-context/rpc-result'
 import { declaredBusinessAgentsRoot, managerWorkspaceRoot } from '@harness-engineering-platform/hep-context/workspace'
 
@@ -75,16 +74,15 @@ async function applyRepository(data: string, pending: Pending, signal: AbortSign
   const plan = await previewBusinessRepository(data, pending.input, pending.actor, signal, id)
   if (JSON.stringify(plan) !== JSON.stringify(pending.plan)) throw new Error('业务仓来源或工作树在预览后变化，请重新预览')
   authorize()
-  const scratch = allocatePublicationScratch(plan.owner, { deferCollection: true })
-  try {
-    const checkout = await prepareBusinessCheckout(plan, join(scratch.path, 'business'), signal)
+  return withBusinessCheckoutScratch(data, plan.target, async staged => {
+    const checkout = await prepareBusinessCheckout(plan, staged, signal)
     if (id === 'business-agents') {
       verifyBusinessCatalog(data, checkout)
       verifyBusinessImports(data, checkout)
     }
     await publishBusinessCheckout(data, data, plan, checkout, { signal, authorize: () => { authorize(); assertLiveBinding(data, id) } })
     return businessRepositoryReceipt(plan)
-  } finally { scratch.close() }
+  })
 }
 
 function developerInput(payload: unknown, action: string) {

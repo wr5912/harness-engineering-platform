@@ -178,7 +178,7 @@ test('Run CLI freezes original bytes, validates evidence, serializes repeated tr
     'packages/host/hep-assets/contracts/local-capabilities.ts',
     'packages/host/hep-assets/contracts/harness-runtime.ts', 'packages/host/hep-assets/contracts/harness-preset-projection.ts',
     'packages/host/hep-assets/contracts/harness-runtime-config.ts',
-    'packages/host/hep-assets/contracts/version-id.ts', 'packages/host/hep-assets/contracts/version-source.ts',
+    'packages/host/hep-assets/contracts/version-id.ts',
     'packages/host/hep-evaluation/contracts/model-attempts.ts', modelRuntime, bindingRuntime]) {
     assert.ok(Object.hasOwn(frozen.evaluation_implementation, file), file)
     assert.equal(frozen.evaluation_implementation[file], digest(readFileSync(join(program, file))), file)

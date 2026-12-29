@@ -17,20 +17,18 @@ function root(t) {
   return directory
 }
 
-function inspect(path, env = process.env, executable = entrypoint) {
-  const completed = spawnSync(process.execPath, [executable, path], { encoding: 'utf8', timeout: 15_000, env })
+function inspect(path, env = process.env) {
+  const completed = spawnSync(process.execPath, [entrypoint, path], { encoding: 'utf8', timeout: 15_000, env })
   assert.ok(completed.stdout, completed.stderr || String(completed.error))
   return { code: completed.status, stdout: completed.stdout, report: JSON.parse(completed.stdout) }
 }
 
-test('现役制品使用的旧命令地址透传来源清点回执和退出码', t => {
-  const compatibility = fileURLToPath(new URL('../../hep-compute-variants/tools/inspect-source.mts', import.meta.url))
+test('独立来源清点入口保留原始回执和退出码', t => {
   const source = root(t)
   writeFileSync(join(source, '.env'), 'SYNTHETIC_LABEL=demo\n')
   const current = inspect(source)
   assert.equal(current.code, 1)
   assert.equal(current.report.status, 'review_required')
-  assert.deepEqual(inspect(source, process.env, compatibility), current)
 })
 
 function archive(directory, name, content) {

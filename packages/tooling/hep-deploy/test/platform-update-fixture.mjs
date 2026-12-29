@@ -50,7 +50,10 @@ if (action === 'prepare') {
   if (current()) process.exit(0)
   mkdirSync(directory, { recursive: true })
   const newer = readFileSync(join(programRoot, 'packages/host/hep-context/src/index.ts'), 'utf8').includes('version = 2')
-  if (newer && marker('fail')) process.exit(37)
+  if (marker(newer ? 'fail' : 'fail-restore')) {
+    console.error('隔离候选启动失败 token=fixture-update-secret')
+    process.exit(37)
+  }
   const child = spawn(process.execPath, [import.meta.filename, 'serve', ...flags], { detached: true, stdio: 'ignore' })
   child.unref()
   for (let n = 0; n < 180; n++) {
@@ -79,7 +82,7 @@ if (action === 'prepare') {
     if (request.headers.cookie !== cookie + '=fixture') return response.writeHead(401).end()
     const endpoint = request.url.replace(/^\/hep\/(api|harness-platform)\//, '')
     const values = {
-      inventory: { root: dataRoot, workspace: { id: workspace.id, root: dataRoot } },
+      inventory: { root: marker('incorrect-inventory') ? programRoot : dataRoot, workspace: { id: workspace.id, root: dataRoot } },
       'session/list': { items: [{ sessionId: 'fixture-session', running: marker('busy') }] },
       'agents/eval/list': { jobs: [] },
       'agents/sdk/list': [],

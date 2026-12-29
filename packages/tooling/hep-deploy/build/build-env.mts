@@ -11,6 +11,8 @@ import { platformBuildEntry } from './platform-build-entry.mts'
 
 const buildCommands = new Set(['release-prepare', 'pack', 'agent-preview', 'agent-prepare', 'lfx-prepare'])
 const execVersion = promisify(execFile)
+// 安装、启动和打包共用冷启动探测上限，兼顾低速环境。
+const pnpmVersionTimeoutMs = 60_000
 
 async function execute(command: string, args: string[], cwd: string, environment: NodeJS.ProcessEnv, phase = '构建依赖准备'): Promise<void> {
   await new Promise<void>((done, fail) => {
@@ -27,8 +29,8 @@ function isPnpmShim(candidate: string, root: string) {
 }
 
 function pnpmVersion(candidate: string, root: string, environment: NodeJS.ProcessEnv): string | undefined {
-  if (isPnpmShim(candidate, root)) return undefined
-  const result = spawnSync(candidate, ['--version'], { env: environment, encoding: 'utf8', timeout: 15_000 })
+  if (!candidate || isPnpmShim(candidate, root)) return undefined
+  const result = spawnSync(candidate, ['--version'], { env: environment, encoding: 'utf8', timeout: pnpmVersionTimeoutMs })
   return result.status === 0 ? result.stdout.trim() : undefined
 }
 
@@ -143,7 +145,7 @@ export async function preparedNativePnpmAsync(programRoot: string, environment: 
     const env = offlinePnpmEnvironment(environment)
     for (const candidate of nativePnpmCandidates(root, version, environment, false)) {
       if (!candidate || isPnpmShim(candidate, root)) continue
-      const result = await execVersion(candidate, ['--version'], { env, encoding: 'utf8', timeout: 15_000 }).catch(() => undefined)
+      const result = await execVersion(candidate, ['--version'], { env, encoding: 'utf8', timeout: pnpmVersionTimeoutMs }).catch(() => undefined)
       if (result?.stdout.trim() === version) return candidate
     }
   } catch { /* 工具缺失由启动器按来源锁报告。 */ }
@@ -188,7 +190,9 @@ export async function prepareNativePnpm(programRoot: string, environment: NodeJS
   const root = resolve(programRoot), version = lockedPnpmVersion(root)
   const prepared = findNativePnpm(root, version, environment, true)
   if (prepared) return prepared
-  if (environment.HEP_OFFLINE === '1') throw new Error(`离线环境缺少锁定的 pnpm@${version}，请先在打包机准备原生 DSH 工具`)
+  if (environment.HEP_OFFLINE === '1') {
+    throw new Error(`离线环境缺少锁定的 pnpm@${version}。请检查随包 pnpm 能否在 ${pnpmVersionTimeoutMs / 1000} 秒内运行 --version，或在打包机重新准备原生 DSH 工具`)
+  }
   return installPrivatePnpm(root, version, environment)
 }
 

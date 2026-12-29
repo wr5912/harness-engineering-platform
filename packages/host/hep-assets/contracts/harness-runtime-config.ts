@@ -46,6 +46,16 @@ export function nativeHarnessHome(version: unknown) {
   if (version === '3.0') return 'dsh-home'
 }
 
+/** 检查实际装载的业务目录。Profile 的原生依赖由锁定的 DSH 安装解析。 */
+export function runtimeDependencyRoots(schemaVersion: unknown, profile: unknown, project?: string): string[] {
+  const home = nativeHarnessHome(schemaVersion)
+  const roots = home
+    ? [nativeHarnessBundle(profile, home), `${home}/skills`, `${home}/references`]
+    : ['dsh/managed', 'dsh/workspace']
+  if (project && !roots.some(root => project === root || project.startsWith(root + '/'))) roots.push(project)
+  return roots
+}
+
 export function businessPluginDirectory(candidate: string): string {
   let text: string
   try { text = readFileSync(join(candidate, 'harness.yaml'), 'utf8') }

@@ -6,6 +6,7 @@ import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { pythonDependencyQuery, readRuntimeDependencyProbeReceipt, runtimeProbeCommand, verifyPythonDependencyObservations } from '../../runtime/hep-business-runtime/adapter/python-dependency-probe.mts'
 import { readDshSourceLock } from '../../host/hep-context/contracts/source-lock.ts'
+import { runDockerProbe } from '../../host/hep-context/contracts/docker-probe.ts'
 import type { Arch } from './manifest.mts'
 
 export type RuntimeDependencyContract = ReturnType<typeof assertStandardRuntimeDependencies>
@@ -99,7 +100,7 @@ export function assertStandardRuntimeImage(programRoot: string, assetRoot: strin
   const key = JSON.stringify([info.id, arch, dsh, contract.reuseDefault, contract.node, contract.imports, pythonRequirements(contract)])
   const cached = preparation?.probes.get(key)
   if (cached !== undefined) console.error(`复用本阶段标准 Runtime 断网探测：${info.id}`)
-  const output = cached ?? probeImage(info.id, arch, contract, dsh)
+  const output = cached ?? probeImage(assetRoot, info.id, arch, contract, dsh)
   const { pythonObservations, ...receipt } = readRuntimeDependencyProbeReceipt(output)
   if (receipt.status !== 'passed') throw new Error('镜像未返回依赖校验成功回执')
   const pythonProbe = verifyPythonDependencyObservations(pythonRequirements(contract), pythonObservations)
@@ -111,14 +112,14 @@ export function assertStandardRuntimeImage(programRoot: string, assetRoot: strin
     ...(image.publishedRuntime && { publishedRuntime: image.publishedRuntime }) }
 }
 
-function probeImage(id: string, arch: Arch, contract: RuntimeDependencyContract, dsh?: string) {
+function probeImage(dataRoot: string, id: string, arch: Arch, contract: RuntimeDependencyContract, dsh?: string) {
   console.error(`标准 Runtime 依赖校验：${contract.agents.length} 个业务 Harness；镜像 ${id}；禁用网络`)
   // 工作目录保证 ESM 从标准 Runtime 解析依赖，标准输入支持本地和远程 Docker。
-  return run('docker', ['run', '--pull', 'never', '--rm', '--interactive', '--network', 'none', '--read-only',
+  return runDockerProbe(dataRoot, ['--pull', 'never', '--interactive', '--network', 'none', '--read-only',
     '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
     '--tmpfs', '/tmp:rw,nosuid,nodev,size=64m', '--env', 'npm_config_cache=/tmp/npm', '--env', 'PYTHONDONTWRITEBYTECODE=1', '--platform', `linux/${arch}`,
     '--workdir', '/opt/dsh-standalone', '--entrypoint', 'node', id, '--input-type=module', '-'],
-    { input: runtimeDependencyProbe(contract, dsh), timeout: contract.reuseDefault ? 120_000 : 0 })
+    args => run('docker', args, { input: runtimeDependencyProbe(contract, dsh), timeout: contract.reuseDefault ? 120_000 : 0 }))
 }
 
 function assertInstalledRanges(programRoot: string, declared: Record<string, string[]>, installed?: Record<string, string>) {

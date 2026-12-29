@@ -130,7 +130,7 @@ export function copyBusinessArtifact(artifact: LockedBusinessArtifact, source: s
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || !regularFile(destination)) throw error
       verifyDigest(destination, artifact)
     }
-  })
+  }, owner)
 }
 
 export function syncBusinessArtifacts(dataRoot: string, selector: string, mode: 'publish' | 'prepare') {

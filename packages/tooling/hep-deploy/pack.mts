@@ -1,3 +1,4 @@
+import { platformInstallationGeneration } from '../../host/hep-context/contracts/installed-workspace-identity.ts'
 import { retiredAgentRegistryPath, userHome, workspaceLocalPath } from '../../host/hep-context/contracts/paths.ts'
 import { requireLayout, requirePlatformLayout } from '../../host/hep-context/contracts/directory-layout.ts'
 import { assertPackagedNativePnpm } from './build/build-env.mts'
@@ -423,6 +424,7 @@ function platformArchiveManifest(options: PackOptions, input: {
   return {
     schemaVersion: 1,
     gitSnapshotPolicy: repositorySnapshotPolicy,
+    ...(workspace?.directoryLayoutVersion === 3 && { installationGeneration: platformInstallationGeneration }),
     package: {
       name: `harness-engineering-platform-${version}-${commit.slice(0, 12)}-${options.arch}`,
       version,

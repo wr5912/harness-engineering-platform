@@ -55,26 +55,26 @@ function businessEntry(value: unknown) {
   return { kind: entry.kind, name: entry.name, definition_id: entry.definition_id }
 }
 
-export function harnessSource(agentId: string, base: string, harness: MapValue | undefined,
-  read: (path: string, optional?: boolean) => string | undefined, text?: string, legacy?: MapValue): MapValue {
-  const assets = harness?.loadable_assets
-  if (!assets && !legacy) throw new Error('版本缺少 candidate/harness.yaml 装载声明')
-  const version = harness?.schema_version
+export function harnessSource(agentId: string, base: string, harness: MapValue,
+  read: (path: string, optional?: boolean) => string | undefined, text: string): MapValue {
+  const assets = harness.loadable_assets
+  if (!assets) throw new Error('业务 Harness 缺少 loadable_assets 装载声明')
+  const version = harness.schema_version
   const home = nativeHarnessHome(version)
   const native = home !== undefined
-  const runtimeProfile = assets?.profile ?? legacy?.profile ?? 'web'
+  const runtimeProfile = assets.profile ?? 'web'
   if (runtimeProfile !== 'web' && runtimeProfile !== 'sdk') throw new Error('loadable_assets.profile 只支持 web 或 sdk')
-  if (assets && !native && (assets.workspace !== 'dsh/workspace' || assets.preset_root !== 'dsh/presets' || assets.managed_root !== 'dsh/managed')) throw new Error('装载目录必须位于 Candidate 的 dsh/workspace、dsh/presets 和 dsh/managed')
+  if (!native && (assets.workspace !== 'dsh/workspace' || assets.preset_root !== 'dsh/presets' || assets.managed_root !== 'dsh/managed')) throw new Error('装载目录必须位于 Candidate 的 dsh/workspace、dsh/presets 和 dsh/managed')
   if (native && (assets.home !== home || assets.profile !== runtimeProfile)) throw new Error('原生装载须声明与合同版本匹配的 DSH HOME 和 Profile')
   const relative = (value: unknown): string => {
     if (typeof value !== 'string' || !value || value.startsWith('/') || value.includes('\\') || value.split('/').some(part => !part || part === '.' || part === '..')) throw new Error('装载入口必须是版本内的相对路径')
     return value
   }
-  const presetId = assets?.preset_id
-  if (assets && (typeof presetId !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(presetId))) throw new Error('preset_id 格式无效')
-  const patch = native ? 'cordis.patch.yml' : assets ? relative(assets.profile_patch) : `dsh/managed/${relative(legacy!.patch)}`
+  const presetId = assets.preset_id
+  if (typeof presetId !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(presetId)) throw new Error('preset_id 格式无效')
+  const patch = native ? 'cordis.patch.yml' : relative(assets.profile_patch)
   if (!native && !patch.startsWith('dsh/managed/')) throw new Error('profile_patch 必须位于 dsh/managed')
-  const names = harness?.credential_environment_keys ?? [...(legacy?.required_env_names ?? []), ...(legacy?.optional_env_names ?? [])]
+  const names = harness.credential_environment_keys ?? []
   if (!Array.isArray(names) || names.some(name => typeof name !== 'string' || !/^[A-Z][A-Z0-9_]*$/.test(name))) throw new Error('credential_environment_keys 必须是环境变量名称列表')
   const environmentPath = `${base}/${native ? '' : 'dsh/workspace/'}deployment.env.example`
   const environmentText = read(environmentPath, true)
@@ -87,17 +87,16 @@ export function harnessSource(agentId: string, base: string, harness: MapValue |
   const conventionalProfile = `dsh/managed/${runtimeProfile}-profile.package.json`
   let profile: string | undefined
   if (native) profile = `${home}/profiles/${runtimeProfile}/package.json`
-  else if (assets && Object.hasOwn(assets, 'profile_manifest')) profile = relative(assets.profile_manifest)
-  else if (legacy?.profile_manifest !== undefined) profile = relative(legacy.profile_manifest.replace(`${base}/`, ''))
-  else if (assets && read(`${base}/${conventionalProfile}`, true) !== undefined) profile = conventionalProfile
-  const runtime = text ? parseHarnessRuntime(text) : undefined
+  else if (Object.hasOwn(assets, 'profile_manifest')) profile = relative(assets.profile_manifest)
+  else if (read(`${base}/${conventionalProfile}`, true) !== undefined) profile = conventionalProfile
+  const runtime = parseHarnessRuntime(text)
   return {
     agent_id: agentId, candidate_root: `${base}/${home ?? 'dsh'}`, profile: runtimeProfile,
     ...(runtime ? { harness_runtime: runtime } : {}),
     ...(native ? { harness_schema_version: version } : {}),
     patch: native ? patch : patch.slice('dsh/managed/'.length),
-    preset: assets ? relative(assets.preset_file ?? `${presetId}/agent.cordis.yml`) : relative(legacy!.preset),
-    guard: assets?.guard ? relative(assets.guard) : legacy?.guard ?? null,
+    preset: relative(assets.preset_file ?? `${presetId}/agent.cordis.yml`),
+    guard: assets.guard ? relative(assets.guard) : null,
     config_markers: [native ? `/var/lib/dsh/profiles/${runtimeProfile}/harness-bundle/presets` : '/opt/dsh-presets'],
     ...(harness?.business_entry === undefined ? {} : { business_entry: businessEntry(harness.business_entry) }),
     required_env_names: [], optional_env_names: [...new Set([...names, ...Object.keys(defaults)])],

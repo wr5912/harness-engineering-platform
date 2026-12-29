@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ConnectionTrustRequest } from '@deepseek-ai/dsh-client-connection'
+import { ownsInterfaceAddress } from '@harness-engineering-platform/hep-context/platform-entry'
 import type { PlatformAuditEvent } from '@harness-engineering-platform/hep-context/platform-web'
 import { DEFAULT_BRANDING, type Branding } from '@harness-engineering-platform/hep-branding/defaults'
 import { createBrowserSessions, hash, LEGACY_COOKIE, MAX_AGE } from './browser-sessions.ts'
@@ -104,7 +105,7 @@ async function submitLogout(ctx: Context, auth: Authentication, req: IncomingMes
 function localConnection(req: IncomingMessage) {
   const remote = req.socket.remoteAddress?.replace(/^::ffff:/u, '')
   const local = req.socket.localAddress?.replace(/^::ffff:/u, '')
-  return remote === '127.0.0.1' || remote === '::1' || Boolean(remote && remote === local)
+  return remote === '127.0.0.1' || remote === '::1' || Boolean(remote && (remote === local || ownsInterfaceAddress(remote)))
 }
 
 async function submitLogin(ctx: Context, auth: Authentication, branding: () => Branding, req: IncomingMessage, res: ServerResponse) {

@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { dataPath } from './asset-files.ts'
 import { candidateFiles } from './candidate-files.ts'
+import { parseHarnessRuntime, readHarnessDeclaration, runtimeDependencyRoots } from './harness-runtime-config.ts'
 
 export type DependencyTarget = { image: string; image_id: string; python_version: string; python_abi: string; os: string; libc: string; architecture: string }
 export type DependencyMount = { source: string; target: string; read_only: true }
@@ -31,8 +32,23 @@ function readNodeManifest(path: string) {
   try { return JSON.parse(readFileSync(path, 'utf8')) }
   catch (error) { throw new Error(`无法读取依赖声明 ${path}：${error instanceof Error ? error.message : String(error)}`) }
 }
+
+export function runtimeNodeDependencyNames(pkg: Record<string, any>) {
+  const dependencies = Object.entries({ ...pkg.dependencies, ...pkg.optionalDependencies })
+    .filter(([name, range]) => !name.startsWith('@deepseek-ai/') && (typeof range !== 'string' || !range.startsWith('link:')))
+    .map(([name]) => name)
+  // Web 客户端的 React 由原生 ModuleLoader 提供，原生包的对等版本由 DSH 锁核对。
+  const peers = Object.keys(pkg.peerDependencies ?? {}).filter(name => !pkg.peerDependenciesMeta?.[name]?.optional
+    && !(name === 'react' && pkg.dsh?.client?.platform === 'web') && !name.startsWith('@deepseek-ai/'))
+  return [...new Set([...dependencies, ...peers])]
+}
+
 function declarations(candidate: string, rootExclusions: string[]): Declaration[] {
-  const files = candidateFiles(candidate, omitted, rootExclusions).filter(path => /^dsh\/(?:managed|workspace)\//.test(path))
+  const text = readFileSync(dataPath(candidate, 'harness.yaml'), 'utf8')
+  const harness = readHarnessDeclaration(text)
+  const runtime = parseHarnessRuntime(text)
+  const roots = runtimeDependencyRoots(harness.schema_version, harness.loadable_assets?.profile, runtime?.project_workspace?.path)
+  const files = candidateFiles(candidate, omitted, rootExclusions).filter(path => roots.some(root => path.startsWith(root + '/')))
   const folders = new Map<string, string[]>()
   for (const path of files) if (/\/(?:package\.json|requirements(?:[-_.][A-Za-z0-9_-]+)?\.txt|pyproject\.toml)$/.test(path)) {
     const directory = dirname(path), names = folders.get(directory) ?? []; names.push(path); folders.set(directory, names)
@@ -42,9 +58,10 @@ function declarations(candidate: string, rootExclusions: string[]): Declaration[
     const node = names.find(path => path.endsWith('/package.json'))
     if (node) {
       const manifest = readNodeManifest(dataPath(candidate, node))
-      if (Object.keys({ ...manifest.dependencies, ...manifest.optionalDependencies }).length) {
-        const lock = `${directory}/package-lock.json`
-        result.push({ kind: 'node', path: node, directory, files: [node, ...(existsSync(dataPath(candidate, lock)) ? [lock] : [])].map(path => ({ path, sha256: hash(readFileSync(dataPath(candidate, path))) })) })
+      if (runtimeNodeDependencyNames(manifest).length) {
+        const lock = ['pnpm-lock.yaml', 'package-lock.json', 'npm-shrinkwrap.json'].map(name => `${directory}/${name}`)
+          .find(path => existsSync(dataPath(candidate, path)))
+        result.push({ kind: 'node', path: node, directory, files: [node, ...(lock ? [lock] : [])].map(path => ({ path, sha256: hash(readFileSync(dataPath(candidate, path))) })) })
       }
     }
     const pythonNames = names.filter(path => !path.endsWith('/package.json'))

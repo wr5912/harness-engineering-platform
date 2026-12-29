@@ -10,6 +10,8 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import { ensurePlatformEnvironment, loadEnvironment, parseEnv, platformEnvPath } from '../../../../host/hep-context/contracts/environment.ts'
 import { nativeModelEnvironment, platformInjectedModelRefEnv } from '../../../../host/hep-context/contracts/model-credential.ts'
+import { contract } from '../../../../host/hep-context/contracts/directory-layout.ts'
+import { platformInstallationGeneration } from '../../../../host/hep-context/contracts/installed-workspace-identity.ts'
 import { nativePlatformRuntimeEnvironment, platformRuntimeEnvironment, processBirth } from '../../platform-lifecycle.mts'
 import { isolatedWorkspace } from '../../../../../tests/support/testkit.mts'
 import { resilienceWorkspacePaths } from '../../../../../tests/support/resilience-program.mts'
@@ -31,7 +33,8 @@ test('H01 公开配置合同支撑冷安装 CLI 的解释、写锁和拒绝行�
   const files = ['apps/cli/hep.mts', 'apps/cli/retired-instance.mts', 'apps/cli/config.mts',
     'packages/tooling/hep-deploy/workspace-layout-lock.mts',
     ...['package.json', 'contracts/paths.ts', 'contracts/environment.ts', 'contracts/environment-schema.ts', 'contracts/config-lock.ts',
-      'contracts/migration-file.ts', 'contracts/directory-layout.ts', 'contracts/directory-layout-error.ts', 'contracts/temporary-gc.ts', 'contracts/temporary-gc-tree.ts',
+      'contracts/migration-file.ts', 'contracts/directory-layout.ts', 'contracts/directory-layout-contract.ts',
+      'contracts/directory-layout-error.ts', 'contracts/temporary-gc.ts', 'contracts/temporary-gc-tree.ts',
       'contracts/business-plugin-source.ts',
       'contracts/installed-workspace-identity.ts', 'contracts/strict-json.ts', 'resources/directory-layout.json', 'resources/plugin-catalog.json']
       .map(file => relative + '/' + file)]
@@ -72,7 +75,7 @@ test('H01 公开配置合同支撑冷安装 CLI 的解释、写锁和拒绝行�
   assert.deepEqual(readFileSync(setting), before)
 })
 
-test('Node 运维入口在无 Python 的工作区显示帮助、核对数据库、统计存储和预演 MCP 迁移', t => {
+test('Node 运维入口在无 Python 时核对当前配置并拒绝已退役的部署命令', t => {
   const { root, env } = isolatedWorkspace(t, 'hep-native-maintenance-')
   const { program, data, home, business, managerWorkspace } = resilienceWorkspacePaths(root)
   for (const directory of [root, program, data, home, business]) {
@@ -105,8 +108,11 @@ test('Node 运维入口在无 Python 的工作区显示帮助、核对数据库�
   assert.equal(tasks.task_root, join(managerWorkspace, '.tmp', tasks.task_id))
   assert.match(run('hep', ['eval', 'export-decision', 'fixture', '--help']), /hep eval export-decision/)
   assert.match(run('dsh-deploy', ['--help']), /dsh-deploy/)
-  const migration = JSON.parse(run('dsh-deploy', ['mcp-migrate', '--dry-run', '--json', '--program-root', program, '--data-root', data]))
-  assert.equal(migration.status, 'unchanged')
+  for (const args of [['mcp-migrate'], ['relocate'], ['update', '--remote-data-root', data]]) {
+    const deprecated = spawnSync(join(project, 'packages/tooling/hep-deploy/platform-support/dsh-deploy'), args, options)
+    assert.notEqual(deprecated.status, 0)
+    assert.match(deprecated.stderr, /未知命令|不支持的选项/)
+  }
 })
 
 function workspace(t) {
@@ -279,7 +285,9 @@ test('原生管理子进程按 PATH 运行 DSH 锁定的 pnpm，父级构建工�
 })
 
 test('已初始化平台检查锁定 pnpm 后再重启，引导和纯平台构建仍可运行', async t => {
-  const { program, data, home, env } = isolatedWorkspace(t, 'hep-env-lifecycle-pnpm-')
+  const { root, home, env } = isolatedWorkspace(t, 'hep-env-lifecycle-pnpm-')
+  const program = join(root, contract.repositories.program), data = join(root, contract.splitWorkspace.data)
+  Object.assign(env, { HARNESS_PROGRAM_ROOT: program, HEP_ROOT: program, HARNESS_ASSET_ROOT: data, HEP_DATA_ROOT: data })
   const lockDir = join(program, 'packages/runtime/hep-business-runtime/adapter')
   const service = join(data, '.hep/state/platform-service')
   for (const directory of [lockDir, service, join(data, 'config')]) mkdirSync(directory, { recursive: true })
@@ -337,6 +345,22 @@ test('已初始化平台检查锁定 pnpm 后再重启，引导和纯平台构�
   mkdirSync(join(runtime, 'bin'), { recursive: true })
   writeFileSync(join(runtime, 'package.json'), '{"name":"pnpm","version":"11.28.5","bin":"bin/pnpm"}')
   writeFileSync(join(runtime, 'bin/pnpm'), '#!/bin/sh\nprintf "11.28.5\\n"\n', { mode: 0o755 })
+  const missingReceipt = run(['start', '--dry-run'])
+  assert.notEqual(missingReceipt.status, 0)
+  assert.match(missingReceipt.stderr, /缺少安装回执/)
+  const stateRoot = join(program, '.hep/state')
+  mkdirSync(stateRoot, { recursive: true })
+  const commit = 'a'.repeat(40), origin = 'https://example.invalid/platform-fixture.git'
+  writeFileSync(join(stateRoot, 'installation.json'), JSON.stringify({
+    schemaVersion: 1,
+    installationGeneration: platformInstallationGeneration,
+    package: { commit },
+    data: { workspaceId: 'workspace-pnpm-lifecycle-test' },
+    source: { programOrigin: origin, dataOrigin: origin },
+    workspace: { directoryLayoutVersion: contract.splitWorkspace.version,
+      repositories: [['control', '.'], ['manager-home', contract.repositories.managerHome], ['business', contract.repositories.business]]
+        .map(([name, path]) => ({ name, path, commit, origin })) },
+  }))
   const ready = run(['start', '--dry-run'])
   assert.equal(ready.status, 0, ready.stdout + ready.stderr)
   const prebuilt = run(['prepare', '--offline', '--use-prebuilt'])

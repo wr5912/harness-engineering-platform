@@ -180,6 +180,25 @@ test('初始化HTTP要求一次性入口和同源写，prepare失败可重试且
   assert.equal(authorized.status, 303)
   const cookie = authorized.headers.get('set-cookie').split(';')[0]
   const headers = { cookie, 'content-type': 'application/json', origin: new URL(app.url).origin }
+  const draftPath = join(process.env.XDG_CONFIG_HOME, 'harness-engineering-platform/bootstrap.repositories.json')
+  const draftEndpoint = app.url + 'bootstrap/repositories'
+  const initialDraft = { repositories: { repositoryUrl: 'http://gitlab.example.invalid/ai-soc/data.git' }, revision: null }
+  const blockedDraft = await fetch(draftEndpoint, { method: 'POST', headers: { ...headers, origin: 'http://elsewhere.invalid' }, body: JSON.stringify(initialDraft) })
+  assert.equal(blockedDraft.status, 403)
+  assert.equal(existsSync(draftPath), false)
+  const saved = await fetch(draftEndpoint, { method: 'POST', headers, body: JSON.stringify(initialDraft) })
+  assert.equal(saved.status, 200)
+  const { repositoryDraftRevision } = await saved.json()
+  assert.equal(statSync(draftPath).mode & 0o777, 0o600)
+  const edited = { repositoryUrl: 'http://gitlab.example.invalid:8080/another/data.git' }
+  writeFileSync(draftPath, JSON.stringify(edited))
+  const observed = await (await fetch(app.url + 'bootstrap/status', { headers: { cookie } })).json()
+  assert.equal(observed.repositoryUrl, edited.repositoryUrl)
+  assert.notEqual(observed.repositoryDraftRevision, repositoryDraftRevision)
+  const staleDraft = await fetch(draftEndpoint, { method: 'POST', headers, body: JSON.stringify({ ...initialDraft, revision: repositoryDraftRevision }) })
+  assert.equal(staleDraft.status, 400)
+  assert.match((await staleDraft.json()).error, /重新读取状态/)
+  assert.deepEqual(JSON.parse(readFileSync(draftPath, 'utf8')), edited)
   const input = { action: 'new', root: f.root, previewRevision: (await previewWorkspace({ action: 'new', root: f.root })).revision }
   const denied = await fetch(app.url + 'bootstrap/apply', { method: 'POST', headers: { ...headers, origin: 'http://elsewhere.invalid' }, body: JSON.stringify(input) })
   assert.equal(denied.status, 403)
@@ -192,6 +211,7 @@ test('初始化HTTP要求一次性入口和同源写，prepare失败可重试且
   const failure = await fetch(app.url + 'bootstrap/apply', { method: 'POST', headers, body: JSON.stringify(input) })
   assert.equal(failure.status, 400)
   assert.equal((await failure.json()).error, 'fixture prepare failure')
+  assert.deepEqual(JSON.parse(readFileSync(draftPath, 'utf8')), edited)
   const file = join(f.root, '.hep/state/credentials/admin.json')
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).accounts, [
     { username: 'admin', role: 'admin' }, { username: 'superadmin', role: 'superadmin' },
@@ -206,6 +226,7 @@ test('初始化HTTP要求一次性入口和同源写，prepare失败可重试且
   const success = await fetch(app.url + 'bootstrap/apply', { method: 'POST', headers, body: JSON.stringify({ action: 'existing', root: f.root, previewRevision: (await previewWorkspace({ action: 'existing', root: f.root })).revision }) })
   assert.equal(success.status, 200)
   assert.equal((await success.json()).normalUrl, '/review/')
+  assert.equal(existsSync(draftPath), false)
   assert.deepEqual(JSON.parse(readFileSync(resultFile, 'utf8')), { root: f.root })
   assert.deepEqual(JSON.parse(readFileSync(join(home, '.config/harness-engineering-platform/workspace.json'), 'utf8')), { assetRoot: f.root })
   assert.equal(attempts, 2)

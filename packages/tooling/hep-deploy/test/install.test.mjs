@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { platformInstallationGeneration } from '../../../host/hep-context/contracts/installed-workspace-identity.ts'
 import { runtimeArchiveFixture } from './base-image-fixture.mjs'
 import { readPlatformAccountFile } from '../../../host/hep-context/contracts/platform-account-store.ts'
 import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto'
@@ -192,6 +193,9 @@ function manifest(path, image) {
 }
 const options = (path, prefix) => ({ bundleRoot: path, prefix, dataRoot: prefix + '-data', skipImage: false,
   skipPrepare: false, start: false, dryRun: false, json: false, port: 18120 })
+const splitOptions = (media, site) => ({
+  ...options(media, join(site, bundlePaths.program)), dataRoot: join(site, basename(bundlePaths.data)),
+})
 
 test('离线安装留存随包 Docker 资源，移走介质后仍可核验和导出', async () => {
   const media = replacementMedia('install-host-resources')
@@ -235,14 +239,12 @@ test('首次安装和全量更新在写盘前核对随包原始 Runtime 归档�
   mkdirSync(dirname(archive), { recursive: true })
   const id = runtimeArchiveFixture(archive)
   const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
-  write(join(media, bundlePaths.data, 'workspace.json'), '{"schemaVersion":1,"id":"space-fixture"}')
+  write(join(media, bundlePaths.data, 'workspace.json'), '{"schemaVersion":1,"id":"workspace-space-fixture"}')
   const removed = join(media, bundlePaths.data, 'config/editable.json')
   write(removed, '{}')
-  manifest(media, { archive: imagePath, arch, id, fingerprint: 'sha256:' + 'a'.repeat(64) })
-  const metadata = join(media, bundlePaths.manifest)
-  write(metadata, JSON.stringify({ ...readManifest(metadata), data: { sensitive: false } }))
-  const fresh = options(media, join(root, 'install-space-fresh'))
-  const existing = options(media, join(root, 'install-space-existing'))
+  freezeFixtureMedia(media, { image: { archive: imagePath, arch, id, fingerprint: 'sha256:' + 'a'.repeat(64) } })
+  const fresh = splitOptions(media, join(root, 'install-space-fresh'))
+  const existing = splitOptions(media, join(root, 'install-space-existing'))
   install({ ...existing, skipImage: true, skipPrepare: true })
   const original = join(existing.dataRoot, 'config/retained.json')
   write(original, '现场配置')
@@ -273,10 +275,8 @@ test('首次安装和全量更新在写盘前核对随包原始 Runtime 归档�
 test('全量更新以分配块预检介质和保留状态，空间不足时保留现有安装', async t => {
   const media = bundle('update-state-budget')
   write(join(media, bundlePaths.data, 'workspace.json'), '{"schemaVersion":1,"id":"workspace-update-space"}')
-  manifest(media)
-  const metadata = join(media, bundlePaths.manifest)
-  write(metadata, JSON.stringify({ ...readManifest(metadata), data: { sensitive: false } }))
-  const existing = { ...options(media, join(root, 'update-state-budget-existing')), skipImage: true, skipPrepare: true }
+  freezeFixtureMedia(media)
+  const existing = { ...splitOptions(media, join(root, 'update-state-budget-existing')), skipImage: true, skipPrepare: true }
   install(existing)
 
   const unit = 4096
@@ -315,15 +315,14 @@ test('全量更新以分配块预检介质和保留状态，空间不足时保�
 })
 
 test('平台离线安装留存插件原件，更新和覆盖安装预检拒绝同版本不同归档', async () => {
-  const path = bundle('published-plugins'), input = options(path, join(root, 'published-plugins-program'))
+  const path = bundle('published-plugins'), input = splitOptions(path, join(root, 'published-plugins-program'))
   write(join(path, bundlePaths.data, 'workspace.json'), '{"schemaVersion":1,"id":"workspace-plugin-fixture"}')
   const contents = Buffer.from('fixture plugin archive\n')
   const name = '@hep-platform/example', sha256 = createHash('sha256').update(contents).digest('hex')
   const archive = pluginArchiveName(sha256), source = join(path, bundlePaths.offline, archive)
   write(source, contents)
-  manifest(path)
-  const metadataPath = join(path, bundlePaths.manifest), metadata = readManifest(metadataPath)
-  metadata.data = { sensitive: false }
+  const metadata = freezeFixtureMedia(path)
+  const metadataPath = join(path, bundlePaths.manifest)
   const selection = { roots: [name], packages: [name] }
   metadata.pluginMedia = { schemaVersion: 1, indexSha256: 'a'.repeat(64), consumers: { platform: selection, management: selection },
     packages: [{ name, version: '1.0.0', bytes: contents.length, sha256, commit: '1'.repeat(40), domain: 'platform' }] }
@@ -372,18 +371,12 @@ test('安装引擎遇到已有安装要求明确覆盖方式，保持现场字�
 
 test('覆盖安装备份支持校验、还原和安装失败自动回退', async t => {
   const fixture = bundle('overwrite-engine'), site = join(root, 'overwrite-site')
-  const prefix = join(site, bundlePaths.program), dataRoot = join(site, bundlePaths.data)
+
   write(join(fixture, bundlePaths.data, 'config/site.json'), '新发行夹具')
-  const origin = 'https://example.invalid/overwrite-fixture.git'
-  const { data, program, repositories } = snapshotFiveRepos(fixture, origin)
-  manifest(fixture)
-  const media = join(fixture, 'install/manifest.json'), metadata = JSON.parse(readFileSync(media, 'utf8'))
-  Object.assign(metadata.package, { commit: program.commit, branch: program.branch })
-  Object.assign(metadata.source, { programOrigin: origin, dataOrigin: origin })
-  metadata.workspace = { sourceRoot: fixture, repositories }
-  metadata.data = { commit: data.commit, branch: data.branch, sensitive: false }
-  write(media, JSON.stringify(metadata))
-  const opts = { ...options(fixture, prefix), dataRoot, overwrite: 'backup', yes: true, backupDir: join(root, 'overwrite-backups') }
+  freezeFixtureMedia(fixture)
+  const deploy = splitOptions(fixture, site)
+  const { prefix, dataRoot } = deploy
+  const opts = { ...deploy, overwrite: 'backup', yes: true, backupDir: join(root, 'overwrite-backups') }
   install(opts)
   const oldWorkspace = readFileSync(join(dataRoot, 'workspace.json'), 'utf8')
   write(join(dataRoot, 'config/site.json'), '原现场夹具')
@@ -533,42 +526,25 @@ test('带空格的离线安装采用用户修改后的源码、配置和权限�
   const account = join(root, 'test account with spaces')
   mkdirSync(account)
   writeCanonicalInstallCli(path, account)
-  const origin = 'https://example.invalid/edited-zip-fixture.git'
-  const repositories = []
-  for (const [name, relative] of [['control', '.'], ['program', bundlePaths.program], ['data', bundlePaths.data],
-    ['manager-home', bundlePaths.managerHome], ['business', bundlePaths.business]]) {
-    const source = join(root, 'edited-zip-source', name)
-    write(join(source, 'README.md'), 'ZIP fixture ' + name)
-    const git = (...args) => run('git', ['-C', source, ...args])
-    git('init', '-b', 'main')
-    git('config', 'user.name', 'fixture')
-    git('config', 'user.email', 'fixture@example.invalid')
-    git('remote', 'add', 'origin', origin)
-    git('add', 'README.md')
-    git('commit', '-m', '固定 ZIP 安装测试仓库')
-    const snapshot = snapshotRepository(source, join(path, relative), join(path, bundlePaths.repositories, name + '.bundle'))
-    rmSync(join(path, relative, '.git'), { recursive: true })
-    if (name === 'data') recorded.data.commit = snapshot.commit
-    else if (name !== 'program') repositories.push({ name, path: relative, source, ...snapshot })
-  }
-  const gitPath = run('which', ['git']).trim()
-  write(join(path, 'install/offline/git/git'), `#!/bin/sh\nexec ${quote(gitPath)} "$@"\n`, true)
-  Object.assign(recorded.source, { programOrigin: origin, dataOrigin: origin })
-  recorded.workspace = { sourceRoot: path, repositories }
-  write(join(path, 'install/manifest.json'), JSON.stringify(recorded))
+  const frozen = freezeFixtureMedia(path)
+  const metadata = join(path, bundlePaths.manifest)
+  assert.equal(frozen.installationGeneration, platformInstallationGeneration)
+  // 新代际验证 Git 来源，现场可编辑文件仍采用介质中的实际字节。
+  write(join(path, bundlePaths.data, 'config/user.json'), '{"value":"zip-edited"}')
+  assert.equal(JSON.parse(readFileSync(metadata)).package.commit, frozen.package.commit)
   const media = join(root, 'edited ZIP media with spaces'), archive = join(media, 'user edited platform.zip')
   mkdirSync(media)
   zipCreate(path, archive)
   write(archive + '.sha256', `${'0'.repeat(64)}  user edited platform.zip\n`)
   writeZipInstaller(media, 'platform')
-  const zippedPrefix = join(account, 'hep-lab', bundlePaths.program), zippedData = join(account, 'hep-lab', bundlePaths.data)
+  const zippedPrefix = join(account, 'hep-lab', bundlePaths.program), zippedData = join(account, 'hep-lab', basename(bundlePaths.data))
   const executed = spawnSync('bash', [join(media, 'install.sh'), '--archive', archive, '--prefix', zippedPrefix,
     '--data-root', zippedData, '--skip-image', '--start=false', '--json'], { encoding: 'utf8', env: process.env })
   assert.equal(executed.status, 0, executed.stderr)
   assert.equal(JSON.parse(executed.stdout).status, 'installed')
   assert.match(executed.stderr, /离线配置进度/u)
-  assert.deepEqual(JSON.parse(readFileSync(join(zippedPrefix, 'executed-edited-source.json'))), { value: 'user-edited' })
-  assert.equal(JSON.parse(readFileSync(join(zippedPrefix, '.hep/state/installation.json'))).package.commit, 'retained-source-declaration')
+  assert.deepEqual(JSON.parse(readFileSync(join(zippedPrefix, 'executed-edited-source.json'))), { value: 'zip-edited' })
+  assert.equal(JSON.parse(readFileSync(join(zippedPrefix, '.hep/state/installation.json'))).package.commit, frozen.package.commit)
 })
 
 test('npm 全局布局的 pnpm 入口被解引用后仍从包目录启动并支持安装目录迁移', () => {
@@ -597,151 +573,30 @@ function externalRegistry(site) {
   }
 }
 
-test('全量更新保留现场身份、配置和会话，删除旧业务资产；prepare 失败恢复后可重试', async () => {
-  const path = bundle('full-update-bundle'), site = join(root, 'full-update-site')
-  const prefix = join(site, 'program'), dataRoot = prefix + '-data'
-  const managementSession = join(site, bundlePaths.managerHome, 'sessions/saved')
-  const programBundle = join(path, bundlePaths.program)
-  const aggregateManifest = 'packages/tooling/hep-deploy/platform-support/plugin/package.json'
-  const aggregateName = '@harness-engineering-platform/harness-platform'
-  const retiredExport = './assistant-tools-services'
-  const assistant = 'packages/host/hep-assistant-tools'
-  const assistantEntry = assistant + '/lib/index.js'
-  const readAssistant = () => run(process.execPath, ['--input-type=module', '-e',
-    "import { revision } from './" + assistantEntry + "'; console.log(revision)"], { cwd: prefix }).trim()
-  const candidateAggregate = { ...JSON.parse(readFileSync(join(programBundle, aggregateManifest), 'utf8')), name: aggregateName,
-    type: 'module', exports: {} }
-  const assistantManifest = JSON.stringify({ type: 'module' })
-  write(join(programBundle, aggregateManifest), JSON.stringify(candidateAggregate))
-  write(join(programBundle, assistant, 'package.json'), assistantManifest)
-  write(join(programBundle, assistantEntry), 'export const revision = "candidate"\n')
-  write(join(path, 'manager-workspace/harness-engineering-platform-data/workspace.json'), JSON.stringify({ id: 'source-workspace', extensions: [{ id: 'new-extension', path: 'mcp' }] }))
-  write(join(path, 'manager-workspace/harness-engineering-platform-data/config/site.json'), 'source-config')
-  write(join(path, bundlePaths.data, 'config/external-instances.json'), JSON.stringify(externalRegistry('source')))
-  write(join(path, 'manager-workspace/harness-engineering-platform-data/mcp/manager.json'),
-    JSON.stringify({ schemaVersion: 2, servers: [], groups: [], publicationAuth: { bearerToken: 'bundle-default' } }))
-  write(join(path, 'manager-workspace/harness-engineering-platform-data/config/business-access.json'), JSON.stringify({ gateway: { instances: [{ instanceId: 'source-instance' }] } }))
-  write(join(path, 'manager-workspace/harness-engineering-platform-data/.hep/state/instances/source-instance/instance.json'), '{"name":"source-instance"}')
-  write(join(path, 'manager-workspace/harness-engineering-platform-data/agents/new-asset'), 'current-working-tree')
-  const extension = { id: 'new-extension', output: '.hep/state/mcp/build-cache/new-compiled-extension' }
-  write(join(path, 'manager-workspace/harness-engineering-platform-data', extension.output, 'plugin.js'), 'new-compiled-extension')
-  writeLauncher(path, 'import json, os, sys\nroot = os.environ["HARNESS_ASSET_ROOT"]\n'
-    + 'with open(os.path.join(root, "mcp/manager.json")) as manager:\n    migrated = json.load(manager)\n'
-    + 'assert migrated["schemaVersion"] == 2 and migrated["publicationAuth"]["bearerToken"] == "old-install-fixture"\n'
-    + 'assert migrated["groups"] == [{"id": "weather", "members": [{"serverId": "weather", "names": ["forecast"]}]}]\n'
-    + 'assert not os.path.exists(os.path.join(root, "config/mcp-manager.json"))\n'
-    + 'assert open(os.path.join(root, ".hep/state/mcp/build-cache/new-compiled-extension/plugin.js")).read() == "new-compiled-extension"\nassert "--use-prebuilt" in sys.argv\nsys.exit(int(os.environ.get("HEP_TEST_PREPARE_FAILURE", "0")))\n')
-  manifest(path)
-  const m = JSON.parse(readFileSync(join(path, 'install/manifest.json'), 'utf8'))
-  m.data = { sensitive: true }; m.extensions = [extension]; write(join(path, 'install/manifest.json'), JSON.stringify(m))
-  write(join(prefix, 'old-program'), 'old')
-  write(join(prefix, aggregateManifest), JSON.stringify({ ...candidateAggregate, exports: { [retiredExport]: './lib/support-assistant-tools-services.js' } }))
-  write(join(prefix, 'packages/tooling/hep-deploy/platform-support/plugin/lib/support-assistant-tools-services.js'), 'export const revision = "previous"\n')
-  write(join(prefix, assistant, 'package.json'), assistantManifest)
-  write(join(prefix, assistantEntry), `export { revision } from "${aggregateName}/assistant-tools-services"\n`)
-  const peers = join(prefix, assistant, 'node_modules/@harness-engineering-platform')
-  mkdirSync(peers, { recursive: true })
-  symlinkSync('../../../../../packages/tooling/hep-deploy/platform-support/plugin', join(peers, 'harness-platform'), 'dir')
-  assert.equal(readAssistant(), 'previous')
-  write(join(dataRoot, 'workspace.json'), JSON.stringify({ id: 'target-workspace', legacyRoots: ['/old-root'], extensions: [{ id: 'removed-extension' }] }))
-  write(join(dataRoot, 'config/site.json'), 'target-config')
-  const targetRegistry = externalRegistry('target')
-  write(join(dataRoot, 'config/external-instances.json'), JSON.stringify(targetRegistry))
-  const oldManager = join(dataRoot, 'config/mcp-manager.json')
-  const oldCredentials = join(dataRoot, '.local/credentials/mcp-manager/credentials.json')
-  const legacyManager = JSON.stringify({ schemaVersion: 1,
-    servers: [{ id: 'weather', enabled: true, tools: { mode: 'all', names: [] }, url: 'http://127.0.0.1:58001/mcp' }],
-    groups: [{ id: 'weather', members: [{ serverId: 'weather', names: ['forecast'] }] }],
-  }) + '\n'
-  const legacyCredentials = '{"schemaVersion":1,"sharedToken":"old-install-fixture","servers":{}}\n'
-  write(oldManager, legacyManager)
-  write(oldCredentials, legacyCredentials)
-  chmodSync(oldCredentials, 0o600)
-  const targetAccess = { schemaVersion: 1, enabled: true, agents: [],
-    externalInstances: [{ instanceId: targetRegistry.instances[0].id, enabled: true }], gateway: { host: '127.0.0.1', port: 53105,
-    publicOrigin: 'http://127.0.0.1:53105', sharedSecretFile: '.hep/state/credentials/business-shared.key',
-    instances: [{ agentId: 'agent', instanceId: 'target-instance' }] } }
-  write(join(dataRoot, 'config/business-access.json'), JSON.stringify(targetAccess))
-  write(join(dataRoot, '.hep/state/instances/target-instance/instance.json'), '{"name":"target-instance"}')
-  write(join(dataRoot, '.hep/state/instances/target-instance/dsh-home/sessions/saved'), 'target-business-session')
-  write(join(dataRoot, '.hep/state/business-control/state.json'), '{"instances":{"target-instance":{}},"events":[{"id":"target-event"}]}')
-  write(managementSession, 'target-session')
-  write(join(dataRoot, 'agents/removed-asset'), 'obsolete')
-  const locator = join(process.env.XDG_CONFIG_HOME, 'harness-engineering-platform/workspace.json')
-  const otherLocator = '{"assetRoot":"/other-workspace","managerDshHome":"/other-home"}\n'
-  write(locator, otherLocator)
-  const opts = { ...options(path, prefix) }
-  const canonicalManager = join(dataRoot, 'mcp/manager.json')
-  const targetCanonical = '{"schemaVersion":2,"servers":[],"groups":[],"publicationAuth":{"bearerToken":""}}'
-  write(canonicalManager, targetCanonical)
-  await assert.rejects(updateBundle({ ...opts, dryRun: true }), { message: /^MCP 新旧配置并存/ })
-  assert.equal(readFileSync(canonicalManager, 'utf8'), targetCanonical)
-  assert.equal(readFileSync(oldManager, 'utf8'), legacyManager)
-  rmSync(canonicalManager)
-  rmSync(oldManager)
-  await assert.rejects(updateBundle(opts), { message: /^仅有旧 MCP 凭据/ })
-  assert.equal(readFileSync(oldCredentials, 'utf8'), legacyCredentials)
-  assert.equal(readFileSync(join(prefix, 'old-program'), 'utf8'), 'old')
-  assert.equal(existsSync(prefix + '.update-lock'), false)
-  write(oldManager, legacyManager)
-  assert.equal((await updateBundle({ ...opts, dryRun: true })).status, 'planned')
-  assert.equal(readFileSync(join(prefix, 'old-program'), 'utf8'), 'old')
-  process.env.HEP_TEST_PREPARE_FAILURE = '3'
-  try { await assert.rejects(updateBundle(opts), /已恢复原安装.*prepare 失败/) }
-  finally { delete process.env.HEP_TEST_PREPARE_FAILURE }
-  assert.equal(readFileSync(join(prefix, 'old-program'), 'utf8'), 'old')
-  assert.equal(readAssistant(), 'previous')
-  assert.equal(readFileSync(join(dataRoot, 'agents/removed-asset'), 'utf8'), 'obsolete')
-  assert.deepEqual(JSON.parse(readFileSync(join(dataRoot, 'config/business-access.json'))), targetAccess)
-  assert.deepEqual(JSON.parse(readFileSync(join(dataRoot, 'config/external-instances.json'))), targetRegistry)
-  assert.equal(readFileSync(join(dataRoot, '.hep/state/instances/target-instance/dsh-home/sessions/saved'), 'utf8'), 'target-business-session')
-  assert.equal(existsSync(prefix + '.update-lock'), false)
-  const firewall = join(root, 'update-firewall-bin'), previousPath = process.env.PATH
-  write(join(firewall, 'firewall-cmd'), '#!/bin/sh\ncase "$*" in --state) exit 0;; --get-zone-of-interface=*) echo public; exit 0;; *--query-port=*) exit 1;; *) exit 13;; esac\n', true)
-  write(join(firewall, 'ip'), '#!/bin/sh\necho \'[{"ifname":"lo","addr_info":[{"local":"127.0.0.1"}]}]\'\n', true)
-  process.env.PATH = firewall + ':' + previousPath
-  try { await assert.rejects(updateBundle({ ...opts, start: true, host: '127.0.0.1' }), /已恢复原安装.*防火墙配置失败/) }
-  finally { process.env.PATH = previousPath }
-  assert.equal(readFileSync(locator, 'utf8'), otherLocator)
-  assert.equal(readFileSync(join(prefix, 'old-program'), 'utf8'), 'old')
-  assert.equal(readAssistant(), 'previous')
-  assert.equal(readFileSync(managementSession, 'utf8'), 'target-session')
-  assert.deepEqual(JSON.parse(readFileSync(join(dataRoot, 'config/business-access.json'))), targetAccess)
-  assert.equal(readFileSync(join(dataRoot, '.hep/state/instances/target-instance/dsh-home/sessions/saved'), 'utf8'), 'target-business-session')
-  assert.equal(readFileSync(join(dataRoot, '.hep/state/business-control/state.json'), 'utf8'), '{"instances":{"target-instance":{}},"events":[{"id":"target-event"}]}')
-  assert.equal(existsSync(join(dataRoot, '.hep/state/instances/source-instance')), false)
-  assert.equal(readFileSync(oldManager, 'utf8'), legacyManager)
-  assert.equal(readFileSync(oldCredentials, 'utf8'), legacyCredentials)
-  assert.equal(existsSync(join(dataRoot, 'mcp/manager.json')), false)
-  const result = await updateBundle(opts)
-  assert.equal(JSON.parse(readFileSync(locator, 'utf8')).assetRoot, dataRoot)
-  assert.ok(result.warnings.some(message => message.includes('未保留安装来源清单')))
-  assert.equal(result.status, 'updated'); assert.equal(result.prepare, 'ok')
-  assert.equal(readAssistant(), 'candidate')
-  assert.equal(existsSync(join(prefix, 'packages/tooling/hep-deploy/platform-support/plugin/lib/support-assistant-tools-services.js')), false)
-  assert.equal(existsSync(oldManager), false)
-  assert.equal(existsSync(oldCredentials), false)
-  assert.equal(readFileSync(join(result.backups.dataRoot, 'config/mcp-manager.json'), 'utf8'), legacyManager)
-  assert.equal(readFileSync(join(result.backups.dataRoot, '.local/credentials/mcp-manager/credentials.json'), 'utf8'), legacyCredentials)
-  assert.equal(JSON.parse(readFileSync(join(dataRoot, '.hep/state/mcp/cache/host/manager.json'))).publicationAuth.bearerToken, 'old-install-fixture')
-  assert.equal(readFileSync(join(dataRoot, 'agents/new-asset'), 'utf8'), 'current-working-tree')
-  assert.equal(sha256File(join(dataRoot, extension.output, 'plugin.js')),
-    sha256File(join(path, 'manager-workspace/harness-engineering-platform-data', extension.output, 'plugin.js')))
-  assert.equal(existsSync(join(dataRoot, 'agents/removed-asset')), false)
-  assert.equal(JSON.parse(readFileSync(join(dataRoot, 'workspace.json'), 'utf8')).id, 'target-workspace')
-  assert.deepEqual(JSON.parse(readFileSync(join(dataRoot, 'workspace.json'), 'utf8')).extensions, [{ id: 'new-extension', path: 'mcp' }])
-  assert.ok(JSON.parse(readFileSync(join(dataRoot, 'workspace.json'), 'utf8')).legacyRoots.includes('/old-root'))
-  assert.equal(readFileSync(join(dataRoot, 'config/site.json'), 'utf8'), 'target-config')
-  assert.equal(readFileSync(managementSession, 'utf8'), 'target-session')
-  assert.deepEqual(JSON.parse(readFileSync(join(dataRoot, 'config/external-instances.json'))), targetRegistry)
-  assert.deepEqual(JSON.parse(readFileSync(join(dataRoot, 'config/business-access.json'))), targetAccess)
-  assert.equal(readFileSync(join(dataRoot, '.hep/state/instances/target-instance/dsh-home/sessions/saved'), 'utf8'), 'target-business-session')
-  assert.equal(readFileSync(join(dataRoot, '.hep/state/business-control/state.json'), 'utf8'), '{"instances":{"target-instance":{}},"events":[{"id":"target-event"}]}')
-  assert.equal(existsSync(join(dataRoot, '.hep/state/instances/source-instance')), false)
-  assert.deepEqual(result.pendingInstances, ['target-instance'])
-  assert.equal(readFileSync(join(result.backups.dataRoot, 'agents/removed-asset'), 'utf8'), 'obsolete')
-  assert.equal(readFileSync(join(result.backups.prefix, 'old-program'), 'utf8'), 'old')
-  assert.equal(readFileSync(join(result.backups.dataRoot, '.hep/state/instances/target-instance/dsh-home/sessions/saved'), 'utf8'), 'target-business-session')
+test('同版目录的旧安装在覆盖、更新、维护入口均于写入前被拒绝', async () => {
+  const media = replacementMedia('generation-gate-media')
+  const site = join(root, 'generation-gate-site')
+  const input = { ...splitOptions(media, site), skipImage: true, skipPrepare: true }
+  await installDeployment(input)
+  const record = workspaceLocalPath(input.prefix, 'installation.json')
+  const installation = readManifest(record)
+  delete installation.installationGeneration
+  write(record, JSON.stringify(installation))
+  const session = join(site, bundlePaths.managerHome, 'sessions/saved.json')
+  write(session, '原生会话')
+  const before = readFileSync(record)
+  const workspace = readFileSync(join(input.dataRoot, 'workspace.json'))
+  const beforeListing = readdirSync(root).sort()
+  for (const dryRun of [true, false]) {
+    await assert.rejects(installDeployment({ ...input, overwrite: 'purge', yes: true, dryRun }), /旧版或无法识别的安装代际/)
+    await assert.rejects(updateBundle({ ...input, dryRun }), /旧版或无法识别的安装代际/)
+    await assert.rejects(backupInstallation({ ...input, dryRun }), /旧版或无法识别的安装代际/)
+    await assert.rejects(uninstallInstallation({ ...input, dryRun }), /旧版或无法识别的安装代际/)
+  }
+  assert.deepEqual(readFileSync(record), before)
+  assert.deepEqual(readFileSync(join(input.dataRoot, 'workspace.json')), workspace)
+  assert.equal(readFileSync(session, 'utf8'), '原生会话')
+  assert.deepEqual(readdirSync(root).sort(), beforeListing)
 })
 
 test('首次安装只初始化新目标实例状态，保留用户配置、凭据与历史证据且不修改安装源', () => {
@@ -804,7 +659,7 @@ test('首次安装补齐空外接登记的结构', async t => {
   }
 })
 
-function snapshotFiveRepos(path, origin, businessHarness = 'new-business-harness') {
+function snapshotPlatformRepositories(path, origin, businessHarness = 'new-business-harness') {
   const scratch = mkdtempSync(join(root, 'installer-snapshot-'))
   const homeIgnore = 'sessions/\n.credentials.yaml\nnode_modules/\n/plugins/subscriptions/\n'
   const gitPath = run('which', ['git']).trim()
@@ -817,7 +672,8 @@ function snapshotFiveRepos(path, origin, businessHarness = 'new-business-harness
     git(directory, 'add', '.'); git(directory, 'commit', '-m', 'snapshot')
   }
   write(join(path, 'install/offline/git/git'), `#!/bin/sh\nexec '${gitPath}' "$@"\n`, true)
-  write(join(path, 'manager-workspace/harness-engineering-platform-data/workspace.json'), JSON.stringify({ id: 'packaged-workspace', extensions: [] }))
+  const descriptor = join(path, bundlePaths.data, 'workspace.json')
+  if (!existsSync(descriptor)) write(descriptor, JSON.stringify({ schemaVersion: 1, id: 'workspace-packaged-fixture', extensions: [] }))
   repository(join(path, 'harness-engineering-platform'), { '.gitignore': 'runtime/\nbin/\n.local/\n' })
   repository(join(path, 'manager-workspace/harness-engineering-platform-data'), {})
   const program = snapshotRepository(join(path, 'harness-engineering-platform'), join(scratch, 'snapshot-program'), join(path, 'install/repositories/program.bundle'))
@@ -868,21 +724,30 @@ if (args[0] === 'up' && process.env.HEP_TEST_BUNDLE_ATTACH_GATE) {
 if (args[0] === 'up' && ${failAttach}) process.exit(27)
 `)
   write(join(media, bundlePaths.data, 'config/assistant-workspace.json'), JSON.stringify(fixtureAssistantScope()))
+  freezeFixtureMedia(media, { businessHarness })
+  return media
+}
+
+function freezeFixtureMedia(media, { image, businessHarness } = {}) {
+  const scope = join(media, bundlePaths.data, 'config/assistant-workspace.json')
+  if (!existsSync(scope)) write(scope, JSON.stringify(fixtureAssistantScope()))
   const origin = 'https://example.invalid/replacement-fixture.git'
-  const { program, data, repositories } = snapshotFiveRepos(media, origin, businessHarness)
-  manifest(media)
+  const { program, data, repositories } = snapshotPlatformRepositories(media, origin, businessHarness)
+  manifest(media, image)
   const file = join(media, bundlePaths.manifest), attached = readManifest(file)
   Object.assign(attached.package, { commit: program.commit, actual_commit: program.commit, branch: program.branch })
-  attached.data = { commit: data.commit, branch: data.branch }
+  attached.data = { commit: data.commit, branch: data.branch, sensitive: false }
   Object.assign(attached.source, { programOrigin: origin, dataOrigin: origin })
   attached.workspace = { sourceRoot: media, repositories, directoryLayoutVersion: 3 }
+  attached.installationGeneration = platformInstallationGeneration
+  attached.gitSnapshotPolicy = 'shallow-v1'
   write(file, JSON.stringify(attached))
-  return media
+  return attached
 }
 
 const replacementImage = process.env.HARNESS_TEST_DSH_IMAGE
 
-test('完整升级须确认固定来源清除，备份前完成清除且安装失败不还原旧数据', { timeout: 120_000 }, async t => {
+test('全量更新缺少实例固定来源时，预检和应用均拒绝并保留原数据', { timeout: 120_000 }, async t => {
   const image = 'postgres:17-alpine'
   if (spawnSync('docker', ['image', 'inspect', image], { stdio: 'ignore' }).status !== 0) return t.skip('缺少隔离用 PostgreSQL 镜像')
   const original = replacementMedia('retirement-original', { businessHarness: 'original-harness' })
@@ -912,22 +777,12 @@ test('完整升级须确认固定来源清除，备份前完成清除且安装�
     values (${instanceId}, ${workspace}, ${name}, 'example', 'managed', 'stopped', ${JSON.stringify(payload)}::jsonb)`.execute(db)
   write(join(home, 'original-session.json'), 'retired')
   const update = { ...config, bundleRoot: medium }
-  const plan = await updateBundle({ ...update, dryRun: true })
-  assert.equal(plan.sourceRetirement.instances[0].source, source)
-  await assert.rejects(updateBundle({ ...update, confirmPurge: 'cancelled' }), /与本次预览一致/)
-  assert.equal(existsSync(directory), true)
-  process.env.HEP_TEST_PREPARE_FAILURE = '3'
-  try {
-    await assert.rejects(updateBundle({ ...update, confirmPurge: plan.sourceRetirement.digest }), /更新失败，已恢复原安装.*prepare 失败/)
-  } finally { delete process.env.HEP_TEST_PREPARE_FAILURE }
-  assert.equal(existsSync(directory), false)
-  assert.equal(existsSync(site + '.retired-source-cleanup.json'), false)
+  for (const dryRun of [true, false]) {
+    await assert.rejects(updateBundle({ ...update, dryRun }), /缺少实例 zz-test-retired-upgrade 的固定业务来源/)
+  }
+  assert.equal(readFileSync(join(home, 'original-session.json'), 'utf8'), 'retired')
   assert.equal(readFileSync(join(site, bundlePaths.business, 'agents/example/harness.yaml'), 'utf8'), 'original-harness')
-  await db.destroy()
-  db = createStore(readDatabaseUrl(local.adminUrlFile))
-  assert.deepEqual((await sql`select id from hep.instances where workspace_id = ${workspace}`.execute(db)).rows, [])
-  assert.equal((await sql`select count(*)::int as total from hep.audit_events
-    where object_id = ${plan.sourceRetirement.digest} and action = 'purge_retired_source'`.execute(db)).rows[0].total, 1)
+  assert.deepEqual((await sql`select id from hep.instances where workspace_id = ${workspace}`.execute(db)).rows, [{ id: instanceId }])
 })
 
 test('管理工作区无法私有挂载时，直接安装和全量更新在修改现场前失败', async () => {
@@ -1024,16 +879,13 @@ async function resumeBundleAfterChildExit(resume) {
   }
 }
 
-test('五仓数据根换位期间安装器被终止，按原事务预览、恢复和重试', { timeout: 90_000 }, async t => {
+test('当前代际原址更新期间安装器被终止，按原事务预览、恢复和重试', { timeout: 90_000 }, async t => {
   const account = join(root, 'interrupted-layout-account'), site = join(account, 'hep-lab'), prefix = join(site, bundlePaths.program)
   mkdirSync(account)
-  const oldData = join(site, bundlePaths.data), dataRoot = join(site, basename(bundlePaths.data))
-  const source = replacementMedia('interrupted-layout-old')
-  const oldManifest = join(source, bundlePaths.manifest), previous = readManifest(oldManifest)
-  delete previous.workspace.directoryLayoutVersion
-  write(oldManifest, JSON.stringify(previous))
-  await installDeployment({ ...options(source, prefix), dataRoot: oldData, skipImage: true })
-  const workspaceId = workspaceIdentity(oldData).id, originalInode = statSync(site).ino
+  const dataRoot = join(site, basename(bundlePaths.data))
+  const source = replacementMedia('interrupted-layout-before')
+  await installDeployment({ ...options(source, prefix), dataRoot, skipImage: true })
+  const workspaceId = workspaceIdentity(dataRoot).id, originalInode = statSync(site).ino
   const task = '.tmp/33333333-3333-4333-8333-333333333333'
   const draft = join(site, 'manager-workspace', task, 'out/draft.txt')
   mkdirSync(join(site, 'manager-workspace', task, 'tmp'), { recursive: true })
@@ -1055,7 +907,7 @@ test('五仓数据根换位期间安装器被终止，按原事务预览、恢�
   const pending = cli('--dry-run')
   assert.equal(pending.status, 'planned')
   assert.equal(pending.transaction.stage, 'installing')
-  assert.equal(pending.transaction.sourceLayoutVersion, 2)
+  assert.equal(pending.transaction.sourceLayoutVersion, 3)
   assert.equal(pending.transaction.targetLayoutVersion, 3)
   assert.equal(statSync(`${site}.installation-operation.json`).mode & 0o777, 0o600)
   const lockOwnerPath = join(`${site}.update-lock`, 'installation-process.json')
@@ -1081,8 +933,8 @@ test('五仓数据根换位期间安装器被终止，按原事务预览、恢�
   assert.equal(recovered.status, 'rolled-back')
   assert.equal(recovered.transaction.id, pending.transaction.id)
   assert.equal(statSync(site).ino, originalInode)
-  assert.equal(workspaceIdentity(oldData).id, workspaceId)
-  assert.equal(existsSync(dataRoot), false)
+  assert.equal(workspaceIdentity(dataRoot).id, workspaceId)
+  assert.equal(existsSync(join(site, bundlePaths.data)), false)
   assert.equal(readFileSync(draft, 'utf8'), '中断前的管理任务草稿')
   assert.equal(existsSync(`${site}.installation-operation.json`), false)
   write(lockOwnerPath, expiredOwner)
@@ -1183,79 +1035,21 @@ test('真实 Docker 原址原布局全量更新写入新工作区，挂载失败
     assert.equal(existsSync(join(backupProject, 'after-update')), false)
   })
 
-async function verifyLayoutMigration(media, attached, { sameRoot = false } = {}) {
-  const oldSite = join(root, sameRoot ? 'in-place-layout' : 'previous-layout')
-  const target = sameRoot ? oldSite : join(root, 'migrated-layout')
-  const sourcePrefix = join(oldSite, bundlePaths.program), sourceData = join(oldSite, bundlePaths.data)
-  const prefix = join(target, bundlePaths.program), dataRoot = join(target, basename(bundlePaths.data))
-  const manifestFile = join(media, bundlePaths.manifest)
-  write(manifestFile, JSON.stringify({ ...attached, workspace: { ...attached.workspace, directoryLayoutVersion: undefined } }))
-  await installDeployment({ ...options(media, sourcePrefix), dataRoot: sourceData, skipImage: true })
-  const workspaceId = workspaceIdentity(sourceData).id
-  write(manifestFile, JSON.stringify(attached))
-  const task = '.tmp/11111111-1111-4111-8111-111111111111'
-  const draft = join(oldSite, 'manager-workspace', task, 'out/unfinished.txt')
-  mkdirSync(join(oldSite, 'manager-workspace', task, 'tmp'), { recursive: true })
-  write(draft, '旧安装的任务草稿')
-  const oldPaths = { fromPrefix: sourcePrefix, fromDataRoot: sourceData }
-  const migration = { ...options(media, prefix), dataRoot, ...(sameRoot ? {} : oldPaths), skipImage: true, update: true }
-  const fixtureDocker = join(root, 'split-layout-docker')
-  write(join(fixtureDocker, 'docker'), '#!/bin/sh\ncase "$1 $2" in "ps -aq" | "ps -a" | "volume ls" | "network ls") exit 0;; esac\nexit 19\n', true)
-  const previousPath = process.env.PATH
-  process.env.PATH = fixtureDocker + ':' + previousPath
-  try {
-    if (sameRoot) {
-      const explicit = await installDeployment({ ...migration, ...oldPaths, dryRun: true })
-      assert.equal(explicit.migratedFrom.dataRoot, sourceData)
-      const unrelated = join(dataRoot, 'existing-data.txt')
-      write(unrelated, '另一份数据')
-      await assert.rejects(() => installDeployment({ ...migration, dryRun: true }), /已存在且非空/)
-      assert.equal(readFileSync(unrelated, 'utf8'), '另一份数据')
-      rmSync(dataRoot, { recursive: true })
-    }
-    const preview = await installDeployment({ ...migration, dryRun: true })
-    assert.equal(preview.installationRoot, target)
-    assert.equal(preview.migratedFrom.dataRoot, sourceData)
-    assert.equal(existsSync(dataRoot), false)
-    process.env.HEP_TEST_PREPARE_FAILURE = '37'
-    try { await assert.rejects(installDeployment(migration), /已恢复原安装.*prepare 失败/) }
-    finally { delete process.env.HEP_TEST_PREPARE_FAILURE }
-    assert.equal(existsSync(target), sameRoot)
-    assert.equal(existsSync(dataRoot), false)
-    assert.equal(workspaceIdentity(sourceData).id, workspaceId)
-    assert.equal(readFileSync(draft, 'utf8'), '旧安装的任务草稿')
-    const migrated = await installDeployment(migration)
-    assert.equal(migrated.status, 'updated')
-    assert.equal(migrated.dataRoot, dataRoot)
-    assert.equal(existsSync(join(target, bundlePaths.data)), false)
-    assert.equal(workspaceIdentity(migrated.backups.dataRoot).id, workspaceId)
-    assert.equal(readFileSync(join(target, 'manager-workspace', task, 'out/unfinished.txt'), 'utf8'), '旧安装的任务草稿')
-    assert.equal(workspaceIdentity(dataRoot).id, workspaceId)
-    assert.deepEqual(assistantWorkspaceScope(dataRoot).allowed_repository_ids, ['business-agents'])
-    if (sameRoot) {
-      write(manifestFile, JSON.stringify({ ...attached, workspace: { ...attached.workspace, directoryLayoutVersion: undefined } }))
-      try {
-        await assert.rejects(() => installDeployment({ ...migration, dataRoot: sourceData, dryRun: true }), /须使用迁移前的安装备份/)
-      } finally { write(manifestFile, JSON.stringify(attached)) }
-      assert.equal(existsSync(sourceData), false)
-      assert.deepEqual(assistantWorkspaceScope(dataRoot).allowed_repository_ids, ['business-agents'])
-    }
-  } finally { process.env.PATH = previousPath }
-}
-
 test('离线介质按声明安装分离的数据根，Git 和管理工作区采用实体位置', async () => {
   const media = bundle('five-repo-split-data'), site = join(root, 'split data destination')
   const prefix = join(site, bundlePaths.program), dataRoot = join(site, basename(bundlePaths.data))
   const archiveData = join(media, bundlePaths.data), origin = 'https://example.invalid/split-fixture.git'
   const scope = fixtureAssistantScope()
   write(join(archiveData, 'config/assistant-workspace.json'), JSON.stringify(scope))
-  const { git, program, data, repositories } = snapshotFiveRepos(media, origin)
+  const { git, program, data, repositories } = snapshotPlatformRepositories(media, origin)
   manifest(media)
   const manifestFile = join(media, bundlePaths.manifest), attached = readManifest(manifestFile)
   Object.assign(attached.package, { commit: program.commit, actual_commit: program.commit, branch: program.branch })
   attached.data = { commit: data.commit, branch: data.branch }
   Object.assign(attached.source, { programOrigin: origin, dataOrigin: origin })
   attached.workspace = { sourceRoot: media, repositories, directoryLayoutVersion: 3 }
+  attached.installationGeneration = platformInstallationGeneration
+  attached.gitSnapshotPolicy = 'shallow-v1'
   write(manifestFile, JSON.stringify(attached))
 
   const result = await installDeployment({ ...options(media, prefix), dataRoot, skipImage: true })
@@ -1278,87 +1072,51 @@ test('离线介质按声明安装分离的数据根，Git 和管理工作区采�
   const wrong = JSON.parse(original)
   wrong.installation.dataRoot = join(site, bundlePaths.data)
   writeFileSync(backupRecord, JSON.stringify(wrong))
-  await assert.rejects(restoreInstallation(backup.backup), /登记的数据根与归档内目录合同不符/)
+  await assert.rejects(restoreInstallation(backup.backup), /备份文件根与安装归属不一致/)
   assert.equal(existsSync(site), false)
   writeFileSync(backupRecord, original)
   assert.equal((await restoreInstallation(backup.backup)).status, 'restored')
   assert.equal(git(dataRoot, 'rev-parse', 'HEAD'), data.commit)
   assert.equal(existsSync(join(site, bundlePaths.data)), false)
-  await verifyLayoutMigration(media, attached)
-  await verifyLayoutMigration(media, attached, { sameRoot: true })
 })
 
-test('无系统 Git 的五仓更新使用随包 Git，保留 HOME 会话和订阅授权并采用新 Harness', async () => {
-  const path = bundle('five-repo-no-system-git'), workspace = join(root, 'five repo target with spaces')
-  const prefix = join(workspace, 'harness-engineering-platform'), dataRoot = join(workspace, 'manager-workspace/harness-engineering-platform-data')
-  const home = join(workspace, 'platform-manager-dsh-home'), origin = 'https://example.invalid/fixture.git'
-  const { git, repository, program, data, repositories, homeIgnore } = snapshotFiveRepos(path, origin)
-  repository(home, { 'AGENTS.md': 'old-harness', '.gitignore': homeIgnore })
-  write(join(home, 'sessions/saved.json'), '{"saved":true}')
-  write(join(home, '.credentials.yaml'), 'fixture-secret')
-  const subscriptionAuth = join(home, 'plugins/subscriptions/auth.json')
-  write(subscriptionAuth, '{"fixture":true}')
-  chmodSync(subscriptionAuth, 0o600)
-  chmodSync(join(home, '.credentials.yaml'), 0o644)
-  write(join(home, 'node_modules/cache'), 'discard')
-  write(join(prefix, '.hep/state/installation.json'), JSON.stringify({ schemaVersion: 1,
-    package: { arch: process.arch === 'arm64' ? 'arm64' : 'amd64' }, files: [] }))
-  write(join(dataRoot, 'workspace.json'), JSON.stringify({ id: 'workspace-target', extensions: [] }))
-  write(join(dataRoot, 'config/repositories.json'), JSON.stringify({ schemaVersion: 1, setting: 'keep', repositories: [
-    { id: 'business-agents', url: origin, internal_url: 'http://site.invalid/business.git', path: '/old/business', ref: 'old', commit: 'old-commit' },
-    { id: 'other', path: '/site/other', commit: 'keep' },
-  ] }))
-  manifest(path)
-  const m = JSON.parse(readFileSync(join(path, 'install/manifest.json'), 'utf8'))
-  m.package.commit = '1'.repeat(40); m.source.programOrigin = origin; m.source.dataOrigin = origin
-  m.data = { commit: '2'.repeat(40) }; m.workspace = { sourceRoot: '/original-workspace', repositories: repositories.map(repository => ({ ...repository, commit: '3'.repeat(40) })) }
-  write(join(path, 'install/manifest.json'), JSON.stringify(m))
-  const editedSource = join(path, 'harness-engineering-platform/packages/tooling/hep-deploy/platform-support/fixture.py')
-  write(editedSource, readFileSync(editedSource, 'utf8') + '\n# user source edit after manifest\n')
-  // 只保留安装器需要的基础命令；PATH 中确实没有系统 Git。
-  const baseBin = join(root, 'five-repo-base-bin'), previousPath = process.env.PATH, configHome = process.env.XDG_CONFIG_HOME
-  mkdirSync(baseBin)
-  for (const command of ['dirname', 'sh', 'flock']) symlinkSync(run('which', [command]).trim(), join(baseBin, command))
-  write(join(baseBin, 'docker'), '#!/bin/sh\ncase "$1 $2" in "ps -aq" | "ps -a" | "volume ls" | "network ls") exit 0;; esac\nexit 19\n', true)
-  process.env.PATH = baseBin
-  process.env.XDG_CONFIG_HOME = join(root, 'five-repo-no-system-git-config')
+test('无系统 Git 的当前代际更新使用随包 Git 并保留原生会话及订阅授权', async () => {
+  const initial = replacementMedia('git-offline-initial', { businessHarness: 'before' })
+  const site = join(root, 'offline update with spaces')
+  const installed = splitOptions(initial, site)
+  await installDeployment({ ...installed, skipImage: true })
+  const home = join(site, bundlePaths.managerHome), session = join(home, 'sessions/saved.json')
+  const authorization = join(home, 'plugins/subscriptions/auth.json')
+  write(session, '{"saved":true}')
+  write(authorization, '{"fixture":true}')
+  chmodSync(authorization, 0o600)
+  const workspaceId = workspaceIdentity(installed.dataRoot).id
+  const media = replacementMedia('git-offline-current', { businessHarness: 'after' })
+  const candidate = readManifest(join(media, bundlePaths.manifest))
+  const git = run('which', ['git']).trim()
+  const bin = join(root, 'offline-no-system-git'), previousPath = process.env.PATH
+  mkdirSync(bin)
+  for (const command of ['dirname', 'sh', 'flock']) symlinkSync(run('which', [command]).trim(), join(bin, command))
+  write(join(bin, 'docker'), '#!/bin/sh\ncase "$1 $2" in "ps -aq" | "ps -a" | "volume ls" | "network ls") exit 0;; esac\nexit 19\n', true)
+  process.env.PATH = bin
   try {
     assert.equal(spawnSync('git', ['--version']).error?.code, 'ENOENT')
-    const result = await updateBundle({ ...options(path, prefix), dataRoot })
-    assert.equal(result.status, 'updated'); assert.equal(result.prepare, 'ok')
-    assert.equal(git(prefix, 'rev-parse', 'HEAD'), program.commit)
-    assert.equal(git(dataRoot, 'rev-parse', 'HEAD'), data.commit)
-    assert.match(git(prefix, 'status', '--porcelain'), /platform-support\/fixture.py/)
-    assert.match(git(dataRoot, 'status', '--porcelain', '--untracked-files=all'), /config\/repositories.json/)
-    assert.ok(result.warnings.some(message => message.includes('随包 HEAD')))
-    assert.equal(JSON.parse(readFileSync(join(prefix, '.hep/state/installation.json'))).package.commit, '1'.repeat(40))
-    assert.equal(existsSync(join(workspace, 'install')), false, '安装材料不重复复制进运行工作区')
-    for (const alias of ['program', 'data', 'workspace']) assert.equal(existsSync(join(workspace, alias)), false)
-    assert.equal(readFileSync(join(home, 'AGENTS.md'), 'utf8'), 'new-harness')
-    assert.equal(readFileSync(join(home, '.credentials.yaml'), 'utf8'), 'fixture-secret')
-    assert.equal(statSync(join(home, '.credentials.yaml')).mode & 0o777, 0o600)
-    assert.equal(readFileSync(join(home, 'sessions/saved.json'), 'utf8'), '{"saved":true}')
-    assert.equal(readFileSync(subscriptionAuth, 'utf8'), '{"fixture":true}')
-    assert.equal(statSync(subscriptionAuth).mode & 0o777, 0o600)
-    assert.equal(existsSync(join(home, 'node_modules')), false)
-    for (const relative of ['.', 'harness-engineering-platform', 'manager-workspace/harness-engineering-platform-data', 'platform-manager-dsh-home', 'manager-workspace/business-agents']) {
-      assert.equal(git(join(workspace, relative), 'branch', '--show-current'), 'main')
-    }
-    assert.equal(JSON.parse(readFileSync(join(dataRoot, 'workspace.json'), 'utf8')).id, 'workspace-target')
-    const registry = JSON.parse(readFileSync(join(dataRoot, 'config/repositories.json'), 'utf8'))
-    assert.equal(registry.setting, 'keep')
-    assert.deepEqual(registry.repositories, [
-      { id: 'business-agents', url: origin, internal_url: 'http://site.invalid/business.git', path: '../business-agents', ref: 'main' },
-      { id: 'other', path: '/site/other', commit: 'keep' },
-    ])
-    assert.equal(git(join(workspace, 'manager-workspace/business-agents'), 'rev-parse', 'HEAD'), repositories.find(item => item.name === 'business').commit)
-    assert.equal(process.env.PATH, baseBin)
-  } finally { process.env.PATH = previousPath; process.env.XDG_CONFIG_HOME = configHome }
+    const result = await updateBundle({ ...splitOptions(media, site), skipImage: true })
+    assert.equal(result.status, 'updated')
+    assert.equal(result.prepare, 'ok')
+    assert.equal(workspaceIdentity(result.dataRoot).id, workspaceId)
+    assert.equal(run(git, ['-C', result.prefix, 'rev-parse', 'HEAD']).trim(), candidate.package.commit)
+    assert.equal(run(git, ['-C', result.dataRoot, 'rev-parse', 'HEAD']).trim(), candidate.data.commit)
+    assert.equal(readFileSync(session, 'utf8'), '{"saved":true}')
+    assert.equal(readFileSync(authorization, 'utf8'), '{"fixture":true}')
+    assert.equal(statSync(authorization).mode & 0o777, 0o600)
+    assert.equal(readFileSync(join(result.businessRoot, 'agents/example/harness.yaml'), 'utf8'), 'after')
+  } finally { process.env.PATH = previousPath }
 })
 
 function fiveRepoArtifactSource() {
   const source = bundle('five-repo-artifact-source', true), program = join(source, bundlePaths.program)
-  const business = join(source, bundlePaths.business), data = join(source, bundlePaths.data), home = join(source, bundlePaths.managerHome)
+  const business = join(source, bundlePaths.business), data = join(source, basename(bundlePaths.data)), home = join(source, bundlePaths.managerHome)
   const assetsDir = join(root, 'five-repo-offline-assets')
   renameSync(join(source, bundlePaths.offline), assetsDir)
   rmSync(join(source, 'install'), { recursive: true })
@@ -1384,15 +1142,16 @@ function fiveRepoArtifactSource() {
     for (const [file, content] of Object.entries(files)) write(join(path, file), content)
     git(path, 'add', '.'); git(path, 'commit', '-m', 'fixture snapshot')
   }
-  repository(source, { '.hep/sources.json': '{}', 'tools/hep-lab': 'control entry', 'manager-workspace/.manager-workspace': '',
-    '.gitignore': 'harness-engineering-platform/\nmanager-workspace/*\n!manager-workspace/.manager-workspace\nplatform-manager-dsh-home/\n' })
+  repository(source, { '.hep/sources.json': '{"directory_layout_version":3}', 'tools/hep-lab': 'control entry', 'manager-workspace/.manager-workspace': '',
+    '.gitignore': 'harness-engineering-platform/\nharness-engineering-platform-data/\nmanager-workspace/*\n!manager-workspace/.manager-workspace\nplatform-manager-dsh-home/\n' })
   repository(home, { 'AGENTS.md': 'fixture manager',
     'skills/example/SKILL.md': '# 管理方法',
     'profiles/harness-platform/package.json': '{"name":"harness-platform","version":"0.0.0"}\n' })
   write(join(home, 'sessions/history.json'), '本机管理会话')
-  repository(data, { '.gitignore': '.hep/state/\n', 'workspace.json': '{"id":"voice-fixture","extensions":[]}',
-    'config/assistant-workspace.json': JSON.stringify(fixtureAssistantScope()),
-    'config/repositories.json': JSON.stringify({ repositories: [{ id: 'business-agents', path: '../business-agents' }] }) })
+  repository(data, { '.gitignore': '.hep/state/\n', 'workspace.json': '{"schemaVersion":1,"id":"workspace-voice-fixture","extensions":[]}',
+    'config/assistant-workspace.json': JSON.stringify({ ...fixtureAssistantScope(), workspaceRoot: '../manager-workspace', allowedRepositoryIds: ['business-agents'],
+      excludedRepositoryIds: ['harness-engineering-platform', 'platform-manager-dsh-home', 'data'] }),
+    'config/repositories.json': JSON.stringify({ repositories: [{ id: 'business-agents', path: '../manager-workspace/business-agents' }] }) })
   const platformLauncher = join(program, deployToolDirectory, 'platform-support/dsh-platform')
   write(platformLauncher, `#!/bin/sh
 exec ${quote(process.execPath)} "$(dirname "$0")/platform-update-fixture.mjs" "$@"
@@ -1728,6 +1487,8 @@ async function checkPlatformActivation(t, roots, archive, key, signingKey, git) 
     assert.equal(apply('--bundle', archive).status, 'queued')
     const failed = await waitFor('rolled-back')
     assert.equal(failed.failure.phase, 'starting', failed.failure.message)
+    assert.match(failed.failure.message, /37.*隔离候选启动失败.*\[REDACTED\]/u)
+    assert.doesNotMatch(failed.failure.message, /fixture-update-secret/u)
     assert.equal(failed.restored.preservedSessions, 1)
     assert.equal(git(programRoot, 'rev-parse', 'HEAD'), oldCommit)
     assert.equal(readFileSync(join(programRoot, programSource), 'utf8'), oldSource)
@@ -1753,12 +1514,34 @@ async function checkPlatformActivation(t, roots, archive, key, signingKey, git) 
     await verify(false, old.url)
     rmSync(marker('pause'))
 
+    write(marker('fail'), ''); write(marker('fail-restore'), '')
+    assert.equal(apply('--bundle', archive).status, 'queued')
+    const pending = await waitFor('recovery-required')
+    assert.equal(git(programRoot, 'rev-parse', 'HEAD'), oldCommit)
+    assert.match(pending.recoveryError, /37.*隔离候选启动失败/u)
+    rmSync(marker('fail')); rmSync(marker('fail-restore'))
+    launch('start', '--port', String(old.port))
+    const currentService = JSON.parse(readFileSync(statePath, 'utf8'))
+    write(marker('incorrect-inventory'), '')
+    const refused = spawnCli(id, 'recover-platform-update', [])
+    assert.notEqual(refused.status, 0)
+    assert.match(refused.stderr, /工作区绑定、原会话或进程不符/u)
+    assert.equal(readPlatformUpdatePlan(id, roots).status, 'recovery-required')
+    assert.equal(processBirth(currentService.pid), currentService.birth)
+    rmSync(marker('incorrect-inventory'))
+    const reconciled = runCli('recover-platform-update')
+    assert.equal(reconciled.status, 'rolled-back')
+    assert.equal(reconciled.restored.pid, currentService.pid)
+    assert.equal(reconciled.restored.preservedSessions, 1)
+    assert.equal(reconciled.recoveryError, undefined)
+    await verify(false, old.url)
+
     const expanded = join(root, 'new-platform-update-expanded')
     zipExtract(archive, expanded)
     assert.equal(apply('--bundle-root', expanded).status, 'queued')
     const applied = await waitFor('applied')
     assert.equal(applied.checked.preservedSessions, 1)
-    assert.equal(applied.activationAttempt, 4)
+    assert.equal(applied.activationAttempt, 5)
     assert.equal(git(programRoot, 'rev-parse', 'HEAD'), applied.release.components.program.commit)
     assert.equal(readManifest(workspaceLocalPath(programRoot, 'installation.json')).package.commit, applied.release.components.program.commit)
     assert.equal(readFileSync(seed, 'utf8'), '# 新版管理方法')
@@ -1821,12 +1604,13 @@ test('完整平台 ZIP 交付选定业务来源与固定制品，准备失败时
     const out = join(root, name), media = out + '-unpacked'
     const result = pack({ programRoot: program, dataRoot: data, assetsDir, arch, out, includeImage: false, includeData: true })
     zipExtract(result.archive, media)
-    return { media, archive: result.archive, manifest: readManifest(join(media, bundlePaths.manifest)) }
+    const file = join(media, bundlePaths.manifest), manifest = readManifest(file)
+    // 不导入镜像的夹具仍绑定相同 Runtime 身份，签名升级按实际兼容规则执行。
+    manifest.image = { arch, id: 'sha256:' + 'a'.repeat(64), fingerprint: 'sha256:' + 'b'.repeat(64) }
+    write(file, JSON.stringify(manifest))
+    return { media, manifest }
   }
-  const deploy = (media, name) => {
-    const target = join(root, name)
-    return { ...options(media, join(target, bundlePaths.program)), dataRoot: join(target, bundlePaths.data), skipImage: true }
-  }
+  const deploy = (media, name) => ({ ...splitOptions(media, join(root, name)), skipImage: true })
   const legacy = publish('inline-media')
   assert.equal(legacy.manifest.gitSnapshotPolicy, 'shallow-v1')
   assert.equal(existsSync(join(legacy.media, medium)), false)
@@ -1834,18 +1618,18 @@ test('完整平台 ZIP 交付选定业务来源与固定制品，准备失败时
   const keys = generateKeyPairSync('ed25519'), privateKey = join(root, 'inline-release.key'), publicKey = join(root, 'inline-release.pub')
   writeFileSync(privateKey, keys.privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 })
   writeFileSync(publicKey, keys.publicKey.export({ type: 'spki', format: 'pem' }))
+  const onSite = deploy(legacy.media, 'artifact-update-target')
+  assert.equal(install(onSite).status, 'installed')
   const platformUpdate = packPlatformUpdate({ releaseRoot: legacy.media, signingKey: privateKey,
-    out: join(root, 'inline-platform-update.zip'), programRoot: program, dataRoot: data })
-  const checked = await verifyPlatformUpdateMedia({ archive: platformUpdate.archive }, publicKey, program, data)
+    out: join(root, 'inline-platform-update.zip'), programRoot: onSite.prefix, dataRoot: onSite.dataRoot })
+  const checked = await verifyPlatformUpdateMedia({ archive: platformUpdate.archive }, publicKey, onSite.prefix, onSite.dataRoot)
   assert.equal(checked.components.program.commit, legacy.manifest.package.commit)
   const updateMedia = join(root, 'inline-platform-update')
   zipExtract(platformUpdate.archive, updateMedia)
   assert.ok(tarList(join(updateMedia, 'platform-plugins.tar')).includes('./packages/host/hep-context/lib/index.js'))
-  assert.ok(existsSync(join(legacy.media, bundlePaths.managerHome, 'sessions/history.json')))
+  assert.equal(existsSync(join(legacy.media, bundlePaths.managerHome, 'sessions/history.json')), false)
   assert.ok(!tarList(join(updateMedia, 'manager-home.tar')).some(path => path.startsWith('./sessions/')))
-  const onSite = deploy(legacy.media, 'artifact-update-target')
-  assert.equal(install(onSite).status, 'installed')
-  const manager = join(onSite.dataRoot, '..')
+  const manager = join(onSite.dataRoot, '../manager-workspace')
   const tasks = '.tmp/11111111-1111-4111-8111-111111111111'
   mkdirSync(join(manager, tasks, 'tmp'), { recursive: true })
   const taskFile = join(manager, tasks, 'out/draft.txt')
@@ -1989,8 +1773,8 @@ mkdirSync('lib', { recursive: true }); writeFileSync('lib/client.js', 'export de
   assert.throws(() => install({ ...fresh, dryRun: true }), /安装包管理工作区含有越界条目.*\.tmp/)
   rmSync(join(current.media, 'manager-workspace/.tmp'), { recursive: true })
   assert.equal(install(fresh).prepare, 'ok')
-  assert.equal(existsSync(join(fresh.dataRoot, '../.local')), false)
-  assert.equal(existsSync(join(fresh.dataRoot, '../.tmp')), false)
+  assert.equal(existsSync(join(fresh.dataRoot, '../manager-workspace/.local')), false)
+  assert.equal(existsSync(join(fresh.dataRoot, '../manager-workspace/.tmp')), false)
 
   writeDeploymentLocator(onSite.dataRoot, join(dirname(onSite.prefix), bundlePaths.managerHome))
   const update = { ...onSite, bundleRoot: current.media }
@@ -2028,7 +1812,7 @@ mkdirSync('lib', { recursive: true }); writeFileSync('lib/client.js', 'export de
   assert.equal(updated.prepare, 'ok')
   assert.equal(existsSync(join(manager, '.local')), false)
   assert.equal(existsSync(join(manager, '.tmp')), true)
-  const rollbackManager = join(updated.backups.dataRoot, '..')
+  const rollbackManager = join(updated.backups.dataRoot, '../manager-workspace')
   for (const [path, before] of [[join(tasks, 'out/draft.txt'), taskStat], ['.tmp', managerLocalStat]]) {
     const after = statSync(join(rollbackManager, path))
     assert.deepEqual([after.uid, after.gid, after.mode], [before.uid, before.gid, before.mode])
@@ -2038,11 +1822,11 @@ mkdirSync('lib', { recursive: true }); writeFileSync('lib/client.js', 'export de
   assert.equal(readFileSync(join(secondTask, managerTaskActivityFile), 'utf8'), taskActivity)
   assert.equal(readFileSync(join(rollbackManager, tasks, 'out/draft.txt'), 'utf8'), '原任务草稿')
   for (const target of [fresh, onSite]) {
-    const installedBusiness = join(target.dataRoot, '../business-agents')
+    const installedBusiness = join(target.dataRoot, '../manager-workspace/business-agents')
     assert.equal(git(installedBusiness, 'rev-parse', 'HEAD'), lockedCommit)
     assert.equal(git(installedBusiness, 'tag', '--list'), '')
     assert.equal(git(installedBusiness, 'status', '--porcelain'), '')
-    assert.equal(readFileSync(join(installedBusiness, generated), 'utf8'), generatedBody)
+    assert.equal(existsSync(join(installedBusiness, generated)), false)
     const sourceRef = `git:${lockedCommit}`
     const fixedSource = runtimeSource(target.dataRoot, `business:fixture@${lockedCommit}`)
     const fixed = join(fixedSource.repository_root, candidate)
@@ -2073,54 +1857,7 @@ mkdirSync('lib', { recursive: true }); writeFileSync('lib/client.js', 'export de
   assert.equal(JSON.parse(readFileSync(join(onSite.dataRoot, 'workspace.json'))).id, oldWorkspaceId)
   assert.ok(hashes(older).every(sha => existsSync(join(onSite.dataRoot, store, sha))))
 
-  const canonical = deploy(current.media, 'isolated-account/hep-lab')
-  canonical.dataRoot = join(dirname(canonical.prefix), basename(bundlePaths.data))
-  write(mediaManifest, JSON.stringify({ ...current.manifest, workspace: { ...current.manifest.workspace, directoryLayoutVersion: 3 } }))
-  write(modernTask, '迁移前结果')
-  mkdirSync(join(canonical.prefix, '..'), { recursive: true })
-  const migration = { ...canonical, port: undefined, fromPrefix: onSite.prefix, fromDataRoot: onSite.dataRoot }
-  const unrelated = join(canonical.prefix, '../other-workspace')
-  write(unrelated, '已有其他项目')
-  await assert.rejects(() => updateBundle(migration), /已存在且非空/)
-  assert.equal(readFileSync(unrelated, 'utf8'), '已有其他项目')
-  rmSync(unrelated)
-  const fakeDocker = join(root, 'offline-relocation-docker')
-  write(join(fakeDocker, 'docker'), '#!/bin/sh\ncase "$1 $2" in "ps -aq" | "ps -a" | "volume ls" | "network ls") exit 0;; esac\nexit 19\n', true)
-  const previousPath = process.env.PATH
-  process.env.PATH = fakeDocker + ':' + previousPath
-  try {
-    const preview = await updateBundle({ ...migration, dryRun: true })
-    assert.equal(preview.installationRoot, join(canonical.prefix, '..'))
-    assert.deepEqual(preview.migratedFrom, { root: join(onSite.prefix, '..'), prefix: onSite.prefix, dataRoot: onSite.dataRoot })
-    write(join(onSite.prefix, '.hep/state/applied-components.json'), '旧代际证据')
-    write(join(onSite.prefix, '.hep/state/applied-platform.json'), '旧平台快照')
-    write(join(onSite.prefix, '.hep/state/component-updates/receipt.json'), '旧回执')
-    write(join(onSite.prefix, '.hep/state/config/hep-platform.env'), `HEP_DATA_ROOT=${onSite.dataRoot}\nHEP_PLATFORM_PORT=18127\n`)
-    process.env.HEP_TEST_MANAGER_TASK_PREPARE_FAILURE = '1'
-    try { await assert.rejects(() => updateBundle(migration), /已恢复原安装.*prepare 失败/) }
-    finally { delete process.env.HEP_TEST_MANAGER_TASK_PREPARE_FAILURE }
-    assert.equal(readFileSync(taskFile, 'utf8'), '原任务草稿')
-    assert.deepEqual(readdirSync(join(canonical.prefix, '..')), [])
-    const migrated = await updateBundle(migration)
-    assert.equal(migrated.status, 'updated')
-    assert.equal(existsSync(onSite.prefix), false)
-    assert.equal(readFileSync(join(migrated.backups.prefix, '.hep/state/applied-platform.json'), 'utf8'), '旧平台快照')
-    assert.equal(readFileSync(join(migrated.backups.prefix, '.hep/state/component-updates/receipt.json'), 'utf8'), '旧回执')
-    assert.equal(existsSync(join(canonical.prefix, '.hep/state/applied-components.json')), false)
-    assert.equal(readFileSync(join(canonical.prefix, '.hep/state/config/hep-platform.env'), 'utf8'), `HEP_DATA_ROOT=${canonical.dataRoot}\nHEP_PLATFORM_PORT=18127\n`)
-    assert.equal(existsSync(join(migrated.installationRoot, bundlePaths.data)), false)
-    assert.equal(readFileSync(join(migrated.installationRoot, 'manager-workspace', tasks, 'out/draft.txt'), 'utf8'), '原任务草稿')
-    assert.deepEqual(assistantWorkspaceScope(canonical.dataRoot).allowed_repository_ids, ['business-agents'])
-    const relocatedIdentity = JSON.parse(readFileSync(join(canonical.dataRoot, 'workspace.json')))
-    assert.equal(relocatedIdentity.id, oldWorkspaceId)
-    assert.ok(relocatedIdentity.legacyRoots.includes(onSite.dataRoot))
-    for (const path of [migrated.installationRoot, migrated.prefix, migrated.dataRoot, migrated.managerHome, migrated.businessRoot]) {
-      assert.equal(git(path, 'rev-parse', '--show-toplevel'), path)
-    }
-  } finally {
-    process.env.PATH = previousPath
-    write(mediaManifest, originalManifest)
-  }
+
 })
 
 test('安装环境不依赖解包目录，特殊路径按原值进入 shell，Git 失败时明确拒绝', () => {

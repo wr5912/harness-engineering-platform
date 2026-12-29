@@ -1,4 +1,3 @@
-import { defaultUserDataRoot } from '../../host/hep-context/contracts/paths.ts'
 import { DEFAULT_PLATFORM_PORT } from '../../host/hep-context/contracts/environment-schema.ts'
 
 export const usage = `用法：
@@ -7,7 +6,6 @@ export const usage = `用法：
   dsh-deploy agent-cleanup --prefix <独立智能体安装目录>
     移除该安装的容器、网络和安装介质，保留标准镜像、Harness、HOME 和会话。
 
-  dsh-deploy mcp-migrate [--program-root <目录>] [--data-root <目录>] [--dry-run] [--json]
     将当前 MCP 配置、组合与运行数据归拢到数据根 mcp；核对空闲后激活，失败恢复。
 
   dsh-deploy lfx-artifact-export --composition <已发布组合ID> [--data-root <目录>] [--artifacts-dir <目录>]
@@ -18,6 +16,9 @@ export const usage = `用法：
 
   dsh-deploy pack-platform-update --release-root <HEAD 冻结安装介质目录> --signing-key <签名私钥> --out <制品 ZIP>
     从完整安装介质选取程序、平台插件和预置管理资产并签名。
+
+  dsh-deploy sign-platform-update-catalog --input <出包回执中的 release 数组> --signing-key <签名私钥> --out <catalog.json>
+    签发各架构和升级起点可用的版本目录。
 
   dsh-deploy verify-platform-update (--bundle <制品 ZIP> | --bundle-root <制品目录> | --bundle-url <HTTPS 地址>)
     --trusted-key <本机受信公钥> [--preview]
@@ -59,20 +60,6 @@ export const usage = `用法：
     定向扩展和宿主插件更新沿用原平台服务，启动与恢复分别等待就绪。
     --json                      输出更新回执
     源码更新保留配置、会话和实例；需要核对在途任务的更新在无法确认空闲时默认不应用。
-
-  dsh-deploy update --prefix <目录> --remote-data-root <目录> [选项]
-    --program-root <目录>       本地程序仓库，默认当前仓库
-    --data-root <目录>          本地数据仓库，默认当前关联工作区
-    --prefix <目录>             目标已安装程序根（必填）
-    --remote-data-root <目录>   目标数据根（必填）
-    --ssh <user@host>           SSH 目标；省略时更新本机安装目录
-    --dry-run                   构建 HEAD 快照并核对增量，不更改目标安装文件
-    --minimal-data              仅刷新管理身份、技能和参考资料，保留现场业务资产
-    --install-deps              依赖变化时，在隔离目录补齐已准备的离线依赖增量
-    --cancel-prepare <PID>      恢复时取消本工具卡住的离线准备进程，再继续更新
-    --start                     核对空闲会话后重载管理平台并验证，保留业务容器
-    仅传两仓已提交增量和变化制品；保留现场配置、会话和无关改动，冲突停止，失败回滚。
-    不传镜像；默认不安装依赖、不重启，按实际变化显式启用。
 
   dsh-deploy pack-component --component <仓库> --commit <提交> --environment <环境> --out <ZIP>
   dsh-deploy update --component <仓库> --bundle <ZIP> [--dry-run] [--json]
@@ -134,20 +121,6 @@ export const usage = `用法：
     --include-working-tree       包含两个仓库当前未提交的新增、修改和删除
     --keep-staging               保留暂存目录
 
-  dsh-deploy relocate [选项]
-    --prefix <目录>              已安装的程序根（必填）
-    --from-data-root <目录>      当前数据根（必填）
-    --data-root <目录>           目标数据根，默认 ${defaultUserDataRoot()}
-    --ssh <user@host>            通过 SSH 在目标机执行本工具；远端路径须为绝对路径
-    --dry-run                    只核对和展示迁移计划
-    --resume                     目标和定位已就位时，按匹配回执恢复平台并核对
-    保留原数据、会话和业务实例挂载；跨文件系统使用持久 bind 挂载，不复制全量数据。
-
-  dsh-deploy relocate --workspace [--prefix <程序仓>] [--dry-run | --resume]
-    按目录合同切换本机源码工作区的数据根，程序仓默认取当前工具所属仓。
-    --dry-run                    只读核对新旧根与占用情况
-    --resume                     恢复中断的事务，回到迁移前的布局
-
   dsh-deploy verify [选项]
     --prefix <目录>              程序安装目录，默认当前程序根
     --data-root <目录>           数据根，默认统一环境中的当前数据根
@@ -158,14 +131,11 @@ export const usage = `用法：
     --overwrite ask|backup|purge 已有安装的处理方式，默认交互询问
     --yes                        非交互确认指定的覆盖方式
     --confirm-delete DELETE      存在未推送提交时确认直接清除
-    --confirm-purge <摘要>        按全量更新预览确认永久清除旧版本的独占数据
     --backup-dir <目录>          备份保存在安装外的目录，默认用户目录下的 hep-lab-backups
     --keep-backups <数量>        每个工作区保留的备份数，默认 2
     --resume                     从未完成的覆盖安装事务继续
     --no-rollback                备份覆盖失败后保留事务，供人工恢复
     --bundle-root <目录>         解包后的安装包根目录（install.sh 会传入）
-    --from-prefix <目录>         使用 --update 时指定旧程序根，迁入 ~/hep-lab
-    --from-data-root <目录>      与 --from-prefix 一同指定旧数据根
     --host <IPv4>                平台监听地址，也是业务网关的缺省监听地址
     --public-url <URL>           NAT 或反代后的平台公开入口；默认与监听地址相同
     --port <端口>                平台端口，默认 ${DEFAULT_PLATFORM_PORT}

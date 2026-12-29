@@ -1,15 +1,18 @@
 import { closeSync, constants, fsyncSync, lstatSync, openSync, readFileSync, readdirSync, realpathSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
 import { dirname, join } from 'node:path'
 import { contract, ensureDirectory, requirePlatformLayout } from '../../host/hep-context/contracts/directory-layout.ts'
 import { managerHome } from '../../host/hep-context/contracts/manager-home.ts'
 import { writeMigrationFile } from '../../host/hep-context/contracts/migration-file.ts'
+import { processBirth } from '../../host/hep-context/contracts/platform-entry.ts'
+import { platformInstallationGeneration } from '../../host/hep-context/contracts/installed-workspace-identity.ts'
 import { workspaceIdentity } from '../../host/hep-context/contracts/workspace.ts'
 
 export type UpdateRoots = { programRoot: string; dataRoot: string }
 const uuid = new RegExp(`^${contract.segments.UUID}$`, 'u')
 export const receiptKind = 'platform-update-preflight'
 const activeStatuses = new Set(['queued', 'checking-activation', 'stopping', 'switching', 'starting',
-  'verifying', 'finalizing', 'recovering', 'recovery-required'])
+  'verifying', 'finalizing', 'recovering', 'starting-restored', 'recovery-required'])
 export const switchInProgress = (status: string) => activeStatuses.has(status)
 
 export function updateLocation({ programRoot, dataRoot }: UpdateRoots, id: string) {
@@ -33,19 +36,41 @@ export function readUpdateRecord(location: Location, name: 'receipt.json' | 'act
   return readRecordFile(join(location.directory, name))
 }
 
-export function assertNoPendingPlatformSwitch(programRoot: string, except?: string) {
+function pendingPlatformSwitches(programRoot: string, except?: string) {
   const parent = join(programRoot, '.hep/state/platform-updates')
   const directory = lstatSync(parent, { throwIfNoEntry: false })
-  if (!directory) return
+  if (!directory) return []
   if (!directory.isDirectory() || realpathSync(parent) !== parent) throw new Error('平台升级事务目录须为实体目录')
-  for (const id of readdirSync(parent).filter(name => name !== except && uuid.test(name))) {
+  return readdirSync(parent).filter(id => id !== except && uuid.test(id)).filter(id => {
     const raw = readRecordFile(join(parent, id, 'receipt.json'))
-    if (!raw) continue
+    if (!raw) return false
     const receipt = JSON.parse(raw)
-    if (receipt.kind === receiptKind && switchInProgress(receipt.status)) {
-      throw new Error(`须先查询或恢复未结束的平台升级事务：${id}`)
-    }
+    return receipt.kind === receiptKind && switchInProgress(receipt.status)
+  })
+}
+
+export function assertNoPendingPlatformSwitch(programRoot: string, except?: string) {
+  const [id] = pendingPlatformSwitches(programRoot, except)
+  if (id) throw new Error(`须先查询或恢复未结束的平台升级事务：${id}`)
+}
+
+/** 重启时只允许持有事务的执行器启动已完成切换或恢复的程序。 */
+export function assertPlatformLaunchReady(roots: UpdateRoots) {
+  const pending = pendingPlatformSwitches(roots.programRoot)
+  if (!pending.length) return
+  const [id] = pending
+  const receipt = pending.length === 1 ? readUpdateReceipt(updateLocation(roots, id)) : undefined
+  const worker = receipt?.worker
+  const compatibility = receipt?.release?.compatibility
+  const expected = receipt?.status === 'starting' ? receipt.release.components.program.commit
+    : receipt?.status === 'starting-restored' ? compatibility?.programCommit : undefined
+  if (expected && compatibility?.installationGeneration === platformInstallationGeneration
+    && Number.isSafeInteger(worker?.pid) && worker.pid > 0 && typeof worker.birth === 'string'
+    && processBirth(worker.pid) === worker.birth) {
+    const head = spawnSync('git', ['-C', roots.programRoot, 'rev-parse', 'HEAD'], { encoding: 'utf8', timeout: 3000 })
+    if (head.status === 0 && head.stdout.trim() === expected) return
   }
+  throw new Error(`平台升级事务 ${id} 尚未完成。请通过 dsh-deploy recover-platform-update 安全恢复后重试启动。`)
 }
 
 export function readUpdateReceipt(location: Location) {

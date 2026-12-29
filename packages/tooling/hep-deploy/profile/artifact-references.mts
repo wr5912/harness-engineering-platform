@@ -24,7 +24,7 @@ export function compiledModuleReferences(parser: JavaScriptParser, tree: JavaScr
 }
 
 const legacyStoreDirectory = 'packages/tooling/hep-deploy/platform-support/store'
-const legacyResearchSources = ['packages/host/hep-compute-variants/tools/inspect-source.mts', 'packages/host/hep-compute-variants/tools/kev-training-provider.mts']
+const legacyResearchSources = ['packages/host/hep-compute-variants/tools/kev-training-provider.mts']
 
 function legacyResearchReferences(parser: JavaScriptParser, tree: JavaScriptSource, missing: Set<string>) {
   const pathJoin = new Set<string>()

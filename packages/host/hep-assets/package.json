@@ -34,7 +34,6 @@
     "./harness-preset-projection": "./contracts/harness-preset-projection.ts",
     "./local-capabilities": "./contracts/local-capabilities.ts",
     "./version-id": "./contracts/version-id.ts",
-    "./version-source": "./contracts/version-source.ts",
     "./package.json": "./package.json"
   },
   "dependencies": {

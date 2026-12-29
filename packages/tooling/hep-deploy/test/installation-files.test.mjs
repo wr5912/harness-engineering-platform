@@ -12,10 +12,11 @@ import { loadFrozenLfxBundle } from '../../../host/hep-mcp/contracts/lfx-frozen-
 import { lfxDigest } from '@harness-engineering-platform/hep-mcp/lfx-bundle-digest'
 import { publishCompositionVersion } from '../../../host/hep-mcp/contracts/composition-catalog.ts'
 import { contract } from '../../../host/hep-context/contracts/directory-layout.ts'
+import { platformInstallationGeneration } from '../../../host/hep-context/contracts/installed-workspace-identity.ts'
 import { allocateCommandScratch, cleanTmp, inspectTemporaryRegistration, platformPackageScratchReference } from '../layout/temporary-gc.mts'
 import { workspaceInstallDataPath } from '../workspace.mts'
 
-function fixture(t, five = false, directoryLayoutVersion) {
+function fixture(t, five = false, directoryLayoutVersion = five ? contract.splitWorkspace.version : undefined) {
   const root = mkdtempSync(join(tmpdir(), 'hep-installation-test-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const installed = join(root, 'installed')
@@ -35,7 +36,8 @@ function fixture(t, five = false, directoryLayoutVersion) {
   writeFileSync(join(prefix, '.hep/state/installation.json'), JSON.stringify({
     schemaVersion: 1, package: { arch: 'amd64', commit }, files: [],
     ...(five ? {
-      data: { commit }, source: { programOrigin: origin('program'), dataOrigin: origin('data') },
+      installationGeneration: platformInstallationGeneration,
+      data: { commit, workspaceId: 'workspace-fixture' }, source: { programOrigin: origin('program'), dataOrigin: origin('data') },
       workspace: { directoryLayoutVersion, repositories: [['control', '.'], ['manager-home', bundlePaths.managerHome], ['business', bundlePaths.business]]
         .map(([name, path]) => ({ name, path, origin: origin(name), commit })) },
     } : {}),
@@ -120,11 +122,11 @@ test('归档摘要不符时预检中止，恢复目标保持原状', t => {
   assert.equal(existsSync(f.dataRoot), false)
 })
 
-test('灾备排除已登记的管理暂存，保留旧任务文件并可读取旧版归档', t => {
+test('当前代际的灾备排除已登记的管理暂存并保留未登记的现场文件', t => {
   const f = fixture(t, true)
   const excluded = ['manager-workspace/.tmp/task/tmp/scratch']
   const kept = ['manager-workspace/.local/tasks/task/out/report', 'manager-workspace/.local/other', 'manager-workspace/.tmp-keep/file',
-    join(bundlePaths.data, '.hep/state/tasks/keep'), join(bundlePaths.data, '.tmp/keep')]
+    join(contract.splitWorkspace.data, '.hep/state/tasks/keep'), join(contract.splitWorkspace.data, '.tmp/keep')]
   const write = path => {
     mkdirSync(join(f.installed, path, '..'), { recursive: true })
     writeFileSync(join(f.installed, path), path)
@@ -144,8 +146,8 @@ test('灾备排除已登记的管理暂存，保留旧任务文件并可读取�
   }
 })
 
-for (const version of [contract.schemaVersion, contract.splitWorkspace.version]) test(`旧归档恢复后只延续明确的暂存保留引用（layout=${version}）`, t => {
-  const f = fixture(t, true, version)
+test('当前代际的备份恢复后只延续明确的暂存保留引用', t => {
+  const f = fixture(t, true)
   rmSync(join(f.dataRoot, 'current'))
   rmSync(dirname(f.session), { recursive: true })
   const retained = allocateCommandScratch(f.installed, f.prefix, 'workspace', { deferCollection: true })
@@ -171,6 +173,18 @@ for (const version of [contract.schemaVersion, contract.splitWorkspace.version])
   assert.equal(after.skipReasons[retainedKey], 'protected_reference')
   assert.equal(after.skipReasons[unknownKey], 'untracked_directory')
   assert.deepEqual(readFileSync(join(f.installed, receipt)), audit)
+})
+
+test('同版目录的归档缺少代际时，拒绝还原且不发布目标目录', t => {
+  const f = fixture(t, true)
+  const record = join(f.prefix, '.hep/state/installation.json')
+  const state = JSON.parse(readFileSync(record, 'utf8'))
+  delete state.installationGeneration
+  writeFileSync(record, JSON.stringify(state))
+  const archive = archiveDirectory('workspace', f.installed, f.backup)
+  rmSync(f.installed, { recursive: true })
+  assert.throws(() => restoreDirectories(f.location, f.backup, [archive]), /旧版或无法识别的安装代际/)
+  assert.equal(existsSync(f.installed), false)
 })
 
 test('归档大小回执不符时不改动恢复目标', t => {

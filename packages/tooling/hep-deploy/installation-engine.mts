@@ -10,6 +10,7 @@ import { platformDeveloper } from '../../host/hep-context/contracts/platform-acc
 import { readUpdateActivity } from './update.mts'
 import { readManifest, sha256File } from './manifest.mts'
 import { installationProgressOutput, safeRelative } from './fsutil.mts'
+import { assertPlatformInstallationGeneration, platformInstallationGeneration, requireInstalledPlatformGeneration } from '../../host/hep-context/contracts/installed-workspace-identity.ts'
 import { archiveDirectory, backupCapacity, containedBy, installedLocation, repositoryState, restoreDirectories, verifiedArchive, verifiedRootArchives, type ArchiveFile, type InstallationLocation } from './installation-files.mts'
 import { discoverDocker, stopDocker, restartDocker, backupVolumes, purgeDocker, restoreDocker, verifyDockerArchives, verifyDockerEmpty, type DockerState } from './installation-docker.mts'
 import { discoverHost, stopHost, startHost, purgeHost, restoreHost, type HostState } from './installation-host.mts'
@@ -36,14 +37,13 @@ interface MaintenanceOptions {
 }
 export interface EngineOptions extends InstallOptions, Omit<MaintenanceOptions, 'prefix' | 'dataRoot' | 'dryRun'> {
   update?: boolean
-  fromPrefix?: string
-  fromDataRoot?: string
   canonical?: boolean
   overwrite?: 'ask' | 'backup' | 'purge'
   noRollback?: boolean
 }
 interface BackupManifest {
   schemaVersion: 1
+  installationGeneration: typeof platformInstallationGeneration
   createdAt: string
   installation: InstallationLocation
   host: HostState
@@ -52,10 +52,11 @@ interface BackupManifest {
   providers?: Record<string, { state: unknown; receipt?: unknown }>
 }
 type Phase = 'planned' | 'stopped' | 'backed-up' | 'purging' | 'purged' | 'installing' | 'installed'
-type Snapshot = Omit<BackupManifest, 'schemaVersion' | 'createdAt' | 'files'>
+type Snapshot = Omit<BackupManifest, 'schemaVersion' | 'installationGeneration' | 'createdAt' | 'files'>
 interface Transaction {
   schemaVersion: 1
   kind: 'overwrite' | 'uninstall' | 'backup'
+  installationGeneration: typeof platformInstallationGeneration
   mode: 'backup' | 'purge'
   phase: Phase
   snapshot: Snapshot
@@ -173,6 +174,7 @@ async function restart(value: Snapshot) {
 }
 
 async function backup(value: Snapshot, directory: string) {
+  requireInstalledPlatformGeneration(value.installation.prefix, value.installation.dataRoot)
   const capacity = requireBackupCapacity(value.installation, directory)
   mkdirSync(capacity.backupDir, { recursive: true, mode: 0o700 })
   const timestamp = new Date().toISOString()
@@ -187,7 +189,8 @@ async function backup(value: Snapshot, directory: string) {
     })
     backupVolumes(value.docker, temporary)
     for (const { provider, entry } of await providerStates(value)) entry.receipt = await provider.backup(value.installation, entry.state, temporary)
-    const report: BackupManifest = { schemaVersion: 1, createdAt: timestamp, ...value, files }
+    const report: BackupManifest = { schemaVersion: 1, installationGeneration: platformInstallationGeneration,
+      createdAt: timestamp, ...value, files }
     writeFileSync(join(temporary, manifestFile), JSON.stringify(report, null, 2) + '\n', { mode: 0o600, flag: 'wx' })
     renameSync(temporary, final)
     return final
@@ -204,6 +207,7 @@ function readBackup(directory: string): BackupManifest {
   const file = join(directory, manifestFile)
   if (!lstatSync(file).isFile()) throw new Error('备份清单须是普通文件')
   const value = readJson(file) as BackupManifest
+  assertPlatformInstallationGeneration(value.installationGeneration)
   if (value.schemaVersion !== 1 || !value.installation || !Array.isArray(value.files) || !value.host || !value.docker) throw new Error('备份清单格式无效')
   const location = value.installation
   if (location.prefix !== resolve(location.prefix) || location.dataRoot !== resolve(location.dataRoot)
@@ -211,11 +215,10 @@ function readBackup(directory: string): BackupManifest {
   const expected = location.roots.length === 1 && location.roots[0].id === 'workspace'
     ? [{ id: 'workspace', path: dirname(location.prefix) }] : [{ id: 'program', path: location.prefix }, { id: 'data', path: location.dataRoot }]
   const workspace = expected.length === 1 ? expected[0].path : undefined
-  const allowedDataRoots = workspace ? [contract.schemaVersion, contract.splitWorkspace.version]
-    .map(version => join(workspace, workspaceInstallDataPath(version))) : []
+  const expectedDataRoot = workspace && join(workspace, workspaceInstallDataPath(contract.splitWorkspace.version))
   if (JSON.stringify(location.roots) !== JSON.stringify(expected)
     || expected.some(root => root.path === dirname(root.path) || containedBy(root.path, homedir()))
-    || (workspace && (join(workspace, bundlePaths.program) !== location.prefix || !allowedDataRoots.includes(location.dataRoot)))) {
+    || !workspace || join(workspace, bundlePaths.program) !== location.prefix || location.dataRoot !== expectedDataRoot) {
     throw new Error('备份文件根与安装归属不一致')
   }
   return value
@@ -392,7 +395,10 @@ function pendingTransaction(input: MaintenanceOptions, kind: Transaction['kind']
     if (!existsSync(path)) continue
     const value = readJson(path) as Transaction
     if (value.schemaVersion === 1 && value.kind === kind && value.snapshot.installation.prefix === resolve(input.prefix)
-      && value.snapshot.installation.dataRoot === resolve(input.dataRoot) && operationsRoot(value.snapshot.installation) === root) return { root, path, value }
+      && value.snapshot.installation.dataRoot === resolve(input.dataRoot) && operationsRoot(value.snapshot.installation) === root) {
+      assertPlatformInstallationGeneration(value.installationGeneration)
+      return { root, path, value }
+    }
   }
   throw new Error(`没有匹配的 ${kind} 安装事务`)
 }
@@ -406,12 +412,14 @@ async function resumeMaintenance(input: MaintenanceOptions, kind: 'backup' | 'un
 export async function backupInstallation(input: MaintenanceOptions) {
   if (input.resume) return resumeMaintenance(input, 'backup')
   const location = installedLocation(input.prefix, input.dataRoot)
+  requireInstalledPlatformGeneration(location.prefix, location.dataRoot)
   const directory = resolve(input.backupDir ?? defaultBackupDir())
   if (input.dryRun) return { status: 'planned', plan: plan(await snapshot(location), directory) }
   const root = operationsRoot(location), path = operationPath(root)
   return lock(root, false, async () => {
     if (existsSync(path)) throw new Error('存在未完成安装事务，请先恢复')
-    const transaction: Transaction = { schemaVersion: 1, kind: 'backup', phase: 'planned', mode: 'backup', snapshot: await snapshot(location) }
+    const transaction: Transaction = { schemaVersion: 1, installationGeneration: platformInstallationGeneration,
+      kind: 'backup', phase: 'planned', mode: 'backup', snapshot: await snapshot(location) }
     writeJson(path, transaction)
     return maintain(input, transaction, path)
   })
@@ -420,11 +428,13 @@ export async function backupInstallation(input: MaintenanceOptions) {
 export async function uninstallInstallation(input: MaintenanceOptions & { backup?: boolean }) {
   if (input.resume) return resumeMaintenance(input, 'uninstall')
   const root = resolve(input.prefix), installation = installedLocation(root, input.dataRoot)
+  requireInstalledPlatformGeneration(installation.prefix, installation.dataRoot)
   const before = await snapshot(installation), preview = plan(before, input.backup ? input.backupDir ?? defaultBackupDir() : undefined)
   if (input.dryRun) return { status: 'planned', plan: preview }
   const mode = await chooseMode(input, input.backup ? 'backup' : 'purge', preview)
   const path = operationPath(operationsRoot(installation))
-  const transaction: Transaction = { schemaVersion: 1, kind: 'uninstall', phase: 'planned', mode, snapshot: before }
+  const transaction: Transaction = { schemaVersion: 1, installationGeneration: platformInstallationGeneration,
+    kind: 'uninstall', phase: 'planned', mode, snapshot: before }
   return lock(operationsRoot(installation), false, async () => {
     if (existsSync(path)) throw new Error(`存在未完成安装事务：${path}`)
     if (JSON.stringify(await snapshot(installation)) !== JSON.stringify(before)
@@ -458,9 +468,11 @@ async function overwriteInstallation(options: EngineOptions, root: string, packa
   const preview = { ...plan(value, choice === 'purge' ? undefined : options.backupDir ?? defaultBackupDir()), storage }
   if (options.dryRun) return { ...verified.report, status: 'planned' as const, plan: preview }
   const mode = await chooseMode(options, choice, preview)
-  const transaction: Transaction = { schemaVersion: 1, kind: 'overwrite', phase: 'planned', mode, snapshot: value, packageSha256 }
+  const transaction: Transaction = { schemaVersion: 1, installationGeneration: platformInstallationGeneration, kind: 'overwrite',
+    phase: 'planned', mode, snapshot: value, packageSha256 }
   return lock(root, false, async () => {
     if (existsSync(path)) throw new Error(`存在未完成覆盖安装事务：${path}；使用 --resume`)
+    requireInstalledPlatformGeneration(location.prefix, location.dataRoot)
     const refreshed = await snapshot(location)
     if (JSON.stringify(refreshed) !== JSON.stringify(value)) throw new Error('安装资源在确认后已变化，请重新预览')
     if (JSON.stringify(repositoryState(location)) !== JSON.stringify(preview.repositories)) throw new Error('Git 状态在确认后已变化，请重新预览')
@@ -507,12 +519,12 @@ export async function installDeployment(options: EngineOptions) {
     if (options.overwrite) throw new InstallUsageError('--update 与 --overwrite 分开使用')
     return updateBundle(options)
   }
-  if (options.fromPrefix !== undefined || options.fromDataRoot !== undefined) throw new InstallUsageError('迁移源参数只能用于 --update')
   const root = workspaceTargets(incoming, options.prefix, options.dataRoot)?.root ?? options.prefix
   if (!options.resume && !existsSync(installationRecord(options.prefix))) return freshInstallation(options, root)
   const prompt = process.stdin.isTTY && process.stdout.isTTY
   const confirmed = options.overwrite && options.overwrite !== 'ask' && options.yes
   if (!options.resume && !options.dryRun && !prompt && !confirmed) throw new InstallUsageError('已有安装；非交互环境须指定 --overwrite backup|purge --yes')
+  if (!options.resume) requireInstalledPlatformGeneration(resolve(options.prefix), resolve(options.dataRoot))
   const verified = verifyMedia(options), packageSha256 = sha256File(manifestPath)
   return options.resume ? resumeOverwrite(options, root, packageSha256, verified.report) : overwriteInstallation(options, root, packageSha256, verified)
 }
@@ -540,8 +552,6 @@ export function printInstallResult(report: DeploymentInstallReport, byJson: bool
   if (report.backups) console.log(`原安装备份：${JSON.stringify(report.backups)}`)
   if ('backup' in report && report.backup) console.log(`安装备份：${report.backup}`)
   if ('plan' in report && report.plan) console.log(JSON.stringify(report.plan, null, 2))
-  if (report.sourceRetirement) console.log(JSON.stringify(report.sourceRetirement, null, 2))
-  if (report.sourceRetirementBlocked?.length) console.warn(report.sourceRetirementBlocked.join('\n'))
   if (Object.keys(report.runtime).length) console.log(`运行时：${JSON.stringify(report.runtime)}`)
   console.log(`自启动：${report.autostart}`)
   printInstalledImage(report)

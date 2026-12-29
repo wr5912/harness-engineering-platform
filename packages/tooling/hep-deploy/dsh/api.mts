@@ -69,8 +69,7 @@ function typedSources(root: string, patterns: string[]): string[] {
 }
 
 function businessPluginRoots(root: string) {
-  const legacy = globSync('agents/*/dsh/managed', { cwd: root }).map(path => dirname(dirname(path)))
-  return [...new Set([...workspaceCandidates(root), ...legacy])].sort().map(candidate => ({
+  return workspaceCandidates(root).map(candidate => ({
     candidate, plugins: join(candidate, businessPluginDirectory(join(root, candidate))),
   }))
 }

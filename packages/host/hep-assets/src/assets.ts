@@ -5,7 +5,6 @@ import { businessQuality } from './business-quality.ts'
 
 export { assetText } from './asset-text.ts'
 export { validateAssetSyntax } from './asset-syntax.ts'
-export { readFixedAsset } from './fixed-asset.ts'
 export { createAssetRequest } from './management.ts'
 export { createBusinessAssetRequest } from './agent-request.ts'
 export { applyTaskAssembly, previewTaskAssembly, type TaskAssemblyInput } from './task-assembly.ts'

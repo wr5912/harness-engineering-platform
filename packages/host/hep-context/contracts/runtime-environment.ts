@@ -5,6 +5,14 @@ import { workspaceLocalPath } from './paths.ts'
 
 const modelFields = ['DEEPSEEK_API_KEY', 'LOCAL_LLM_BASE_URL', 'LOCAL_LLM_API_KEY', 'XIAOMI_TOKEN_PLAN_CN_API_KEY'] as const
 const shellExec = 'if [ "$1" = 1 ]; then PWD="$2"; export PWD; else unset PWD; fi\nshift 2\nexec "$@"'
+export const platformUpdateControllerKey = 'HEP_PLATFORM_UPDATE_CONTROLLER_UNIT'
+
+export function systemdUserEnvironment(env = process.env, uid = process.getuid?.()) {
+  if (uid === undefined) return env
+  const runtime = env.XDG_RUNTIME_DIR || `/run/user/${uid}`
+  return { ...env, XDG_RUNTIME_DIR: runtime, DBUS_SESSION_BUS_ADDRESS: env.DBUS_SESSION_BUS_ADDRESS || `unix:path=${runtime}/bus` }
+}
+
 type NativeRuntime = { dshEntry: string } & (
   { binding: Pick<AppliedPlatformBinding, 'extensions' | 'dataExtensionGeneration'> }
   | { outputs: { id: string; output: string }[] }

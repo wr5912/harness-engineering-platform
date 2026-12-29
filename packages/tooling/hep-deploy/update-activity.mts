@@ -2,6 +2,9 @@ import { spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { platformLifecycleEntry } from './bundle-layout.mts'
+import { waitForPlatformModules } from './platform-readiness.mts'
 import { setTimeout as delay } from 'node:timers/promises'
 import { readInstanceRegistration } from '@harness-engineering-platform/hep-persistence-postgres/instance-registration'
 import { workspaceLocalPath } from '../../host/hep-context/contracts/paths.ts'
@@ -14,16 +17,17 @@ import { processBirth } from '../../host/hep-context/contracts/platform-entry.ts
 
 export type BusyItem = { kind: string; id: string; state: string }
 
-type ActivityOptions = { programRoot: string; dataRoot: string; clientOnly?: boolean; interruptSessions?: boolean }
+type ActivityOptions = { programRoot: string; dataRoot: string; clientOnly?: boolean; interruptSessions?: boolean; readTimeoutMs?: number }
 type ServiceAddress = { url: string; publicUrl?: string }
 type UpdateRpc = Awaited<ReturnType<typeof connectUpdateRpc>>
 
 const json = (path: string) => JSON.parse(readFileSync(path, 'utf8'))
+export const nativeUpdateReadTimeoutMs = 120_000
 
-export async function connectUpdateRpc(options: Pick<ActivityOptions, 'dataRoot'>, state: ServiceAddress) {
+export async function connectUpdateRpc(options: Pick<ActivityOptions, 'dataRoot' | 'readTimeoutMs'>, state: ServiceAddress) {
   const account = json(workspaceLocalPath(options.dataRoot, 'credentials/admin.json'))
   const url = new URL(account.schemaVersion === 2 ? state.url : state.publicUrl ?? state.url)
-  const request = { redirect: 'error' as const, signal: AbortSignal.timeout(30_000) }
+  const request = { redirect: 'error' as const }
   // 启停通过同步子进程执行，旧连接的关闭事件可能尚未处理；核验不得复用上一进程的连接。
   const headers = { origin: url.origin, connection: 'close' }
   const authenticate = () => fetch(new URL('login', url), { ...request, signal: AbortSignal.timeout(30_000), redirect: 'manual', method: 'POST', headers: { ...headers, 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ username: account.username, password: account.password }) })
@@ -37,7 +41,8 @@ export async function connectUpdateRpc(options: Pick<ActivityOptions, 'dataRoot'
   if (login.status !== 303 || !cookie) throw new Error(`更新前平台认证失败（HTTP ${login.status}），未应用`)
   async function rpc(endpoint: string, payload: object, native = false) {
     const failure = endpoint === 'pluginManager/setPluginEnabled' ? '插件热加载失败' : '更新前只读核对失败'
-    const response = await fetch(new URL(`${native ? 'api' : 'harness-platform'}/${endpoint}`, url), { ...request, signal: AbortSignal.timeout(native ? 120_000 : 30_000), method: 'POST', headers: { ...headers, cookie, 'content-type': 'application/json' }, body: JSON.stringify({ type: 'client-request', rpcId: `platform-update-${randomUUID()}`, method: endpoint, payload }) })
+    const timeout = Math.max(native ? nativeUpdateReadTimeoutMs : 30_000, options.readTimeoutMs ?? 0)
+    const response = await fetch(new URL(`${native ? 'api' : 'harness-platform'}/${endpoint}`, url), { ...request, signal: AbortSignal.timeout(timeout), method: 'POST', headers: { ...headers, cookie, 'content-type': 'application/json' }, body: JSON.stringify({ type: 'client-request', rpcId: `platform-update-${randomUUID()}`, method: endpoint, payload }) })
       .catch(error => { throw new Error(`${failure}：${endpoint}（${error.cause?.code ?? error.name}）`) })
     if (!response.ok) throw new Error(`${failure}：${endpoint} HTTP ${response.status}`)
     const value = await response.json() as any
@@ -190,4 +195,30 @@ export async function readUpdateActivity(options: ActivityOptions, state: Servic
     ...await compositionExecutionActivity(options.dataRoot, workspaceId, rpc),
     ...await workflowRunActivity(options.dataRoot, rpc),
   ]
+}
+
+export async function activationSnapshot(target: { prefix: string; dataRoot: string }, readiness?: { timeoutMs?: number }): Promise<{state: any; sessions: string[]}> {
+  const lifecycle = await import(pathToFileURL(platformLifecycleEntry(target.prefix)).href)
+  const state = lifecycle.managedState(target.dataRoot, target.prefix)
+  if (!state || !lifecycle.ownsPort(state.pid, state.host, state.port)) {
+    throw new Error('平台当前不属于目标安装或尚未就绪；未更新')
+  }
+  if (readiness) {
+    const checkProcess = () => {
+      const current = lifecycle.managedState(target.dataRoot, target.prefix)
+      if (current?.pid !== state.pid || current.birth !== state.birth || current.url !== state.url
+        || !lifecycle.ownsPort(state.pid, state.host, state.port)) throw new Error('核对模块就绪时受管平台进程或监听地址已变化')
+    }
+    await waitForPlatformModules(state.url, checkProcess, readiness.timeoutMs)
+  }
+  const account = JSON.parse(readFileSync(workspaceLocalPath(target.dataRoot, 'credentials/admin.json'), 'utf8'))
+  const headers = { connection: 'close', origin: new URL(state.url).origin, 'content-type': 'application/x-www-form-urlencoded' }
+  const login = await fetch(new URL('login', state.url), { method: 'POST', headers, body: new URLSearchParams({ username: account.username, password: account.password }), redirect: 'manual', signal: AbortSignal.timeout(120_000) })
+  const cookie = login.headers.getSetCookie().map(value => value.split(';')[0]).join('; ')
+  if (login.status !== 303 || !cookie) throw new Error('平台登录核对失败')
+  const response = await fetch(new URL('api/session/list', state.url), { method: 'POST', headers: { ...headers, cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ type: 'client-request', rpcId: 'deploy-update', method: 'session/list', payload: { args: { _request: {} } } }), signal: AbortSignal.timeout(120_000) })
+  const result = await response.json() as any, sessions = result?.result?.value?.items
+  if (!response.ok || !result?.result?.ok || !Array.isArray(sessions) || sessions.some((item: any) => item.running)) throw new Error('管理会话仍在运行或状态未知；未更新/重启')
+  return { state, sessions: sessions.map((item: any) => item.sessionId) as string[] }
 }

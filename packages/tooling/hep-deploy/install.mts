@@ -29,8 +29,9 @@ import { installBrowserTools } from './browser-image.mts'
 import { inspectFrozenCompositions, restoreFrozenCompositions, retainFrozenCompositionSources } from './frozen-compositions.mts'
 import { inspectManagedRuntimeLinks, restoreManagedRuntimeLinks } from '../../runtime/hep-business-runtime/adapter/runtime-bundle.mts'
 import { inspectWorkspaceBusinessArtifacts, restoreWorkspaceBusinessArtifacts } from './workspace-artifacts.mts'
-import { restoreWorkspaceBusinessOutputs, verifyWorkspaceBusinessOutputs } from './business-build.mts'
-import { migrateMcpForUpgrade } from './mcp-migrate.mts'
+import { removeInstalledBusinessOutputCopies, restoreWorkspaceBusinessOutputs, verifyWorkspaceBusinessOutputs } from './business-build.mts'
+import { readWorkspaceDescriptor } from '../../host/hep-context/contracts/workspace.ts'
+import { assertPlatformInstallationGeneration } from '../../host/hep-context/contracts/installed-workspace-identity.ts'
 import { assertBundledManagerWorkspace, assertManagerWorkspaceHistory } from './manager-workspace-state.mts'
 import type { FreshDatabaseReport } from './fresh-database.mts'
 import { verifyPluginReleaseMedia } from '../../host/hep-context/contracts/plugin-release-media.ts'
@@ -56,8 +57,6 @@ export interface InstallOptions {
   deferTargetCleanup?: boolean
   privateZipMedia?: string
   preserveFrom?: { prefix: string; dataRoot: string; managerHome?: string }
-  previousPaths?: { prefix: string; dataRoot: string; home: string; workspace: string }
-  confirmPurge?: string
 }
 
 export interface InstallReport {
@@ -67,7 +66,6 @@ export interface InstallReport {
   installationRoot?: string
   managerHome?: string
   businessRoot?: string
-  migratedFrom?: { root: string; prefix: string; dataRoot: string }
   arch: string
   runtime: Record<string, string>
   warnings: string[]
@@ -84,8 +82,6 @@ export interface InstallReport {
   transaction?: { id: string; stage: string; sourceLayoutVersion: number; targetLayoutVersion: number }
   repositories?: Array<{ path: string; declared?: string; actual: string }>
   pluginRelease?: string
-  sourceRetirement?: ReturnType<typeof import('./retired-business-sources.mts').describeRetirement>
-  sourceRetirementBlocked?: string[]
   storage?: ReturnType<typeof installationDiskBudget>
 }
 
@@ -115,6 +111,7 @@ export function inspectBundle(options: InstallOptions, updating = false) {
   const prefix = resolve(options.prefix)
   const dataRoot = resolve(options.dataRoot)
   const manifest = readManifest(join(bundleRoot, bundlePaths.manifest))
+  if (manifest.workspace) assertPlatformInstallationGeneration(manifest.installationGeneration)
   verifyPluginReleaseMedia(join(bundleRoot, bundlePaths.offline), manifest.pluginMedia)
   const deployLayout = programDeployLayout(join(bundleRoot, bundlePaths.program), true)
   const deployDirectory = deployLayout ? deployToolDirectory : legacyDeployToolDirectory
@@ -350,8 +347,8 @@ function restorePreservedState({ options, manifest, report, bundleRoot, previous
   const workspaceIdentity = JSON.parse(readFileSync(workspacePath, 'utf8'))
   const previous = JSON.parse(readFileSync(join(source.dataRoot, 'workspace.json'), 'utf8'))
   workspaceIdentity.id = previous.id
-  workspaceIdentity.legacyRoots = [...new Set([...(workspaceIdentity.legacyRoots ?? []), ...(previous.legacyRoots ?? []),
-    ...(options.previousPaths ? [options.previousPaths.dataRoot] : [])])].filter(path => path !== dataRoot)
+  workspaceIdentity.legacyRoots = [...new Set([...(workspaceIdentity.legacyRoots ?? []),
+    ...(previous.legacyRoots ?? [])])].filter(path => path !== dataRoot)
   writeFileSync(workspacePath, JSON.stringify(workspaceIdentity, null, 2) + '\n')
 }
 
@@ -379,7 +376,8 @@ function installRuntimeTools({ bundleRoot, manifest, report, workspace }: Instal
   console.error('install: 正在安装随包 Node、Python、Git 和 DSH')
   const runtime = installRuntime(bundleRoot, prefix, dataRoot)
   mkdirSync(workspaceLocalPath(prefix), { recursive: true })
-  atomicWrite(prefix, workspaceLocalPath(prefix, 'installation.json'), JSON.stringify(manifest) + '\n', 0o600)
+  const data = manifest.data && { ...manifest.data, workspaceId: readWorkspaceDescriptor(dataRoot)?.id }
+  atomicWrite(prefix, workspaceLocalPath(prefix, 'installation.json'), JSON.stringify({ ...manifest, data }) + '\n', 0o600)
   report.runtime = runtime.versions
   warnings.push(...runtime.warnings)
 
@@ -388,25 +386,18 @@ function installRuntimeTools({ bundleRoot, manifest, report, workspace }: Instal
   return runtime
 }
 
-function restorePlatformEnvironment({ options, report, workspace }: InstallContext) {
+function restorePlatformEnvironment({ options, report }: InstallContext) {
   const { prefix, dataRoot } = report
   const source = options.preserveFrom
   if (!source) return
   const previousEnvironment = platformEnvPath(source.prefix)
   if (existsSync(previousEnvironment)) copyTree(previousEnvironment, platformEnvPath(prefix))
   const state = readEnv(platformEnvPath(prefix), 'platform')
-  const formerData = options.previousPaths?.dataRoot ?? dataRoot
-  const mappings = [{ from: source.dataRoot, to: dataRoot }, { from: formerData, to: dataRoot }]
-  const previous = options.previousPaths
-  if (previous) mappings.push(
-    { from: previous.prefix, to: prefix },
-    { from: previous.home, to: workspace?.managerHome ?? managerHome(dataRoot) },
-    { from: previous.workspace, to: dirname(prefix) },
-  )
+  const sourceRoot = source.dataRoot
   const entries = Object.entries(state).flatMap(([key, value]) => {
     if (typeof value !== 'string') return []
-    const match = mappings.find(({ from, to }) => to !== from && (value === from || value.startsWith(from + sep)))
-    return match ? [`${key}=${match.to + value.slice(match.from.length)}`] : []
+    const mapped = sourceRoot !== dataRoot && (value === sourceRoot || value.startsWith(sourceRoot + sep))
+    return mapped ? [`${key}=${dataRoot + value.slice(sourceRoot.length)}`] : []
   })
   if (entries.length) setEnvironment({ root: prefix, entries })
 }
@@ -433,7 +424,7 @@ function restoreInstallationRepositories({ options, bundleRoot, manifest, report
   const { prefix, dataRoot, warnings } = report
   // HOME 状态枚举和整包恢复都使用已安装、已核验的随包 Git。
   if (workspace && options.preserveFrom?.managerHome) {
-    copyManagerState(options.preserveFrom.managerHome, workspace.managerHome, 'update')
+    copyManagerState(options.preserveFrom.managerHome, workspace.managerHome)
     report.rewritten.push(...rewriteKnownPaths(dataRoot, previousMappings, file => file.startsWith(workspace.managerHome + sep)).changed)
   }
   const personal = options.preserveFrom && inspectPersonalWorktrees(options.preserveFrom.dataRoot)
@@ -452,7 +443,10 @@ function restoreInstallationRepositories({ options, bundleRoot, manifest, report
   } } : manifest
   alignBusinessRepository(actual, prefix, dataRoot)
   if (workspace) restoreWorkspaceBusinessArtifacts(workspace.business, dataRoot, businessArtifacts)
-  if (business) restoreWorkspaceBusinessOutputs(dataRoot, business.actual, businessOutputs, workspace!.business)
+  if (business) {
+    restoreWorkspaceBusinessOutputs(dataRoot, business.actual, businessOutputs, workspace!.business)
+    removeInstalledBusinessOutputCopies(workspace!.business, businessOutputs)
+  }
 }
 
 function prepareInstalledPlatform({ options, report, workspace }: InstallContext, env: NodeJS.ProcessEnv) {
@@ -461,7 +455,6 @@ function prepareInstalledPlatform({ options, report, workspace }: InstallContext
   if (options.skipPrepare) {
     warnings.push('按要求跳过 prepare；平台 Profile 与运行链接尚未配置，不能直接启动')
   } else {
-    if (options.preserveFrom) migrateMcpForUpgrade({ programRoot: prefix, dataRoot }, options.preserveFrom.dataRoot, env)
     console.error('install: 正在使用随包制品离线配置平台')
     const prepared = spawnSync(join(prefix, 'packages/tooling/hep-deploy/platform-support', 'dsh-platform'), ['prepare', '--offline', '--use-prebuilt'], {
       cwd: prefix,
@@ -529,17 +522,11 @@ function recordInstalledResources({ options, report }: InstallContext) {
 
 function previousInstallationPaths(options: InstallOptions, { prefix, dataRoot }: InstallReport, workspace: InstallWorkspace): PathMapping[] {
   if (!options.preserveFrom) return []
-  const mappings = [
+  return [
     { from: options.preserveFrom.prefix, to: prefix },
     { from: options.preserveFrom.dataRoot, to: dataRoot },
     { from: options.preserveFrom.managerHome ?? managerHome(options.preserveFrom.dataRoot), to: workspace?.managerHome ?? managerHome(dataRoot) },
   ]
-  const previous = options.previousPaths
-  if (previous && workspace) mappings.push(
-    { from: previous.prefix, to: prefix }, { from: previous.dataRoot, to: dataRoot },
-    { from: previous.home, to: workspace.managerHome }, { from: previous.workspace, to: workspace.root },
-  )
-  return mappings
 }
 
 function withInstalledTools<T>(env: NodeJS.ProcessEnv, use: () => T) {

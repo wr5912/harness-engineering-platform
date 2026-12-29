@@ -10,7 +10,6 @@ import { allocatePublicationScratch, publishStagedDirectory } from '@harness-eng
 import { dataPath, sha256 } from '@harness-engineering-platform/hep-assets/asset-files'
 import { assetText } from '@harness-engineering-platform/hep-assets/assets'
 
-export { inspectLegacy } from './legacy-import-inspection.ts'
 
 export type MigrationMap = Record<string, any>
 export class MigrationError extends Error { constructor(readonly code: string, message: string) { super(message) } }

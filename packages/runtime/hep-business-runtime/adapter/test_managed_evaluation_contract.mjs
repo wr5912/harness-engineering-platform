@@ -6,6 +6,7 @@ import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
 import { temporaryDirectory } from '../../../../tests/support/testkit.mts'
 import { managedPluginDependencies, verifyFixedBusinessRuntimeImage } from './evaluation-execution-plugins.mts'
+import { apply as applyJudgeGuard } from './evaluation-judge-guard.mjs'
 import { managedInstanceEnvironment, managedLaunchComposeEnvironment } from './managed-instance-environment.mts'
 import { prepareManagedWebProfile, renderManagedLaunch } from './managed-launch-assembly.mts'
 import { validateAnalysisWorkspace } from './managed-launch-workspace.mts'
@@ -148,6 +149,26 @@ test('被测启动模板与镜像只读挂载适配器，源码获得零判分�
   const historical = { directory: request.directory, project: request.project, file: join(request.directory, 'compose.yaml'),
     manifest: { name: request.name, mounts: { workspace: request.contract.workspace } } }
   assert.equal(managedInstanceEnvironment(program, historical).DSH_WORKSPACE_PATH, '/work/harness/workspace')
+})
+
+test('评审跳过运行时插入的上下文并保留输入和原生拒绝', async () => {
+  const hooks = new Map()
+  const on = (event, handler) => hooks.set(event, handler)
+  applyJudgeGuard({ on })
+  hooks.get('agent/created')({ agent: { ctx: { on, tools: { restrict() {}, guard() {} } } } })
+
+  const user = { source: { kind: 'user' }, content: '评测输入' }
+  const decision = { kind: 'enter', messages: [
+    user, { source: { kind: 'skill-catalog' } }, { source: { kind: 'runtime-context' } },
+  ] }
+  const preStep = hooks.get('agent/pre-step')
+  assert.deepEqual(await preStep({}, async () => decision), { ...decision, messages: [user] })
+  const denied = { kind: 'reject', reason: '原生拒绝' }
+  assert.equal(await preStep({}, async () => denied), denied)
+
+  const persona = load(readFileSync(join(adapter, 'evaluation-presets/evaluation-judge/agent.cordis.yml'), 'utf8'))[0].config
+  assert.equal(persona.complete, true)
+  assert.equal(persona.includeRuntimeContext, false)
 })
 
 test('归因只挂载实际当前 Run 和评测 Patch，来源工作区、Preset 和管理资产均缺席', t => {

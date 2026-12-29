@@ -1,14 +1,14 @@
 import { workspaceLocalPath } from '../../host/hep-context/contracts/paths.ts'
+import { platformInstallationGeneration, requireInstalledPlatformGeneration } from '../../host/hep-context/contracts/installed-workspace-identity.ts'
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, rmSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { managedState, ownsPort, platformHealthEndpointsMissing } from './platform-lifecycle.mts'
+import { managedState, ownsPort } from './platform-lifecycle.mts'
 import { inspectBundle, install, prepareInstalledFirewall, writeDeploymentLocator, type InstallOptions, type InstallReport } from './install.mts'
 import { managerHome } from '../../host/hep-context/contracts/manager-home.ts'
-import { inspectMcpUpgradeSources } from './mcp-migrate.mts'
-import { activationSnapshot } from './remote-update.mts'
 import { readUpdateActivity } from './update.mts'
+import { activationSnapshot } from './update-activity.mts'
 import { deploymentFirewall, firewallRuleIdentity, reconcileDeploymentFirewall } from './firewall.mts'
 import { assertRealInstallationDirectory, workspaceTargets } from './workspace.mts'
 import { platformAddressArgs } from '../../host/hep-context/contracts/platform-entry.ts'
@@ -27,10 +27,7 @@ import { describeBundleTransaction, readBundleTransaction, sameDirectory, saveBu
 import { assertPluginReleaseHistory } from './plugin-release-media.mts'
 import { bundleBusinessSourceImpact } from './business-source-impact.mts'
 import { inspectPersonalWorktrees } from './installation-repositories.mts'
-import { confirmRetiredBusinessSources, describeRetirement, finishSourceRetirement, pendingSourceRetirement,
-  planRetiredBusinessSources, purgeRetiredBusinessSources } from './retired-business-sources.mts'
-
-type UpdateOptions = InstallOptions & { fromPrefix?: string; fromDataRoot?: string; canonical?: boolean; resume?: boolean; noRollback?: boolean }
+type UpdateOptions = InstallOptions & { resume?: boolean; noRollback?: boolean }
 type Replacement = Awaited<ReturnType<typeof prepareInstallationReplacement>>
 
 function backupPaths(source: InstallationLocation, suffix: string): NonNullable<InstallReport['backups']> {
@@ -70,6 +67,7 @@ function completeInstallation(prefix: string, dataRoot: string): InstallationLoc
   const expectedHome = join(expectedRoot, bundlePaths.managerHome)
   if (containedBy(expectedRoot, installationHome())) throw new Error('旧安装根不能是账户主目录或其父目录')
   if (!lstatSync(workspaceLocalPath(prefix, 'installation.json'), { throwIfNoEntry: false })?.isFile()) throw new Error('更新源缺少已有安装清单')
+  requireInstalledPlatformGeneration(prefix, dataRoot)
   const location = installedLocation(prefix, dataRoot)
   if (location.roots[0]?.id !== 'workspace' || location.roots[0].path !== expectedRoot || location.home !== expectedHome) throw new Error('更新源须为完整平台安装')
   for (const path of [prefix, dataRoot, expectedRoot, expectedHome, join(expectedRoot, bundlePaths.business)]) {
@@ -87,53 +85,12 @@ function completeInstallation(prefix: string, dataRoot: string): InstallationLoc
   return location
 }
 
-function assertUpdatePaths(options: UpdateOptions, previousRoot: string, targets: ReturnType<typeof workspaceTargets>, relocating: boolean) {
-  if (targets && containedBy(previousRoot, realpathSync(options.bundleRoot))) throw new Error('安装介质须位于旧安装根之外')
-  if (!relocating) return
-  if (!targets) throw new Error('搬迁安装需要完整平台介质')
-  if (options.skipPrepare) throw new Error('迁入规范路径需要完成离线 prepare')
-  const sameRoot = previousRoot === targets.root
-  if (!sameRoot && (containedBy(previousRoot, targets.root) || containedBy(targets.root, previousRoot))) {
-    throw new Error('新旧平台安装根不能相互嵌套')
-  }
-  // 同根切换保留安装根的规范路径，搬开整棵旧树前只检查新数据目录的占用。
-  assertRealInstallationDirectory(sameRoot ? resolve(options.dataRoot) : targets.root, true)
-}
-
-function existingWorkspaceId(prefix: string, dataRoot: string): string {
-  for (const path of [prefix, dataRoot]) {
-    if (!lstatSync(path, { throwIfNoEntry: false })?.isDirectory() || realpathSync(path) !== path) throw new Error(`更新源必须是已有的独立真实目录：${path}`)
-  }
-  const descriptor = join(dataRoot, 'workspace.json')
-  if (!lstatSync(descriptor, { throwIfNoEntry: false })?.isFile()) throw new Error('目标工作区身份无效，未更新')
-  const workspace = JSON.parse(readFileSync(descriptor, 'utf8'))
-  if (typeof workspace.id !== 'string' || !workspace.id) throw new Error('目标工作区身份无效，未更新')
-  return workspace.id
-}
-
-function selectUpdateLocations(options: UpdateOptions, manifest: ReturnType<typeof inspectBundle>['manifest'], report: InstallReport) {
+function selectUpdateLocation(manifest: ReturnType<typeof inspectBundle>['manifest'], report: InstallReport) {
   const { prefix, dataRoot } = report
   const targets = workspaceTargets(manifest, prefix, dataRoot)
-  if (!manifest.data) throw new Error('全量更新需要同时包含程序和数据仓库')
-  if (options.fromDataRoot !== undefined && options.fromPrefix === undefined) throw new Error('--from-data-root 需要同时指定 --from-prefix')
-  if (![options.fromPrefix, options.fromDataRoot].every(path => path === undefined || isAbsolute(path))) throw new Error('旧安装源须为绝对路径')
-  const previousPrefix = resolve(options.fromPrefix ?? prefix)
-  const previousRoot = dirname(previousPrefix)
-  const previousLayout = targets || options.fromPrefix ? workspaceDirectoryLayout(previousRoot) : undefined
-  const previousData = resolve(options.fromDataRoot ?? (previousLayout ? join(previousRoot, previousLayout.repositories.data) : dataRoot))
-  if (targets && previousLayout?.version === contract.splitWorkspace.version && manifest.workspace?.directoryLayoutVersion !== previousLayout.version) {
-    throw new Error('分离数据根退回此前目录合同须使用迁移前的安装备份')
-  }
-  const relocating = previousPrefix !== prefix || previousData !== dataRoot
-  assertUpdatePaths(options, previousRoot, targets, relocating)
-  const workspaceId = existingWorkspaceId(previousPrefix, previousData)
-  const source: InstallationLocation = options.canonical || relocating ? completeInstallation(previousPrefix, previousData) : {
-    prefix: previousPrefix, dataRoot: previousData, home: targets ? join(previousRoot, bundlePaths.managerHome) : managerHome(previousData), workspaceId,
-    roots: targets ? [{ id: 'workspace', path: previousRoot }] : [{ id: 'program', path: previousPrefix }, { id: 'data', path: previousData }],
-  }
-  const target: InstallationLocation = { ...source, prefix, dataRoot, home: targets?.managerHome ?? source.home,
-    roots: targets ? [{ id: 'workspace', path: targets.root }] : source.roots }
-  return { source, target, targets, previousRoot, relocating }
+  if (!targets || !manifest.data) throw new Error('全量更新需要当前代际的完整平台介质')
+  const source = completeInstallation(prefix, dataRoot)
+  return { source, target: source, targets, previousRoot: targets.root }
 }
 
 async function inspectUpdateActivity(options: UpdateOptions, source: InstallationLocation) {
@@ -150,9 +107,9 @@ async function inspectUpdateActivity(options: UpdateOptions, source: Installatio
 }
 
 async function inspectBundleUpdate(options: UpdateOptions, { manifest, report }: ReturnType<typeof inspectBundle>) {
-  const locations = selectUpdateLocations(options, manifest, report)
+  const locations = selectUpdateLocation(manifest, report)
   verifyInstallationManagerMount(options, manifest)
-  const { source, targets, previousRoot, relocating } = locations
+  const { source, targets, previousRoot } = locations
   assertPluginReleaseHistory(source.dataRoot, manifest.pluginMedia)
   const managerWorkspace = targets && join(targets.root, managerWorkspaceRoot)
   const previousManagerWorkspace = targets && join(previousRoot, managerWorkspaceRoot)
@@ -160,23 +117,14 @@ async function inspectBundleUpdate(options: UpdateOptions, { manifest, report }:
   if (personal && !targets) throw new Error('个人开发安装的完整升级需要同时保留两仓的工作区布局')
   const preserveFrom = { prefix: source.prefix, dataRoot: source.dataRoot, managerHome: source.home, managerWorkspace: previousManagerWorkspace }
   report.storage = installationDiskBudget(locations.target.roots, options, manifest, { action: '全量更新', preserveFrom })
-  if (relocating) report.migratedFrom = { root: previousRoot, prefix: source.prefix, dataRoot: source.dataRoot }
   const tasks = previousManagerWorkspace ? assertLiveManagerWorkspace(previousManagerWorkspace) : undefined
   if (tasks) report.managerTasks = tasks
-  if (!existsSync(workspaceLocalPath(source.prefix, 'installation.json'))) report.warnings.push('目标未保留安装来源清单；按当前目标目录继续更新')
-  inspectMcpUpgradeSources(source.dataRoot)
   const activity = await inspectUpdateActivity(options, source)
-  const retirementScope = { source, targetRoot: locations.target.roots[0]!.path,
-    packageSha256: sha256File(join(options.bundleRoot, bundlePaths.manifest)) }
-  const pending = pendingSourceRetirement(retirementScope)
-  if (personal && pending) throw new Error('先恢复原安装的旧源码处置事务，再升级个人开发环境')
-  const impact = pending || personal ? undefined : await bundleBusinessSourceImpact(source, options.bundleRoot, manifest)
-  const retirement = pending?.plan ?? await planRetiredBusinessSources(retirementScope, impact?.retired ?? [])
-  report.sourceRetirement = describeRetirement(retirement)
-  if (impact?.blocked.length) report.sourceRetirementBlocked = impact.blocked
+  const blocked = personal ? [] : await bundleBusinessSourceImpact(source, options.bundleRoot, manifest)
+  if (blocked.length) throw new Error(blocked.join('\n'))
   const suffix = `.backup-${new Date().toISOString().replace(/[:.]/g, '-')}-${randomUUID().slice(0, 8)}`
   return { ...locations, ...activity, report: { ...report, backups: backupPaths(source, suffix) }, manifest,
-    managerWorkspace, previousManagerWorkspace, tasks, suffix, preserveFrom, retirement, retirementScope, pending }
+    managerWorkspace, previousManagerWorkspace, tasks, suffix, preserveFrom }
 }
 
 type BundleUpdatePlan = Awaited<ReturnType<typeof inspectBundleUpdate>>
@@ -201,12 +149,11 @@ async function withBundleUpdateGuards<T>(source: InstallationLocation, target: I
   } finally { for (const lease of leases.reverse()) lease.release() }
 }
 
-async function prepareBundleSwitch(options: UpdateOptions, plan: BundleUpdatePlan, checkpoint: () => void) {
-  const { source, target, targets, relocating, state, previousManagerWorkspace, tasks } = plan
-  if ((options.canonical || relocating) && completeInstallation(source.prefix, source.dataRoot).workspaceId !== source.workspaceId) {
+async function prepareBundleSwitch(plan: BundleUpdatePlan, checkpoint: () => void) {
+  const { source, target, targets, state, previousManagerWorkspace, tasks } = plan
+  if (completeInstallation(source.prefix, source.dataRoot).workspaceId !== source.workspaceId) {
     throw new Error('更新源工作区已变化')
   }
-  assertUpdatePaths(options, plan.previousRoot, targets, relocating)
   const replacement = targets ? await prepareInstallationReplacement(source, target, checkpoint) : undefined
   const current = managedState(source.dataRoot, source.prefix)
   if (current?.pid !== state?.pid) throw new Error(state ? '平台进程在更新检查后已变化' : '目标刚启动平台，未更新')
@@ -227,7 +174,7 @@ async function verifyStartedInstall(options: UpdateOptions, plan: BundleUpdatePl
   const current = managedState(target.dataRoot, target.prefix)
   if (!current) throw new Error('更新后平台没有受管进程')
   await readUpdateActivity({ programRoot: target.prefix, dataRoot: target.dataRoot }, current, source.workspaceId)
-  const after = await activationSnapshot(target, false, {})
+  const after = await activationSnapshot(target, {})
   if (before?.sessions.some(id => !after.sessions.includes(id))) throw new Error('更新后管理会话清单不完整')
 }
 
@@ -246,10 +193,10 @@ function restoreTaskFiles(plan: BundleUpdatePlan, backup: string | undefined, in
 }
 
 async function restoreStoppedService(source: InstallationLocation, state: NonNullable<BundleUpdatePlan['state']>,
-  sessions: string[], restoreWithoutHealthEndpoints: boolean) {
+  sessions: string[]) {
   const current = managedState(source.dataRoot, source.prefix)
   if (!current || !ownsPort(current.pid, current.host, current.port)) lifecycleCommand(source, ['start', ...platformAddressArgs(state)])
-  const restored = await activationSnapshot(source, false, { restoreWithoutHealthEndpoints })
+  const restored = await activationSnapshot(source, {})
   if (sessions.some(id => !restored.sessions.includes(id))) throw new Error('恢复后管理会话清单不完整')
 }
 
@@ -275,7 +222,7 @@ function markUpdateDestination(transaction: BundleUpdateTransaction) {
 
 async function performBundleSwitch(options: UpdateOptions, plan: BundleUpdatePlan, progress: SwitchProgress,
   backups: ReturnType<typeof installationRootBackups>, transaction?: BundleUpdateTransaction) {
-  const { report, source, target, targets, previousRoot, relocating, state, previousManagerWorkspace, tasks } = plan
+  const { report, source, target, targets, previousRoot, state, previousManagerWorkspace, tasks } = plan
   const { replacement } = progress
   if (state && !progress.stopped) {
     progress.modifying = progress.stopped = true
@@ -290,8 +237,7 @@ async function performBundleSwitch(options: UpdateOptions, plan: BundleUpdatePla
   backups.move(replacement)
   if (transaction) markUpdateDestination(transaction)
   progress.installing = true
-  const installed = install({ ...options, start: false, deferLocator: true, deferTargetCleanup: Boolean(transaction), preserveFrom: report.backups,
-    ...(relocating && { previousPaths: { prefix: source.prefix, dataRoot: source.dataRoot, home: source.home, workspace: previousRoot } }) })
+  const installed = install({ ...options, start: false, deferLocator: true, deferTargetCleanup: Boolean(transaction), preserveFrom: report.backups })
   restoreTaskFiles(plan, backups.at(previousRoot), installed)
   const rebuilt = await replacement?.attach()
   if (rebuilt?.length) installed.pendingInstances = installed.pendingInstances.filter(name => !rebuilt.includes(name))
@@ -303,27 +249,27 @@ async function performBundleSwitch(options: UpdateOptions, plan: BundleUpdatePla
 }
 
 async function rollBackBundleSwitch(plan: BundleUpdatePlan, progress: SwitchProgress, backups: ReturnType<typeof installationRootBackups>,
-  previousRules: Set<string>, restoreWithoutHealthEndpoints: boolean) {
+  previousRules: Set<string>) {
   const { installing, stopped, replacement } = progress
   if (installing) await removeFailedTarget(plan.target, previousRules, replacement)
   backups.restore(replacement)
   await replacement?.restoreSource(installing)
-  if (stopped && plan.state) await restoreStoppedService(plan.source, plan.state, plan.before?.sessions ?? [], restoreWithoutHealthEndpoints)
+  if (stopped && plan.state) await restoreStoppedService(plan.source, plan.state, plan.before?.sessions ?? [])
   replacement?.clearDatabaseBackup()
 }
 
-function beginBundleTransaction(options: UpdateOptions, plan: BundleUpdatePlan, replacement: Replacement, restoreWithoutHealthEndpoints: boolean) {
+function beginBundleTransaction(options: UpdateOptions, plan: BundleUpdatePlan, replacement: Replacement) {
   const { source, target, suffix, before, tasks } = plan
   const sourceRoot = source.roots[0].path, targetRoot = target.roots[0].path
   const original = stampDirectory(sourceRoot)
   if (!original) throw new Error('原安装目录在切换前消失')
   const transaction: BundleUpdateTransaction = {
-    schemaVersion: 1, kind: 'bundle-update', id: randomUUID(), phase: 'quiescing', source, target, original, suffix,
+    schemaVersion: 1, installationGeneration: platformInstallationGeneration, kind: 'bundle-update', id: randomUUID(), phase: 'quiescing', source, target, original, suffix,
     sourceLayoutVersion: workspaceDirectoryLayout(sourceRoot).version,
     targetLayoutVersion: plan.manifest.workspace?.directoryLayoutVersion ?? contract.schemaVersion,
     packageSha256: sha256File(join(options.bundleRoot, bundlePaths.manifest)),
     previousDestination: sourceRoot === targetRoot ? undefined : stampDirectory(targetRoot),
-    originalSessions: before?.sessions ?? plan.pending?.service?.sessions ?? [], taskSha256: tasks?.sha256, restoreWithoutHealthEndpoints,
+    originalSessions: before?.sessions ?? [], taskSha256: tasks?.sha256,
     replacement: replacement.snapshot, progress: replacement.progress,
   }
   saveBundleTransaction(transaction)
@@ -339,10 +285,8 @@ function finishBundleTransaction(transaction: BundleUpdateTransaction, phase: 'r
 }
 
 function cleanBundleTransaction(transaction: BundleUpdateTransaction, result: InstallReport) {
-  const { source, target, packageSha256 } = transaction
-  const targetRoot = target.roots[0].path
+  const targetRoot = transaction.target.roots[0].path
   try {
-    finishSourceRetirement({ source, targetRoot, packageSha256 })
     rmSync(installationOperationPath(targetRoot))
   }
   catch (error) { result.warnings.push(`事务终态已保存，可使用 --update --resume 清理记录：${errorText(error)}`) }
@@ -372,13 +316,14 @@ async function restoreInstallationRoot(transaction: BundleUpdateTransaction, rep
 }
 
 async function recoverBundleTransaction(transaction: BundleUpdateTransaction, report: InstallReport) {
-  const { source, target, replacement: snapshot, progress, previousDestination, restoreWithoutHealthEndpoints } = transaction
+  const { source, target, replacement: snapshot, progress, previousDestination } = transaction
   advance(transaction, 'restoring')
   const replacement = installationReplacement(source, target, snapshot, progress, () => saveBundleTransaction(transaction))
   await restoreInstallationRoot(transaction, replacement)
   if (previousDestination && !stampDirectory(target.roots[0].path)) mkdirSync(target.roots[0].path, { mode: previousDestination.mode })
   const root = source.roots[0].path
-  if (existingWorkspaceId(source.prefix, source.dataRoot) !== source.workspaceId) throw new Error('恢复后的原工作区身份不符')
+  const restoredInstallation = requireInstalledPlatformGeneration(source.prefix, source.dataRoot)
+  if (restoredInstallation.workspaceId !== source.workspaceId) throw new Error('恢复后的原工作区身份不符')
   if (!transaction.sourceResourcesRestored) {
     if (transaction.destination && transaction.taskSha256 && assertLiveManagerWorkspace(join(root, managerWorkspaceRoot))?.sha256 !== transaction.taskSha256) {
       throw new Error('恢复后的原管理工作区任务摘要不符')
@@ -387,9 +332,9 @@ async function recoverBundleTransaction(transaction: BundleUpdateTransaction, re
     transaction.sourceResourcesRestored = true
     saveBundleTransaction(transaction)
   }
-  if (snapshot.host.platform) await restoreStoppedService(source, snapshot.host.platform, transaction.originalSessions, restoreWithoutHealthEndpoints)
+  if (snapshot.host.platform) await restoreStoppedService(source, snapshot.host.platform, transaction.originalSessions)
   replacement.clearDatabaseBackup()
-  return finishBundleTransaction(transaction, 'rolled-back', { ...report, status: 'rolled-back', backups: undefined, migratedFrom: undefined,
+  return finishBundleTransaction(transaction, 'rolled-back', { ...report, status: 'rolled-back', backups: undefined,
     prefix: source.prefix, dataRoot: source.dataRoot, installationRoot: root, managerHome: source.home, businessRoot: join(root, bundlePaths.business) })
 }
 
@@ -409,69 +354,28 @@ async function failBundleUpdate(error: unknown, report: InstallReport, progress:
 async function applyBundleUpdate(options: UpdateOptions, plan: BundleUpdatePlan): Promise<InstallReport> {
   const { report, source, state } = plan
   assertPluginReleaseHistory(source.dataRoot, plan.manifest.pluginMedia)
-  // 早期五仓安装没有两个探针，回退到同一份原安装时按原接口确认进程和会话。
-  const restoreWithoutHealthEndpoints = Boolean(state && await platformHealthEndpointsMissing(state.url))
   const previousRules = new Set(deploymentFirewall(source.dataRoot).filter(rule => rule.added).map(firewallRuleIdentity))
   const backups = installationRootBackups(source, plan.suffix)
   const progress: SwitchProgress = { stopped: false, modifying: false, installing: false }
   let transaction: BundleUpdateTransaction | undefined
   verifyInstallationManagerMount(options, plan.manifest)
-  progress.replacement = await prepareBundleSwitch(options, plan, () => { if (transaction) saveBundleTransaction(transaction) })
-  if (plan.retirement) await retireBeforeSwitch(options, plan, progress, restoreWithoutHealthEndpoints,
-    () => { if (transaction) saveBundleTransaction(transaction) })
+  progress.replacement = await prepareBundleSwitch(plan, () => { if (transaction) saveBundleTransaction(transaction) })
   installationDiskBudget(plan.target.roots, options, plan.manifest, { action: '全量更新', preserveFrom: plan.preserveFrom })
-  if (progress.replacement) transaction = beginBundleTransaction(options, plan, progress.replacement, restoreWithoutHealthEndpoints)
+  if (progress.replacement) transaction = beginBundleTransaction(options, plan, progress.replacement)
   const recover = () => transaction ? recoverBundleTransaction(transaction, report)
-    : rollBackBundleSwitch(plan, progress, backups, previousRules, restoreWithoutHealthEndpoints)
+    : rollBackBundleSwitch(plan, progress, backups, previousRules)
   try {
     const installed = await performBundleSwitch(options, plan, progress, backups, transaction)
-    const completed: InstallReport = { ...installed, status: 'updated', backups: report.backups, migratedFrom: report.migratedFrom,
+    const completed: InstallReport = { ...installed, status: 'updated', backups: report.backups,
       warnings: [...new Set([...report.warnings, ...installed.warnings])] }
     return transaction ? finishBundleTransaction(transaction, 'committed', completed) : completed
   } catch (error) { return failBundleUpdate(error, report, progress, recover, transaction, options.noRollback) }
 }
 
-async function retireBeforeSwitch(options: UpdateOptions, plan: BundleUpdatePlan, progress: SwitchProgress,
-  restoreWithoutHealthEndpoints: boolean, checkpoint: () => void) {
-  const { source, target, state, before, retirement, retirementScope, pending } = plan
-  if (!retirement) return
-  const candidate = inspectBundle(options, true)
-  if (sha256File(join(options.bundleRoot, bundlePaths.manifest)) !== retirementScope.packageSha256) {
-    throw Error('确认后升级介质已变化')
-  }
-  if (!pending) {
-    const impact = await bundleBusinessSourceImpact(source, options.bundleRoot, candidate.manifest)
-    if (impact.blocked.length || JSON.stringify(impact.retired) !== JSON.stringify(retirement.targets)) {
-      throw Error('确认后受影响实例已变化，请重新预览')
-    }
-  }
-  const service = pending?.service ?? (state && { state, sessions: before?.sessions ?? [] })
-  plan.report.sourceRetirement = await purgeRetiredBusinessSources(retirementScope, retirement, {
-    resume: options.resume, service,
-    quiesce() {
-      if (managedState(source.dataRoot, source.prefix)) lifecycleCommand(source, ['stop'])
-      if (managedState(source.dataRoot, source.prefix)) throw Error('原平台仍在运行，未清除业务数据')
-    },
-  })
-  if (service) {
-    progress.stopped = true
-    plan.state = service.state
-  }
-  try {
-    progress.replacement = await prepareInstallationReplacement(source, target, checkpoint)
-    if (service) progress.replacement.snapshot.host.platform = service.state
-  } catch (error) {
-    if (service) await restoreStoppedService(source, service.state, service.sessions, restoreWithoutHealthEndpoints)
-    throw error
-  }
-}
-
 async function resumeBundleUpdate(options: UpdateOptions, report: InstallReport, root: string) {
   const transaction = readBundleTransaction(root)
   if (transaction.packageSha256 !== sha256File(join(options.bundleRoot, bundlePaths.manifest))
-    || transaction.target.prefix !== report.prefix || transaction.target.dataRoot !== report.dataRoot
-    || options.fromPrefix !== undefined && resolve(options.fromPrefix) !== transaction.source.prefix
-    || options.fromDataRoot !== undefined && resolve(options.fromDataRoot) !== transaction.source.dataRoot) {
+    || transaction.target.prefix !== report.prefix || transaction.target.dataRoot !== report.dataRoot) {
     throw new Error('恢复请求与原全量更新介质、来源或目的地不一致')
   }
   if (options.dryRun) return { ...report, backups: backupPaths(transaction.source, transaction.suffix), transaction: describeBundleTransaction(transaction) }
@@ -497,13 +401,10 @@ export async function updateBundle(options: UpdateOptions): Promise<InstallRepor
     throw new Error(`存在未完成安装事务：${installationOperationPath(root)}；使用 --update --resume 查询或恢复`)
   }
   const plan = await inspectBundleUpdate(options, inspection)
-  if (options.resume && !plan.pending) throw Error('没有匹配的全量更新或永久清除事务')
+  if (options.resume) throw Error('没有匹配的全量更新事务')
   if (options.dryRun) {
     if (plan.targets) await prepareInstallationReplacement(plan.source, plan.target)
     return plan.report
   }
-  if (plan.report.sourceRetirementBlocked?.length) throw Error(plan.report.sourceRetirementBlocked.join('\n'))
-  if (plan.pending && !options.resume) throw Error('使用原介质和 --update --resume 继续已确认的永久清除')
-  if (plan.retirement && !plan.pending) await confirmRetiredBusinessSources(plan.retirement, options.confirmPurge)
   return withBundleUpdateGuards(plan.source, plan.target, Boolean(options.resume), () => applyBundleUpdate(options, plan))
 }

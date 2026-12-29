@@ -1282,21 +1282,17 @@ test('原生新会话和 fork 由认证的用户绑定，每次重载后沿原�
   }
 })
 
-test('管理工具不再公开或执行可变 Candidate 比较，固定历史回读仍可执行', async t => {
+test('管理工具拒绝已退役 Candidate 的比较和固定 Git 读取', async t => {
   const f = fixture(t)
   const id = (await f.rpc('session', {})).value.session_id
-  const action = 'assets/diff'
   const input = { agent_id: 'basic', experiment_id: 'EXP-basic-001', ref: `git:${'a'.repeat(40)}` }
-  await assert.rejects(f.execute(id, 'agents', action, input), /未知的领域操作/)
-  await assert.rejects(f.execute(id, 'agents', 'describe', { action }), /未知的领域操作/)
   const allowed = f.tools.get('platform_agents').parameters.properties.action.enum
-  assert.equal(allowed.includes(action), false)
-  assert.equal(allowed.includes('assets/read-fixed'), true)
-  assert.equal(f.calls.some(call => call.endpoint === 'agents/assets/diff'), false)
-  assert.equal((await f.execute(id, 'agents', 'assets/read-fixed', input)).state, 'completed')
-  assert.deepEqual(f.calls.filter(call => call.endpoint === 'agents/assets/read-fixed'), [
-    { endpoint: 'agents/assets/read-fixed', input },
-  ])
+  for (const action of ['assets/diff', 'assets/read-fixed']) {
+    await assert.rejects(f.execute(id, 'agents', action, input), /未知的领域操作/)
+    await assert.rejects(f.execute(id, 'agents', 'describe', { action }), /未知的领域操作/)
+    assert.equal(allowed.includes(action), false)
+    assert.equal(f.calls.some(call => call.endpoint === 'agents/' + action), false)
+  }
 })
 
 test('业务用例更新可达，写操作经原生许可后只执行一次', async t => {
@@ -1312,7 +1308,6 @@ test('业务用例更新可达，写操作经原生许可后只执行一次', as
   assert.equal((await operation).state, 'completed')
   await f.rpc('confirm', { session_id: id, proposal_id: proposed.id })
   assert.equal(f.calls.filter(call => call.endpoint === 'agents/cases/update').length, 1)
-  assert.equal((await f.execute(id, 'agents', 'assets/read-fixed', { agent_id: 'basic', experiment_id: 'EXP-basic-001', ref: `git:${'a'.repeat(40)}` })).state, 'completed')
   for (const action of ['compositionRun', 'compositionArtifact', 'compositionDetails', 'withdrawComposition', 'deleteComposition']) {
     const response = await f.execute(id, 'mcp', action, { run_id: 'basic-run', artifactId: 'summary' })
     assert.equal(response.state, 'completed')

@@ -134,8 +134,8 @@ test('工程 RPC 随 Web 装配，保留管理权限与通知并在卸载时取�
   assert.equal(typeof request, 'function')
   const externalLegacy = await request('legacy/inspect', {}, signal, external)
   const legacy = await plugin.createEngineeringRequest(root)('legacy/inspect', {}, signal, owner)
-  assert.equal(legacy.ok, false)
-  assert.deepEqual(externalLegacy, legacy)
+  assert.equal(legacy.error?.code, 'not_found')
+  assert.equal(externalLegacy.error?.code, 'forbidden')
   await mkdir(join(root, 'config'))
   await writeFile(join(root, 'config/business-access.json'), JSON.stringify({ schemaVersion: 1, enabled: true, agents: [] }))
   assert.deepEqual(await request('engineering/status', {}, signal, external),

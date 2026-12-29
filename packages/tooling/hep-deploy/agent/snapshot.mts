@@ -1,10 +1,10 @@
-import { nativeHarnessBundle, nativeHarnessHome } from '@harness-engineering-platform/hep-assets/harness-runtime-config'
+import { runtimeDependencyRoots } from '@harness-engineering-platform/hep-assets/harness-runtime-config'
 import { standalonePathsForSource, nativeStandaloneProfile } from '../../../runtime/hep-business-runtime/adapter/standalone/source.mts'
 import { createHash } from 'node:crypto'
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync } from 'node:fs'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { staticPythonDependencyArray } from '@harness-engineering-platform/hep-assets/dependency-declarations'
+import { runtimeNodeDependencyNames, staticPythonDependencyArray } from '@harness-engineering-platform/hep-assets/dependency-declarations'
 import { runtimeSource } from '@harness-engineering-platform/hep-assets/source'
 import { businessAssetRootExclusions, businessGitPathspec, businessIdentity } from '@harness-engineering-platform/hep-assets/business-identity'
 import { candidateFiles } from '../../../host/hep-assets/contracts/candidate-files.ts'
@@ -85,16 +85,6 @@ export function assertDependencyArchitecture(root: string, arch: string): void {
 function portableDependencyPath(candidate: string, directory: string) {
   const path = relative(join(candidate, 'dsh'), directory).split(sep).join('/')
   return path === '..' || path.startsWith('../') ? `candidate/${relative(candidate, directory).split(sep).join('/')}` : path
-}
-
-/** 只检查实际装载的 Harness 目录，Profile 自身由锁定的 DSH 安装解析。 */
-export function runtimeDependencyRoots(schemaVersion: unknown, profile: unknown, project?: string): string[] {
-  const home = nativeHarnessHome(schemaVersion)
-  const roots = home
-    ? [nativeHarnessBundle(profile, home), `${home}/skills`, `${home}/references`]
-    : ['dsh/managed', 'dsh/workspace']
-  if (project && !roots.some(root => project === root || project.startsWith(root + '/'))) roots.push(project)
-  return roots
 }
 
 type PreparedDependency = { path: string; lockSha256?: string; preparedTarget?: DependencyPackage['preparedTarget'] }
@@ -194,16 +184,9 @@ export function pythonPackages(candidate: string, input: AgentPackageInput, root
   return [...packages.values()]
 }
 
-function nodeDependencyNames(pkg: Record<string, any>) {
-  // Web 客户端的 React 由原生 ModuleLoader 提供。
-  const peers = Object.keys(pkg.peerDependencies ?? {}).filter(name => !pkg.peerDependenciesMeta?.[name]?.optional
-    && !(name === 'react' && pkg.dsh?.client?.platform === 'web') && !name.startsWith('@deepseek-ai/'))
-  return [...new Set([...Object.keys(pkg.dependencies ?? {}), ...Object.keys(pkg.optionalDependencies ?? {}), ...peers])]
-}
-
 function readNodeDependency(candidate: string, input: AgentPackageInput, cache: PreparedDependency[], manifest: string) {
   const pkg = JSON.parse(readFileSync(manifest, 'utf8'))
-  const dependencies = nodeDependencyNames(pkg)
+  const dependencies = runtimeNodeDependencyNames(pkg)
   if (!dependencies.length) return
   const directory = dirname(manifest), path = portableDependencyPath(candidate, directory)
   const lock = ['pnpm-lock.yaml', 'package-lock.json', 'npm-shrinkwrap.json'].map(name => join(directory, name)).find(existsSync)

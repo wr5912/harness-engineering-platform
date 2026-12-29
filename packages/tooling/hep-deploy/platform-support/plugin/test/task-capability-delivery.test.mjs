@@ -17,8 +17,14 @@ import { isolateBusinessEnvironment, workspaceSnapshot } from '../../../../../..
 isolateBusinessEnvironment(test)
 
 const program = resolve(fileURLToPath(new URL('../../../../../../', import.meta.url)))
-const adapter = join(program, 'packages/runtime/hep-business-runtime/adapter')
 const sourceId = 'inspection-source', targetId = 'inspection-target'
+const profile = 'dsh-home/profiles/web'
+const bundle = profile + '/harness-bundle'
+const preset = bundle + '/presets/inspection-task/agent.cordis.yml'
+const plugin = bundle + '/plugins/local-tool.mjs'
+const nativeHome = '/var/lib/dsh/'
+const nativeBundle = nativeHome + 'profiles/web/harness-bundle'
+const skill = 'dsh-home/skills/inspection/SKILL.md'
 const candidate = (root, id) => join(root, 'business-agents/agents', id)
 function write(root, path, body) { const file = join(root, path); mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, body); return file }
 function fixture(t) {
@@ -30,16 +36,23 @@ function fixture(t) {
   write(root, 'workspace.json', JSON.stringify({ schemaVersion: 1, id: 'workspace-task-test' }))
   write(root, 'config/repositories.json', JSON.stringify({ repositories: [{ id: 'business-agents', path: business }] }))
   write(business, 'manifest.yaml', `agents:\n- {agent_id: ${sourceId}, path: agents/${sourceId}, status: active}\n- {agent_id: ${targetId}, path: agents/${targetId}, status: active}\n- {agent_id: archived, path: agents/archived, status: archived}\n`)
+  write(business, 'contract/asset-contract.v3.schema.json', JSON.stringify({
+    $schema: 'https://json-schema.org/draft/2020-12/schema',
+    $id: 'https://schemas.hep-lab.invalid/business/asset-contract/3.0.0/schema.json',
+    $defs: { harness: { type: 'object', properties: { schema_version: { const: '3.0' } }, required: ['schema_version'] } },
+  }))
   for (const id of [sourceId, targetId]) {
     const base = candidate(root, id)
-    write(base, 'dsh/workspace/AGENTS.md', '只读巡检测试资产。')
-    write(base, 'dsh/workspace/.env', readFileSync(join(adapter, 'verification-home-controls/locked-bootstrap.env')))
-    write(base, 'dsh/managed/task.patch.yml', '- name: cordis:include\n  config:\n    path: /opt/dsh-presets/inspection-task/agent.cordis.yml\n- id: inspection-local\n  name: /opt/dsh-managed/local-tool.mjs\n  config:\n    deferred: !!js (() => { throw new Error("must-not-execute") })()\n')
-    write(base, 'dsh/managed/local-tool.mjs', 'export const name="inspection-local";\n')
-    write(base, 'dsh/presets/inspection-task/agent.cordis.yml', '- name: "@deepseek-ai/dsh-agent"\n')
-    write(base, 'harness.yaml', `agent: {id: ${id}}\nloadable_assets:\n  workspace: dsh/workspace\n  preset_root: dsh/presets\n  managed_root: dsh/managed\n  preset_id: inspection-task\n  profile_patch: dsh/managed/task.patch.yml\ncredential_environment_keys: []\n`)
+    write(base, 'dsh-home/AGENTS.md', '只读巡检测试资产。')
+    write(base, profile + '/package.json', '{"name":"fixture-profile"}')
+    write(base, profile + '/cordis.patch.yml', '[]\n')
+    write(base, bundle + '/package.json', '{"name":"fixture-bundle"}')
+    write(base, bundle + '/cordis.patch.yml', `- name: cordis:include\n  config:\n    path: ${nativeHome}${preset.slice('dsh-home/'.length)}\n- id: inspection-local\n  name: ${nativeBundle}/plugins/local-tool.mjs\n  config:\n    deferred: !!js (() => { throw new Error("must-not-execute") })()\n`)
+    write(base, plugin, 'export const name="inspection-local";\n')
+    write(base, preset, '- name: "@deepseek-ai/dsh-agent"\n')
+    write(base, 'harness.yaml', `schema_version: '3.0'\nagent: {id: ${id}}\nloadable_assets:\n  home: dsh-home\n  profile: web\n  preset_id: inspection-task\ncredential_environment_keys: []\n`)
   }
-  write(candidate(root, sourceId), 'dsh/workspace/.agents/skills/inspection/SKILL.md', '# 巡检\n查询指定设备并核对完整性。\n')
+  write(candidate(root, sourceId), skill, '# 巡检\n查询指定设备并核对完整性。\n')
   // 当前能力目录不读取退休研究目录，即使其中包含损坏登记。
   write(root, 'evolution/experiments/EXP-inspection-task-001-r123456abcdef/change.yaml', 'broken: true\n')
   const git = args => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgSign=false', '-C', business, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
@@ -48,7 +61,7 @@ function fixture(t) {
   return root
 }
 function assemblyInput(root) {
-  const path = 'dsh/workspace/.agents/skills/inspection/SKILL.md'
+  const path = skill
   return { target_source: `business:${targetId}`, expected_candidate_sha256: candidateDigest(candidate(root, targetId)), files: [{ source: `business:${sourceId}`, path, expected_source_sha256: sha256(readFileSync(join(candidate(root, sourceId), path))), expected_target_sha256: null }] }
 }
 
@@ -79,7 +92,7 @@ test('能力目录读取实际来源和原生 MCP，区分发现与验证并过�
   assert.deepEqual(result.unavailable, [])
   assert.equal(result.sources[0].source, `business:${sourceId}`)
   assert.equal(result.sources[0].path, candidate(root, sourceId))
-  assert.ok(result.sources[0].plugins.some(plugin => plugin.verification === 'discovered' && plugin.plugin_names.includes('/opt/dsh-managed/local-tool.mjs') && plugin.plugin_ids.includes('inspection-local')))
+  assert.ok(result.sources[0].plugins.some(plugin => plugin.verification === 'discovered' && plugin.plugin_names.includes(nativeBundle + '/plugins/local-tool.mjs') && plugin.plugin_ids.includes('inspection-local')))
   assert.equal(result.mcp[0].verification, 'configured'); assert.deepEqual(result.mcp[0].tools, ['list_devices'])
   assert.doesNotMatch(JSON.stringify(result), /do-not-output|private.invalid/)
   const digest = evaluationCandidateDigest(candidate(root, sourceId))
@@ -101,7 +114,7 @@ test('能力发现按真实业务身份筛选，固定Git读取同一快照且�
 })
 
 test('原生handler从active业务能力发现到装配预览应用及真实文件回读，保留源码与执行权限', async t => {
-  const root = fixture(t), script = 'dsh/managed/local-tool.mjs'
+  const root = fixture(t), script = plugin
   chmodSync(join(candidate(root, sourceId), script), 0o755)
   const output = join(root, '.hep/state/handler.mjs')
   mkdirSync(join(root, 'plugin'))
@@ -202,7 +215,7 @@ test('装配预览无写入，应用复制真实 Skill 并核对配置引用，�
 })
 
 test('装配保留普通二进制资产字节，不通过文本转换改变来源', async t => {
-  const root = fixture(t), path = 'dsh/workspace/example.bin', content = Buffer.from([0, 255, 128, 13, 10, 65])
+  const root = fixture(t), path = 'dsh-home/example.bin', content = Buffer.from([0, 255, 128, 13, 10, 65])
   write(candidate(root, sourceId), path, content)
   const input = { ...assemblyInput(root), files: [{ source: `business:${sourceId}`, path, expected_source_sha256: sha256(content), expected_target_sha256: null }] }
   await previewTaskAssembly(root, input)
@@ -212,20 +225,20 @@ test('装配保留普通二进制资产字节，不通过文本转换改变来�
 })
 
 test('整批装配先检查配置绑定，缺失依赖或越界路径不得部分写入', async t => {
-  const root = fixture(t), input = assemblyInput(root), config = 'dsh/presets/inspection-task/agent.cordis.yml'
-  input.configuration_edits = [{ path: config, content: '- name: cordis:include\n  config:\n    path: /opt/dsh-managed/missing.mjs\n', expected_target_sha256: sha256(readFileSync(join(candidate(root, targetId), config))) }]
+  const root = fixture(t), input = assemblyInput(root), config = preset
+  input.configuration_edits = [{ path: config, content: `- name: cordis:include\n  config:\n    path: ${nativeBundle}/plugins/missing.mjs\n`, expected_target_sha256: sha256(readFileSync(join(candidate(root, targetId), config))) }]
   await assert.rejects(applyTaskAssembly(root, input), /不存在的资产/)
   assert.equal(existsSync(join(candidate(root, targetId), input.files[0].path)), false)
   delete input.configuration_edits; input.files[0].target_path = '../escape.md'; await assert.rejects(applyTaskAssembly(root, input), /相对路径/)
-  input.files[0].target_path = 'dsh/workspace/.env'; await assert.rejects(applyTaskAssembly(root, input), /注释型占位模板/)
-  input.files[0].target_path = 'dsh/workspace/link/report.md'; symlinkSync(tmpdir(), join(candidate(root, targetId), 'dsh/workspace/link'))
+  input.files[0].target_path = 'dsh/workspace/.env'; await assert.rejects(applyTaskAssembly(root, input), /当前 dsh-home 布局/)
+  input.files[0].target_path = 'dsh-home/link/report.md'; symlinkSync(tmpdir(), join(candidate(root, targetId), 'dsh-home/link'))
   await assert.rejects(applyTaskAssembly(root, input), /符号链接/)
 })
 
 test('原生 !!js 配置可作为资产装配并检查引用，不执行表达式', async t => {
   const root = fixture(t), input = assemblyInput(root)
-  const path = 'dsh/managed/task.patch.yml', target = join(candidate(root, targetId), path)
-  const content = '- id: business\n  config:\n    watch: !!js (() => { throw new Error("must-not-execute") })()\n    path: /opt/dsh-presets/inspection-task/agent.cordis.yml\n'
+  const path = bundle + '/cordis.patch.yml', target = join(candidate(root, targetId), path)
+  const content = `- id: business\n  config:\n    watch: !!js (() => { throw new Error("must-not-execute") })()\n    path: ${nativeHome}${preset.slice('dsh-home/'.length)}\n`
   input.configuration_edits = [{ path, content, expected_target_sha256: sha256(readFileSync(target)) }]
   assert.equal((await previewTaskAssembly(root, input)).bindings.status, 'declared')
   await applyTaskAssembly(root, input)
@@ -234,11 +247,11 @@ test('原生 !!js 配置可作为资产装配并检查引用，不执行表达�
 
 test('装配错误携带实际阶段、路径和摘要，配置解析失败不泄露正文', async t => {
   const root = fixture(t), input = assemblyInput(root)
-  const missing = { ...input, files: [{ ...input.files[0], path: 'dsh/workspace/missing.md' }] }
-  await assert.rejects(previewTaskAssembly(root, missing), e => e.code === 'assembly_validation_failed' && e.details.stage === 'source' && e.details.path === 'dsh/workspace/missing.md' && e.details.filesystem_code === 'ENOENT')
+  const missing = { ...input, files: [{ ...input.files[0], path: 'dsh-home/missing.md' }] }
+  await assert.rejects(previewTaskAssembly(root, missing), e => e.code === 'assembly_validation_failed' && e.details.stage === 'source' && e.details.path === 'dsh-home/missing.md' && e.details.filesystem_code === 'ENOENT')
   const drift = { ...input, files: [{ ...input.files[0], expected_source_sha256: '0'.repeat(64) }] }
   await assert.rejects(previewTaskAssembly(root, drift), e => e.code === 'assembly_validation_failed' && e.details.expected_sha256 === '0'.repeat(64) && e.details.actual_sha256 === input.files[0].expected_source_sha256)
-  const path = 'dsh/presets/inspection-task/agent.cordis.yml'
+  const path = preset
   const malformed = { ...input, configuration_edits: [{ path, content: 'values: [\nprivate_value: fixture-private-value\n', expected_target_sha256: sha256(readFileSync(join(candidate(root, targetId), path))) }] }
   await assert.rejects(previewTaskAssembly(root, malformed), e => e.code === 'assembly_validation_failed' && e.details.stage === 'configuration' && e.details.path === path && !JSON.stringify(e).includes('fixture-private-value'))
   const harness = readFileSync(join(candidate(root, targetId), 'harness.yaml'), 'utf8')

@@ -1,6 +1,7 @@
 import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
+import { requireInstalledPlatformGeneration } from '../../host/hep-context/contracts/installed-workspace-identity.ts'
 import { retiredAgentRegistryPath, workspaceLocalPath, workspaceScratchDirectory } from '../../host/hep-context/contracts/paths.ts'
 import { platformDeveloper } from '../../host/hep-context/contracts/platform-account-store.ts'
 import { splitWorkspaceForData } from '../../host/hep-context/contracts/directory-layout.ts'
@@ -515,13 +516,14 @@ export async function updateComponent(options: UpdateOptions) {
   }
   const prefix = resolve(options.prefix), workspace = dirname(prefix)
   if (prefix !== join(workspace, bundlePaths.program) || !existsSync(workspaceLocalPath(prefix, 'applied-platform.json'))) {
-    throw new Error('组件更新需要具有启动快照的平台离线安装，请先完成整包部署迁移')
+    throw new Error('组件更新需要具有启动快照的平台离线安装，请先全新安装当前平台')
   }
   const installed = readManifest(workspaceLocalPath(prefix, 'installation.json'))
   if (!installed.workspace?.repositories.some(item => item.name === 'business') || !installed.data?.commit) {
     throw new Error('当前安装清单没有完整的随包仓库来源')
   }
   const data = join(workspace, workspaceInstallDataPath(installed.workspace.directoryLayoutVersion))
+  requireInstalledPlatformGeneration(prefix, data)
   if (component === businessComponent && platformDeveloper(data)) throw new Error('个人业务工作树通过 Git 协作同步，不能用业务快照替换')
   const business = join(workspace, bundlePaths.business)
   const repository = component === businessComponent ? business : data
@@ -637,8 +639,8 @@ async function applyComponent(input: { component: Component; prefix: string; dat
 async function verifyComponentApplication(component: Component, checkout: string, prefix: string, data: string, business: string) {
   verifyPeer(component, checkout, data, business)
   if (component !== businessComponent) return
-  const impact = await componentBusinessSourceImpact(installedLocation(prefix, data), business, checkout)
-  if (impact.blocked.length || impact.retired.length) throw Error(impact.blocked.join('\n') || '单仓更新后的业务来源无法安全确认')
+  const blocked = await componentBusinessSourceImpact(installedLocation(prefix, data), business, checkout)
+  if (blocked.length) throw Error(blocked.join('\n'))
 }
 
 function commitComponentApplication(input: { prefix: string; data: string; business: string; repository: string },

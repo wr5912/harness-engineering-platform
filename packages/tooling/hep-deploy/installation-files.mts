@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { isSubpath, run } from './fsutil.mts'
+import { requireInstalledPlatformGeneration } from '../../host/hep-context/contracts/installed-workspace-identity.ts'
 import { readManifest, sha256File } from './manifest.mts'
 import { workspaceInstallDataPath, workspaceTargets } from './workspace.mts'
 import { managerTasksRelativePath } from '../../host/hep-context/contracts/manager-task-files.ts'
@@ -174,6 +175,7 @@ function verifyStagedRoots(location: InstallationLocation, pending: RestoreRoot[
   if (declared?.root !== workspace) throw new Error('备份归档的安装根与安装清单不符')
   if (workspace) {
     requireLayoutIdentity(workspace)
+    requireInstalledPlatformGeneration(prefix, data)
   }
   if (workspaceIdentity(data).id !== location.workspaceId) throw new Error('备份数据根工作区身份与清单不符')
   verifyFrozenLfxSources(data)

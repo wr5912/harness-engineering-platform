@@ -1,9 +1,10 @@
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { copyTree, run, safeRelative } from './fsutil.mts'
-import { snapshotRepository } from './repository.mts'
+import { repositorySnapshotPolicy, snapshotRepository } from './repository.mts'
 import { businessSnapshotSelection } from './business-snapshot.mts'
 import type { Manifest } from './manifest.mts'
+import { assertPlatformInstallationGeneration } from '../../host/hep-context/contracts/installed-workspace-identity.ts'
 import { managerHomeSource } from '../../host/hep-context/contracts/manager-home.ts'
 import { isHepLabLocalFile, isHepLabRoot } from '../../host/hep-context/contracts/paths.ts'
 import { bundlePaths } from './bundle-layout.mts'
@@ -43,6 +44,8 @@ export function assertRealInstallationDirectory(path: string, empty = false): vo
 }
 
 export const managerSubscriptionsState = 'plugins/subscriptions'
+const managerRuntimeState = ['sessions', 'attachments', 'storages', 'state', 'indexes', 'office-kit/outputs',
+  'llm-deepseek/files-v3.json', '.anonymous-user-id', managerSubscriptionsState]
 
 /** Git 不记录文件读写权限，DSH 的 credentials-local 要求凭据仅可由属主访问。 */
 export function restrictManagerCredentialPermissions(home: string): void {
@@ -50,17 +53,16 @@ export function restrictManagerCredentialPermissions(home: string): void {
   if (lstatSync(credentials, { throwIfNoEntry: false })?.isFile()) chmodSync(credentials, 0o600)
 }
 
-export function managerStateSources(source: string, purpose: 'package' | 'update'): StateCopySource[] {
+export function managerStateSources(source: string): StateCopySource[] {
   const transient = new Set(['.git', 'node_modules', 'cache', 'tmp', 'logs', '.cache', '__pycache__', 'runtime', 'backups', '.local', '.hep', '.tmp'])
   const filter = (file: string) => !relative(source, file).split('/').some(part => transient.has(part))
-  const paths = ['sessions', 'attachments', 'storages', 'state', 'indexes', 'office-kit/outputs',
-    'llm-deepseek/files-v3.json', '.anonymous-user-id', ...(purpose === 'update' ? [managerSubscriptionsState, '.credentials.yaml'] : [])]
-  return paths.map(path => ({ path, source: join(source, path), filter })).filter(entry => existsSync(entry.source))
+  return [...managerRuntimeState, '.credentials.yaml'].map(path => ({ path, source: join(source, path), filter }))
+    .filter(entry => existsSync(entry.source))
 }
 
 /** 只追加未入库的原生状态，不能覆盖选定提交中的 Harness 文件。 */
-export function copyManagerState(source: string, target: string, purpose: 'package' | 'update'): void {
-  for (const entry of managerStateSources(source, purpose)) {
+export function copyManagerState(source: string, target: string): void {
+  for (const entry of managerStateSources(source)) {
     copyTree(entry.source, join(target, entry.path), entry.filter)
   }
   restrictManagerCredentialPermissions(target)
@@ -117,7 +119,8 @@ export function packWorkspace(program: string, data: string, staging: string, wo
     if (name === 'control') verifyPackagedControlWorkspace(target)
     rmSync(join(target, '.git'), { recursive: true, force: true })
     if (name === 'manager-home') {
-      copyManagerState(source, target, 'package')
+      const persisted = managerRuntimeState.find(file => lstatSync(join(target, file), { throwIfNoEntry: false }))
+      if (persisted) throw new Error(`管理 HOME 快照包含运行现场数据：${persisted}`)
       restrictManagerCredentialPermissions(target)
     }
     if (name === 'business') copyWorkspaceBusinessOutputs(target, data, repository.commit, source, staging)
@@ -139,7 +142,9 @@ export function workspaceTargets(manifest: Manifest, prefix: string, dataRoot: s
 }
 
 export function assertFullOfflineManifest(manifest: Manifest) {
-  workspaceInstallDataPath(manifest.workspace?.directoryLayoutVersion)
+  assertPlatformInstallationGeneration(manifest.installationGeneration)
+  if (manifest.gitSnapshotPolicy !== repositorySnapshotPolicy) throw new Error('平台介质须使用受控的浅 Git 快照')
+  if (manifest.workspace?.directoryLayoutVersion !== contract.splitWorkspace.version) throw new Error('完整平台介质须使用当前数据根布局')
   const declared = manifest.workspace?.repositories
   const names = [['control', '.'], ['manager-home', bundlePaths.managerHome], ['business', bundlePaths.business]] as const
   if (!manifest.data || !manifest.source?.programOrigin || !manifest.source?.dataOrigin || !Array.isArray(declared)

@@ -4,6 +4,8 @@ import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
+import { runDockerProbe } from '../../../host/hep-context/contracts/docker-probe.ts'
+import { defaultAssetRoot } from '../../../host/hep-context/contracts/paths.ts'
 import { readDshSourceLock } from '../../../host/hep-context/contracts/source-lock.ts'
 
 const adapter = fileURLToPath(new URL('./', import.meta.url))
@@ -52,7 +54,7 @@ function requiresHostNetwork(proxies: string[]) {
   })
 }
 
-function verifyBrowserTools(arch: string) {
+function verifyBrowserTools(arch: string, dataRoot: string) {
   const image = availableBrowserTools(arch)
   if (!image.id) throw new Error('请先构建或导入对应架构的浏览器工具镜像')
   const probe = `import { chromium } from 'playwright';
@@ -67,15 +69,17 @@ try {
   if (!/Noto.*CJK/.test(font)) throw new Error('浏览器工具缺少锁定的中文字体族');
   console.log(JSON.stringify({ title, font, chromium: browser.version(), uid: process.getuid() }));
 } finally { await browser.close(); }`;
-  const command = spawnSync('docker', ['run', '--pull', 'never', '--rm', '--network', 'none', '--read-only',
+  const output = runDockerProbe(dataRoot, ['--pull', 'never', '--network', 'none', '--read-only',
     '--tmpfs', '/tmp:rw,nosuid,nodev,size=256m', '--shm-size', '256m', '--env', 'HOME=/tmp',
-    '--platform', `linux/${arch}`, image.id, '--input-type=module', '-e', probe],
-  { encoding: 'utf8', timeout: 60_000 })
-  if (command.error || command.status !== 0) throw new Error(`浏览器工具离线探针失败：${command.error?.message ?? command.stderr.trim()}`)
-  return { ...image, probe: JSON.parse(command.stdout) }
+    '--platform', `linux/${arch}`, image.id, '--input-type=module', '-e', probe], args => {
+    const command = spawnSync('docker', args, { encoding: 'utf8', timeout: 60_000 })
+    if (command.error || command.status !== 0) throw new Error(`浏览器工具离线探针失败：${command.error?.message ?? command.stderr.trim()}`)
+    return command.stdout
+  })
+  return { ...image, probe: JSON.parse(output) }
 }
 
-function buildBrowserTools(arch: string, network?: string) {
+function buildBrowserTools(arch: string, dataRoot: string, network?: string) {
   const reference = browserToolsReference(arch)
   const apt = process.env.HEP_APT_MIRROR || 'http://deb.debian.org/debian'
   const npm = process.env.HEP_NPM_REGISTRY || 'https://registry.npmjs.org'
@@ -87,7 +91,7 @@ function buildBrowserTools(arch: string, network?: string) {
     '--label', `${browserToolsLabel}=${reference.fingerprint}`, '-t', reference.tag, '-f', join(adapter, 'Dockerfile.tools'), adapter],
   { stdio: ['ignore', 'inherit', 'inherit'] })
   if (command.error || command.status !== 0) throw new Error(`浏览器工具镜像构建失败：${command.error?.message ?? command.status}`)
-  return verifyBrowserTools(arch)
+  return verifyBrowserTools(arch, dataRoot)
 }
 
 async function auditDependencies(args: string[]) {
@@ -95,9 +99,7 @@ async function auditDependencies(args: string[]) {
     root: { type: 'string' }, 'data-root': { type: 'string' }, arch: { type: 'string' },
   } })
   if (values.arch !== undefined && values.arch !== 'amd64' && values.arch !== 'arm64') throw new Error('需要 amd64 或 arm64')
-  const [{ auditReleaseRuntimeDependencies }, { defaultAssetRoot }] = await Promise.all([
-    import('@harness-engineering-platform/hep-deploy/agent-dependencies'), import('../../../host/hep-context/contracts/paths.ts'),
-  ])
+  const { auditReleaseRuntimeDependencies } = await import('@harness-engineering-platform/hep-deploy/agent-dependencies')
   return { status: 'passed', ...auditReleaseRuntimeDependencies(resolve(values.root ?? programRoot),
     resolve(values['data-root'] ?? defaultAssetRoot()), { arch: values.arch }) }
 }
@@ -116,7 +118,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       process.exit(0)
     }
     const usage = '使用 hep image <build|audit-dependencies|build-tools|verify-tools|inspect-tools|reference-tools> [--arch amd64|arm64] [--json]\n'
-      + 'audit-dependencies 单独检查清单中的全部业务智能体，可指定 --data-root 和 --root。build 可指定 --build-network host。'
+      + 'audit-dependencies 单独检查清单中的全部业务智能体，可指定 --data-root 和 --root。'
+      + 'build-tools 和 verify-tools 可指定 --data-root。build 可指定 --build-network host。'
     if (!command || command === '--help' || args.includes('--help')) {
       console.log(json ? JSON.stringify({ usage }) : usage)
       process.exit(0)
@@ -126,12 +129,14 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       process.exit(0)
     }
     if (!['build-tools', 'verify-tools', 'inspect-tools', 'reference-tools'].includes(command)) throw new Error(usage)
-    const { values } = parseArgs({ args, options: { arch: { type: 'string' }, 'build-network': { type: 'string' } } })
+    const { values } = parseArgs({ args, options: { arch: { type: 'string' }, 'build-network': { type: 'string' }, 'data-root': { type: 'string' } } })
     const network = values['build-network']
     if (network !== undefined && (network !== 'host' || command !== 'build-tools')) throw new Error(usage)
     const arch = values.arch ?? (process.arch === 'arm64' ? 'arm64' : 'amd64')
-    const identity = command === 'build-tools' ? buildBrowserTools(arch, network)
-      : command === 'verify-tools' ? verifyBrowserTools(arch)
+    const dataRoot = values['data-root']
+    if (dataRoot !== undefined && !['build-tools', 'verify-tools'].includes(command)) throw new Error(usage)
+    const identity = command === 'build-tools' ? buildBrowserTools(arch, dataRoot ?? defaultAssetRoot(), network)
+      : command === 'verify-tools' ? verifyBrowserTools(arch, dataRoot ?? defaultAssetRoot())
         : command === 'inspect-tools' ? availableBrowserTools(arch) : browserToolsReference(arch)
     console.log(JSON.stringify(identity))
   } catch (error) {

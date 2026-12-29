@@ -390,7 +390,7 @@ function prepareWorkspaceProfile(options: UpdateOptions, stage: string, record: 
         HARNESS_ASSET_ROOT: staged.dataRoot, HEP_DATA_ROOT: staged.dataRoot, HEP_ASSET_ROOT: staged.dataRoot,
         HARNESS_MANAGER_WORKSPACE_ROOT: dirname(staged.dataRoot), HARNESS_BUSINESS_AGENTS_ROOT: staged.businessRoot },
       log: join(record, `extension-${hash(entry).slice(0, 10)}.log`), timeout: 120_000 }).trim(),
-  })
+  }, inspection.environment)
 }
 
 /** 原生清单返回 Profile 中的模块标识，在该 Profile 中解析并核对实际更新文件。 */
@@ -496,7 +496,8 @@ async function lifecycle(action: 'stop' | 'start' | 'restore', options: UpdateOp
   if (action === 'restore') { await restoreManagedProcess(inspection.state, inspection.command ?? [], inspection.environment, extensionUpdate ? extensionReadyTimeout : undefined); return }
   if (action === 'stop' && !extensionUpdate && serviceOwner(options.dataRoot)) command(join(options.programRoot, 'packages/tooling/hep-deploy/platform-support/dsh-platform'), ['autostart', 'enable'], { cwd: options.programRoot, env: inspection.environment })
   const args = action === 'start' ? ['start', ...platformAddressArgs(inspection.state), ...(extensionUpdate ? ['--ready-timeout-ms', String(extensionReadyTimeout)] : [])] : ['stop']
-  command(join(options.programRoot, 'packages/tooling/hep-deploy/platform-support/dsh-platform'), args, { cwd: options.programRoot, env: inspection.environment, timeout: extensionUpdate && action === 'start' ? 840_000 : 120_000 })
+  const timeout = action === 'stop' ? 120_000 : extensionUpdate ? 840_000 : 180_000
+  command(join(options.programRoot, 'packages/tooling/hep-deploy/platform-support/dsh-platform'), args, { cwd: options.programRoot, env: inspection.environment, timeout })
 }
 async function verify(options: UpdateOptions, activation: UpdateReport['activation']): Promise<UpdateInspection> {
   const verified = await inspect(options)

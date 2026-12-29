@@ -19,7 +19,6 @@ import { createAssetDependenciesHandler } from '@harness-engineering-platform/he
 import type { EngineeringRecord, EngineeringRepository } from '@harness-engineering-platform/hep-persistence-postgres/engineering-operations'
 import {
   canonical,
-  inspectLegacy,
   inspectMigrationSource,
   loadMigrationSource,
   migrationSourceBytes,
@@ -245,7 +244,6 @@ export function createEngineeringRequest(assetRoot: string, operations?: (peer: 
         const result = await assetDependencies(body, signal)
         return result.ok ? ok(result.value) : failure(new RpcError(result.error.code, result.error.message))
       }
-      case 'legacy/inspect': return ok(await inspectLegacy(root, body.path, signal))
       default: return failure(new RpcError('not_found', '未知的智能体操作', { endpoint }))
     }
   })

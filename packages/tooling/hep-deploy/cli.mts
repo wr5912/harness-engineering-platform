@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { existsSync, readFileSync } from 'node:fs'
 import type { Arch } from './manifest.mts'
 import type { AgentPackageInput } from './agent/types.mts'
-import { defaultAssetRoot, defaultUserDataRoot, expandUserPath, isHepLabRoot, resolveWorkspaceLocation, workspaceLocalPath } from '../../host/hep-context/contracts/paths.ts'
+import { defaultAssetRoot, expandUserPath, isHepLabRoot, resolveWorkspaceLocation, workspaceLocalPath } from '../../host/hep-context/contracts/paths.ts'
 import { usage } from './cli-usage.mts'
 import { DEFAULT_PLATFORM_PORT } from '../../host/hep-context/contracts/environment-schema.ts'
 
@@ -77,13 +77,12 @@ function validateOptions(command: string, options: Options): void {
     'release-prepare': ['program-root', 'data-root', 'environment', 'kind', 'agent-id', 'expected-image-id', 'expected-archive-sha256', 'runtime-bundle'],
     'docker-resources-prepare': ['arch', 'out', 'source-directory', 'buildx-out', 'buildx-source-directory', 'base-image-out', 'base-image-source-directory'],
     'lfx-prepare': ['program-root', 'arch', 'python'],
-    install: ['bundle-root', 'prefix', 'data-root', 'from-prefix', 'from-data-root', 'host', 'port', 'gateway-port', 'public-url', 'overwrite', 'backup-dir', 'keep-backups', 'confirm-delete', 'confirm-purge'],
+    install: ['bundle-root', 'prefix', 'data-root', 'host', 'port', 'gateway-port', 'public-url', 'overwrite', 'backup-dir', 'keep-backups', 'confirm-delete'],
     backup: ['prefix', 'data-root', 'backup-dir', 'keep-backups'],
     restore: ['from'],
     uninstall: ['prefix', 'data-root', 'backup-dir', 'keep-backups', 'confirm-delete'],
     verify: ['prefix', 'data-root', 'url'],
     'account-recover': ['program-root', 'data-root', 'username'],
-    relocate: ['prefix', 'from-data-root', 'data-root', 'ssh'],
     'pack-component': ['component', 'commit', 'environment', 'out', 'program-root', 'data-root'],
     'pack-platform-update': ['release-root', 'signing-key', 'out', 'program-root', 'data-root'],
     'sign-platform-update-catalog': ['input', 'signing-key', 'out'],
@@ -93,8 +92,7 @@ function validateOptions(command: string, options: Options): void {
     'recover-platform-update': ['transaction-id', 'program-root', 'data-root'],
     'platform-update-status': ['transaction-id', 'program-root', 'data-root'],
     'validate-component-extensions': ['program-root', 'data-root'],
-    update: ['component', 'bundle', 'prefix', 'data-root', 'remote-data-root', 'ssh', 'program-root', 'cancel-prepare', 'client-artifact', 'client-base-sha256', 'mcp-manager-artifact', 'mcp-manager-base-sha256', 'business-runtime-artifact', 'business-runtime-base-sha256', 'extension-id', 'extension-artifact', 'extension-base-sha256', 'extension-candidate-sha256', 'interrupt-session-id', 'plugin-profile', 'plugin-release', 'expected-plugin-profile'],
-    'mcp-migrate': ['program-root', 'data-root'],
+    update: ['component', 'bundle', 'prefix', 'data-root', 'program-root', 'client-artifact', 'client-base-sha256', 'mcp-manager-artifact', 'mcp-manager-base-sha256', 'business-runtime-artifact', 'business-runtime-base-sha256', 'extension-id', 'extension-artifact', 'extension-base-sha256', 'extension-candidate-sha256', 'interrupt-session-id', 'plugin-profile', 'plugin-release', 'expected-plugin-profile'],
     'runtime-image-readiness': ['program-root', 'data-root'],
     'runtime-image-list': ['program-root', 'data-root', 'environment', 'arch'],
     'runtime-image-inspect': ['program-root', 'data-root', 'environment', 'arch', 'image'],
@@ -122,9 +120,7 @@ function validateOptions(command: string, options: Options): void {
     restore: ['dry-run'],
     uninstall: ['dry-run', 'backup', 'yes', 'resume'],
     verify: [],
-    relocate: ['dry-run', 'resume', 'workspace'],
-    update: ['rollback', 'dry-run', 'minimal-data', 'install-deps', 'start', 'interrupt-sessions', 'client-only', 'management-only'],
-    'mcp-migrate': ['dry-run'],
+    update: ['rollback', 'dry-run', 'interrupt-sessions', 'client-only', 'management-only'],
     'runtime-image-prune': ['dry-run'],
     'runtime-image-update-instance': ['dry-run'],
   }
@@ -234,13 +230,6 @@ async function agentCleanupCommand(options: Options, _command: string) {
   const { cleanupAgentInstallation } = await import('./agent/cleanup.mts')
   console.log(JSON.stringify(await cleanupAgentInstallation(resolve(prefix)), null, 2))
   return 0
-}
-
-async function migrateMcpCommand(options: Options, _command: string) {
-  const { migrateMcp } = await import('./mcp-migrate.mts')
-  const report = await migrateMcp({ programRoot: resolve(text(options, 'program-root', REPO)!), dataRoot: resolve(text(options, 'data-root', defaultAssetRoot())!), dryRun: flag(options, 'dry-run') })
-  console.log(JSON.stringify(report, null, 2))
-  return report.status === 'busy' ? 1 : 0
 }
 
 async function runtimeImagesCommand(options: Options, command: string) {
@@ -401,24 +390,9 @@ function hostPluginUpdateOptions(options: Options) {
   return { role, release, expected } as const
 }
 
-async function updateRemoteInstallation(options: Options, artifact: ReturnType<typeof updateArtifactOptions>['preparedArtifact'], hostPlugin: boolean) {
-  for (const name of ['interrupt-sessions', 'client-only', 'management-only']) {
-    if (flag(options, name)) throw new Error(`--${name} 仅适用于当前本机源码平台`)
-  }
-  if (artifact) throw new Error(`--${artifact.scope}-artifact 仅适用于当前本机源码平台`)
-  if (hostPlugin) throw new Error('--plugin-profile 仅适用于当前本机受管平台')
-  const prefix = text(options, 'prefix'), dataRoot = text(options, 'remote-data-root'), ssh = text(options, 'ssh')
-  if (!prefix || !dataRoot) throw new Error('update 需要 --prefix 和 --remote-data-root')
-  const { updateRemote } = await import('./remote-update.mts')
-  return updateRemote(ssh, { prefix, dataRoot, dryRun: flag(options, 'dry-run'), minimalData: flag(options, 'minimal-data'), installDeps: flag(options, 'install-deps'), start: flag(options, 'start'), cancelPrepare: text(options, 'cancel-prepare') === undefined ? undefined : Number(text(options, 'cancel-prepare')) }, resolve(text(options, 'program-root', REPO)!), resolve(text(options, 'data-root', defaultAssetRoot())!))
-}
-
 async function updateInstallationCommand(options: Options, _command: string) {
   const { preparedArtifact, interruptSessionId } = updateArtifactOptions(options)
   const hostPluginProfile = hostPluginUpdateOptions(options)
-  if (['ssh', 'prefix', 'remote-data-root', 'minimal-data', 'install-deps', 'start', 'cancel-prepare'].some(key => options[key] !== undefined)) {
-    return updateRemoteInstallation(options, preparedArtifact, Boolean(hostPluginProfile))
-  }
   const { updatePlatform, platformUpdateServices } = await import('./update.mts')
   const input = { programRoot: resolve(text(options, 'program-root', REPO)!), dataRoot: resolve(text(options, 'data-root', defaultAssetRoot())!),
     dryRun: flag(options, 'dry-run'), interruptSessions: flag(options, 'interrupt-sessions'), clientOnly: flag(options, 'client-only'),
@@ -439,25 +413,6 @@ async function prepareLfxCommand(options: Options, command: string) {
   const { prepareLfxRuntime } = await import('./prepare.mts')
   const result = await prepareLfxRuntime({ programRoot: resolve(text(options, 'program-root', REPO)!), arch, python: text(options, 'python'), offline: flag(options, 'offline') })
   console.log(JSON.stringify(result))
-  return 0
-}
-
-async function relocateInstallationCommand(options: Options, _command: string) {
-  const prefix = text(options, 'prefix'), fromDataRoot = text(options, 'from-data-root'), ssh = text(options, 'ssh')
-  if (flag(options, 'workspace')) {
-    if (ssh || fromDataRoot || text(options, 'data-root')) throw new Error('--workspace 使用目录合同推导新旧根，仅支持本机迁移')
-    const { relocateSourceWorkspace } = await import('./workspace-layout-relocation.mts')
-    const result = await relocateSourceWorkspace({ prefix: prefix ?? REPO, dryRun: flag(options, 'dry-run'), resume: flag(options, 'resume') })
-    console.log(JSON.stringify(result, null, 2))
-    return result.status === 'blocked' ? 2 : 0
-  }
-  if (!prefix || !fromDataRoot) throw new Error('relocate 需要 --prefix 和 --from-data-root')
-  const dataRoot = text(options, 'data-root', ssh ? undefined : defaultUserDataRoot())
-  if (!dataRoot || ![prefix, fromDataRoot, dataRoot].every(path => path.startsWith('/'))) throw new Error('迁移路径须为绝对路径；SSH 执行须显式指定远端 --data-root')
-  const input = { prefix, fromDataRoot, dataRoot, dryRun: flag(options, 'dry-run'), resume: flag(options, 'resume') }
-  const { relocate, relocateRemote } = await import('./relocate.mts')
-  if (ssh) return relocateRemote(ssh, input)
-  console.log(JSON.stringify(await relocate(input), null, 2))
   return 0
 }
 
@@ -585,7 +540,7 @@ async function prepareReleaseResources(programRoot: string, dataRoot: string, ki
           experimentId: 'business:' + agentId, resourcesDir, mode, platformUrl,
           currentRuntime: true, imageArchive: plan.platform.imageArchive, expectedImageId: shared.id, expectedArchiveSha256: archiveSha256 }, hooks)
       }
-      await prepareBrowserTools(programRoot, plan.arch, hooks)
+      await prepareBrowserTools(programRoot, dataRoot, plan.arch, hooks)
       await preparePlatformResources({ programRoot, dataRoot, ...plan.platform, arch: plan.arch, imageId: shared.id, archiveSha256 }, hooks)
     }
     if (kind !== 'platform') {
@@ -751,20 +706,14 @@ async function installCommand(options: Options, _command: string) {
   const version = readManifest(join(bundleRoot, bundlePaths.manifest)).workspace?.directoryLayoutVersion
   const { prefix, dataRoot } = resolveFullInstallationTargets({ prefix: text(options, 'prefix'), dataRoot: text(options, 'data-root'),
     directoryLayoutVersion: version })
-  const fromPrefix = text(options, 'from-prefix'), fromDataRoot = text(options, 'from-data-root')
-  if (Boolean(fromPrefix) !== Boolean(fromDataRoot) || fromPrefix && !flag(options, 'update')) {
-    throw new Error('--from-prefix 和 --from-data-root 须与 --update 一同指定')
-  }
   const overwrite = text(options, 'overwrite')
   if (overwrite !== undefined && overwrite !== 'ask' && overwrite !== 'backup' && overwrite !== 'purge') throw new Error('--overwrite 必须为 ask、backup 或 purge')
-  if (options['confirm-purge'] !== undefined && !flag(options, 'update')) throw Error('--confirm-purge 适用于全量升级')
   const json = flag(options, 'json')
   const report = await withInstallationReportOutput(json, () => installDeployment({
     bundleRoot: resolve(bundleRoot),
     prefix,
     dataRoot,
     canonical: true,
-    fromPrefix, fromDataRoot,
     ...network,
     skipImage: flag(options, 'skip-image'),
     skipPrepare: flag(options, 'skip-prepare'),
@@ -774,7 +723,6 @@ async function installCommand(options: Options, _command: string) {
     update: flag(options, 'update'), overwrite, yes: flag(options, 'yes'),
     backupDir: text(options, 'backup-dir'), keepBackups: backupCount(options), confirmDelete: text(options, 'confirm-delete'),
     noRollback: flag(options, 'no-rollback'), resume: flag(options, 'resume'),
-    confirmPurge: text(options, 'confirm-purge'),
   }))
   printInstallResult(report, json)
   return 0
@@ -784,7 +732,6 @@ const deploymentCommands: Readonly<Record<string, (options: Options, command: st
   'docker-resources-prepare': dockerResourcesCommand,
   'agent-runtime-update': agentRuntimeUpdateCommand,
   'agent-cleanup': agentCleanupCommand,
-  'mcp-migrate': migrateMcpCommand,
   'validate-component-extensions': validateExtensionsCommand,
   'pack-component': packComponentCommand,
   'pack-platform-update': async options => (await import('./platform-update-distribution.mts')).packUpdate(
@@ -800,7 +747,6 @@ const deploymentCommands: Readonly<Record<string, (options: Options, command: st
     resolve(text(options, 'data-root', defaultAssetRoot())!), text(options, 'username'), resolve(text(options, 'program-root', REPO)!)),
   'update': updateInstallationCommand,
   'lfx-prepare': prepareLfxCommand,
-  'relocate': relocateInstallationCommand,
   'agent-artifacts': exportAgentArtifactsCommand,
   'agent-preview': agentPackageCommand,
   'agent-pack': agentPackageCommand,

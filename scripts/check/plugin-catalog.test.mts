@@ -389,17 +389,13 @@ test('研究来源检查门禁阻止恢复旧实现和旧调用', () => {
   assert.deepEqual(checkResearchInspection(readOptional), [])
   const files = new Map([[caller, Buffer.from('execFile(HEP_PYTHON, ["inspect_source.py"])')], [retired, Buffer.from('print(1)')]])
   assert.deepEqual(checkResearchInspection(path => files.get(path) ?? readOptional(path)).map(issue => issue.path), [retired, caller])
-  const compatibility = 'packages/host/hep-compute-variants/tools/inspect-source.mts'
+  const retiredCli = 'packages/host/hep-compute-variants/tools/inspect-source.mts'
   const oldReader = 'packages/host/hep-compute-variants/tools/inspect-source-zip.mts'
-  assert.deepEqual(checkResearchInspection(path => path === compatibility ? undefined : readOptional(path)), [])
-  const restored = new Map([[compatibility, Buffer.from('export const scan = () => {}')], [oldReader, Buffer.from('export {}')]])
-  assert.deepEqual(checkResearchInspection(path => restored.get(path) ?? readOptional(path)).map(issue => issue.path), [oldReader, compatibility])
-  const current = 'packages/host/hep-engineering/src/source-inspection/inspect-source.mts'
-  const source = readOptional(caller)!.toString()
-  for (const bypass of [
-    source.replace('return programPackageEntry(program, sourceInspection).file', `return join(program, '${current}')`),
-    source.replace('entry = inspectionEntry(program)', `entry = join(program, '${compatibility}')`),
-  ]) assert.deepEqual(checkResearchInspection(path => path === caller ? Buffer.from(bypass) : readOptional(path)).map(issue => issue.path), [caller])
+  const restored = new Map([[retiredCli, Buffer.from('export const scan = () => {}')], [oldReader, Buffer.from('export {}')]])
+  assert.deepEqual(checkResearchInspection(path => restored.get(path) ?? readOptional(path)).map(issue => issue.path), [retiredCli, oldReader])
+  const rpc = 'packages/host/hep-engineering/src/index.ts'
+  assert.deepEqual(checkResearchInspection(path => path === rpc ? Buffer.from("case 'legacy/inspect': return ok()") : readOptional(path))
+    .map(issue => issue.path), [rpc])
   const manifest = 'packages/host/hep-engineering/package.json'
   const contract = 'packages/host/hep-engineering/contracts/source-inspection.ts'
   const undeclared = new Map([[manifest, Buffer.from('{"exports":{}}')], [contract, Buffer.from("export { runInspectionCli } from '../src/source-inspection/inspect-source.mts'")]])

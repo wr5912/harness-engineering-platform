@@ -10,14 +10,16 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import test from 'node:test'
 import { contract } from '../../../host/hep-context/contracts/directory-layout.ts'
-import { defaultAssetRoot } from '../../../host/hep-context/contracts/paths.ts'
+import { processBirth } from '../../../host/hep-context/contracts/platform-entry.ts'
+import { assertPlatformLaunchReady } from '../platform-update-receipt.mts'
+import { platformInstallationGeneration } from '../../../host/hep-context/contracts/installed-workspace-identity.ts'
 import { dshSourceLockFile } from '../../../host/hep-context/contracts/source-lock.ts'
 import { bundlePaths, deployToolLayout } from '../bundle-layout.mts'
 import { run, tarCreate, tarList, zipCreate, zipExtract } from '../fsutil.mts'
 import { collectEntries, sha256File, writeManifest } from '../manifest.mts'
-import { platformUpdateTarget, verifyPlatformUpdate } from '../platform-update-manifest.mts'
+import { platformUpdateTarget, platformUpdateTargetMatches, verifyPlatformUpdate } from '../platform-update-manifest.mts'
 import { programDependencyProjects } from '../program-dependencies.mts'
-import { snapshotRepository } from '../repository.mts'
+import { repositorySnapshotPolicy, snapshotRepository } from '../repository.mts'
 import { workspaceInstallDataPath } from '../workspace.mts'
 
 function fixture(t, target) {
@@ -46,8 +48,10 @@ function fixture(t, target) {
   return { root, bundle, source, keys, trustedKey, manifest, signed }
 }
 
-const laboratory = { arch: 'amd64', layoutVersion: contract.schemaVersion, programCommit: 'a'.repeat(40),
-  dshCommit: 'b'.repeat(40), dshVersion: '0.3.0-fixture', dshLockSha256: 'c'.repeat(64), dataLayoutSha256: 'd'.repeat(64) }
+const runtime = { id: 'sha256:' + '1'.repeat(64), fingerprint: 'sha256:' + '2'.repeat(64) }
+const laboratory = { installationGeneration: platformInstallationGeneration, runtime,
+  arch: 'amd64', layoutVersion: contract.splitWorkspace.version, programCommit: 'a'.repeat(40),
+  dshCommit: 'b'.repeat(40), dshVersion: '0.4.0-rc.1', dshLockSha256: 'c'.repeat(64), dataLayoutSha256: 'd'.repeat(64) }
 
 test('平台独立升级只接受受信签名和三个完整制品，检查实际目标兼容性', t => {
   const { bundle, source, trustedKey, manifest, signed } = fixture(t, laboratory)
@@ -63,6 +67,14 @@ test('平台独立升级只接受受信签名和三个完整制品，检查实�
   assert.throws(() => check({ ...laboratory, dshCommit: 'c'.repeat(40) }), /不兼容/)
   assert.throws(() => check({ ...laboratory, dshLockSha256: 'd'.repeat(64) }), /不兼容/)
   assert.throws(() => check({ ...laboratory, programCommit: 'd'.repeat(40) }), /不兼容/)
+  assert.ok(platformUpdateTargetMatches(laboratory, report))
+  assert.deepEqual(report.compatibility.runtime, runtime)
+  assert.throws(() => check({ ...laboratory, runtime: { ...runtime, fingerprint: 'sha256:' + '3'.repeat(64) } }), /标准 Runtime 不兼容/)
+  const { installationGeneration, ...oldCompatibility } = manifest.compatibility
+  signed({ ...manifest, compatibility: oldCompatibility })
+  assert.throws(check, /不兼容/)
+  signed({ ...manifest, compatibility: { ...manifest.compatibility, runtime: undefined } })
+  assert.throws(check, /标准 Runtime 不兼容/)
   signed(manifest, generateKeyPairSync('ed25519').privateKey)
   assert.throws(check, /签名不符/)
   signed({ ...manifest, components: { ...manifest.components, data: manifest.components.program } })
@@ -75,23 +87,84 @@ test('平台独立升级只接受受信签名和三个完整制品，检查实�
   assert.throws(check, /普通文件/)
 })
 
-function cliWorkspace() {
-  const programRoot = fileURLToPath(new URL('../../../..', import.meta.url))
-  const dataRoot = defaultAssetRoot()
+function cliWorkspace(t) {
+  const source = fileURLToPath(new URL('../../../..', import.meta.url))
+  const root = mkdtempSync(join(tmpdir(), 'platform-update-installed-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const programRoot = join(root, contract.repositories.program), dataRoot = join(root, contract.splitWorkspace.data)
+  const repositories = [['control', '.'], ['manager-home', contract.repositories.managerHome], ['business', contract.repositories.business]]
+    .map(([name, path]) => ({ name, path, origin: 'https://example.test/' + name + '.git', commit: 'a'.repeat(40) }))
+  for (const path of ['.', contract.repositories.program, contract.splitWorkspace.data, ...repositories.slice(1).map(item => item.path)]) {
+    mkdirSync(join(root, path), { recursive: true })
+    run('git', ['-C', join(root, path), 'init', '-q', '--template='])
+  }
+  const layout = 'packages/host/hep-context/resources/directory-layout.json'
+  for (const path of [layout, dshSourceLockFile, 'packages/host/hep-context/package.json',
+    'packages/runtime/hep-business-runtime/package.json']) write(programRoot, path, readFileSync(join(source, path)))
+  run('git', ['-C', programRoot, 'add', '.'])
+  run('git', ['-C', programRoot, '-c', 'user.email=test@example.invalid', '-c', 'user.name=Update Fixture', 'commit', '-qm', '签名升级基线'])
+  const commit = run('git', ['-C', programRoot, 'rev-parse', 'HEAD']).trim()
+  write(root, 'manager-workspace/.manager-workspace', '')
+  const workspaceId = 'workspace-signed-update-fixture'
+  write(dataRoot, 'workspace.json', JSON.stringify({ schemaVersion: 1, id: workspaceId }))
+  const record = {
+    schemaVersion: 1, installationGeneration: platformInstallationGeneration, image: runtime, files: [],
+    package: { commit }, source: { programOrigin: 'https://example.test/program.git', dataOrigin: 'https://example.test/data.git' },
+    data: { workspaceId }, workspace: { directoryLayoutVersion: contract.splitWorkspace.version, repositories },
+  }
+  write(programRoot, '.hep/state/installation.json', JSON.stringify(record))
   const { target } = platformUpdateTarget(programRoot, dataRoot)
   const command = (name, ...args) => [fileURLToPath(new URL('../cli.mts', import.meta.url)), name, ...args,
     '--program-root', programRoot, '--data-root', dataRoot]
   const cli = (...args) => spawnSync(process.execPath, command(...args), { encoding: 'utf8' })
-  return { cli, command, programRoot, target }
+  return { cli, command, programRoot, dataRoot, target, record }
 }
 
 test('部署 CLI 按安装布局、锁版 DSH 和宿主架构核对签名制品', t => {
-  const { cli, target } = cliWorkspace()
+  const { cli, target } = cliWorkspace(t)
   const { bundle, trustedKey, signed } = fixture(t, target)
   signed()
   const result = cli('verify-platform-update', '--bundle-root', bundle, '--trusted-key', trustedKey)
   assert.equal(result.status, 0, result.stderr)
   assert.equal(JSON.parse(result.stdout).status, 'verified')
+})
+
+test('同为第 3 版目录，缺代际回执或数据根身份不符时拒绝升级', t => {
+  const { cli, programRoot, dataRoot, target, record } = cliWorkspace(t)
+  const { bundle, trustedKey, signed } = fixture(t, target)
+  signed()
+  const check = () => cli('verify-platform-update', '--bundle-root', bundle, '--trusted-key', trustedKey)
+  const path = '.hep/state/installation.json'
+  write(programRoot, path, JSON.stringify({ ...record, installationGeneration: undefined }))
+  assert.match(check().stderr, /安装代际/)
+  rmSync(join(programRoot, path))
+  assert.match(check().stderr, /缺少安装回执/)
+  write(programRoot, path, JSON.stringify(record))
+  write(dataRoot, 'workspace.json', JSON.stringify({ schemaVersion: 1, id: 'workspace-other' }))
+  assert.match(check().stderr, /数据根身份不一致/)
+})
+
+test('签名事务中断后禁止混合启动，活跃执行器可启动已核对的回退版本', t => {
+  const { programRoot, dataRoot, target, record } = cliWorkspace(t)
+  const id = '00000000-0000-4000-8000-000000000001'
+  const receipt = {
+    schemaVersion: 1, kind: 'platform-update-preflight', id, attempts: 1,
+    binding: { programRoot, dataRoot, workspaceId: record.data.workspaceId },
+    release: { compatibility: target, manifestSha256: 'e'.repeat(64), components: { program: { commit: 'f'.repeat(40) } } },
+  }
+  const accept = () => assertPlatformLaunchReady({ programRoot, dataRoot })
+  const saved = (status, birth) => write(programRoot, `.hep/state/platform-updates/${id}/receipt.json`,
+    JSON.stringify({ ...receipt, status, worker: { pid: process.pid, birth } }))
+  const birth = processBirth(process.pid)
+  assert.ok(birth)
+  saved('switching', birth)
+  assert.throws(accept, /尚未完成/)
+  saved('starting', birth)
+  assert.throws(accept, /尚未完成/)
+  saved('starting-restored', 'stale')
+  assert.throws(accept, /尚未完成/)
+  saved('starting-restored', birth)
+  assert.doesNotThrow(accept)
 })
 
 function write(root, path, contents) {
@@ -140,7 +213,8 @@ function offlineRelease(root, programRoot, { arch, layoutVersion }) {
     write(release, path, '现场数据')
   }
   const manifest = {
-    schemaVersion: 1, package: { ...p, arch, snapshot: 'HEAD', deployLayout: deployToolLayout }, data: {},
+    schemaVersion: 1, installationGeneration: platformInstallationGeneration, image: runtime, gitSnapshotPolicy: repositorySnapshotPolicy,
+    package: { ...p, arch, snapshot: 'HEAD', deployLayout: deployToolLayout }, data: {},
     source: { programOrigin: p.origin, dataOrigin: 'https://example.test/data.git' },
     workspace: { directoryLayoutVersion: layoutVersion, repositories: [
       { name: 'control', path: '.', origin: 'https://example.test/control.git' },
@@ -170,7 +244,7 @@ async function serveFixture(t, root, archive) {
 }
 
 test('平台升级 CLI 从冻结安装介质选取三个组件，核对离线和在线同一 ZIP', async t => {
-  const { programRoot, cli, command, target } = cliWorkspace()
+  const { programRoot, cli, command, target } = cliWorkspace(t)
   const { root, keys, trustedKey } = fixture(t, target)
   const { release, program, home, manifest, plugin } = offlineRelease(root, programRoot, target)
   const signingKey = join(root, 'release.key'), out = join(root, 'update.zip'), expanded = join(root, 'expanded')

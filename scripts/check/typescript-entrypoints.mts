@@ -197,7 +197,6 @@ function checkBuildToolEntrypoints(read: Context['read']): Finding[] {
     ['scripts/test/run', [`$ROOT/${directory}/platform-bundles.mts`]],
     [`${directory}/build-env.mts`, ["from './platform-build-entry.mts'", 'platformBuildEntry(root)']],
     [`${owner}/compiled-artifacts.mts`, ["from './build/platform-build-entry.mts'", 'platformBuildEntry(programRoot)']],
-    [`${owner}/remote-update.mts`, ["from './build/platform-build-entry.mts'", 'platformBuildEntry(buildRoot)']],
     ['packages/runtime/hep-business-runtime/adapter/build-image.sh', ['--stage-context', 'image-identity.mts']],
     [`${directory}/runtime-bundles.mts`, ["from './business-packages.mts'"]],
     [`${directory}/business-packages.mts`, ['platformPluginTypeSources(programRoot)', "from '../../../runtime/hep-business-runtime/adapter/runtime-package-layout.mts'"]],
@@ -351,8 +350,7 @@ function checkPlatformLifecycleEntrypoint(read: Context['read'], launcher: strin
     [entry, read(entry)?.toString() ?? '', `'../../${lifecycle}'`],
     [shell, read(shell)?.toString() ?? '', `exec "$HEP_NODE" "$HEP_ROOT/${entry}" "$@"`],
     ['apps/cli/hep.mts', launcher, "join(CLI_ROOT, 'platform.mts')"],
-    [`${owner}/remote-update.mts`, read(`${owner}/remote-update.mts`)?.toString() ?? '', 'platformLifecycleEntry(target.prefix)'],
-    [`${owner}/relocate.mts`, read(`${owner}/relocate.mts`)?.toString() ?? '', 'platformLifecycleEntry(prefix)'],
+    [`${owner}/update-activity.mts`, read(`${owner}/update-activity.mts`)?.toString() ?? '', 'platformLifecycleEntry(target.prefix)'],
     [`${owner}/update.mts`, read(`${owner}/update.mts`)?.toString() ?? '', `'${lifecycle}'`],
   ]
   for (const [path, source, expected] of routes) {
@@ -703,10 +701,9 @@ export function checkResearchInspection(read: Context['read']): Finding[] {
   const specifier = './source-inspection'
   const target = './contracts/source-inspection.ts'
   const contract = owner + '/contracts/source-inspection.ts'
-  const compatibility = oldRoot + 'inspect-source.mts'
-  const caller = 'packages/host/hep-engineering/src/legacy-import-inspection.ts'
   const parts = ['report', 'stream', 'tar', 'zip'].map(name => `inspect-source-${name}.mts`)
-  const retired = ['inspect_source.py', 'test_inspect_source.mjs', ...parts].map(name => oldRoot + name)
+  const retired = ['inspect-source.mts', 'inspect_source.py', 'test_inspect_source.mjs', ...parts].map(name => oldRoot + name)
+  retired.push(owner + '/src/legacy-import-inspection.ts')
   const findings: Finding[] = retired.filter(path => read(path)).map(path => ({ path, message: '来源清点已归 H05，移除旧实现和测试' }))
   for (const path of [entry, ...parts.map(name => privateRoot + name)]) {
     if (!read(path)) findings.push({ path, message: '缺少 H05 来源清点的 TypeScript 源码' })
@@ -722,18 +719,9 @@ export function checkResearchInspection(read: Context['read']): Finding[] {
   if (!exposed.includes("from '../src/source-inspection/inspect-source.mts'") || !exposed.includes(cli)) {
     findings.push({ path: contract, message: 'H05 来源清点公开入口应装载本包实现并可由 Node.js 执行' })
   }
-  const forwarder = read(compatibility)?.toString('utf8')
-  const expected = "import { runInspectionCli } from '@harness-engineering-platform/hep-engineering/source-inspection'\n\n" + cli
-  if (forwarder !== undefined && forwarder.replaceAll('\r\n', '\n').trim() !== expected) {
-    findings.push({ path: compatibility, message: '旧来源清点地址只允许转发到 H05 的入口' })
-  }
-  const source = read(caller)?.toString('utf8') ?? ''
-  const historical = `historical: '${compatibility}'`
-  const required = [`owner: '${owner}'`, `specifier: '${specifier}'`, `target: '${target}'`, historical,
-    'return programPackageEntry(program, sourceInspection).file', 'entry = inspectionEntry(program)', 'process.execPath, [entry, path]']
-  if (required.some(part => !source.includes(part)) || source.includes(entry) || source.replace(historical, '').includes(compatibility)
-    || /\b(?:HEP_PYTHON|HARNESS_PYTHON|python(?:3(?:\.\d+)?)?)\b|inspect_source\.py/.test(source)) {
-    findings.push({ path: caller, message: '现行研究来源检查须按所选程序根公开声明解析并由 Node.js 执行' })
+  const rpc = owner + '/src/index.ts'
+  if (read(rpc)?.toString('utf8').includes("'legacy/inspect'")) {
+    findings.push({ path: rpc, message: '历史来源清点使用独立 CLI，平台服务不暴露旧站点资料' })
   }
   return findings
 }

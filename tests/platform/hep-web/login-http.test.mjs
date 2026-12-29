@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
-import { tmpdir } from 'node:os'
+import { networkInterfaces, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import test from 'node:test'
@@ -39,6 +39,26 @@ async function browserHost(t, account) {
   const origin = `http://127.0.0.1:${root.webServer.port}`
   return { root, assetRoot, accountPath, configure, installAuth, origin, loginUrl: origin + root.webServer.publicPath('/login') }
 }
+
+test('本机维护账号可从另一块本机网卡登录', async t => {
+  const source = Object.values(networkInterfaces()).flat().find(entry => entry.family === 'IPv4' && !entry.internal)
+  if (!source) { t.skip('需要第二个本机 IPv4 地址'); return }
+  const account = newPlatformAccountFile()
+  const { root, installAuth, origin, loginUrl } = await browserHost(t, account)
+  root.provide('settingsController', { describe: () => ({ namespaces: [] }) })
+  await installAuth()
+  const status = await new Promise((resolve, reject) => {
+    const request = httpRequest(loginUrl, {
+      localAddress: source.address, method: 'POST', headers: { origin, 'content-type': 'application/x-www-form-urlencoded' },
+    }, response => {
+      response.resume()
+      response.on('end', () => resolve(response.statusCode))
+    })
+    request.on('error', reject)
+    request.end(new URLSearchParams({ username: account.username, password: account.password }).toString())
+  })
+  assert.equal(status, 303)
+})
 
 test('新部署初始化两位管理员，邀请注册、本人改密及成员重置通过真实 HTTP 并撤销原登录', async t => {
   const initial = newPlatformAccountFile()

@@ -1,19 +1,29 @@
 import { lstatSync, readFileSync, realpathSync } from 'node:fs'
-import { spawnSync } from 'node:child_process'
 import { dirname, join } from 'node:path'
 import layout from '../resources/directory-layout.json' with { type: 'json' }
-import { retiredAgentRegistryPath, workspaceLocalPath } from './paths.ts'
+import { workspaceLocalPath } from './paths.ts'
 
-export type InstalledWorkspaceIdentity = { directoryLayoutVersion?: number; validSources: boolean }
+export type RuntimeImageIdentity = { id: string; fingerprint: string }
+export const platformInstallationGeneration = 'seven-repositories-v1'
+export type InstalledWorkspaceIdentity = {
+  directoryLayoutVersion?: number
+  generation?: string
+  workspaceId?: string
+  validSources: boolean
+  runtime?: RuntimeImageIdentity
+}
 type InstallationManifest = {
   schemaVersion?: number
+  installationGeneration?: string
   package?: { commit?: string }
-  data?: unknown
+  image?: Partial<RuntimeImageIdentity>
+  data?: { workspaceId?: string }
   source?: { programOrigin?: string; dataOrigin?: string }
   workspace?: { directoryLayoutVersion?: number; repositories?: Array<{ name: string; path: string; commit: string; origin: string }> }
 }
 const identities = new Map<string, { revision: string; identity: InstalledWorkspaceIdentity }>()
 const commit = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u
+const imageDigest = /^sha256:[a-f0-9]{64}$/u
 const repositories = [
   ['control', '.'], ['manager-home', layout.repositories.managerHome], ['business', layout.repositories.business],
 ] as const
@@ -32,36 +42,61 @@ function revisionOf(path: string) {
   return [file.dev, file.ino, file.size, file.mtimeNs, file.ctimeNs].join(':')
 }
 
-/** 安装清单包含完整文件索引，目录检查只保留来源校验结果及布局版本。 */
+export function runtimeImageIdentity(value: unknown) {
+  const image = value as { id?: unknown; fingerprint?: unknown } | undefined
+  if (typeof image?.id !== 'string' || typeof image.fingerprint !== 'string'
+    || !imageDigest.test(image.id) || !imageDigest.test(image.fingerprint)) return
+  return { id: image.id, fingerprint: image.fingerprint }
+}
+
+/** 安装清单包含完整文件索引，重复检查只使用缓存中的安装身份。 */
 export function readInstallationIdentity(path: string): InstalledWorkspaceIdentity {
   const revision = revisionOf(path)
   const cached = identities.get(path)
   if (cached?.revision === revision) return cached.identity
   const manifest: InstallationManifest | null = JSON.parse(readFileSync(path, 'utf8'))
-  const identity = { directoryLayoutVersion: manifest?.workspace?.directoryLayoutVersion, validSources: hasWorkspaceSources(manifest) }
+  const runtime = runtimeImageIdentity(manifest?.image)
+  const identity = {
+    directoryLayoutVersion: manifest?.workspace?.directoryLayoutVersion,
+    generation: manifest?.installationGeneration,
+    workspaceId: manifest?.data?.workspaceId,
+    validSources: hasWorkspaceSources(manifest),
+    ...(runtime && { runtime }) }
   if (revision !== revisionOf(path)) throw new Error('安装清单在核对期间变化，请重试')
   if (!cached && identities.size >= 16) identities.delete(identities.keys().next().value!)
   identities.set(path, { revision, identity })
   return identity
 }
 
-/** 历史安装或单仓回退的原文件可保留，当前来源选择从不读取它。 */
-export function installedHistoricalAgentRegistry(program: string, data: string): boolean {
-  const legacy = join(data, retiredAgentRegistryPath)
-  if (!lstatSync(legacy, { throwIfNoEntry: false })?.isDirectory() || realpathSync(legacy) !== legacy) return false
-  const installationPath = workspaceLocalPath(program, 'installation.json')
-  if (!lstatSync(installationPath, { throwIfNoEntry: false })?.isFile()) return false
-  if (!readInstallationIdentity(installationPath).validSources) return false
-  const installed = JSON.parse(readFileSync(installationPath, 'utf8'))
-  const components = workspaceLocalPath(program, 'applied-components.json')
-  const applied = lstatSync(components, { throwIfNoEntry: false })?.isFile() && JSON.parse(readFileSync(components, 'utf8'))
-  const expected = applied?.components?.['harness-engineering-platform-data']?.commit ?? installed.data?.commit
-  if (!commit.test(expected ?? '')) return false
-  const git = (...args: string[]) => spawnSync('git', ['--no-replace-objects', '-C', data, ...args], { encoding: 'utf8', timeout: 8000 })
-  const head = git('rev-parse', 'HEAD'), paths = git('ls-tree', '-r', 'HEAD', '--', dirname(retiredAgentRegistryPath))
-  if (head.status !== 0 || head.stdout.trim() !== expected || paths.status !== 0 || !paths.stdout.trim()) return false
-  if (!paths.stdout.trim().split('\n').every(line => /^100(?:644|755) blob /.test(line)
-    && line.split('\t')[1]?.startsWith(retiredAgentRegistryPath + '/'))) return false
-  const status = git('status', '--porcelain', '--untracked-files=all', '--ignored=matching', '--', dirname(retiredAgentRegistryPath))
-  return status.status === 0 && status.stdout.trim() === ''
+export function installedRuntimeImage(program: string) {
+  const path = workspaceLocalPath(program, 'installation.json')
+  if (lstatSync(path, { throwIfNoEntry: false })) return readInstallationIdentity(path).runtime
+}
+
+export function assertPlatformInstallationGeneration(generation: unknown): asserts generation is typeof platformInstallationGeneration {
+  if (generation !== platformInstallationGeneration) throw new Error('旧版或无法识别的安装代际。请保留原现场，并使用新架构介质全新安装。')
+}
+
+export function hasPlatformInstallation(programRoot: string) {
+  return ['installation.json', 'installation-resources.json'].some(name =>
+    lstatSync(workspaceLocalPath(programRoot, name), { throwIfNoEntry: false }))
+    || Boolean(lstatSync(join(programRoot, '.hep/toolchain/installed'), { throwIfNoEntry: false }))
+}
+
+export function requireInstalledPlatformGeneration(programRoot: string, dataRoot: string) {
+  const record = workspaceLocalPath(programRoot, 'installation.json')
+  if (!lstatSync(record, { throwIfNoEntry: false })) throw new Error('缺少安装回执。请核对目标安装目录。')
+  const installed = readInstallationIdentity(record)
+  assertPlatformInstallationGeneration(installed.generation)
+  if (!installed.validSources) throw new Error('安装回执缺少可核对的冻结仓库来源')
+  const root = dirname(programRoot)
+  const workspace = join(dataRoot, 'workspace.json')
+  if (installed.directoryLayoutVersion !== layout.splitWorkspace.version
+    || programRoot !== join(root, layout.repositories.program) || dataRoot !== join(root, layout.splitWorkspace.data)
+    || !lstatSync(workspace, { throwIfNoEntry: false })?.isFile() || realpathSync(workspace) !== workspace
+    || !/^workspace-[a-zA-Z0-9-]+$/u.test(installed.workspaceId ?? '')
+    || JSON.parse(readFileSync(workspace, 'utf8'))?.id !== installed.workspaceId) {
+    throw new Error('安装回执与当前程序根或数据根身份不一致')
+  }
+  return installed
 }
