@@ -30,6 +30,13 @@ class BuildError extends Error {
   readonly code: string
   constructor(code: string, message: string) { super(message); this.code = code }
 }
+function buildFailure(error: unknown, signal?: AbortSignal): Result {
+  if (signal?.aborted) return { ok: false, error: { code: 'aborted', message: '构建已取消' } }
+  if (error instanceof BuildError || error instanceof AssetCompileError) {
+    return { ok: false, error: { code: error.code, message: error.message } }
+  }
+  return { ok: false, error: { code: 'build_failed', message: '资产构建失败，请核对 Managed 入口和已准备依赖' } }
+}
 function sourceInfo(root: string, selector: string) {
   if (typeof selector !== 'string' || !selector.startsWith('business:')) throw new BuildError('invalid_request', '请选择 business-agents 中的 Harness 资产')
   const source = businessSource(root, selector), candidate = resolve(source.repository_root, source.candidate_root, '..')
@@ -189,6 +196,14 @@ export function createAssetBuildHandler(assetRoot: string, standardDependencies:
       throw error
     }
   }
+  function assertPublishable(prepared: Awaited<ReturnType<typeof prepare>>, body: Body) {
+    const { source, before, changeFile, changeText, contractMajor, value } = prepared
+    if (source.readonly) throw new BuildError('invalid_request', 'Git tag 或固定提交的 Harness 只读；请在当前工作树构建后再创建版本')
+    if (!body.expected_candidate_sha256 || body.expected_preview_sha256 !== value.preview_sha256) throw new BuildError('conflict', '请先预览并构建同一份资产')
+    if (sourceDigest(source) !== before || readFileSync(changeFile, 'utf8') !== changeText) throw new BuildError('conflict', '保存前 Harness 已变化')
+    const contractSha256 = readBusinessAssetContract(source.repository, undefined, contractMajor)?.sha256 ?? null
+    if (contractSha256 !== value.asset_contract_sha256) throw new BuildError('conflict', '保存前业务资产合同已变化，请重新预览')
+  }
   return async (method: string, body: Body, signal?: AbortSignal): Promise<Result> => {
     if (!['preview', 'build'].includes(method)) return { ok: false, error: { code: 'method_not_found', message: '未知资产构建操作' } }
     const key = String(body.experiment_id), lock = method === 'build'
@@ -197,14 +212,10 @@ export function createAssetBuildHandler(assetRoot: string, standardDependencies:
     try {
       const prepared = await prepare(body, signal)
       if (!lock) return { ok: true, value: prepared.value }
-      if (prepared.source.readonly) throw new BuildError('invalid_request', 'Git tag 或固定提交的 Harness 只读；请在当前工作树构建后再创建版本')
-      if (!body.expected_candidate_sha256 || body.expected_preview_sha256 !== prepared.value.preview_sha256) throw new BuildError('conflict', '请先预览并构建同一份资产')
-      if (sourceDigest(prepared.source) !== prepared.before || readFileSync(prepared.changeFile, 'utf8') !== prepared.changeText) throw new BuildError('conflict', '保存前 Harness 已变化')
-      const contractSha256 = readBusinessAssetContract(prepared.source.repository, undefined, prepared.contractMajor)?.sha256 ?? null
-      if (contractSha256 !== prepared.value.asset_contract_sha256) throw new BuildError('conflict', '保存前业务资产合同已变化，请重新预览')
+      assertPublishable(prepared, body)
       publish(prepared)
       return { ok: true, value: { experiment_id: prepared.source.id, ...prepared.receipt, candidate_sha256: sourceDigest(prepared.source) } }
-    } catch (error) { return { ok: false, error: { code: signal?.aborted ? 'aborted' : (error instanceof BuildError || error instanceof AssetCompileError) ? error.code : 'build_failed', message: signal?.aborted ? '构建已取消' : (error instanceof BuildError || error instanceof AssetCompileError) ? error.message : '资产构建失败，请核对 Managed 入口和已准备依赖' } } }
+    } catch (error) { return buildFailure(error, signal) }
     finally { if (lock) busy.delete(key) }
   }
 }

@@ -10,6 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { createPlatformContext } from '@harness-engineering-platform/hep-context'
+import { registerAuthenticatedUser } from '@harness-engineering-platform/hep-context/authenticated-peer'
 import { setEnvironment } from '@harness-engineering-platform/hep-context/environment'
 import { contractDigest } from '@harness-engineering-platform/hep-mcp/contract-catalog'
 import { encode } from '@harness-engineering-platform/hep-mcp/configuration-codec'
@@ -18,7 +19,7 @@ import { saveDraftBinding, withDraftInstance } from '@harness-engineering-platfo
 
 const appRequire = createRequire(new URL('../../../tooling/hep-deploy/platform-support/plugin/package.json', import.meta.url))
 const { Loader } = await import(pathToFileURL(appRequire.resolve('@deepseek-ai/cordis-plugin-loader')).href)
-const { default: Include, entryListSchema } = await import(pathToFileURL(appRequire.resolve('@deepseek-ai/cordis-plugin-include')).href)
+const { default: Include, parseEntryYaml } = await import(pathToFileURL(appRequire.resolve('@deepseek-ai/cordis-plugin-include')).href)
 const workspaceId = 'workspace-h03-fixture'
 
 async function listen(t, handler) {
@@ -144,8 +145,7 @@ test('H03 从管理 Profile 裸包名经原生 Loader 装配，管理权限、�
   })
 
   const profile = readFileSync(new URL('../../../tooling/hep-deploy/platform-support/profile/cordis.patch.yml', import.meta.url), 'utf8')
-  const { load } = appRequire('js-yaml')
-  const rows = load(profile.replace('{{HARNESS_PLATFORM_WEBSERVER}}', './unused-webserver.mjs'), { schema: entryListSchema })
+  const rows = parseEntryYaml(profile.replace('{{HARNESS_PLATFORM_WEBSERVER}}', './unused-webserver.mjs'))
   const entry = rows.flatMap(row => row.insert ?? []).find(row => row.id === 'hep-mcp')
   assert.equal(entry?.name, '@harness-engineering-platform/hep-mcp')
   const scope = join(root, 'node_modules/@harness-engineering-platform')
@@ -158,7 +158,6 @@ test('H03 从管理 Profile 裸包名经原生 Loader 装配，管理权限、�
   writeFileSync(join(root, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspaceId }))
   const httpRoutes = new Map()
   const publication = await publicationFixture(t, root, httpRoutes)
-  const fetchPaths = []
   const management = new Map()
   const degraded = []
   context.provide('agents', {})
@@ -170,7 +169,7 @@ test('H03 从管理 Profile 裸包名经原生 Loader 装配，管理权限、�
     assert.deepEqual(policy.compareCatalog(undefined, catalog), { lkg: catalog, drift: [] })
     return publication.contracts.store
   } })
-  context.provide('connection', { requestRejection() {}, fetch: { register(value) { fetchPaths.push(value.path) } } })
+  context.provide('connection', { requestRejection() {} })
   context.provide('webServer', {
     publicPath: path => path,
     getOrigin: () => publication.origin,
@@ -200,19 +199,21 @@ test('H03 从管理 Profile 裸包名经原生 Loader 装配，管理权限、�
   assert.equal(typeof plugin.apply, 'function')
   assert.ok(plugin.inject.includes('platformContext'))
   assert.equal(context.loader.unwrapExports(plugin), plugin)
-  assert.deepEqual(fetchPaths, ['/api/harness-platform/mcp'])
-  assert.deepEqual([...httpRoutes.keys()].sort(), ['/api/mcp-manager', '/mcp/business/groups', '/mcp/groups', '/mcp/servers'])
+  assert.deepEqual([...httpRoutes.keys()].sort(), ['/api/harness-platform/mcp', '/api/mcp-manager', '/mcp/business/groups', '/mcp/groups', '/mcp/servers'])
+  const anonymous = await fetch(new URL('/api/harness-platform/mcp', publication.origin), { method: 'POST' })
+  assert.equal(anonymous.status, 403)
   assert.deepEqual(degraded, [])
   const request = management.get('mcp')
   assert.equal(typeof request, 'function')
   const signal = new AbortController().signal
-  const refused = await request('configuration', {}, signal, { principal: { kind: 'business' } })
+  const owner = { principal: { kind: 'owner' }, signal }
+  const refused = await request('configuration', {}, signal, owner)
   assert.equal(refused.ok, false)
   assert.equal(refused.error.code, 'forbidden')
-  const invalidSave = await request('saveConfiguration', {}, signal, { principal: { kind: 'owner' } })
+  registerAuthenticatedUser(owner, () => 'platform-account:mcp-fixture')
+  const invalidSave = await request('saveConfiguration', {}, signal, owner)
   assert.equal(invalidSave.ok, false)
   assert.equal(invalidSave.error.code, 'invalid_request')
-  const owner = { principal: { kind: 'owner' } }
   const confirmation = { serverId: 'inventory', digest: 'a'.repeat(64) }
   const platform = context.get('platformMcp')
   assert.equal((await request('acceptContract', confirmation, signal, owner)).error.code, 'contract_conflict')
