@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { execFileSync } from 'node:child_process'
@@ -84,15 +84,17 @@ test('DSH 源码、目标架构、基础镜像和每项依赖锁都进入指纹'
   assert.throws(fingerprint, /构建输入必须是普通文件.*package-lock.json/)
 })
 
-test('镜像身份与实际 Docker 上下文取自同一文件集合', t => {
+test('镜像身份与实际 Docker 上下文取自同一文件集合，私有 umask 不改变文件权限', t => {
   const { root, adapter, fingerprint } = fixture(t)
   const target = join(root, 'context')
-  const image = JSON.parse(execFileSync(process.execPath, [join(source, 'image-identity.mts'), '--adapter', adapter,
+  const image = JSON.parse(execFileSync('bash', ['-c', 'umask 077; exec "$@"', 'stage-context',
+    process.execPath, join(source, 'image-identity.mts'), '--adapter', adapter,
     '--image-identity-for', 'linux/amd64', '--image-metadata', '--stage-context', target], { encoding: 'utf8' }))
   assert.equal(image.build_fingerprint, fingerprint())
   const files = readdirSync(target, { recursive: true, withFileTypes: true })
     .filter(entry => entry.isFile()).map(entry => join(entry.parentPath.slice(target.length + 1), entry.name)).sort()
   assert.deepEqual(files, Object.keys(image.image_input_digests).sort())
+  for (const name of files) assert.equal(statSync(join(target, name)).mode & 0o777, 0o644, name)
 })
 
 test('C-DEP-07 阻断镜像角色分叉、配方新增业务文件和部署双轨', t => {
