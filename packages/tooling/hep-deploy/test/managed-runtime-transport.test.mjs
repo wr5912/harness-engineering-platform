@@ -9,10 +9,12 @@ import {
   runtimeBundleRoot, stageManagedRuntimeLinks, verifiedRuntimeBundleRoot,
 } from '../../../runtime/hep-business-runtime/adapter/runtime-bundle.mts'
 import { nativeBusinessRuntimeEntry } from '../../../runtime/hep-business-runtime/contracts/boot.ts'
-import { inspectLayout, requireLayoutIdentity } from '@harness-engineering-platform/hep-context/directory-layout'
+import { contract, inspectLayout, requireLayoutIdentity } from '@harness-engineering-platform/hep-context/directory-layout'
+import { platformInstallationGeneration } from '../../../host/hep-context/contracts/installed-workspace-identity.ts'
 import { bundlePaths, deployToolDirectory, deployToolLayout } from '../bundle-layout.mts'
 import { copyTree, zipCreate, zipExtract } from '../fsutil.mts'
 import { collectEntries, readManifest, sha256Text, verifyEntries, writeManifest } from '../manifest.mts'
+import { repositorySnapshotPolicy, writeRepositorySnapshot } from '../repository.mts'
 
 const imageModules = '/opt/dsh-standalone/dependencies/node_modules'
 const selection = { control: false, feedback: false, mcp: false }
@@ -30,7 +32,7 @@ function fixture(t, count = 0) {
   const data = join(root, 'source-data')
   const staging = join(root, 'staging')
   const stagedData = join(staging, bundlePaths.data)
-  const evidence = join(data, 'evolution/evidence/transport-fixture')
+  const evidence = join(data, 'mcp/extensions/transport-fixture')
   write(join(evidence, 'entry.txt'), 'fixture\n')
   symlinkSync('entry.txt', join(evidence, 'alias'))
   const plugin = join(root, 'plugin')
@@ -51,14 +53,16 @@ function packageMedia(staging, archive, managedRuntimeBundles, repositories) {
   const data = repositories?.find(item => item.name === 'data')
   writeManifest(address, {
     schemaVersion: 1,
+    ...(repositories && { installationGeneration: platformInstallationGeneration, gitSnapshotPolicy: repositorySnapshotPolicy }),
     package: { name: 'fixture', version: '0.0.0', commit: program?.commit ?? '0'.repeat(40), dirty: false, arch: 'amd64',
-      createdAt: '2026-12-09T00:00:00.000Z', ...(program && { deployLayout: deployToolLayout }) },
+      createdAt: '2026-12-09T00:00:00.000Z', ...(program && { deployLayout: deployToolLayout, actual_commit: program.commit, branch: program.branch }) },
     source: { home: '/fixture/home', programRoot: '/fixture/program',
       ...(program && { programOrigin: program.origin, dataOrigin: data.origin }) },
     files: collectEntries(staging),
     runtime: {},
-    data: { sensitive: false, ...(data && { commit: data.commit }) },
-    ...(repositories && { workspace: { sourceRoot: '/fixture', repositories: repositories.filter(item => item !== program && item !== data) } }),
+    data: { sensitive: false, ...(data && { commit: data.commit, branch: data.branch }) },
+    ...(repositories && { workspace: { sourceRoot: '/fixture', directoryLayoutVersion: contract.splitWorkspace.version,
+      repositories: repositories.filter(item => item !== program && item !== data) } }),
     ...(managedRuntimeBundles?.length ? { managedRuntimeBundles } : {}),
   })
   zipCreate(staging, archive)
@@ -79,8 +83,9 @@ function installRepositories(root, staging) {
     git('init', '-q', '-b', 'main')
     git('add', 'README.md')
     git('commit', '-qm', '安装测试仓库')
-    git('bundle', 'create', join(directory, name + '.bundle'), 'HEAD', 'main')
-    return { name, path, origin, commit: git('rev-parse', 'HEAD') }
+    const commit = git('rev-parse', 'HEAD'), branch = 'main'
+    writeRepositorySnapshot(source, join(directory, name + '.bundle'), commit, branch)
+    return { name, path, origin, commit, branch }
   })
 }
 
@@ -123,6 +128,10 @@ test('正式 ZIP 暂存三个固定 Runtime 并在安装副本恢复原摘要和
 test('正式安装入口从 ZIP 读取名单，只在目标恢复 Runtime 链接', t => {
   const { root, data, staging, stagedData, digests: [digest] } = fixture(t, 1)
   write(join(data, 'workspace.json'), '{"schemaVersion":1,"id":"workspace-transport-fixture"}\n')
+  write(join(data, 'config/assistant-workspace.json'), JSON.stringify({
+    schemaVersion: 1, workspaceRoot: '../manager-workspace', defaultRepositoryId: 'manager-workspace',
+    allowedRepositoryIds: ['business-agents'], excludedRepositoryIds: ['data'],
+  }))
   const sourceEntries = collectEntries(data)
   copyTree(data, stagedData)
   const deployment = join(staging, bundlePaths.program, deployToolDirectory)
@@ -145,7 +154,7 @@ test('正式安装入口从 ZIP 读取名单，只在目标恢复 Runtime 链接
 
   const workspace = join(root, 'installed')
   const prefix = join(workspace, bundlePaths.program)
-  const dataRoot = join(workspace, bundlePaths.data)
+  const dataRoot = join(workspace, contract.splitWorkspace.data)
   const fixtureHome = join(root, 'home')
   const guardedBin = join(root, 'guarded-bin')
   const dockerMarker = join(root, 'unexpected-docker')

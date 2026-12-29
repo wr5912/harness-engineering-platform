@@ -19,7 +19,7 @@ import { packWorkspaceBusinessArtifacts } from '../workspace-artifacts.mts'
 import { bundlePaths } from '../bundle-layout.mts'
 import { managerProfileAssets, managerProfileProject, managerSkillAssets, managerSkillProject } from '../program-dependencies.mts'
 import { cleanTmp, inspectTemporaryRegistration } from '../layout/temporary-gc.mts'
-import { createGitWorkspaceFixture } from '../../../../tests/support/testkit.mts'
+import { assertFixtureScratchCollected, createGitWorkspaceFixture } from '../../../../tests/support/testkit.mts'
 import { contract, temporaryGcRulesFor } from '../../../host/hep-context/contracts/directory-layout.ts'
 
 test('预制业务制品核对实际介质输入，完整准备复用已安装回执并忽略无 Harness 的插件', async t => {
@@ -207,11 +207,12 @@ writeFileSync('lib/client.js', 'export default "晴"')
     leases.push(path)
   } }, { offline: true, workingTree: true })
   await prepare()
+  assertFixtureScratchCollected(root, work, new Set(leases.map(path => relative(root, path))))
   write(build, "throw new Error('模拟构建失败')\n")
   await assert.rejects(prepare(), /执行失败/)
   assert.equal(leases.length, 2)
   assert.notEqual(leases[0], leases[1])
-  assert.deepEqual(readdirSync(work), [])
+  assertFixtureScratchCollected(root, work, new Set([relative(root, leases[1])]))
   for (const path of leases) assert.equal(inspectTemporaryRegistration(root, relative(root, path)), undefined)
 
   const source = new URL('../business-build.mts', import.meta.url).href
@@ -236,7 +237,7 @@ await preparePlatformBusinessBuilds(data, { onProgress() { process.kill(process.
   assert.deepEqual(readdirSync(work), [])
 }
 
-test('五仓业务构建使用数据仓的命令租约，成功与失败后均清理暂存', async t => {
+test('业务构建使用数据仓的命令租约，成功与失败后均清理暂存', async t => {
   await t.test('嵌套数据根', child => assertBusinessBuildLease(child, contract.schemaVersion))
   await t.test('分离数据根', child => assertBusinessBuildLease(child, contract.splitWorkspace.version))
 })

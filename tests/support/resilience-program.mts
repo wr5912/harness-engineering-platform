@@ -1,9 +1,10 @@
-import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { nativeManagementPackages, nativePlugins, platformSupportSources, programToolPackages } from '../../packages/host/hep-context/contracts/plugin-catalog.ts'
 import { contract as directoryContract, workspaceDirectoryLayout } from '../../packages/host/hep-context/contracts/directory-layout.ts'
+import { platformInstallationGeneration } from '../../packages/host/hep-context/contracts/installed-workspace-identity.ts'
 
 const source = fileURLToPath(new URL('../../', import.meta.url))
 // 离线 prepare 内部的镜像同步有 120 秒预算，测试的准备阶段要等到实际回执。
@@ -139,9 +140,12 @@ export function useInstallationFixtureIdentity(root: string) {
   const { repositories, version } = workspaceDirectoryLayout(root)
   const commit = 'a'.repeat(40), origin = 'file:///workspace-fixture'
   const path = join(root, repositories.program, '.hep/state/installation.json')
-  const layout = version === directoryContract.splitWorkspace.version ? { directoryLayoutVersion: version } : {}
+  const current = version === directoryContract.splitWorkspace.version
+  const layout = current ? { directoryLayoutVersion: version } : {}
+  const workspaceId = current ? JSON.parse(readFileSync(join(root, repositories.data, 'workspace.json'), 'utf8')).id : undefined
   mkdirSync(dirname(path), { recursive: true })
-  writeFileSync(path, JSON.stringify({ schemaVersion: 1, package: { commit }, data: { commit },
+  writeFileSync(path, JSON.stringify({ schemaVersion: 1, ...(current && { installationGeneration: platformInstallationGeneration }),
+    package: { commit }, data: { commit, workspaceId },
     source: { programOrigin: origin, dataOrigin: origin }, workspace: { ...layout, repositories: [
       { name: 'control', path: repositories.control, commit, origin },
       { name: 'manager-home', path: repositories.managerHome, commit, origin },
@@ -149,6 +153,15 @@ export function useInstallationFixtureIdentity(root: string) {
     ] } }))
   for (const directory of Object.values(repositories)) rmSync(join(root, directory, '.git'), { recursive: true })
   return path
+}
+
+export function writeFixtureDshExecutionPackages(bin: string, version: string) {
+  for (const id of ['exec-host', 'exec-host-policy', 'session-store']) {
+    const name = '@deepseek-ai/dsh-' + id, directory = join(bin, 'node_modules', name)
+    mkdirSync(directory, { recursive: true })
+    writeFileSync(join(directory, 'package.json'), JSON.stringify({ name, version, main: 'index.cjs' }))
+    writeFileSync(join(directory, 'index.cjs'), 'module.exports = {}\n')
+  }
 }
 
 function linkPreparedRuntimeTools(program: string, sourceRoot: string) {

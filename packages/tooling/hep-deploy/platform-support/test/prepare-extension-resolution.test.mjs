@@ -7,7 +7,7 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { lfxRuntimeDirectory } from '../../../../host/hep-mcp/contracts/lfx-runtime-layout.ts'
 import { managementHostBundle } from '../../profile/management-host-bundle.mts'
-import { initializeTestWorkspace, prepareResilienceProgram, useInstallationFixtureIdentity } from '../../../../../tests/support/resilience-program.mts'
+import { initializeTestWorkspace, prepareResilienceProgram, useInstallationFixtureIdentity, writeFixtureDshExecutionPackages } from '../../../../../tests/support/resilience-program.mts'
 
 const source = fileURLToPath(new URL('../../../../../', import.meta.url))
 const lockFile = 'packages/runtime/hep-business-runtime/adapter/source.lock.json'
@@ -24,7 +24,6 @@ function fixture(t, { versioned = false } = {}) {
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const workspaceRoot = join(root, 'workspace with spaces')
   const { program, data, home } = initializeTestWorkspace(workspaceRoot, { split: true })
-  const installation = versioned ? undefined : useInstallationFixtureIdentity(workspaceRoot)
   const bin = join(root, 'tool bin'), cwd = join(root, 'unrelated cwd'), profile = join(home, 'profiles/harness-platform')
   const plugin = join(program, 'packages/tooling/hep-deploy/platform-support/plugin'), templates = join(program, 'packages/tooling/hep-deploy/platform-support/profile')
   const overlay = join(profile, 'harness-platform.patch.yml'), pnpmTrace = join(root, 'pnpm.jsonl'), npmTrace = join(root, 'npm.jsonl')
@@ -38,6 +37,7 @@ function fixture(t, { versioned = false } = {}) {
     write(join(templates, name), readFileSync(join(source, 'packages/tooling/hep-deploy/platform-support/profile', name)))
   }
   putJson(descriptor, workspace)
+  const installation = versioned ? undefined : useInstallationFixtureIdentity(workspaceRoot)
   putJson(join(data, 'config/sites.json'), { platform: '/hep/', assistant: '/assistant/' })
   putJson(join(data, 'config/assistant-workspace.json'), { workspaceRoot: '../manager-workspace', defaultRepositoryId: 'manager-workspace' })
   const { cli_version: version, package_manager: manager } = json(join(program, lockFile))
@@ -53,11 +53,7 @@ function fixture(t, { versioned = false } = {}) {
   const dsh = join(bin, 'dsh'), pnpm = join(bin, 'pnpm'), node = join(bin, 'node')
   symlinkSync(process.execPath, node)
   write(dsh, `#!/bin/sh\ntest "$*" = --version && printf '%s\\n' '${version}'\n`, 0o700)
-  for (const id of ['exec-host', 'exec-host-policy', 'session-store']) {
-    const name = '@deepseek-ai/dsh-' + id, directory = join(bin, 'node_modules', name)
-    putJson(join(directory, 'package.json'), { name, version, main: 'index.cjs' })
-    write(join(directory, 'index.cjs'), 'module.exports = {}\n')
-  }
+  writeFixtureDshExecutionPackages(bin, version)
   const pnpmScript = version => `#!${process.execPath}
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path')
 const args = process.argv.slice(2)

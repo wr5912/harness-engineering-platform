@@ -7,6 +7,9 @@ import { run } from '../fsutil.mts'
 import { inspectFrozenBundleRevision, restoreRepository, snapshotRepository, writeRepositorySnapshot } from '../repository.mts'
 import { businessSnapshotSelection } from '../business-snapshot.mts'
 import { businessAssetHistoryRef, isBusinessAncestor, readBusinessAssetHistory } from '../../../host/hep-assets/contracts/business-git-history.ts'
+import { currentHarnessContractPath } from '../../../host/hep-assets/contracts/business-asset-contract.ts'
+import { defaultAssetRoot } from '../../../host/hep-context/contracts/paths.ts'
+import { businessAgentsRoot } from '../../../host/hep-context/contracts/workspace.ts'
 
 test('仓库快照保留原 HEAD 和 origin，排除旧对象及工作树改动', () => {
   const root = mkdtempSync(join(tmpdir(), 'hep-repository-'))
@@ -65,15 +68,21 @@ test('业务浅快照保留必要变体、资产修改提交和父版关系', t 
     return git(source, 'rev-parse', 'HEAD')
   }
   const old = save('retired.md', '仅历史')
-  const assetCommit = save('agents/unmodified/harness.yaml', 'unchanged asset')
+  const harness = id => JSON.stringify({ schema_version: '3.0', agent: { id },
+    loadable_assets: { home: 'dsh-home', profile: 'web', preset_id: 'fixture' } })
+  const contractPath = join(businessAgentsRoot(defaultAssetRoot()), currentHarnessContractPath)
+  save(currentHarnessContractPath, readFileSync(contractPath))
+  const assetCommit = save('agents/unmodified/harness.yaml', harness('unmodified'))
   rmSync(join(source, 'retired.md'))
-  const parent = save('agents/demo/harness.yaml', 'specification')
+  const parent = save('agents/demo/harness.yaml', harness('demo'))
   git(source, 'tag', 'old-release', assetCommit)
   const directory = 'agents/demo/variants/VAR-r1-1/'
-  const variant = save(directory + 'harness.yaml', 'variant specification')
+  const variant = save(directory + 'harness.yaml', harness('demo'))
   save(directory + 'variant.json', JSON.stringify({ schema_version: 1, id: 'VAR-r1-1', agent_id: 'demo',
     variant_name: '验收变体', compute_tier: 'low', source_commit: variant, parent_commit: parent }))
-  const head = save('manifest.yaml', 'agents: [{ agent_id: demo, path: agents/demo, status: active }]')
+  const head = save('manifest.yaml', JSON.stringify({ agents: ['demo', 'unmodified'].map(id => ({
+    agent_id: id, path: `agents/${id}`, status: 'active',
+  })) }))
   const selection = businessSnapshotSelection(source, head)
   const bundle = join(root, 'business.bundle')
   const original = snapshotRepository(source, checkout, bundle, selection)
