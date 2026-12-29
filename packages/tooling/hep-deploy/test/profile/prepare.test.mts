@@ -402,11 +402,12 @@ test('原生管理 Profile 保留默认 Preset 和用户模型覆盖的优先级
     assert.deepEqual(actual.get(id), expected.get(id), id)
   }
   write(join(profile, 'package.json'), manifest.replace(managementHostBundle.package, legacyManagementHostBundle.package))
-  linkProfile(context.programRoot, profile)
-  const legacy = rows(['--patch', patch])
+  useInstallationFixtureIdentity(dirname(context.programRoot))
+  preparePlatform(context, prebuilt)
+  const migrated = rows(['--patch', patch])
   for (const id of ['agent-default-model', 'llm-deepseek', 'hep-branding', 'hep-database-browser']) {
     assert.ok(actual.has(id), id)
-    assert.deepEqual(legacy.get(id), actual.get(id), id)
+    assert.deepEqual(migrated.get(id), actual.get(id), id)
   }
   assert.doesNotMatch(overlay, /includeDefaultRoots|customSkillDirs/)
 })

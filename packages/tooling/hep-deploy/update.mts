@@ -390,7 +390,7 @@ function prepareWorkspaceProfile(options: UpdateOptions, stage: string, record: 
         HARNESS_ASSET_ROOT: staged.dataRoot, HEP_DATA_ROOT: staged.dataRoot, HEP_ASSET_ROOT: staged.dataRoot,
         HARNESS_MANAGER_WORKSPACE_ROOT: dirname(staged.dataRoot), HARNESS_BUSINESS_AGENTS_ROOT: staged.businessRoot },
       log: join(record, `extension-${hash(entry).slice(0, 10)}.log`), timeout: 120_000 }).trim(),
-  })
+  }, inspection.environment)
 }
 
 /** 原生清单返回 Profile 中的模块标识，在该 Profile 中解析并核对实际更新文件。 */
