@@ -590,7 +590,8 @@ test('原生 Web 独立 ZIP 保留角色模型、指令和实际装配文件', a
   const retained = { [`${plugin}/lib/index.mjs`]: "export { value } from './internal.mjs'\n",
     [`${plugin}/lib/internal.mjs`]: "export { value } from './value.mjs'\n",
     [`${plugin}/lib/value.mjs`]: 'export const value = 42\n', [`${plugin}/lib/client.mjs`]: 'export {}\n',
-    [`${plugin}/lib/patch.mts`]: "import '../../linked-bundle/lib/index.mjs'\nexport const version: number = 1\n",
+    [`${plugin}/lib/patch.mts`]: "import '../../linked-bundle/lib/index.mjs'\nexport const version: number = 1\n"
+      + '//' + 'x'.repeat(2 * 1024 * 1024) + '\n',
     [`${plugin}/data/source.json`]: '{}\n',
     [`${plugin}/settings/default.json`]: '{}\n',
     [`${plugin}/data/table/seed.json`]: '[]\n', [wheel]: 'fixture wheel bytes',
