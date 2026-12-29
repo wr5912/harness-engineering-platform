@@ -4,8 +4,7 @@ import { readFileSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
 
 const require = createRequire('/opt/dsh/packages/preset/agent-preset-registry/package.json')
-const { load } = require('js-yaml')
-const { entryListSchema } = await import(pathToFileURL(require.resolve('@deepseek-ai/cordis-plugin-include')).href)
+const { parseEntryYaml } = await import(pathToFileURL(require.resolve('@deepseek-ai/cordis-plugin-include')).href)
 const { defineTool } = await import(pathToFileURL('/opt/dsh/packages/core/tools/lib/index.js').href)
 const Native = await import(pathToFileURL('/opt/dsh/packages/subagent/tool-subagent/lib/index.js').href)
 export const name = 'legacy-foreground-delegate'
@@ -25,7 +24,7 @@ export async function apply(ctx: any, config: any) {
   const toolName = config.toolName ?? 'subagent'
   const childPreset = `dsh-compat-${target}-${toolName.replaceAll('_', '-')}`
   const document = await ctx.agentPresets.readDocument(target)
-  const plugins = load(document.content, { schema: entryListSchema })
+  const plugins = parseEntryYaml(document.content)
   let replaced = false
   const childPlugins = plugins.map((entry: any) => {
     if (entry.id === 'persona') {
@@ -33,7 +32,7 @@ export async function apply(ctx: any, config: any) {
       return { ...entry, config: { prefix: config.persona } }
     }
     if (entry.name === 'cordis:include' && isAbsolute(entry.config?.path ?? '')) {
-      const included = load(readFileSync(entry.config.path, 'utf8'), { schema: entryListSchema })
+      const included = parseEntryYaml(readFileSync(entry.config.path, 'utf8'))
       if (included.some((row: any) => row.id === 'persona')) {
         replaced = true
         return { ...entry, config: { ...entry.config, patches: [...entry.config.patches ?? [],
