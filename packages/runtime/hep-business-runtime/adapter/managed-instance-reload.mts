@@ -104,7 +104,7 @@ function launchDigests(snapshot: Awaited<ReturnType<typeof reloadSnapshot>>, opt
 async function reloadOne(programRoot: string, dataRoot: string, options: ReloadOptions, index: number, signal: AbortSignal): Promise<Json> {
   const snapshot = await reloadSnapshot(programRoot, dataRoot, options.names[index]!, signal, Boolean(options.applySourceMcp))
   const preview = Boolean(options.dryRun && (process.env.HEP_INSTANCE_PREVIEW_KEY || options.pluginRelease !== undefined))
-  const plan = reloadReadOnlyPlan(snapshot)
+  const plan = reloadReadOnlyPlan(programRoot, snapshot)
   if (options.dryRun && !preview) return plan
   const expected = launchDigests(snapshot, options, index, preview)
   const value: Json = await applyReloadProjection(programRoot, dataRoot, snapshot.target.manifest, expected, preview, options, signal)

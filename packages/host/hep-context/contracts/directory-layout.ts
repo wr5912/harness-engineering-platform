@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import {
   chmodSync, closeSync, constants, cpSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync,
-  readdirSync, realpathSync, renameSync, rmdirSync, rmSync,
+  readdirSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync,
 } from 'node:fs'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -32,6 +32,7 @@ type FileRule = { pattern: Segment[]; kind: 'file' | 'socket' }
 type Layout = { rules: Rule[]; roots: Rule[]; files: FileRule[] }
 export type TemporaryGcRule = LayoutContract['gc']['temporary'][number] & { parent: string; matches(path: string): boolean }
 type WorkspaceSeed = { seed?: string }
+export type InstanceProjectOrigin = { agent_id: string; candidate_source_root?: string | null; project_path?: string | null }
 
 function segments(path: string) {
   if (typeof path !== 'string' || !path || isAbsolute(path) || /[\\:\u0000-\u001f\u007f]/u.test(path)) {
@@ -753,7 +754,8 @@ function stageWorkspace(base: string, layout: Layout, stagingPath: string, targe
 }
 
 /** 原子发布新托管实例根。重启沿用已有文件，缺失的持久卷由恢复流程处理。 */
-export function initInstanceWorkspace(root: string, instanceId: string, { seed }: WorkspaceSeed = {}) {
+export function initInstanceWorkspace(root: string, instanceId: string,
+  { seed, projectOrigin }: WorkspaceSeed & { projectOrigin?: InstanceProjectOrigin } = {}) {
   if (!instancePattern.test(instanceId ?? '')) fail('invalid_instance_id', String(instanceId), '实例标识不合法')
   const base = requireLayoutIdentity(root)
   const layout = getLayout('workspace', base)
@@ -775,6 +777,7 @@ export function initInstanceWorkspace(root: string, instanceId: string, { seed }
       mkdirSync(source, { mode: 0o700 })
       mkdirSync(join(source, 'dsh-home'), { mode: 0o700 })
       initializeProjectSeed(join(source, 'project-workspace'), seed)
+      if (projectOrigin) writeFileSync(join(source, 'project-workspace-source.json'), JSON.stringify(projectOrigin), { mode: 0o600, flag: 'wx' })
     })
     return { created: true, instanceRoot, projectWorkspace, dshHome }
   })

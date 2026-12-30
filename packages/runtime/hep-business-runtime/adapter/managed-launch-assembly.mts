@@ -1,9 +1,8 @@
 import { assertDurableRuntimePaths } from '../../../host/hep-context/contracts/paths.ts'
 import { allocatePublicationScratch } from '../../../host/hep-context/contracts/migration-file.ts'
-import { ensureDirectory, initInstanceWorkspace, requirePlatformLayout } from '../../../host/hep-context/contracts/directory-layout.ts'
+import { ensureDirectory, requirePlatformLayout } from '../../../host/hep-context/contracts/directory-layout.ts'
 import { allocateTaskTemporaryDirectory } from '../../../tooling/hep-deploy/layout/temporary-gc.mts'
-import { assertCandidatePath } from '../../../host/hep-assets/contracts/candidate-path.ts'
-import { lchownSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { redactInstanceText } from '../../../host/hep-context/contracts/redaction.ts'
@@ -21,7 +20,8 @@ import { assertManagedReplacementIdentity, managedInstanceDirectory, readManaged
 import { selectManagedHome } from './managed-launch-workspace.mts'
 import { planManagedPublishedProfile, preflightManagedPublishedProfile, stageManagedPublishedProfile, type ManagedPluginActivation } from './managed-published-profile.mts'
 import { disableUnavailablePlugins } from './managed-plugins.mts'
-import { managedProjectOrigin, prepareManagedProjectProjection } from './managed-project-projection.mts'
+import { initializeManagedProject, prepareManagedProjectProjection } from './managed-project-projection.mts'
+import { normalizeHomeOwner } from './instance-workspace.mts'
 import { publishNativeProfileSeed } from './native-mcp-home.mts'
 import { projectManagedPatch, projectProfile, projectProfileBundles } from './profile-compat.mts'
 import { analysisModelPolicy, assertModelPolicyCurrent, modelPolicy, modelPolicyPatch } from './run-record-policy.mts'
@@ -57,13 +57,6 @@ function optionalManagedPatch(contract: JsonMap, directory: string, repository: 
   if (!unavailable.length) return
   return disableUnavailablePlugins(contract.runtime_managed_patch ?? managedPatchSource(contract), contract.patch,
     join(directory, 'profile-compat/managed-availability.patch.yml'), unavailable, repository)
-}
-
-export function normalizeHomeOwner(path: string) {
-  const file = lstatSync(path)
-  if (file.isSymbolicLink()) return
-  lchownSync(path, 1000, 1000)
-  if (file.isDirectory()) for (const entry of readdirSync(path)) normalizeHomeOwner(join(path, entry))
 }
 
 function prepareHome(home: string) {
@@ -351,14 +344,11 @@ export async function preflightManagedInstance(program: string, input: ManagedLa
 }
 
 function prepareManagedNativeTask(program: string, { directory, repository, name, contract }: ManagedLaunchAssemblyInput) {
-  const origin = managedProjectOrigin(new InstanceRegistry(program, repository), directory, contract)
-  const seed = origin?.project_path ? assertCandidatePath(origin.candidate_source_root, origin.project_path, true) : undefined
   const workspace = requirePlatformLayout(program, repository)
   if (directory !== join(repository, '.hep/state/instances', name)) throw new Error('原生托管实例必须使用目录合同中的实例根')
-  const initialized = initInstanceWorkspace(workspace, name, { seed })
+  const { origin, projectWorkspace } = initializeManagedProject(new InstanceRegistry(program, repository), workspace, name, directory, contract)
   ensureDirectory(workspace, relative(workspace, managedRuntimeFileRoot(directory, contract.harness_schema_version)))
-  if (initialized.created && process.geteuid?.() === 0) normalizeHomeOwner(initialized.projectWorkspace)
-  const temporary = allocateTaskTemporaryDirectory(workspace, relative(workspace, join(initialized.projectWorkspace, '.tmp')),
+  const temporary = allocateTaskTemporaryDirectory(workspace, relative(workspace, join(projectWorkspace, '.tmp')),
     'workspace', undefined, { uid: 1000, gid: 1000 })
   return { origin, temporary }
 }

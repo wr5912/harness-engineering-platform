@@ -71,7 +71,7 @@ function writeLegacyHarnessFixture(agent, id) {
 
 /** 数据根和业务 Git 仓分别创建，当前资产与冻结 Run 身份均可追溯。 */
 export function createBusinessRepository(root, { id = 'alpha', tag, dirty = false, nativeVersion = '3.0',
-  profile = 'web', business = join(root, 'business-agents') } = {}) {
+  profile = 'web', business = join(root, 'business-agents'), managerHome = join(root, 'platform-manager-dsh-home') } = {}) {
   const agent = join(business, 'agents', id)
   write(join(business, 'manifest.yaml'), `schema_version: 1\nagents:\n- {agent_id: ${id}, path: agents/${id}, status: active}\n`)
   if (nativeVersion === '1.0') writeLegacyHarnessFixture(agent, id)
@@ -91,8 +91,8 @@ export function createBusinessRepository(root, { id = 'alpha', tag, dirty = fals
   process.env.HARNESS_ASSET_ROOT = root
   process.env.HARNESS_BUSINESS_AGENTS_ROOT = business
   if (!existsSync(join(root, 'workspace.json'))) write(join(root, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-zz-test' }))
-  process.env.HARNESS_MANAGER_DSH_HOME = join(root, 'platform-manager-dsh-home')
-  mkdirSync(process.env.HARNESS_MANAGER_DSH_HOME, { recursive: true })
+  process.env.HARNESS_MANAGER_DSH_HOME = managerHome
+  mkdirSync(managerHome, { recursive: true })
   return { root, business, agent, source, commit, git,
     sourceVersion: { candidate_sha256: candidateDigest(agent), git_version: { commit, dirty: Boolean(git(['status', '--porcelain'])) } } }
 }

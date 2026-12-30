@@ -48,11 +48,11 @@ test('SDK资产由业务Git来源读取，旧新建入口明确停用且不启�
 test('SDK 调试从 H09 启动和中止，持久回执与临时输入各归其位', { timeout: 20_000 }, async t => {
   const root = mkdtempSync(join(tmpdir(), 'sdk-operation-fixture-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const { program, data, business: repository } = createSdkWorkspaceLayout(root)
+  const { program, data, business: repository, home: managerHome } = createSdkWorkspaceLayout(root)
   process.env.HARNESS_PROGRAM_ROOT = program
   const testFiles = allocateCommandScratch(root, program)
   t.after(() => { if (existsSync(testFiles.path)) testFiles.close() })
-  const business = createBusinessRepository(data, { id: 'zz-test-sdk-v44', profile: 'sdk', business: repository })
+  const business = createBusinessRepository(data, { id: 'zz-test-sdk-v44', profile: 'sdk', business: repository, managerHome })
   process.env.HARNESS_ASSET_ROOT = data
   process.env.HARNESS_MANAGER_DSH_HOME = join(root, contract.repositories.managerHome)
 

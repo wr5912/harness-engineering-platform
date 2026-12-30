@@ -45,7 +45,9 @@ if (args[0] === 'ps') {
 } else if (args[0] === 'inspect') {
   const target = Object.values(targets).find(item => item.id === args.at(-1))
   if (!target) process.exit(1)
-  console.log(format === '{{.Image}}' ? image : JSON.stringify([{Id:target.id,Image:image,State:{Running:target.running,StartedAt:target.generation}}]))
+  console.log(format === '{{.Image}}' ? image : JSON.stringify([{ Id: target.id, Image: image,
+    State: { Running: target.running, StartedAt: target.generation },
+    Mounts: [{ Destination: '/var/lib/dsh', Source: join(target.directory, 'dsh-home') }] }]))
 } else if (args[0] === 'image' && args[1] === 'inspect') {
   console.log(JSON.stringify({ Id: image, Os: 'linux', Architecture: ${JSON.stringify(arch)}, Config: { Labels: { 'io.hep.runtime-role': 'managed' } } }))
 } else if (args[0] === 'image' && args[1] === 'tag' && args[2] === image) {
@@ -69,7 +71,10 @@ else if (args[0] === 'compose') {
   }
   target.running = operation === 'up'
   target.removed = !target.running
-  if (target.running) target.generation = '2026-12-08T09:40:00Z'
+  if (target.running) {
+    if (target.newContainerOnStart) target.id = createHash('sha256').update(target.id).digest('hex')
+    target.generation = '2026-12-08T09:40:00Z'
+  }
   writeFileSync(state, JSON.stringify(targets))
 } else if (args[0] === 'exec' && args[2] === 'node') process.exit(0)
 else if (args[0] === 'exec' && args[2] === 'cat') {
@@ -257,6 +262,67 @@ test('重载预览保留 SDK 实例缺少 Web 装载闭包的原生拒绝理由'
   assert.match(reply.stderr, /无法核对实例装载闭包[\s\S]+此实例没有可重载的 Web Harness 装载闭包/)
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), manifest)
   assert.deepEqual(f.received(), [])
+})
+
+test('重载停止实例后，MCP 回退恢复原投影并保留未被本次写入的并发设置', async t => {
+  for (const concurrent of [false, true]) await t.test(concurrent ? '保留并发编辑' : '撤销本次写入', t => {
+    const f = fixture(t)
+    const target = f.targets['reload-a']
+    const { directory } = target
+    const record = join(directory, 'instance.json')
+    const settings = join(directory, 'dsh-home/profiles/web/cordis.patch.yml')
+    const seed = join(f.source, 'dsh-home/profiles/web/cordis.patch.yml')
+    const session = join(directory, 'dsh-home/session-fixture.jsonl')
+    const patch = id => JSON.stringify([{ id: 'mcp-session-manager', config: { servers: [{ id }] } }])
+    const previous = patch('previous'), edited = patch('concurrent')
+    writeFileSync(settings, previous)
+    writeFileSync(seed, patch('candidate'))
+    writeFileSync(session, '保留原会话')
+    const plan = assertPreview(f.call(['reload-a', '--dry-run']))
+    const bootstrap = f.call(['reload-a', ...expected(plan)])
+    assert.equal(bootstrap.status, 0, bootstrap.stderr)
+    assert.equal(bootstrap.receipt.asset_status.status, 'current')
+    f.refresh()
+    f.targets['reload-a'].newContainerOnStart = true
+    f.update()
+    const before = JSON.parse(readFileSync(record, 'utf8'))
+    const code = `
+import assert from 'node:assert/strict'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { syncSourceMcp } from ${JSON.stringify(new URL('./business.ts', import.meta.url).href)}
+import { retainManagedPluginLaunch, recoverManagedPluginLaunch, ManagedPluginRecoveryError } from ${JSON.stringify(new URL('./managed-plugin-recovery.mts', import.meta.url).href)}
+import { unloadRegisteredManagedInstance, managedUnloadTiming } from ${JSON.stringify(new URL('./managed-instance-unload.mts', import.meta.url).href)}
+import { switchedSource } from ${JSON.stringify(new URL('./managed-instance-switch-input.mts', import.meta.url).href)}
+const { program, data, record, settings, concurrent, edited } = JSON.parse(readFileSync(0, 'utf8'))
+const signal = AbortSignal.timeout(35_000)
+const manifest = JSON.parse(readFileSync(record, 'utf8'))
+const source = switchedSource(data, manifest)
+const mcp = syncSourceMcp(source, settings)
+const backup = await retainManagedPluginLaunch(program, data, manifest.name, '3.0', mcp, signal)
+assert.ok(backup, '必须从真实装载回执建立回退副本')
+try {
+  await unloadRegisteredManagedInstance(program, backup.target, managedUnloadTiming, signal)
+  if (concurrent) {
+    writeFileSync(settings, edited)
+    assert.throws(() => syncSourceMcp(source, settings, mcp), /MCP 运行设置已变化/)
+  } else {
+    assert.equal(syncSourceMcp(source, settings, mcp).changed, true)
+    assert.match(readFileSync(settings, 'utf8'), /candidate/)
+  }
+  await assert.rejects(recoverManagedPluginLaunch(program, backup, source, new Error('fixture-reload-failure'), !concurrent),
+    error => error instanceof ManagedPluginRecoveryError && error.restored === true)
+} finally { backup.close() }
+`
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', code], { env: f.environment, encoding: 'utf8',
+      timeout: 45_000, input: JSON.stringify({ program: f.program, data: f.root, record, settings, concurrent, edited }) })
+    assert.equal(result.status, 0, result.error?.message ?? result.stderr)
+    const after = JSON.parse(readFileSync(record, 'utf8'))
+    assert.equal(after.asset_load.files_digest, before.asset_load.files_digest)
+    assert.notEqual(after.asset_load.container_id, before.asset_load.container_id)
+    assert.equal(after.asset_reload_attempt.recovery, 'verified')
+    assert.equal(readFileSync(settings, 'utf8'), concurrent ? edited : previous)
+    assert.equal(readFileSync(session, 'utf8'), '保留原会话')
+  })
 })
 
 test('管理预览只接回受管投影字段，执行前因同一代次存续验证拒绝过期确认', t => {

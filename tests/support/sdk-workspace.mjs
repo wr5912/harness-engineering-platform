@@ -4,10 +4,10 @@ import { basename, dirname, join } from 'node:path'
 import { initializeTestWorkspace, useInstallationFixtureIdentity } from './resilience-program.mts'
 
 export function createSdkWorkspaceLayout(root) {
-  const { program, data, business } = initializeTestWorkspace(root, { split: true })
+  const { program, data, business, home } = initializeTestWorkspace(root, { split: true })
   writeFileSync(join(data, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-fixture-sdk' }))
   useInstallationFixtureIdentity(root)
-  return { program, data, business }
+  return { program, data, business, home }
 }
 
 export function connectSdkFixtureSocket(path, options = {}) {

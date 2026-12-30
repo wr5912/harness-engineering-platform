@@ -9,6 +9,7 @@ import { once } from 'node:events'
 import { createServer } from 'node:http'
 import test, { after } from 'node:test'
 import { rollbackRuntimeInstance, updateRuntimeInstance } from '../runtime-image.mts'
+import { retainPlatformRuntimeArchive } from '../runtime-image-archive.mts'
 import { prepareResilienceProgram } from '../../../../tests/support/resilience-program.mts'
 import { writeNativeHarnessFixture } from '../../../../tests/support/business-workspace.mjs'
 import { standardImage } from '../../../runtime/hep-business-runtime/adapter/image-identity.mts'
@@ -731,6 +732,26 @@ test('显式构建证据固定旧标准版本，选择不受当前源码指纹�
   assert.equal(f.call('runtime-image-list', ['--arch', 'amd64']).selected.exportable, false)
   unlinkSync(retained)
   assert.equal(f.call('runtime-image-list', ['--arch', 'amd64']).items[0].exportable, false)
+})
+
+test('按镜像 ID 交付的离线 Runtime 通过原始归档验证来源', t => {
+  const image = metadata('a', undefined, identity.fingerprint)
+  image.Id = runtimeArchiveFixture(undefined, image.Config)
+  const f = fixture(t, [image])
+  const args = ['--image', image.Id, '--arch', 'amd64']
+  const inspect = () => f.call('runtime-image-inspect', args).image
+  assert.equal(inspect().standard, false)
+  const archive = join(f.root, 'runtime.tar')
+  runtimeArchiveFixture(archive, image.Config)
+  const retained = retainPlatformRuntimeArchive(f.root, { id: image.Id, arch: 'amd64', fingerprint: identity.fingerprint }, archive)
+  writeFileSync(retained.path, 'tampered')
+  assert.equal(inspect().standard, false)
+  copyFileSync(archive, retained.path)
+  assert.equal(inspect().standard, true)
+  const { selected } = f.call('runtime-image-select', args)
+  assert.equal(selected.source.kind, 'current-build')
+  assert.equal(f.call('runtime-image-list').items[0].standard, true)
+  assert.equal(f.calls().some(args => args[0] === 'image' && args[1] === 'tag' && args.at(-1) === identity.tag), false)
 })
 
 test('错误架构、历史用途镜像和缺少基础物件都拒绝替换既有默认值', t => {

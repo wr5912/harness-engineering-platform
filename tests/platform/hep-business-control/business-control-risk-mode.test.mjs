@@ -18,14 +18,17 @@ try {
   await build({ stdin: { contents: `export * from '@harness-engineering-platform/hep-business-control/management';
     export * from '@harness-engineering-platform/hep-business-control/runtime-control';
     export * from '@harness-engineering-platform/hep-business-control/runtime-reports';
-    export { registerBusinessInboxChecks } from '../../packages/runtime/hep-business-runtime/src/index.ts';
-    export { managedDispatch } from '@harness-engineering-platform/hep-business-control/mcp-operation'`, resolveDir: fileURLToPath(pluginDirectory), loader: 'ts' },
+    export { registerBusinessInboxChecks } from './packages/runtime/hep-business-runtime/src/index.ts';
+    export { registerBusinessApiBridge } from './packages/runtime/hep-business-runtime/src/http-bridge.ts';
+    export { registerManagement } from './packages/host/hep-mcp/src/management-dispatch.ts';
+    export { createMcpAccess } from '@harness-engineering-platform/hep-business-control/mcp-access';
+    export { managedDispatch } from '@harness-engineering-platform/hep-business-control/mcp-operation'`, resolveDir: program, loader: 'ts' },
     outfile: join(buildRoot, 'control.mjs'), bundle: true, platform: 'node', format: 'esm', alias: businessPackageSources(program), plugins: [managerSources], logLevel: 'silent' })
 } catch (error) {
   rmSync(buildRoot, { recursive: true, force: true })
   throw error
 }
-const { createBusinessControlHandler, getBusinessControl, sharedInstanceIdentity, withBusinessContext, registerBusinessInboxChecks, registerBusinessReport, readBusinessReport, setBusinessReportHeaderResolver, managedDispatch } = await import(`file://${join(buildRoot, 'control.mjs')}`)
+const { createBusinessControlHandler, getBusinessControl, sharedInstanceIdentity, withBusinessContext, registerBusinessApiBridge, registerBusinessInboxChecks, registerBusinessReport, readBusinessReport, setBusinessReportHeaderResolver, managedDispatch, registerManagement, createMcpAccess } = await import(`file://${join(buildRoot, 'control.mjs')}`)
 test.after(() => rmSync(buildRoot, { recursive: true, force: true }))
 const owner = { principal: { kind: 'owner' } }
 const future = () => new Date(Date.now() + 60000).toISOString()
@@ -79,6 +82,83 @@ async function fixture(t) {
     release(restriction) { return handler('release', { restrictionId: restriction.id, sessionId: 'session-a', action: 'write' }, new AbortController().signal, owner) } }
 }
 
+test('日程版本过期时通过 DSH RPC 信封返回冲突，且不提交编辑', async t => {
+  const f = await fixture(t)
+  const task = { id: 'schedule-00000000-0000-0000-0000-000000000001', updatedAt: future(),
+    target: { kind: 'session', sessionId: 'session-a' } }
+  const fail = () => assert.fail('过期修改不能提交或变更日程登记')
+  let handler
+  registerBusinessApiBridge({
+    effect(register) { register() },
+    webServer: { register(route) { handler = route.handler } },
+  }, { binding }, f.root, {
+    control: f.control,
+    connection: {
+      admit: () => ({ context: f.context, release() {} }),
+      refresh: fail,
+      createSharedFetchHandler: () => ({ requestBodyMode: () => 'buffered', fetch: fail }),
+    },
+    apiRoutes: new Map(), schedule: () => ({ view: async () => task, edit: fail }), scheduleAuthority: fail,
+  })
+  const server = createServer(handler)
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const response = await fetch(`http://127.0.0.1:${server.address().port}/api/schedule/edit`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ type: 'client-request', rpcId: 'edit-stale', method: 'schedule/edit',
+      payload: { args: { request: { id: task.id, action: 'update', expectedUpdatedAt: null, patch: { active: false } } } } }),
+  })
+  assert.equal(response.status, 200)
+  assert.deepEqual(await response.json(), { type: 'server-response', rpcId: 'edit-stale',
+    result: { ok: true, value: { id: task.id, code: 'schedule_conflict' } } })
+})
+
+test('平台编排沿用业务身份，只能发现和调用启用的 OpenAPI 来源', async t => {
+  const f = await fixture(t)
+  const source = { id: 'soc', enabled: true, specUrl: f.origin + '/openapi.json' }
+  const operation = { serverId: source.id, operationId: 'lookup', kind: 'read', method: 'GET', target: f.origin + '/asset' }
+  f.config.operations.push(operation)
+  f.save()
+  let dispatch
+  let effects = 0
+  const ctx = { effect() {}, get() {} }
+  const servers = () => [source, { ...source, id: 'disabled', enabled: false },
+    { id: 'native', enabled: true, url: f.origin + '/mcp', tools: { mode: 'all' } }]
+  const options = {
+    assetRoot: f.root, servers, source: { allowsSourceOperation: () => undefined },
+    host: { management: { within(peer, run) {
+      assert.equal(peer, owner, '管理入口需要原有管理身份')
+      return run()
+    } } },
+  }
+  const { transport } = createMcpAccess(ctx, { ...options, businessRuntime: false })
+  assert.equal(createMcpAccess(ctx, { ...options, businessRuntime: true }).transport.authorizeCompositionDispatch, undefined)
+  registerManagement(ctx, {
+    ...transport, workspaceId: f.root, exposeManagementRoutes: true,
+    servers: { get: servers },
+    groups: { get: () => [] }, sharedToken: { get: () => '' },
+    openapi: { validateSpecUrl() {} },
+    platformDispatch: handler => { dispatch = handler },
+  }, path => path, false, {
+    discoverServer: server => ({ id: server.id }),
+    callManagedTool: server => server.platformExecute(operation, () => ++effects),
+  })
+  const discover = { action: 'test', serverId: source.id }
+  const tool = { action: 'callTool', serverId: source.id, toolName: 'lookup', arguments: {} }
+  const business = request => withBusinessContext(f.context, () => dispatch(request))
+  assert.deepEqual(await business(discover), { status: 200, value: { id: source.id } })
+  assert.deepEqual(await business(tool), { status: 200, value: 1 })
+  f.control.updateRestriction({ scope: { ...f.context.scope, serverId: source.id }, deniedActions: ['read'], active: true, reason: 'deny lookup' })
+  assert.equal((await business(tool)).status, 400)
+  assert.equal(effects, 1)
+  for (const request of [{ ...discover, action: 'refresh' }, { action: 'test', groupId: 'soc' },
+    { ...discover, serverId: 'native' }, { ...discover, serverId: 'disabled' }]) {
+    assert.equal((await business(request)).status, 403)
+  }
+  assert.throws(() => dispatch(discover), /管理入口需要原有管理身份/)
+  assert.equal((await dispatch(discover, undefined, owner)).status, 200)
+})
+
 test('关闭风险评估后可显式解除所选手工限制，其他限制仍有效且不重放业务', async t => {
   const f = await fixture(t), first = f.restrict('first'), second = f.restrict('second')
   assert.equal((await f.call('reassess', { sessionId: 'session-a', action: 'write' })).error.code, 'risk_provider_unavailable')
@@ -121,7 +201,8 @@ test('共享实例按各自绑定执行风险评估，空绑定不调用同工�
 test('关闭评估时真实 Inbox 接缝不运行自动检测，基础拒绝仍生效；重新开启按第三方拒绝', async t => {
   const f = await fixture(t)
   let checkInbox
-  registerBusinessInboxChecks({ on(event, callback) { assert.equal(event, 'agent/created'); checkInbox = callback } }, f.control, binding)
+  registerBusinessInboxChecks({ on(event, callback) { assert.equal(event, 'agent/created'); checkInbox = callback } }, f.control, binding,
+    () => assert.fail('恢复已归属的会话无需重新登记'))
   const event = { agent: { session: { id: 'session-a' }, inbox: { nextTurn: [{ content: [{ type: 'text', text: 'INPUT-MARKER' }] }], nextStep: [] } } }
   await checkInbox(event)
   assert.equal(f.remote.riskCalls, 0)
@@ -132,6 +213,32 @@ test('关闭评估时真实 Inbox 接缝不运行自动检测，基础拒绝仍�
   f.remote.denyMarked = true
   await assert.rejects(checkInbox(event), { code: 'risk_restricted' })
   assert.equal(f.control.status().riskFacts[0].source, f.origin + '/risk')
+})
+
+test('原生会话先确认授权再登记归属，授权中断和权限撤销都不留下归属', async t => {
+  const f = await fixture(t)
+  let created, available = false
+  const mounted = []
+  const signal = new AbortController().signal
+  const { agentStatus } = f.control.issueSnapshot(binding.instanceId)
+  registerBusinessInboxChecks({ on(_event, callback) { created = callback } }, f.control, binding, async lifetime => {
+    assert.equal(lifetime, signal)
+    if (!available) throw new Error('控制服务不可用')
+    assert.equal(f.control.acceptSnapshot({ ...f.control.issueSnapshot(binding.instanceId), agentStatus }), true)
+  }, async agent => { mounted.push(f.control.sessionContext(f.context, agent.session.id).scope.sessionId) })
+  f.control.requireSnapshot(binding.instanceId)
+  const create = id => withBusinessContext(f.context, () => created({ signal, agent: { session: { id }, inbox: { nextTurn: [], nextStep: [] } } }))
+
+  await assert.rejects(create('interrupted'), /控制服务不可用/)
+  assert.equal(f.control.contextForSession('interrupted'), undefined)
+  available = true
+  await create('owned')
+  assert.deepEqual(mounted, ['owned'])
+  f.config.agents[0].actions = ['read']
+  writeFileSync(join(f.root, 'config', 'business-access.json'), JSON.stringify(f.config))
+  await assert.rejects(create('revoked'), { code: 'action_forbidden' })
+  assert.equal(f.control.contextForSession('revoked'), undefined)
+  assert.deepEqual(mounted, ['owned'])
 })
 
 test('关闭评估时真实报告下载按基础与手工限制执行，重新开启后第三方拒绝正文', async t => {

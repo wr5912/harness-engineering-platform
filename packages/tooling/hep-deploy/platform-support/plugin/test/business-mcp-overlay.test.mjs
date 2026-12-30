@@ -308,6 +308,15 @@ test('平台保存连接后结算失效在途调用，旧和新业务 Session �
   bindPlatformEntry(root, platformUrl)
   writeFileSync(join(root, 'config/business-access.json'), JSON.stringify(access))
   const runtimeConnection = { businessConfig: { assetRoot: root, binding, sharedSecretFile: join(directory, 'business.secret') }, control }
+  const discovery = new Client({ name: 'instance-catalog', version: '1' })
+  const sourceUrl = businessManager.platformSourceUrl(root, 'source')
+  const discoveryFetch = businessManager.BusinessConnection.prototype.sourceFetch.call(runtimeConnection, 'source', 'unbound-session')
+  await discovery.connect(new StreamableHTTPClientTransport(new URL(sourceUrl), { fetch: discoveryFetch }))
+  t.after(() => discovery.close())
+  assert.deepEqual((await discovery.listTools()).tools.map(tool => tool.name), ['echo'])
+  await assert.rejects(discovery.callTool({ name: 'echo' }), /缺少当前 Session/)
+  assert.deepEqual(calls, [])
+
   services = ctx.plugin({ name: 'business-mcp-overlay-services', apply(inner) {
     inner.provide('webServer', { publicPath: path => path, register: () => () => {} })
     inner.provide('connection', { requestRejection: () => undefined })

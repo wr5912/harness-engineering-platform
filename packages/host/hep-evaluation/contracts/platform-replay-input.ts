@@ -84,7 +84,7 @@ async function createPlatformRpcClient(options: PlatformClientOptions, endpoints
       fetch: async (input: string | URL | Request, init: RequestInit = {}) => {
         const target = new URL(String(input), url), logical = target.pathname.slice(url.pathname.length), native = logical.startsWith('api/'), prefix = native ? 'api/' : 'harness-platform/', endpoint = logical.slice(prefix.length)
         requireValue(target.origin === url.origin && logical.startsWith(prefix) && !target.search && !target.hash && init.method === 'POST'
-          && (native ? endpoint === 'session/page' : platformEndpoints.has(endpoint)), 'READONLY_RPC_TARGET_REQUIRED')
+          && (native ? endpoint === 'session/events' : platformEndpoints.has(endpoint)), 'READONLY_RPC_TARGET_REQUIRED')
         requireValue(typeof init.body === 'string', 'RPC_REQUEST_UNSAFE')
         const body = JSON.parse(init.body); requireValue(body.method === endpoint, 'RPC_ENDPOINT_MISMATCH')
         const info = { url: target.href, endpoint, rpc_id: body.rpcId, body: init.body }, observer = native ? undefined : options.observer
@@ -132,7 +132,7 @@ async function createPlatformRpcClient(options: PlatformClientOptions, endpoints
           if (!page.hasMore) break
           requireValue(added > 0 && page.records.length > 0, 'SESSION_PAGE_NO_PROGRESS')
           const first = Math.min(...page.records.map((row: any) => row.event.seq))
-          const result = await context.remote.session.page({ address: { kind: 'session', sessionId }, throughSeq: baseline.cursor, beforeSeq: first, maxMessages: 40 }, signal)
+          const result = await context.remote.session.events({ address: { kind: 'session', sessionId }, throughSeq: baseline.cursor, beforeSeq: first, maxMessages: 40 }, signal)
           requireValue(result.ok === true, 'SESSION_PAGE_RPC_REJECTED'); page = result.value
         }
         const events = [...rows.values()].sort((a, b) => a.seq - b.seq)

@@ -103,7 +103,7 @@ export async function invokeAdapter(root: string, instance: ExternalInstance, in
     } else {
       const projection = await dshRpc(root, instance, 'session/projections', { request: { sessionId: upstreamSessionId } }, signal, credentials, guard)
       if (projection?.kind !== 'sequenced' || !Number.isSafeInteger(projection.asOfSeq)) throw new ExternalAccessError('upstream_state_unknown', 'DSH 当前会话游标不可确认，请在原生实例核对', 502)
-      value = await dshRpc(root, instance, 'session/page', { request: { address: { kind: 'session', sessionId: upstreamSessionId }, throughSeq: projection.asOfSeq, maxMessages: options.messageId ? 200 : 50 } }, signal, credentials, guard)
+      value = await dshRpc(root, instance, 'session/events', { request: { address: { kind: 'session', sessionId: upstreamSessionId }, throughSeq: projection.asOfSeq, maxMessages: options.messageId ? 200 : 50 } }, signal, credentials, guard)
       if (Array.isArray(value.records)) value = { ...value, records: value.records.filter((row: any) => row.type === 'event' && (
         row.event?.type === 'user/message' && row.event.data?.source?.kind === 'user'
         || ['assistant/message', 'tool/call', 'tool/result', 'turn/start', 'turn/end'].includes(row.event?.type))) }

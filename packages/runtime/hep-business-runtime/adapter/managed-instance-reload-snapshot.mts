@@ -1,13 +1,14 @@
 import { createHash } from 'node:crypto'
-import { lstatSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { isRecord } from '../../../host/hep-mcp/contracts/configuration-shape.ts'
 import { redactInstanceText } from '../../../host/hep-context/contracts/redaction.ts'
 import { syncSourceMcp } from './business.ts'
 import { inspectAssets } from './instance-assets.mts'
 import { digest } from './instance-assets.ts'
+import { InstanceRegistry } from './evaluation-workspace.mts'
 import { harnessWorkspacePath, projectWorkspacePath } from './instance-compose.mts'
 import { readManagedInstanceTarget, verifyManagedDockerRegistration } from './managed-instance-target.mts'
+import { managedProjectOrigin } from './managed-project-projection.mts'
 import { switchedSource } from './managed-instance-switch-input.mts'
 import { observeSwitchedContainer, type SwitchTarget } from './managed-instance-switch-runtime.mts'
 
@@ -35,56 +36,12 @@ export async function reloadSnapshot(program: string, dataRoot: string, name: st
   return { target, generation, contract, status, mcp }
 }
 
-function validateReloadProjectOrigin(target: SwitchTarget, contract: Json, writable: boolean) {
-  const workspace = join(target.directory, 'project-workspace')
-  const originFile = join(target.directory, 'project-workspace-source.json')
-  const existing = lstatSync(workspace, { throwIfNoEntry: false })
-  if (!writable && !existing) return null
-  const seed = contract.harness_runtime?.project_workspace?.path ?? null
-  const origin = { agent_id: contract.agent_id, candidate_source_root: contract.candidate_source_root, project_path: seed }
-  if (typeof origin.agent_id !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(origin.agent_id)) {
-    throw new Error('业务工作副本缺少智能体身份；原文件已保留')
-  }
-  if (lstatSync(target.directory).isSymbolicLink() || existing && !existing.isDirectory()) throw new Error('业务持久工作副本必须是普通目录；原文件已保留')
-  const previous = lstatSync(originFile, { throwIfNoEntry: false })
-  if (!previous) {
-    if (existing) throw new Error('保留的业务工作副本缺少来源回执，请先核对其归属；原文件已保留')
-    return writable ? origin : null
-  }
-  if (!previous.isFile()) throw new Error('业务工作副本来源回执不是普通文件；原文件已保留')
-  return existingProjectOrigin(target, origin, readProjectOrigin(originFile), Boolean(existing && writable))
-}
-
-function readProjectOrigin(path: string) {
-  try {
-    const result: unknown = JSON.parse(readFileSync(path, 'utf8'))
-    if (isRecord(result)) return result
-  } catch { /* 回执不能解析或读取。 */ }
-  throw new Error('业务工作副本来源回执无法读取；原文件已保留')
-}
-
-function projectOwner(target: SwitchTarget, saved: Record<string, unknown>) {
-  if (saved.agent_id != null) return saved.agent_id
-  const { manifest } = target
-  if (manifest.candidate_source_root !== saved.candidate_source_root || (manifest.harness_runtime?.project_workspace?.path ?? null) !== (saved.project_path ?? null)) {
-    throw new Error('业务工作副本缺少可确认的实例归属；原文件已保留')
-  }
-  return manifest.agent_id
-}
-
-function existingProjectOrigin(target: SwitchTarget, origin: Json, recorded: Record<string, unknown>, retain: boolean) {
-  if (projectOwner(target, recorded) !== origin.agent_id || !hasBusinessControl(target.manifest.business_control) && (recorded.project_path ?? null) !== origin.project_path) {
-    throw new Error('同名实例保留的业务工作副本属于其他来源，请使用新实例名；原文件已保留')
-  }
-  if (retain) return { project_path: recorded.project_path ?? null }
-  return hasBusinessControl(target.manifest.business_control) ? origin : null
-}
-
-function reloadWorkspace(target: SwitchTarget, contract: Json) {
+function reloadWorkspace(program: string, target: SwitchTarget, contract: Json) {
   const { manifest } = target, analysis = manifest.mounts?.analysis_workspace
   if (!['eval', 'verification'].includes(manifest.mode)) throw new Error('mode 只能是 eval')
   const persistent = !analysis && (contract.harness_schema_version === '3.0' || hasBusinessControl(manifest.business_control))
-  const origin = analysis ? null : validateReloadProjectOrigin(target, contract, persistent)
+  const origin = analysis ? null : managedProjectOrigin(new InstanceRegistry(program, target.dataRoot), target.directory,
+    { ...contract, profile: manifest.profile, business_control: hasBusinessControl(manifest.business_control) })
   const permission = persistent && manifest.workspace_mode !== 'read-only' ? 'workspace-write' : 'read-only'
   const workspace = analysis ? '/work/evaluation-run' : persistent ? projectWorkspacePath : harnessWorkspacePath
   return { workspace_mode: permission, permission_mode: permission, workspace_path: workspace,
@@ -98,10 +55,10 @@ export function syncRegisteredSourceMcp(manifest: Json, directory: string, contr
   return syncSourceMcp(contract, join(home, 'profiles/web/cordis.patch.yml'), expected)
 }
 
-export function reloadReadOnlyPlan({ target, contract, status, mcp }: Awaited<ReturnType<typeof reloadSnapshot>>) {
+export function reloadReadOnlyPlan(program: string, { target, contract, status, mcp }: Awaited<ReturnType<typeof reloadSnapshot>>) {
   return { name: target.name, source_id: target.manifest.source_id, desired_source_id: contract.source_id ?? target.manifest.source_id,
     port: target.manifest.port ?? null, current_asset_digest: status.current_digest, generation_digest: status.generation_digest,
-    asset_status: status, model_policy: target.manifest.model_policy ?? null, ...reloadWorkspace(target, contract),
+    asset_status: status, model_policy: target.manifest.model_policy ?? null, ...reloadWorkspace(program, target, contract),
     retention: { home: '保留', sessions: '保留', port: '保留', model: '保留', gateway_identity: '保留' },
     ...(mcp ? { mcp_connection_sync: mcp } : {}) }
 }

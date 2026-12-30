@@ -1,23 +1,26 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, closeSync, constants, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, constants, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { once } from 'node:events'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { createBusinessRepository, isolateBusinessEnvironment } from '../../../../tests/support/business-workspace.mjs'
 import { installPathsCliFixture } from '../../../../apps/cli/tests/fixtures/paths.mts'
 import { createSdkWorkspaceLayout } from '../../../../tests/support/sdk-workspace.mjs'
-import { allocateCommandScratch } from '../../../tooling/hep-deploy/layout/temporary-gc.mts'
+import { allocateCommandScratch, inspectTemporaryRegistration } from '../../../tooling/hep-deploy/layout/temporary-gc.mts'
 import { sdkOperationPath } from '../../../host/hep-instances/contracts/sdk-operation-paths.ts'
 import { businessSourceDigest } from './business.ts'
+import { IMAGE_LABEL_KEY } from './source-contract.mts'
 
 isolateBusinessEnvironment(test)
 
 const adapter = import.meta.dirname, sourceProgram = resolve(adapter, '../../../..')
 const imageId = 'sha256:' + 'a'.repeat(64)
+const fingerprint = 'sha256:' + 'd'.repeat(64)
+const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
 const version = JSON.parse(readFileSync(join(adapter, 'source.lock.json'), 'utf8')).cli_version
 const name = 'fixture-sdk', source = 'business:' + name
 const readJson = path => JSON.parse(readFileSync(path, 'utf8'))
@@ -82,12 +85,21 @@ if (args[0] === 'ps') {
   if (fs.existsSync(${JSON.stringify(join(root, 'foreign-name'))})) console.log('foreign-container')
 } else if (args[0] === 'image' && args[1] === 'inspect') {
   if (fs.existsSync(${JSON.stringify(join(root, 'cancel-image'))})) fs.writeFileSync(${JSON.stringify(marker)}, '')
-  console.log(JSON.stringify([{ Id: ${JSON.stringify(imageId)}, Os: 'linux', Architecture: 'amd64', Config: { Labels: {} } }]))
+  console.log(JSON.stringify([{ Id: ${JSON.stringify(imageId)}, Os: 'linux', Architecture: ${JSON.stringify(arch)},
+    Config: { Labels: { [${JSON.stringify(IMAGE_LABEL_KEY)}]: ${JSON.stringify(fingerprint)} } } }]))
 } else if (args[0] === 'run') {
   console.log(${JSON.stringify(version)})
 } else if (args[0] === 'compose') {
   if (!fs.existsSync(${JSON.stringify(registration)})) process.exit(92)
   const registered = JSON.parse(fs.readFileSync(${JSON.stringify(registration)}, 'utf8'))
+  const compose = JSON.parse(fs.readFileSync(args[args.indexOf('-f') + 1], 'utf8'))
+  const environmentFile = compose.secrets.hep_runtime_environment.file
+  const environment = JSON.parse(fs.readFileSync(environmentFile, 'utf8'))
+  const environmentMode = fs.statSync(environmentFile).mode & 0o777
+  const controlFile = compose.services.dsh.volumes.find(volume => volume.target === '/opt/harness-sdk/control.patch.json')?.source
+  const controlPatch = controlFile && JSON.parse(fs.readFileSync(controlFile, 'utf8'))
+  fs.writeFileSync(${JSON.stringify(join(root, 'runtime-observation.json'))},
+    JSON.stringify({ environmentFile, environment, environmentMode, controlPatch }), { mode: 0o600 })
   if (registered.business_control) {
     console.log(JSON.stringify({ type: 'sdk-control-ack', sdk_operation_id: registered.sdk_operation_id, runtime_generation: registered.sdk_operation_id,
       binding_digest: 'sha256:' + 'b'.repeat(64), private_marker: 'fixture-private-output' }))
@@ -103,9 +115,9 @@ if (args[0] === 'ps') {
 function fixture(t, { sdk = true, pg = false, frozen = false, publishedGroups = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'hep-managed-sdk-run-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const { data, program, business } = createSdkWorkspaceLayout(root)
+  const { data, program, business, home: managerHome } = createSdkWorkspaceLayout(root)
   const profile = sdk ? 'sdk' : 'web'
-  const { agent, git } = createBusinessRepository(data, { id: name, profile, business })
+  const { agent, git } = createBusinessRepository(data, { id: name, profile, business, managerHome })
   const harness = join(agent, 'harness.yaml')
   write(harness, readFileSync(harness, 'utf8') + 'project_workspace: {path: project}\n')
   write(join(agent, 'project/AGENTS.md'), '固定 SDK 项目\n')
@@ -133,6 +145,9 @@ function fixture(t, { sdk = true, pg = false, frozen = false, publishedGroups = 
   }
   write(join(data, 'config/business-model-default.json'), JSON.stringify({ schema_version: '1.2',
     default: { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'off' } }))
+  write(join(data, '.hep/state/artifacts/runtime-images/registry.json'), JSON.stringify({
+    schemaVersion: 1, selected: { id: imageId, arch, fingerprint },
+  }))
   const hook = stageCli(program, root)
   const target = join(data, '.hep/state/instances', name)
   const registration = join(target, 'instance.json'), database = join(root, 'database.json')
@@ -185,8 +200,15 @@ test('正式托管 SDK CLI 复用现有 Node 执行器，保持空环境、文�
     assert.equal(saved.status, 'completed')
     assert.equal(saved.port, null)
     assert.equal(Object.hasOwn(readJson(join(fx.target, 'compose.yaml')).services.dsh, 'ports'), false)
-    assert.deepEqual(readJson(join(fx.target, 'sdk-runtime/runtime-environment.secret.json')),
+    const { environment, environmentFile, environmentMode } = readJson(join(fx.root, 'runtime-observation.json'))
+    assert.deepEqual(environment,
       { SERVICE_URL: pg ? 'https://deployment.fixture.invalid' : '', OPTIONAL_MODEL: '' })
+    assert.equal(environmentMode, 0o600)
+    assert.ok(environmentFile.startsWith(join(fx.data, '.tmp/work') + '/'))
+    if (existsSync(environmentFile)) {
+      const scratch = inspectTemporaryRegistration(fx.root, relative(fx.root, dirname(environmentFile)))
+      assert.equal(scratch?.state, 'terminal', '宿主尚未回收时须解除本次运行的暂存租约')
+    }
     if (pg) {
       assert.equal(existsSync(fx.registration), false)
       const writes = readFileSync(fx.pgCalls, 'utf8').trim().split('\n').map(JSON.parse).filter(item => item.operation === 'write')
@@ -274,8 +296,7 @@ async function attachSdkControlFixture(t, fx, operation) {
   return opaqueToken
 }
 
-function assertNativeSdkProfile(target) {
-  const patch = readJson(join(target, 'sdk-runtime', 'control.patch.json'))
+function assertNativeSdkProfile(patch) {
   assert.equal(patch.find(row => row.id === 'tool-registry-native')?.disabled, false)
   assert.equal(patch.find(row => row.id === 'tool-registry-ptc')?.disabled, true)
   assert.equal(patch.flatMap(row => row.insert ?? []).find(row => row.id === 'hep-sdk-control')?.config.nativeTools, true)
@@ -323,6 +344,13 @@ test('受控 SDK 从空名登记后使用同一固定来源装配 R02，并阻�
   assert.ok(existsSync(join(prior.home_directory, 'profiles', 'sdk')))
   assert.equal(existsSync(join(prior.home_directory, 'sessions')), false, '登记尚未创建原生会话')
   assert.equal(existsSync(join(fx.target, 'compose.yaml')), false)
+  const project = join(fx.target, 'project-workspace')
+  const originFile = join(fx.target, 'project-workspace-source.json')
+  const origin = readJson(originFile)
+  assert.equal(origin.agent_id, name)
+  assert.equal(origin.project_path, 'project')
+  assert.equal(readFileSync(join(project, 'AGENTS.md'), 'utf8'), '固定 SDK 项目\n')
+  write(join(project, 'local.txt'), '保留工作副本')
   assert.equal(control.source_digest, businessSourceDigest({ workspace, presets, managed, optionalManaged: true }))
   assert.equal(control.sdk_provider_binding_revision, revision)
   assert.deepEqual(control.native_mcp_group_ids, ['inventory'])
@@ -353,7 +381,9 @@ test('受控 SDK 从空名登记后使用同一固定来源装配 R02，并阻�
   assert.deepEqual(saved.business_control.native_mcp_group_ids, ['inventory'])
   assert.equal(saved.web_base_path, null)
   const compose = readJson(join(fx.target, 'compose.yaml')).services.dsh
-  assertNativeSdkProfile(fx.target)
+  assertNativeSdkProfile(readJson(join(fx.root, 'runtime-observation.json')).controlPatch)
+  assert.deepEqual(readJson(originFile), origin)
+  assert.equal(readFileSync(join(project, 'local.txt'), 'utf8'), '保留工作副本')
   for (const target of ['/opt/hep-sdk-r02', '/opt/harness-sdk-control/control.sock', '/opt/harness-sdk-control/capability', '/opt/harness-sdk/control.patch.json']) {
     assert.equal(compose.volumes.find(volume => volume.target === target)?.read_only, true)
   }
@@ -406,28 +436,34 @@ test('SDK 公开入口在无效 Profile、输入、已有取消时先拒绝，�
 
 test('SDK 准备取消保留原实例，缺 HOME 和 Docker 同名归属也会拒绝', t => {
   const fx = fixture(t)
+  const first = fx.run([], 'old-completed')
+  assert.equal(first.status, 0, first.stderr)
   const home = join(fx.target, 'dsh-home')
-  const old = { profile: 'sdk', mode: 'verification', name, home_directory: home, asset_root: fx.data, source_id: source,
-    workspace_id: 'workspace-fixture-sdk', sdk_operation_id: 'old-completed', status: 'completed' }
-  const bytes = JSON.stringify(old) + '\n'
-  write(fx.registration, bytes)
+  const bytes = readFileSync(fx.registration, 'utf8')
+  const callsBefore = fx.commands()
+  const foreignHome = join(fx.root, 'foreign-home')
+  renameSync(home, foreignHome)
   const missingHome = fx.run()
   assert.equal(missingHome.status, 1)
   assert.match(missingHome.stderr, /HOME/)
-  assert.deepEqual(fx.commands(), [])
-  const foreignHome = join(fx.root, 'foreign-home')
-  mkdirSync(foreignHome)
+  assert.deepEqual(fx.commands(), callsBefore)
   symlinkSync(foreignHome, home)
   assert.match(fx.run().stderr, /HOME/)
-  assert.deepEqual(fx.commands(), [])
+  assert.deepEqual(fx.commands(), callsBefore)
   unlinkSync(home)
-  mkdirSync(home)
+  renameSync(foreignHome, home)
   write(join(fx.root, 'cancel-image'), '')
   const cancelled = fx.run()
   assert.equal(cancelled.status, 1)
   assert.equal(JSON.parse(cancelled.stdout).status, 'stopped')
   assert.equal(readFileSync(fx.registration, 'utf8'), bytes)
-  assert.equal(fx.commands().some(args => args[0] === 'compose'), false)
+  assert.equal(fx.commands().slice(callsBefore.length).some(args => args[0] === 'compose'), false)
+  const unowned = fixture(t)
+  const unownedFile = join(unowned.target, 'project-workspace', 'local.txt')
+  write(unownedFile, '保留无归属文件')
+  assert.match(unowned.run().stderr, /保留的业务工作副本缺少来源回执/)
+  assert.equal(readFileSync(unownedFile, 'utf8'), '保留无归属文件')
+  assert.equal(existsSync(join(unowned.target, 'project-workspace-source.json')), false)
   const foreign = fixture(t)
   write(join(foreign.root, 'foreign-name'), '')
   assert.match(foreign.run().stderr, /Docker 中已存在同名/u)

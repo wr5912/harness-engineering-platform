@@ -201,7 +201,7 @@ async function writeScheduleResponse(bridge: ApiBridge, base: BusinessContext, e
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('缺少日程操作参数')
   const previous = edit ? (await readOwnedSchedule(bridge, base, input.id, 'session:prompt')).task : undefined
   if (previous && !prepareScheduleEdit(input, previous))
-    return Response.json({ rpcId: envelope.rpcId, result: { ok: true, value: { id: previous.id, code: 'schedule_conflict' } } })
+    return Response.json({ type: 'server-response', rpcId: envelope.rpcId, result: { ok: true, value: { id: previous.id, code: 'schedule_conflict' } } })
   const target = previous?.target ?? input.target
   if (target?.kind !== 'session' || typeof target.sessionId !== 'string') throw new Error('自动化任务须选择本人已有会话')
   const sessionId = target.sessionId, owner = bridge.control.sessionContext(base, sessionId)
@@ -271,11 +271,11 @@ async function ownedWorkspaceResponse(response: Response, control: BusinessContr
   return new Response(JSON.stringify(result), { status: response.status, headers })
 }
 
-async function bindCreatedSession(ctx: Context, bridge: ApiBridgeOptions, response: Response, admission: Admission,
+async function confirmCreatedSession(ctx: Context, bridge: ApiBridgeOptions, response: Response, admission: Admission,
   trace: SessionTrace) {
   const result = await response.clone().json() as { result?: { ok?: boolean; value?: { sessionId?: string } } }
   if (!result.result?.ok || !result.result.value?.sessionId) return
-  bridge.control.bindSession(admission.context, result.result.value.sessionId)
+  bridge.control.sessionContext(admission.context, result.result.value.sessionId)
   ;(ctx as any).remoteAccess.invalidate(admission.peer.principal)
   await bridge.connection.synchronizeNewSession().catch(error => logBusinessSessionFailure(trace, 'runtime-session-sync', 503, error))
 }
@@ -318,7 +318,7 @@ async function forwardNativeRpc(bridge: ApiBridge, req: IncomingMessage, res: Se
   if (endpoint === 'workspace/create') response = await ownedWorkspaceResponse(response, control, admission.context)
   if (endpoint === 'session/create' || endpoint === 'session/fork') {
     request.stage = 'runtime-session-binding'
-    await bindCreatedSession(ctx, bridge, response, admission, trace)
+    await confirmCreatedSession(ctx, bridge, response, admission, trace)
   }
   request.stage = 'runtime-response'
   await sendFetch(res, response)

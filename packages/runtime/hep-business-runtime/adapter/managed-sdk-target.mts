@@ -1,14 +1,15 @@
 import { execFile } from 'node:child_process'
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, realpathSync } from 'node:fs'
-import { isAbsolute, join, relative } from 'node:path'
+import { join, relative } from 'node:path'
 import { promisify } from 'node:util'
 import { inspectImage } from '@harness-engineering-platform/hep-deploy/image'
 import { tryConfigLock } from '../../../host/hep-context/contracts/config-lock.ts'
-import { ensureDirectory, initInstanceWorkspace, requirePlatformLayout } from '../../../host/hep-context/contracts/directory-layout.ts'
+import { ensureDirectory, requirePlatformLayout } from '../../../host/hep-context/contracts/directory-layout.ts'
 import { managedRuntimeFileRoot } from './instance-assets.ts'
 import { InstanceRegistry, businessSourceIdentity, instanceBelongsToWorkspace, instancesRoot, workspaceDescriptor } from './evaluation-workspace.mts'
 import { composeProcessEnvironment } from '../../../host/hep-context/contracts/docker-process-environment.ts'
 import { verifyRuntimeDshVersion } from './instance-execution.mts'
+import { initializeManagedProject } from './managed-project-projection.mts'
 import { acquireManagedInstanceLock } from './managed-instance-host-lock.mts'
 import { managedProjectName, readManagedLaunchRegistration, scopedManagedProject, verifyManagedDockerRegistration } from './managed-instance-target.mts'
 import { runtimeRoleLabel } from './runtime-role.mts'
@@ -69,14 +70,10 @@ async function verifyNewSdkTarget(name: string, project: string, container: stri
   if (stat(home) && !stat(home)?.isDirectory()) throw new Error('实例 HOME 必须是实体目录')
 }
 
-function prepareManagedSdkWorkspace(program: string, dataRoot: string, directory: string, name: string, source: Json) {
-  if (source.harness_schema_version !== '3.0') return
+function prepareManagedSdkWorkspace(program: string, dataRoot: string, directory: string, name: string, source: Json, registry: InstanceRegistry) {
   const root = requirePlatformLayout(program, dataRoot)
   if (directory !== join(dataRoot, '.hep/state/instances', name)) throw new Error('原生托管实例必须使用目录合同中的实例根')
-  const seed = source.harness_runtime?.project_workspace?.path
-  const candidate = source.candidate_source_root
-  if (seed !== undefined && (typeof candidate !== 'string' || !isAbsolute(candidate))) throw new Error('SDK 项目种子缺少有效的固定来源')
-  initInstanceWorkspace(root, name, seed === undefined ? {} : { seed: join(candidate, seed) })
+  initializeManagedProject(registry, root, name, directory, source)
   ensureDirectory(root, relative(root, managedRuntimeFileRoot(directory, source.harness_schema_version, 'sdk')))
 }
 
@@ -99,7 +96,7 @@ export async function bindManagedSdkTarget(program: string, dataRoot: string, na
         dataRoot, legacyRoots: workspace?.legacyRoots ?? [] }, signal)
     } else await verifyNewSdkTarget(name, project, container, home, hasControl, signal)
     signal.throwIfAborted()
-    prepareManagedSdkWorkspace(program, dataRoot, directory, name, source)
+    prepareManagedSdkWorkspace(program, dataRoot, directory, name, source, registry)
     return { directory, home, manifest, workspace: workspace?.id ?? null, project, container, registry, release: lockSdk(directory) }
   } finally { releaseHost() }
 }

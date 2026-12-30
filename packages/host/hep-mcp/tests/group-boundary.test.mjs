@@ -1,13 +1,42 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
+import { setImmediate } from 'node:timers/promises'
 import test from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import * as control from '@harness-engineering-platform/hep-business-control/runtime-control'
+import { callSelectedTool } from '@harness-engineering-platform/hep-mcp/client-core'
+import { withDraftInstance } from '@harness-engineering-platform/hep-mcp/draft-bindings'
 import * as manager from '@harness-engineering-platform/hep-mcp/platform-gateway'
 import * as signedRead from '@harness-engineering-platform/hep-mcp/signed-read'
+import { compositionGroup, currentDraftInstance } from '../contracts/composition-context.ts'
 import * as plugin from '../lib/index.js'
+
+test('分开构建的网关和草稿入口共享组合上下文，并隔离并发调用', async () => {
+  const name = 'read_inventory'
+  const tools = [{ name, inputSchema: { type: 'object', additionalProperties: false } }]
+  const server = { id: 'platform-compositions', enabled: true, platformComposition: true,
+    publishedTools: [{ toolName: name }], tools: { mode: 'all', names: [] },
+    platformClient: {
+      listTools: async () => ({ tools }),
+      async callTool() {
+        await setImmediate()
+        return { group: compositionGroup.getStore(), draft: currentDraftInstance() }
+      },
+    },
+  }
+  const invoke = groupId => {
+    const group = { id: groupId, members: [{ serverId: server.id, names: [name] }] }
+    const draft = { instanceId: groupId, sourceDigest: '0'.repeat(64) }
+    return withDraftInstance(draft, async () => {
+      assert.deepEqual(await callSelectedTool({ kind: 'group', group, servers: [server] }, 2, name, {}), { group: groupId, draft })
+      assert.equal(compositionGroup.getStore(), undefined)
+    })
+  }
+  await Promise.all([invoke('inventory-a'), invoke('inventory-b')])
+  assert.equal(currentDraftInstance(), undefined)
+})
 
 test('原生组合分组仅发布选中的已证明读取工具，平台工具与资源请求均被拒绝', async t => {
   assert.equal(signedRead.withSignedReadDispatch, control.withSignedReadDispatch)

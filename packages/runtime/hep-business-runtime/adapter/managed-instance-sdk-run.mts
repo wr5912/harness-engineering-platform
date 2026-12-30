@@ -100,7 +100,7 @@ async function prepareAndRunSdk(root: string, options: NonNullable<ReturnType<ty
     checkpoint(signal)
     const pinned = { ...withPolicy, image: { ...source.image, local_image_tag: image.image_tag, image_id: image.image_id,
       build_fingerprint: image.image_build_fingerprint, platform: image.platform } }
-    const contract = prepareManagedSdkProjection(program, root, bound.directory, pinned, image.image_id, bound.manifest)
+    const contract = prepareManagedSdkProjection(program, root, bound.directory, pinned, image.image_id)
     checkpoint(signal)
     const controlRoot = dirname(program)
     if (contract.harness_schema_version === '3.0') {
