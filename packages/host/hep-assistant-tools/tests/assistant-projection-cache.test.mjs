@@ -42,9 +42,27 @@ test('管理会话的用户输入、重试清理和退役任务记录可写入�
   }
   const retry = () => append('llm/retry', { turn: 1, step: 1, provider: 'basic', retry: 1, retryId: 'retry-basic', maxRetries: 2, delayMs: 1, policyKey: TOOL_INPUT_JSON_RETRY_POLICY })
   check()
-  record({ kind: 'task', task: '检查会话', context: {} })
+  record({ kind: 'task', task: '检查会话', context: { composition_id: 'report' } })
+  assert.equal(assistantProjection.wire.view(state()).notice_subject, 'composition:report')
+  const notices = [{ id: 'job:1', revision: '1', title: '需要继续' }]
+  record({ kind: 'notices', owner_session_id: 'another', notices })
+  assert.equal(state().notices, undefined)
+  record({ kind: 'notices', owner_session_id: state().session_id, notices })
+  assert.deepEqual(state().notices, notices)
+  assert.equal(state().proposals.length, 0)
   record({ kind: 'task', context: {} })
   assert.equal(Object.hasOwn(state(), 'task'), false)
+  assert.equal(state().notices, undefined)
+  const proposal = { id: 'p1', owner_session_id: state().session_id, domain: 'mcp', action: 'publishComposition',
+    input: { compositionId: 'submit' } }
+  record({ ...proposal, kind: 'proposal', state: 'running' })
+  record({ ...proposal, kind: 'settlement', state: 'failed', owner_session_id: 'another' })
+  assert.equal(state().notice_subject, undefined)
+  record({ ...proposal, kind: 'settlement', state: 'failed' })
+  assert.equal(assistantProjection.wire.view(state()).notice_subject, 'composition:submit')
+  assert.equal(assistantProjection.wire.view(state()).notice_owner, undefined)
+  record({ kind: 'task', context: {} })
+  assert.equal(state().notice_subject, undefined)
   user()
   append('turn/start', { turn: 1 })
   retry()

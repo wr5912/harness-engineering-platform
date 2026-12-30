@@ -46,7 +46,7 @@ type WorkflowArtifactContext = Pick<WorkflowContext, 'runId' | 'shared'> & { con
 export type WorkflowPreparation = Pick<WorkflowContext, 'call' | 'sessionScoped' | 'callerModel'>
 export type CompositionWorkflow = {
   responseMode?: 'complete'
-  native?: { digest(config: CompositionConfig): string; freeze?(config: CompositionConfig): string; bundle?: LfxBundle }
+  native?: { digest(config: CompositionConfig): string; freeze?(config: CompositionConfig): string; bundle?: LfxBundle; operations?: ReadonlyMap<string, ReadonlySet<string>> }
   inputSchema: Record<string, any>
   outputSchema?: Record<string, any>
   sourceDigest: string

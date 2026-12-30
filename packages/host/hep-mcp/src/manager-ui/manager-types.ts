@@ -23,6 +23,7 @@ export type ConfigurationValue = Omit<McpConfigurationView['value'], 'servers' |
 export type Draft = ConfigurationValue & { revision: string }
 export type ConfigurationState = {
   status: string; revision: string; value: ConfigurationValue; writable?: boolean; publicUrl?: string
+  contractImpacts?: Record<string, ReactNode[]>
   contractStatuses?: Record<string, ContractStatus>
 }
 export type ConfigurationOperation =

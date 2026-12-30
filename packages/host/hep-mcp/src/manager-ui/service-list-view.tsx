@@ -66,3 +66,17 @@ export function renderServiceList(React: typeof import('react'), {
     </select></label><button type="button" onClick={addServer}>接入服务</button></div>
   </>
 }
+
+export function renderContractChange(React: typeof import('react'), currentContract?: ContractStatus, impacts?: import('react').ReactNode[]) {
+  return currentContract && (currentContract.change || impacts?.length) ? <details open={currentContract.state !== 'ready'}>
+    <summary>最近接口变化与编排影响</summary>
+    {currentContract.change && <div>
+      <time dateTime={currentContract.change.at}>{new Date(currentContract.change.at).toLocaleString()}</time>
+      {' · '}{currentContract.change.action === 'compatible_catalog_update' ? '兼容变化已自动接收'
+        : currentContract.change.action === 'mcp_contract_accepted' ? '已确认新合同' : '需要服务管理员核对'}
+      <p><code>{currentContract.change.previous}</code> → <code>{currentContract.change.current}</code></p>
+      <ul>{currentContract.change.differences.map((text, index) => <li key={index}>{text}</li>)}</ul>
+    </div>}
+    {impacts}
+  </details> : null
+}

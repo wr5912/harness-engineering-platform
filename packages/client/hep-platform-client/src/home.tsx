@@ -1,3 +1,4 @@
+import { HomeNotices, EmptyContinuations } from './assistant/notices.tsx'
 import { background } from '@harness-engineering-platform/hep-context/background'
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
@@ -83,6 +84,25 @@ function ShortcutIcon({ mode }: { mode: Exclude<HomeMode, 'general'> }) {
     {mode === 'build' ? <><path d="m12 2 9 5-9 5-9-5 9-5Zm-9 5v10l9 5 9-5V7M12 12v10"/></> : mode === 'evaluate' ? <><path d="M4 19V5m4 14v-6m4 6V9m4 10v-9m4 9v-4M3 19h18"/></> : mode === 'improve' ? <><path d="m12 2 1.7 6.3L20 10l-6.3 1.7L12 18l-1.7-6.3L4 10l6.3-1.7L12 2ZM19 17l.7 2.3L22 20l-2.3.7L19 23l-.7-2.3L16 20l2.3-.7L19 17Z"/></> : <><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01M11 7.5h7M11 16.5h7"/></>}
   </svg>
 }
+const sessionActions = [
+  { status: 'waiting', tone: 'warning', label: '待确认' },
+  { status: 'unknown', tone: 'warning', label: '操作待核对' },
+  { status: 'running', tone: 'blue', label: '运行中' },
+  { status: 'unknown', tone: 'warning', label: '待处理' },
+] as const
+
+function runAction(run: RecentRun) {
+  const time = run.finished_at || run.created_at
+  const at = time ? new Date(time).toLocaleString() : '时间未记录'
+  if (!['completed', 'failed', 'cancelled'].includes(run.status ?? '')) {
+    return { at, tone: 'blue', status: run.status ?? 'unknown', label: runExecutionLabel(run.status), action: '查看进度' } as const
+  }
+  const failed = run.status === 'failed' || run.effective_verdict === 'failed'
+  const label = run.status === 'failed' ? '执行失败' : run.effective_verdict === 'failed' ? '结果待处理'
+    : run.effective_verdict === 'inconclusive' ? '结论待核实' : '结论待核对'
+  return { at, tone: failed ? 'danger' : 'warning', status: failed ? 'failed' : 'unknown', label, action: '查看结果' } as const
+}
+
 function ContinueIcon({ kind, tone }: { kind: 'session' | 'job' | 'run'; tone: 'warning' | 'danger' | 'blue' }) {
   return <span className="harness-continue-icon" data-tone={tone} aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
     {kind === 'session' ? <><path d="M12 3a9 9 0 1 0 9 9 9 9 0 0 0-9-9Z"/><path d="M12 7v5m0 4h.01"/></> : kind === 'job' ? <><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></> : <><path d="M4 19V5m0 14h16M8 16v-4m4 4V8m4 8v-6"/></>}
@@ -442,32 +462,32 @@ export function HomePage({ catalog, account, rpc, updates, sessions, assistant, 
     {!assets && state.status !== 'error' && <LoadingIndicator label="读取仓库" block />}
     {assets && <div className="harness-home-workspace"><div className="harness-home-primary"><section className="harness-card harness-continue" aria-label="继续处理" aria-busy={continueLoading}>
       <div className="harness-section-heading"><h2>继续处理{continueLoading && continuations.length > 0 && <LoadingIndicator label="更新继续处理事项" />}</h2>{mixedContinuations ? <Menu open={continueMenuOpen && active} anchor={continueAllButton} compact autoFocus align="end" listClassName="harness-home-more-menu" items={[{ id: 'sessions', label: '管理对话' }, { id: 'evaluation', label: '评测记录' }]} onClose={() => setContinueMenuOpen(false)} onSelect={id => { setContinueMenuOpen(false); navigate(id === 'sessions' ? 'conversations' : { page: 'evaluation', tab: 'runs' }) }} /> : continueAllButton}</div>
-      {sessionError && <p role="alert">{sessionError}</p>}
-      {sessionListError && <p role="alert">{sessionListError}</p>}
+      <HomeNotices/>
+      {sessionError && <p role="alert">{sessionError}</p>}{sessionListError && <p role="alert">{sessionListError}</p>}
       {projectionError && <p role="alert">{projectionError}</p>}
       {continueError && <p role="alert">评测任务：{continueError}</p>}
       {runPhase === 'error' && <p role="alert">最近 Run：{runError}，继续处理暂无法核对全部结果。</p>}
       {continueLoading && !continuations.length && <LoadingIndicator label="读取继续处理事项" block />}
-      {!continueLoading && runPhase === 'ready' && !continuations.length && !sessionError && !sessionListError && !projectionError && !continueError && <p>暂无需要继续的任务。</p>}
+      {!continueLoading && runPhase === 'ready' && !continuations.length && !sessionError && !sessionListError && !projectionError && !continueError && <EmptyContinuations/>}
       <div className="harness-continue-list">
         {visibleContinuations.map(entry => {
           if (entry.kind === 'session') {
-            const { id, row, projection } = entry.item
-            const status = projection.pending_proposals ? 'waiting' : projection.unknown_proposals ? 'unknown' : row.running ? 'running' : 'unknown'
+            const { id, row, priority } = entry.item
+            const { status, tone, label } = sessionActions[priority]
             return <article className="harness-continue-item" key={id}>
-          <ContinueIcon kind="session" tone={status === 'waiting' || status === 'unknown' ? 'warning' : 'blue'}/>
-          <div className="harness-continue-content"><div className="harness-continue-title"><strong>{row.displayTitle}</strong><span className="harness-run-state" data-status={status}>{projection.pending_proposals ? '待确认' : projection.unknown_proposals ? '操作待核对' : row.running ? '运行中' : '待处理'}</span></div><small>管理任务 · {new Date(row.updatedAt).toLocaleString()}</small></div>
+          <ContinueIcon kind="session" tone={tone}/>
+          <div className="harness-continue-content"><div className="harness-continue-title"><strong>{row.displayTitle}</strong><span className="harness-run-state" data-status={status}>{label}</span></div><small>管理任务 · {new Date(row.updatedAt).toLocaleString()}</small></div>
           <button type="button" onClick={() => { void assistant.select(id).then(() => navigate('conversations')).catch(error => setSessionError(error instanceof Error ? error.message : '无法打开原会话')) }}>继续原会话</button>
             </article>
           }
           if (entry.kind === 'run') {
             const run = entry.item
-            const failed = run.status === 'failed' || run.effective_verdict === 'failed'
-            const running = !['completed', 'failed', 'cancelled'].includes(run.status ?? '')
+            const { tone, status, at, label, action } = runAction(run)
             return <article className="harness-continue-item" key={`run/${run.id}`}>
-              <ContinueIcon kind="run" tone={failed ? 'danger' : running ? 'blue' : 'warning'}/>
-              <div className="harness-continue-content"><div className="harness-continue-title"><strong>{agentName(run.agent_id)} · {versionName(run.experiment_id)} · {objectType(run.experiment_id)}评测</strong><span className="harness-run-state" data-status={running ? run.status ?? 'unknown' : failed ? 'failed' : 'unknown'}>{running ? runExecutionLabel(run.status) : run.status === 'failed' ? '执行失败' : run.effective_verdict === 'failed' ? '结果待处理' : run.effective_verdict === 'inconclusive' ? '结论待核实' : '结论待核对'}</span></div><small>最近 Run · {runExecutionLabel(run.status)} · {runVerdictLabel(run.status, run.effective_verdict)} · {run.finished_at || run.created_at ? new Date(run.finished_at || run.created_at || '').toLocaleString() : '时间未记录'}</small></div>
-              <button type="button" onClick={() => navigate({ page: 'evaluation', tab: 'runs', agent_id: run.agent_id, experiment_id: run.experiment_id, run_id: run.id })}>{running ? '查看进度' : '查看结果'}</button>
+              <ContinueIcon kind="run" tone={tone}/>
+              <div className="harness-continue-content"><div className="harness-continue-title"><strong>{agentName(run.agent_id)} · {versionName(run.experiment_id)} · {objectType(run.experiment_id)}评测</strong><span className="harness-run-state" data-status={status}>{label}</span></div>
+                <small>最近 Run · {runExecutionLabel(run.status)} · {runVerdictLabel(run.status, run.effective_verdict)} · {at}</small></div>
+              <button type="button" onClick={() => navigate({ page: 'evaluation', tab: 'runs', agent_id: run.agent_id, experiment_id: run.experiment_id, run_id: run.id })}>{action}</button>
             </article>
           }
 

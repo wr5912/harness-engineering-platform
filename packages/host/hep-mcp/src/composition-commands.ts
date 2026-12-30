@@ -1,3 +1,4 @@
+import { compositionContractImpact, reviewTools } from './composition-contracts.ts'
 import { randomUUID } from 'node:crypto'
 import { currentBusinessContext, type getBusinessControl } from '@harness-engineering-platform/hep-business-control/runtime-control'
 import { background } from '@harness-engineering-platform/hep-context/background'
@@ -9,7 +10,7 @@ import { compositionConfig, type CompositionConfig } from '../contracts/composit
 import { isReservedCompositionToolName } from '../contracts/connections.ts'
 import { bindCurrentFrozenSource } from '../contracts/lfx-frozen-assets.ts'
 import type { CompositionExecutionContext } from '../contracts/composition-runtime.ts'
-import { compositionContractDrift, compositionInput, dryRunComposition, executeComposition, type McpRegistry } from './executor.ts'
+import { compositionInput, dryRunComposition, executeComposition, type McpRegistry } from './executor.ts'
 import { candidateDigest, checkedReadProof, digestPattern, executionContext, failure, resolvedVersion, resolveInRegistry, success, type ReadProof } from './composition-resolution.ts'
 import { prepareCompositionCandidate } from './composition-version.ts'
 
@@ -216,6 +217,17 @@ function verifyPublicationCandidate(request: CatalogRequest['request'], { resolv
   return success({ digest, publishedVersionId, publicationConfig })
 }
 
+async function verifyContracts(assetRoot: string, catalog: CatalogRequest['catalog'], { resolved, actual }: ResolvedCommand) {
+  const impacts = await compositionContractImpact(resolved.registry, resolved.config, catalog)
+  if (impacts.some(item => item.state === 'unverified')) return failure('contract_unverified', '无法核实所依赖的上游合同，请检查连接后重新探测', { impacts })
+  const tools = reviewTools(impacts)
+  if (tools.length) return failure('spec_drift', '组合依赖的工具合同已变化，需复核后发布', { tools, impacts })
+  if (resolved.registry.contracts?.catalogs && (await resolvedVersion(assetRoot, resolved, catalog)).implementationDigest !== actual.implementationDigest) {
+    return failure('conflict', '验证期间依赖已变化，请重新预览后发布')
+  }
+  return success(impacts)
+}
+
 async function publishVersion(state: CommandState, { catalog, revision, request }: CatalogRequest, candidate: ResolvedCommand) {
   const { assetRoot, compositionsFile, readProof } = state
   const verification = verifyPublicationCandidate(request, candidate)
@@ -223,8 +235,6 @@ async function publishVersion(state: CommandState, { catalog, revision, request 
   const { digest, publishedVersionId, publicationConfig } = verification.value
   const { resolved, actual } = candidate
   const dry = { ...await dryRunComposition(resolved.registry, resolved.config, request.input ?? {}, catalog), candidateDigest: digest }
-  const drift = await compositionContractDrift(resolved.registry, resolved.config, catalog)
-  if (drift.length) return failure('spec_drift', '组合依赖的工具合同已变化，需复核后发布', { tools: drift })
   const entry = catalog.compositions.find(item => item.id === request.compositionId)!
   const files = bundlePublicationFiles(state, catalog, entry, candidate)
   const replacesCurrent = entry.publishedVersionId !== undefined && entry.publishedVersionId !== publishedVersionId
@@ -237,16 +247,30 @@ async function publishVersion(state: CommandState, { catalog, revision, request 
   const legacyContract = resolved.config.engine === 'lfx' ? undefined : {
     contract: resolved.contract, contractDigest: resolved.contractDigest, sourceDigest: resolved.sourceDigest,
   }
+  const verified = await verifyContracts(assetRoot, catalog, candidate)
+  if (!verified.ok) return verified
+  const impacts = verified.value
   publishCompositionVersion(entry, publicationConfig, actual.implementationDigest, legacyContract, proof)
   const saved = writeCompositions(compositionsFile, catalog, revision, undefined, files)
-  if (request.receipt === 'compact' || saved.cleanupError) return await savedComposition(state, request, entry.id, saved, entry, dry)
-  const publication = { compositionId: entry.id, versionId: entry.publishedVersionId, flowDigest: entry.published?.flowDigest, contractDigest: resolved.contractDigest }
+  if (saved.cleanupError) return await savedComposition(state, request, entry.id, saved, entry, dry)
+  const current = state.readCatalog().byId.get(entry.id)
+  if (current?.publishedVersionId !== publishedVersionId || current.published?.implementation !== actual.implementationDigest
+    || current.published?.flowDigest !== publicationConfig.flowDigest) {
+    return failure('publication_unverified', '发布写入后回读不一致，请先核对当前发布，勿重复提交', { compositionId: entry.id, publishedVersionId, committed: true })
+  }
+  const publication = { compositionId: entry.id, versionId: publishedVersionId, flowDigest: current.published.flowDigest,
+    contractDigest: resolved.contractDigest, implementationDigest: actual.implementationDigest, candidateDigest: digest, verified: true, impacts }
+  if (request.receipt === 'compact') {
+    const compact = await savedComposition(state, request, entry.id, saved, entry, dry)
+    return compact.ok ? success({ ...compact.value, publication }) : compact
+  }
   return success({ ...await publicationState(state.listState), publication, dry })
 }
 
 async function previewCommand({ catalog, revision, request }: CatalogRequest, { resolved, actual, publicationConfig }: ResolvedCommand) {
   const dry = await dryRunComposition(resolved.registry, resolved.config, request.input ?? {}, catalog)
-  const candidate = publicationConfig ? { candidateDigest: candidateDigest(resolved), candidateVersionId: compositionVersionId(publicationConfig) } : {}
+  const impacts = await compositionContractImpact(resolved.registry, resolved.config, catalog)
+  const candidate = publicationConfig ? { impacts, candidateDigest: candidateDigest(resolved), candidateVersionId: compositionVersionId(publicationConfig) } : {}
   if (request.receipt !== 'compact') return success({ ...dry, version: actual, ...candidate })
   const { ok, mode, upstreamRequests, checks, unverified } = dry
   return success({ compositionId: request.compositionId, revision, ok, mode, upstreamRequests, checks, unverified,

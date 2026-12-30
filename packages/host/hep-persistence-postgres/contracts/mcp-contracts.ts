@@ -18,10 +18,12 @@ export type ContractService = { id: string; kind: 'openapi' | 'mcp'; url: string
 export type ContractObservation =
   { at: string; latencyMs: number } & ({ catalog: ContractCatalog } | { error: ContractError; stage: ContractStage })
 export type ContractStatus = { at: string; state: 'ready' | ContractError; drift: string[]; stage?: ContractStage;
+  change?: { at: string; action: string; previous: string; current: string; changedTools: string[]; differences: string[] }
   lkgDigest?: string; pendingDigest?: string; protocolVersion?: string }
 
 export interface McpCatalogPolicy {
   compareCatalog(previous: ContractCatalog | undefined, candidate: ContractCatalog): { lkg: ContractCatalog; drift: string[] }
+  changes(previous: ContractCatalog, candidate: ContractCatalog): { changedTools: string[]; differences: string[] }
   contractDigest(value: unknown): string
 }
 

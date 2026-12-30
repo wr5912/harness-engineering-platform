@@ -27,7 +27,8 @@ import { compositionGroup } from '../contracts/composition-context.ts'
 import { compositionExecutionDigest, createCompositionExecutionStore } from '@harness-engineering-platform/hep-mcp/execution-receipts'
 import { businessRpcDigest } from '@harness-engineering-platform/hep-business-control/runtime-transport'
 import type { McpContractStore } from '@harness-engineering-platform/hep-persistence-postgres/mcp-contracts'
-import { contractDigest, type ContractCatalog, type ContractStatus } from '../contracts/contract-catalog.ts'
+import { compositionSteps, contractReferences, dependencyDefinitions } from './composition-contracts.ts'
+import { contractDigest, type ContractCatalog } from '../contracts/contract-catalog.ts'
 import { resolveComposition } from './composition-version.ts'
 import { validateCompositionValue, type CompositionReadLeaf, type CompositionReadProof } from '../contracts/composition-contract.ts'
 import { currentSdkSignedRead } from '@harness-engineering-platform/hep-mcp/signed-read'
@@ -127,19 +128,6 @@ function canonical(value: any): string {
   return JSON.stringify(Array.isArray(value) ? value.map(item => JSON.parse(canonical(item))) : value && typeof value === 'object'
     ? Object.fromEntries(Object.keys(value).sort().filter(key => value[key] !== undefined).map(key => [key, JSON.parse(canonical(value[key]))])) : value)
 }
-function dependencyDefinitions(config: CompositionConfig | undefined, catalog?: Catalog, path = new Set<string>()): any {
-  if (!config) return null
-  const normalized = compositionConfig(config)
-  if (normalized.kind !== 'composite') return normalized
-  return { ...normalized, dependencies: normalized.steps!.map(step => {
-    const key = `${step.compositionId}:${step.versionId}`
-    if (path.has(key)) throw new Error('组合版本存在循环引用')
-    if (!catalog) throw new Error('固定组合依赖需要完整版本目录')
-    return { compositionId: step.compositionId, versionId: step.versionId,
-      definition: dependencyDefinitions(versionConfig(catalog, step.compositionId, step.versionId), catalog, new Set([...path, key])) }
-  }) }
-}
-
 function dependencyIdentity(definition: any): any {
   if (!definition) return definition
   const { implementation: _implementation, dependencies, ...config } = definition
@@ -168,39 +156,6 @@ function connectionIdentities(definition: any, registry?: McpRegistry): any[] {
   })
 }
 
-function contractReferences(registry: McpRegistry, definition: any) {
-  const references = new Map<string, Set<string> | undefined>()
-  function referenceOperation(connectionId: string | undefined, operationId: string) {
-    if (!connectionId) return
-    if (!references.has(connectionId)) references.set(connectionId, new Set())
-    references.get(connectionId)?.add(operationId)
-  }
-  function visit(entry: any) {
-    if (!entry) return
-    if (entry.workflow) for (const id of compositionWorkflow(entry, registry.extension)?.connections(entry) ?? []) references.set(id, undefined)
-    if (entry.kind === 'composite') {
-      for (const child of entry.dependencies) visit(child.definition)
-      return
-    }
-    if (entry.kind === 'workflow') return
-    if (entry.kind === 'threat-stage') {
-      for (const id of [entry.bindings.socConnectionId, entry.bindings.reportConnectionId]) references.set(id, undefined)
-      return
-    }
-    for (const step of compositionSteps(entry, registry.extension)) referenceOperation(step.connectionId, step.operationId)
-  }
-  visit(definition)
-  return references
-}
-
-export async function compositionContractDrift(registry: McpRegistry, config: CompositionConfig, catalog: Catalog, known?: Map<string, ContractStatus>) {
-  if (!registry.contracts && !known) return []
-  const references = contractReferences(registry, dependencyDefinitions(config, catalog))
-  if (!references.size) return []
-  const statuses = known ?? await registry.contracts?.status([...references.keys()])
-  return [...references].flatMap(([service, names]) => (statuses?.get(service)?.drift ?? [])
-    .filter(name => !names || names.has(name)).map(tool => ({ service, tool })))
-}
 type ContractCatalogs = ReadonlyMap<string, ContractCatalog>
 type ProviderSource = { path: string[]; reference: CompositionProviderReference }
 
@@ -236,13 +191,13 @@ function implementationExtension(workflowSourceTree: any, config?: CompositionCo
   }
 }
 
-function implementationContracts(dependencies: any, registry?: McpRegistry, contractCatalogs?: ContractCatalogs) {
+function implementationContracts(dependencies: any, registry?: McpRegistry, contractCatalogs?: ContractCatalogs, catalog?: Catalog) {
   if (!registry || !contractCatalogs?.size) return []
-  return [...contractReferences(registry, dependencies)].sort(([left], [right]) => left.localeCompare(right)).flatMap(([id, names]) => {
+  return [...contractReferences(registry, dependencies, catalog)].sort(([left], [right]) => left.localeCompare(right)).flatMap(([id, names]) => {
     const upstream = contractCatalogs.get(id)
-    if (!upstream) return []
+    if (!upstream || names?.size === 0) return []
     const tools = upstream.tools.filter(tool => !names || names.has(tool.name))
-      .map(({ name, fixed, fields }) => ({ name, fixed, fields }))
+      .map(({ name, fixed, fields, definition }) => ({ name, fixed, fields, ...(definition?.outputSchema ? { output: definition.outputSchema } : {}) }))
     return [{ id, tools }]
   })
 }
@@ -257,7 +212,7 @@ function compositionImplementation(config?: CompositionConfig, extension?: Compo
   const providers: ProviderSource[] = []
   const workflowSourceTree = workflowImplementationSources(dependencies, providers, extension, catalog)
   const businessExtension = implementationExtension(workflowSourceTree, config, runtime, provider)
-  const contracts = implementationContracts(dependencies, registry, contractCatalogs)
+  const contracts = implementationContracts(dependencies, registry, contractCatalogs, catalog)
   const implementationDigest = createHash('sha256').update(canonical({ sourceDigest, businessExtension, definition, dependencies: dependencyIdentity(dependencies), ...(providers.length ? { providers } : {}),
     connections: connectionIdentities(dependencies, registry), ...(contracts.length ? { contracts } : {}) })).digest('hex')
   const contractDigest = compositionBinding(config, extension)?.contractDigest
@@ -288,7 +243,7 @@ export async function compositionVersion(assetRoot: string, config?: Composition
 
 export async function implementationIdentity(config?: CompositionConfig, extension?: CompositionExtension, catalog?: Catalog, registry?: McpRegistry) {
   const contracts = config && registry?.contracts?.catalogs
-    ? await registry.contracts.catalogs([...contractReferences(registry, dependencyDefinitions(config, catalog)).keys()])
+    ? await registry.contracts.catalogs([...contractReferences(registry, dependencyDefinitions(config, catalog), catalog)].filter(([, names]) => names?.size !== 0).map(([id]) => id))
     : undefined
   return compositionImplementation(config, extension, catalog, registry, contracts)
 }
@@ -334,18 +289,6 @@ export function compositionInput(input: Record<string, any>, config?: Compositio
   if (config?.flow) compositionAssetInput(compositionRuntime(config, extension)).validateAsset(asset)
   const normalized = { asset, limit: inputLimit(input.limit) }
   return resolved ? validateCompositionValue(resolved.contract, 'input', normalized) : normalized
-}
-
-function compositionSteps(config?: CompositionConfig, extension?: CompositionExtension) {
-  if (config?.flow) {
-    const flow = compositionRuntime(config, extension)?.flow
-    if (!flow) throw new Error('业务组合扩展尚未装载')
-    return flow.steps(config)
-  }
-  return [
-    { step: 'asset', title: '查询资产', connectionId: config?.connectionId, operationId: 'get_asset', input: { asset: '$input.asset' }, output: 'asset' },
-    { step: 'alerts', title: '查询相关告警', connectionId: config?.connectionId, operationId: 'list_alerts', input: { assetId: '$state.assetId', limit: '$input.limit' }, output: 'alerts' },
-  ]
 }
 
 const builtinReadComposition = (config: CompositionConfig) => !config.kind && !config.flow && !config.workflow && !config.provider

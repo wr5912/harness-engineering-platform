@@ -1,29 +1,27 @@
+import type { AssistantServices } from './assistant-services.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { assistantWorkspaceScope, programRoot, requireWritableManagementCwd, workspaceIdentity, workspaceOwnsCwd } from '@harness-engineering-platform/hep-context/workspace'
 import { isManagerTaskId } from '@harness-engineering-platform/hep-context/manager-task-files'
 import { currentRepositorySource, listRepositories, resolveRepository } from './repositories.ts'
 import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
-import type { AttachmentStore } from '@deepseek-ai/dsh-attachment'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import { pluginRecordOf } from '@deepseek-ai/dsh-session-store'
-import type { ProjectionHandle, SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
+import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import { compositionConfig } from '@harness-engineering-platform/hep-mcp/composition-config'
 import { applyDevelopment, compositionDevelopmentActions, compositionDevelopmentRecord, compositionDevelopmentState,
   developComposition, type CompositionDevelopmentUpdate } from './assistant-composition-development.ts'
-import { assistantConfiguration, normalizeManagementContext, type NativeSkills } from './business-assets.ts'
+import { assistantConfiguration, normalizeManagementContext } from './business-assets.ts'
 import { assistantActions, compactMcpActions, feedbackEvidenceActions, feedbackReadActions, type AssistantDomain } from './tool-contracts.ts'
-import type { DocumentReader } from './documents.ts'
 import { collectDecisionReviewInput } from './decision-review-input.ts'
 import { assistantModelCatalog } from './model-catalog.ts'
 import { freezeInstancePreview } from './instance-preview.ts'
-import type { BrowserInspector } from './browser.ts'
 import { inspectBrowserTool } from './browser-tool.ts'
-import { createComputeVariants, variantGenerationInput, type ComputeVariants } from '@harness-engineering-platform/hep-compute-variants'
+import { createComputeVariants, variantGenerationInput } from '@harness-engineering-platform/hep-compute-variants'
+import { contractNotices } from './assistant-notices.ts'
 import { assistantProjection, projectionKey, recordType, type AssistantState } from './assistant-projection.ts'
 import { receiptFailed, redactAssistant, wireValue, modelToolValue } from './assistant-output.ts'
 
 import { createAssistantAuthority, nativePromptWasAccepted, type Peer } from './assistant-authority.ts'
-import type { PlatformAuditEvent } from '@harness-engineering-platform/hep-context/platform-web'
 import type { NativeSessionRequest } from './native-session.ts'
 import { createSessionReadAccess } from './session-read-access.ts'
 import { projectHistory } from './history-cache.ts'
@@ -38,31 +36,7 @@ type MapValue = Record<string, any>
 type Domain = AssistantDomain
 const actions = assistantActions
 export const assistantToolNames = Object.keys(actions).map(domain => `platform_${domain}`)
-export interface AssistantServices {
-  authenticatedUser?: (peer: Peer) => string | undefined
-  canReadExistingManagementHistory?: (peer: Peer) => boolean
-  recordAudit?: (event: PlatformAuditEvent) => Promise<void>
-  computeVariants?: (peer: Parameters<ConnectionRpcHandler>[3], signal: AbortSignal,
-    authorizeRecovery: (session: string, writable: boolean) => Promise<void>) => ComputeVariants | undefined
-  controller: {
-    create(request: any): Promise<any>
-    prompt(request: any, signal: AbortSignal): Promise<any>
-    resolveAgent(id: any): Promise<any>
-    cancel(request: any): any
-  }
-  record(session: any, type: string, value: any): void | Promise<void>
-  projections: SessionProjectionRegistry
-  skills: NativeSkills
-  running?: (id: string) => boolean
-  notify(domains: string[], ids?: string[]): void
-  mcp?: (action: string, input: MapValue, signal: AbortSignal, peer: Peer) => Promise<any>
-  browser?: BrowserInspector
-  attachments?: Pick<AttachmentStore, 'saveImage'>
-  readDocument?: DocumentReader
-  sessionEvents?(sessionId: string, signal: AbortSignal): Promise<readonly MapValue[]>
-  observeSession?(id: string, signal?: AbortSignal): Promise<{ header: any; inheritedEventCount: any; events: readonly any[]; [Symbol.dispose](): void }>
-}
-
+export type { AssistantServices } from './assistant-services.ts'
 
 const readActions = new Set(['research/read-reference', 'research/validate', 'legacy/inspect', 'decision/preview', 'tasks/capabilities', 'tasks/assembly-preview', 'list', 'detail', 'edit/read', 'edit/preview', 'cases/list', 'cases/read', 'eval/preview', 'eval/status', 'runs/index', 'runs/show', 'runs/evidence', 'runs/report', 'runs/files', 'runs/read-file', 'runs/compare', 'runs/trace', 'assets/read-fixed', 'compute-variants/context', 'compute-variants/source', 'compute-variants/identity-preview', 'compute-variants/preview', 'compute-variants/plan-preview', 'compute-variants/build-preview', 'compute-variants/freeze-preview', 'compute-variants/compare', 'cases/create-context', 'cases/from-run', 'cases/create-preview', 'datasets/source', 'datasets/preview', 'datasets/list', 'datasets/read', 'datasets/export', 'features/read-source', 'features/preview', 'features/proposal', 'fusion/preview', 'fusion/proposal', 'url', 'logs', 'preview', 'batch-preview', 'configuration', 'test', 'resources', 'resourceTemplates', 'readResource', 'sources/list', 'sources/components', 'sources/logs', 'sources/preview', 'dryRunComposition', 'compositionRun', 'compositionArtifact', 'compositionSource'])
 for (const action of ['runtime-images/list', 'runtime-images/inspect', 'runtime-images/validate', 'runtime-images/usage', 'runtime-images/prune']) readActions.add(action)
@@ -523,6 +497,29 @@ class Assistant {
     return result(true, { state: 'cancelled', proposal_id: proposal.id }) as any
   }
 
+  private async notices(signal: AbortSignal) {
+    const response = await this.platform('mcp/list', { view: 'contract-updates' }, signal, this.authority.current().peer)
+    const value = response.ok ? object(response.value) : {}
+    if (value.workspace_id !== workspaceIdentity(this.root).id || !Array.isArray(value.updates)) {
+      throw new Error('暂无法核对当前工作区的管理提醒')
+    }
+    return contractNotices(value.updates)
+  }
+
+  private async syncNotices(id: string, signal: AbortSignal) {
+    return this.locked(id, async () => {
+      const { session, state } = await this.inspect(id, signal)
+      this.requireSessionOwner(state, session.header.cwd)
+      requireWritableManagementCwd(this.root, session.header.cwd, state.repository)
+      const subject = state.notice_subject
+      if (!subject) return
+      const notices = (await this.notices(signal)).filter(item => item.subject === subject)
+      const same = notices.length === (state.notices?.length ?? 0)
+        && notices.every(next => state.notices?.some(old => old.id === next.id && old.revision === next.revision))
+      if (!same) await this.record(id, { kind: 'notices', owner_session_id: id, notices })
+    })
+  }
+
   private async handleSessionRequest(endpoint: string, body: MapValue, signal: AbortSignal) {
     const id = String(body.session_id ?? '')
     const { session, state, observedEvents } = await this.inspect(id, signal, true)
@@ -558,6 +555,10 @@ class Assistant {
     const body = object(payload ?? {})
     if (body.cwd !== undefined || body.workspace_id !== undefined) throw new Error('请使用已登记 repository_id，不接受客户端 cwd 或 workspace_id')
     switch (endpoint) {
+      case 'notices': return result(true, { owner: this.authority.current().user, items: await this.notices(operationSignal) }) as any
+      case 'sync-notices':
+        await this.syncNotices(String(body.session_id ?? ''), operationSignal)
+        return result(true, {}) as any
       case 'repositories': return result(true, listRepositories(this.root)) as any
       case 'repository-sync/preview':
       case 'repository-sync/apply': return result(true, await this.synchronizeRepository(endpoint, body, operationSignal)) as any

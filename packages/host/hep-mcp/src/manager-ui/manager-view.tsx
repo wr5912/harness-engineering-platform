@@ -5,7 +5,7 @@ import { isRecord } from '../../contracts/configuration-shape.ts'
 import type { Schema } from '../../contracts/parameter-schema.ts'
 import type { McpGroup } from '../client-configuration.ts'
 import { managerStyles as styles } from './manager-styles.ts'
-import { contractLabels, contractStages, renderServiceList } from './service-list-view.tsx'
+import { contractLabels, contractStages, renderContractChange, renderServiceList } from './service-list-view.tsx'
 import { renderServiceConnection } from './service-connection-view.tsx'
 import { renderTemplateReview } from './template-review-view.tsx'
 import { incompleteService, verifyTemplateAdoptions } from './service-draft.ts'
@@ -632,7 +632,7 @@ function renderManager(React: typeof import('react'), ParameterEditor: ReturnTyp
                     {currentCheck && !currentCheck.pending && !currentCheck.failed && <article><small>资源与模板</small><strong>{currentCheck.resources ?? '未知'} 个资源 · {currentCheck.templates ?? '未知'} 个模板</strong></article>}
                   </div>
                   <p className="mcp-service-scope">{checks[editingServer.id]?.at ? `最近检查 ${checks[editingServer.id].at}。${!currentCheck ? '配置已变化，旧结果已过期，请重新检查。' : ''}` : ''}{serverDraftChanged(editingServer) ? '当前配置未保存，连接测试使用已保存配置；保存后可检查新配置。' : '连接检查只确认接口读取与工具枚举；实际调用和业务结果待验证。'}{currentCheck?.reason && <span role="alert">{currentCheck.reason}</span>}</p>
-                  {renderOpenApiDiagnostics(React, currentCheck?.openapiDiscovery)}
+                  {renderOpenApiDiagnostics(React, currentCheck?.openapiDiscovery)}{renderContractChange(React, currentContract, state.contractImpacts?.[editingServer.id])}
                   {currentContract && (contractLabels[currentContract.state] || currentContract.drift?.length > 0) && <div>
                     <p role="status">{currentContract.state === 'ready' && currentContract.drift?.length ? '合同已确认' : contractLabels[currentContract.state]}
                       {currentContract.drift?.length > 0 && <> · {currentContract.state === 'ready' ? '已移除工具' : '待复核工具'} {currentContract.drift.join('、')}</>}

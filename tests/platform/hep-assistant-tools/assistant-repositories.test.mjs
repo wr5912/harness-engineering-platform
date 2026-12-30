@@ -33,7 +33,7 @@ const runtime = process.env.HEP_DSH || process.env.HARNESS_DSH_ENTRY
 const { Context } = await runtimeModule('@deepseek-ai/cordis', runtime)
 const { appendPluginRecord } = await runtimeModule('@deepseek-ai/dsh-session-store', runtime)
 const { createUserMessage } = await runtimeModule('@deepseek-ai/dsh-llm', runtime)
-const { assistantWorkspaceScope } = await import('@harness-engineering-platform/hep-context/workspace')
+const { assistantWorkspaceScope, workspaceIdentity } = await import('@harness-engineering-platform/hep-context/workspace')
 const { currentRepositorySource, resolveRepository, listRepositories } = await import('../../../packages/host/hep-assistant-tools/src/repositories.ts')
 const { createAssistant } = await import('../../../packages/host/hep-assistant-tools/src/assistant.ts')
 const { bindConversationWorkspace } = await import('../../../packages/host/hep-web/src/conversation-workspace.ts')
@@ -164,7 +164,7 @@ test('分离目录中助手拒绝同源但未绑定的业务工作树', t => {
   assert.equal(currentRepositorySource(data, 'business-agents'), null)
 })
 
-test('目标仓库预备会话只创建不投递，续接固定来源且冷恢复不随当前选择漂移', async t => {
+async function sessionFixture(t) {
   const f = fixture(t), ctx = new Context()
   await mountNativeSessionStorage(ctx, f.lab)
   const sessions = new Map(), prompts = []; let count = 0
@@ -181,10 +181,58 @@ test('目标仓库预备会话只创建不投递，续接固定来源且冷恢�
     },
     authenticatedUser, skills: {}, projections: ctx.sessionProjections, record: appendPluginRecord, notify() {},
   }
-  let assistant = createAssistant(f.root, async () => ({ ok: true, value: {} }), services)
-  t.after(async () => { await assistant.dispose(); await ctx.fiber.dispose() })
   const peer = { principal: { kind: 'owner' }, signal: new AbortController().signal }
   registerAuthenticatedUser(peer, () => 'repository-test-account')
+  return { f, ctx, sessions, prompts, services, peer }
+}
+
+test('管理提醒只写原会话，重复投递幂等，恢复后清除且不会自动发起模型任务', async t => {
+  const { f, ctx, sessions, prompts, services, peer } = await sessionFixture(t)
+  const status = { state: 'spec_drift', drift: ['update'], at: new Date().toISOString() }
+  const consumer = { id: 'submit', name: '威胁研判提交', version: 'published', revision: 'v1', impact: { state: 'review', tools: ['update'] } }
+  const feed = { workspace_id: workspaceIdentity(f.root).id, updates: [{ service: 'soc', status, consumers: [consumer] }] }
+  const records = []
+  const assistant = createAssistant(f.root, async (endpoint, input) => {
+    assert.equal(endpoint, 'mcp/list')
+    assert.equal(input.view, 'contract-updates')
+    return { ok: true, value: feed }
+  }, { ...services, record(target, type, value) {
+    if (value.kind === 'notices') records.push(value)
+    return appendPluginRecord(target, type, value)
+  } })
+  t.after(async () => { await assistant.dispose(); await ctx.fiber.dispose() })
+  const call = (name, body = {}, actor = peer) => assistant.handler(name, body, peer.signal, actor)
+  const created = await call('session', { task: '检查提交', context: { page: 'mcp', composition_id: 'submit' } })
+  assert.equal(created.ok, true, JSON.stringify(created))
+  const session_id = created.value.session_id
+  assert.ok(sessions.has(session_id))
+  const other = { ...peer }
+  registerAuthenticatedUser(other, () => 'other-account')
+  assert.equal((await call('sync-notices', { session_id }, other)).ok, false)
+  assert.equal(records.length, 0)
+  const feedResult = await call('notices')
+  assert.equal(feedResult.value.owner, 'repository-test-account')
+  assert.equal(feedResult.value.items.length, 2)
+  const sync = () => call('sync-notices', { session_id, notices: [{ title: '伪造' }] })
+  for (const reply of await Promise.all([sync(), sync()])) assert.equal(reply.ok, true, JSON.stringify(reply))
+  assert.equal(records.length, 1)
+  assert.deepEqual(records[0].notices.map(item => item.subject), ['composition:submit'])
+  assert.equal(records[0].notices[0].continuation.label, '生成候选并验证')
+  consumer.revision = 'v2'
+  assert.ok((await sync()).ok)
+  assert.notEqual(records[0].notices[0].revision, records[1].notices[0].revision)
+  feed.updates = []
+  assert.ok((await sync()).ok)
+  assert.deepEqual(records[2].notices, [])
+  feed.workspace_id = 'other'
+  assert.equal((await call('notices')).ok, false)
+  assert.equal(prompts.length, 1)
+})
+
+test('目标仓库预备会话只创建不投递，续接固定来源且冷恢复不随当前选择漂移', async t => {
+  const { f, ctx, sessions, prompts, services, peer } = await sessionFixture(t)
+  let assistant = createAssistant(f.root, async () => ({ ok: true, value: {} }), services)
+  t.after(async () => { await assistant.dispose(); await ctx.fiber.dispose() })
   const call = (action, body = {}) => assistant.handler(action, body, peer.signal, peer)
   const defaultSession = await call('prepare-session')
   assert.equal(defaultSession.ok, true, JSON.stringify(defaultSession))

@@ -725,3 +725,16 @@ test('无法保存执行身份时不派发，重选当前组合不丢在途回�
   assert.match(ui.text(), /已收到原执行回执/)
   assert.equal(calls, 1)
 })
+
+test('探测失败暂停发布，恢复后无关操作变化允许继续', async () => {
+  for (const state of ['unverified', 'unaffected']) {
+    const draft = [{ state, service: 'up', tools: [], operations: [] }]
+    const ui = workbench(primaryDraftRoute, { primary: { ...primaryDraft, contractImpacts: { draft, published: [] } } })
+    await ui.settle()
+    ui.nodes().find(node => node.props?.['aria-label'] === '组合查询资产').props.onChange({ target: { value: 'mock-asset' } })
+    ui.render()
+    assert.match(ui.text(), state === 'unverified' ? /请管理员恢复探测/ : /只核对来源/)
+    assert.equal(ui.button('发布工具').props.disabled, state === 'unverified')
+    assert.equal(ui.calls.some(call => call.endpoint === 'mcp/publishComposition'), false)
+  }
+})

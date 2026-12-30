@@ -11,7 +11,7 @@ import { managedDispatch } from '@harness-engineering-platform/hep-business-cont
 import { currentBusinessContext, getBusinessControl } from '@harness-engineering-platform/hep-business-control/runtime-control'
 import { isCompositionCommand, runCompositionCommand } from './composition-commands.ts'
 import { failure, success } from './composition-resolution.ts'
-import { compositionPreview, compositionReceipt, compositionTools, createCompositionLookup, listState, workflowView } from './composition-views.ts'
+import { contractUpdates, compositionPreview, compositionReceipt, compositionTools, createCompositionLookup, listState, workflowView } from './composition-views.ts'
 import { bindCompositionDrafts, callBoundDraftComposition } from './composition-drafts.ts'
 import { currentSdkSignedRead, currentSignedReadSelection } from '@harness-engineering-platform/hep-mcp/signed-read'
 
@@ -67,9 +67,13 @@ export function createMcpHandler(assetRoot: string, options: {
       const denied = connections.managerRequirement(endpoint, payload)
       if (denied) return denied
       switch (endpoint) {
-        case 'list': return (payload as { view?: unknown } | undefined)?.view === 'connection-count'
-          ? success({ connection_count: registry.openapi.size + registry.mcp.size })
-          : success(await commandState.listState())
+        case 'list': {
+          switch ((payload as { view?: unknown } | undefined)?.view) {
+            case 'contract-updates': return success(await contractUpdates(registry, assetRoot, compositionsFile))
+            case 'connection-count': return success({ connection_count: registry.openapi.size + registry.mcp.size })
+            default: return success(await commandState.listState())
+          }
+        }
         case 'compositionTools': return await compositionTools(commandState, payload, signal)
         case 'bindCompositionDrafts': return await bindCompositionDrafts(commandState, payload)
         case 'callBoundDraftComposition': return await callBoundDraftComposition(commandState, payload, signal)
