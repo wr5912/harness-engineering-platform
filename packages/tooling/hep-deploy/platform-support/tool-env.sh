@@ -101,8 +101,13 @@ if [ -n "${HEP_PNPM:-}" ] && [ "$HEP_PNPM" -ef "$HEP_ROOT/packages/tooling/hep-d
 fi
 if [ -n "${HEP_PNPM:-}" ]; then
   if [ ! -f "$HEP_PNPM" ] || [ ! -x "$HEP_PNPM" ]; then
-    echo "hep: HEP_PNPM 指向的文件不可执行：$HEP_PNPM" >&2
-    return 2 2>/dev/null || exit 2
+    if [ "$hep_tool_scope" = --platform-recovery ]; then
+      # 源码服务记录的缓存入口失效时，恢复仍由原生启动器寻找当前锁定工具。
+      unset HEP_PNPM
+    else
+      echo "hep: HEP_PNPM 指向的文件不可执行：$HEP_PNPM" >&2
+      return 2 2>/dev/null || exit 2
+    fi
   fi
 elif [ "$hep_tool_scope" != --platform-recovery ]; then
   # 恢复由 platform-lifecycle 核对一次锁定版本，Shell 不再提前运行 pnpm 探测。

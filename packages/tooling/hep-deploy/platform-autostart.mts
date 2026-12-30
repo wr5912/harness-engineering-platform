@@ -99,6 +99,18 @@ function restoreAutostartUnit(path: string, previous: string | undefined) {
   try { systemctl(['daemon-reload']) } catch { /* 保留原始失败。 */ }
 }
 
+async function prepareAutostartUnit(dataRoot: string, installed: boolean) {
+  if (installed) {
+    const boot = workspaceLocalPath(programRoot, 'platform-update-boot.mjs')
+    writeMigrationFile(programRoot, boot, buildPlatformUpdateExecutable('platform-update-boot'), 0o600)
+    return renderAutostartUnit(programRoot, dataRoot, undefined, boot)
+  }
+  // 源码准备的发行入口可能叫 pnpm.mjs，需要通过 systemd 单元交接。
+  const { preparedNativePnpmAsync } = await import('./build/build-env.mts')
+  const sourcePnpm = await preparedNativePnpmAsync(programRoot, process.env)
+  return renderAutostartUnit(programRoot, dataRoot, undefined, undefined, sourcePnpm)
+}
+
 export async function manageAutostart(subcommand: string, dataRoot: string, asJson: boolean) {
   if (process.platform !== 'linux') throw new Error('自启动当前只支持 Linux systemd；AMD64 与 ARM64 使用同一套入口')
   const autostartService = workspaceAutostartService(dataRoot)
@@ -116,17 +128,10 @@ export async function manageAutostart(subcommand: string, dataRoot: string, asJs
   if (installed) requireInstalledPlatformGeneration(programRoot, dataRoot)
   const guard = installed ? acquireUpdateLock(programRoot) : undefined
   try {
-    const boot = installed ? workspaceLocalPath(programRoot, 'platform-update-boot.mjs') : undefined
-    let sourcePnpm: string | undefined
-    if (boot) writeMigrationFile(programRoot, boot, buildPlatformUpdateExecutable('platform-update-boot'), 0o600)
-    else {
-      // 源码准备的发行入口可能叫 pnpm.mjs，需要通过 systemd 单元交接。
-      const { preparedNativePnpmAsync } = await import('./build/build-env.mts')
-      sourcePnpm = await preparedNativePnpmAsync(programRoot, process.env)
-    }
+    const unit = await prepareAutostartUnit(dataRoot, installed)
     ensurePlatformEnvironment(programRoot)
     ensureLinger(); systemctl(['show-environment']); mkdirSync(directory, { recursive: true, mode: 0o700 })
-    writeMigrationFile(userHome(), unitPath, renderAutostartUnit(programRoot, dataRoot, undefined, boot, sourcePnpm))
+    writeMigrationFile(userHome(), unitPath, unit)
     try { systemctl(['daemon-reload']); systemctl(['enable', autostartService]) }
     catch (error) {
       restoreAutostartUnit(unitPath, existing)

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFile, spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { closeSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -12,6 +12,7 @@ import { ensurePlatformEnvironment, loadEnvironment, parseEnv, platformEnvPath }
 import { nativeModelEnvironment, platformInjectedModelRefEnv } from '../../../../host/hep-context/contracts/model-credential.ts'
 import { contract } from '../../../../host/hep-context/contracts/directory-layout.ts'
 import { platformInstallationGeneration } from '../../../../host/hep-context/contracts/installed-workspace-identity.ts'
+import { workspaceLocalPath } from '../../../../host/hep-context/contracts/paths.ts'
 import { nativePlatformRuntimeEnvironment, platformRuntimeEnvironment, processBirth } from '../../platform-lifecycle.mts'
 import { isolatedWorkspace } from '../../../../../tests/support/testkit.mts'
 import { resilienceWorkspacePaths } from '../../../../../tests/support/resilience-program.mts'
@@ -313,6 +314,27 @@ test('源码自启动交接已准备的原生 pnpm 入口', async t => {
   const selected = JSON.parse(assignment.slice('Environment='.length)).slice('HEP_PNPM='.length)
   const restored = await nativePlatformRuntimeEnvironment(program, { ...env, PATH: '/usr/bin:/bin', HEP_PNPM: selected })
   assert.equal(restored.HEP_PNPM, pnpm)
+
+  const local = workspaceLocalPath(program, 'toolchain/pnpm', '11.28.5', 'node_modules/pnpm')
+  const localPnpm = join(local, 'bin/pnpm.mjs')
+  mkdirSync(dirname(localPnpm), { recursive: true })
+  copyFileSync(pnpm, localPnpm)
+  writeFileSync(join(local, 'package.json'), '{"name":"pnpm","version":"11.28.5","bin":{"pnpm":"bin/pnpm.mjs"}}')
+  unlinkSync(pnpm)
+  const recovered = spawnSync('/bin/sh', ['-ec', `
+    load() { . "$(dirname -- "$0")/tool-env.sh"; }
+    load --platform-recovery
+    "$HEP_NODE" --input-type=module -e '
+      const { preparedNativePnpmAsync } = await import(process.argv[1])
+      console.log(await preparedNativePnpmAsync(process.argv[2], process.env))
+    ' "$1" "$2"
+  `, join(project, 'packages/tooling/hep-deploy/platform-support/dsh-platform'),
+  join(project, 'packages/tooling/hep-deploy/build/build-env.mts'), program], {
+    env: { ...env, HARNESS_PROGRAM_ROOT: project, HEP_NODE: process.execPath, HEP_PNPM: selected, PATH: '/usr/bin:/bin' },
+    encoding: 'utf8', timeout: 10_000,
+  })
+  assert.equal(recovered.status, 0, recovered.stdout + recovered.stderr)
+  assert.equal(recovered.stdout.trim(), localPnpm)
 })
 
 test('已初始化平台检查锁定 pnpm 后再重启，引导和纯平台构建仍可运行', async t => {
