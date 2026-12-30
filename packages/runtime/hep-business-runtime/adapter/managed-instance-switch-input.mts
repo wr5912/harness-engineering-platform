@@ -20,7 +20,7 @@ export function switchedEnvironment(dataRoot: string, directory: string, manifes
   return { values, sources }
 }
 
-export function switchedSource(dataRoot: string, manifest: Json) {
+export function registeredInstanceSource(dataRoot: string, manifest: Json): Json {
   const source = manifest.source_id
   if (typeof source !== 'string' || !source.startsWith('business:')) {
     throw new Error('incompatible legacy source: experiment/Candidate 来源已停用，请使用 business:<agent-id>')
@@ -29,7 +29,11 @@ export function switchedSource(dataRoot: string, manifest: Json) {
   const sourceRef = manifest.source_ref
   const selector = sourceRef && !variant ? source.split('@', 1)[0] + '@' + sourceRef.replace(/^git:/, '') : source
   const contract = resolveSource(selector, { repo: dataRoot, sourceRef })
-  contract.source_id = source
+  return { ...contract, source_id: source, ...(contract.source_id !== source ? { dependency_source_id: contract.source_id } : {}) }
+}
+
+export function switchedSource(dataRoot: string, manifest: Json) {
+  const contract = registeredInstanceSource(dataRoot, manifest)
   const dependencies = launchAssetDependencies(dataRoot, contract)
   if (dependencies) contract.asset_dependencies = dependencies
   return contract

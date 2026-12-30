@@ -66,7 +66,10 @@ function wiringFile(root: string, path: string, artifactPath?: ArtifactPath, ass
 
 function readPatch(root: string, path: string, artifactPath?: ArtifactPath): unknown[] {
   const file = wiringFile(root, path, artifactPath)
-  const document = load(readFileSync(file, 'utf8'), { schema: cordisSchema })
+  const content = readFileSync(file, 'utf8')
+  let document: unknown
+  try { document = load(content, { schema: cordisSchema }) }
+  catch { throw new Error('原生装配 YAML 无法解析：' + path) }
   if (!Array.isArray(document)) throw Error('装配 YAML 须为序列：' + path)
   return document
 }

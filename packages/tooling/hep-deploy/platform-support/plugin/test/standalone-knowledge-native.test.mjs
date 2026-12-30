@@ -103,14 +103,15 @@ async function mountNative(t, indexPath, config) {
 
 async function generatedWebConfig(fixture, offlineKnowledge) {
   const root = join(fixture.directory, 'bundle'), home = join(fixture.directory, 'home')
-  await mkdir(join(root, 'assets/managed'), { recursive: true })
+  await mkdir(join(root, 'harness/dsh-home/profiles/web'), { recursive: true })
   await mkdir(join(home, 'profiles'), { recursive: true })
   const cli = sdk.resolve('@deepseek-ai/dsh/package.json')
   projectRuntimePackages(join(home, 'profiles/node_modules'), installationClosure(cli, dirname(dirname(dirname(cli)))))
   // 模拟既有业务配置；离线投影必须在其后明确覆盖原生 base 默认的 http。
-  await writeFile(join(root, 'assets/managed/one.patch.yml'), '- id: web\n  config:\n    fetchProvider: http\n')
+  await writeFile(join(root, 'harness/harness.yaml'), "schema_version: '3.0'\nloadable_assets: {home: dsh-home, profile: web, preset_id: one}\n")
+  await writeFile(join(root, 'harness/dsh-home/profiles/web/cordis.patch.yml'), '- id: web\n  config:\n    fetchProvider: http\n')
   const config = writeStandaloneConfig({
-    agentId: 'one', experimentId: 'EXP-one-001', presetId: 'one', profilePatch: 'one.patch.yml', modelPatch: [],
+    agentId: 'one', experimentId: 'EXP-one-001', presetId: 'one', modelPatch: [],
     mcp: { servers: [], groups: [], sharedToken: 'a'.repeat(64) },
     ...(offlineKnowledge ? { offlineKnowledge: { indexPath: join(fixture.businessOut, 'index.json') } } : {}),
   }, home)

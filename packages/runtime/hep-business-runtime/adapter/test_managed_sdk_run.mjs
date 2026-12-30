@@ -103,13 +103,15 @@ if (args[0] === 'ps') {
 function fixture(t, { sdk = true, pg = false, frozen = false, publishedGroups = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'hep-managed-sdk-run-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const { data, program } = createSdkWorkspaceLayout(root)
-  const { agent, git } = createBusinessRepository(data, { id: name })
+  const { data, program, business } = createSdkWorkspaceLayout(root)
+  const profile = sdk ? 'sdk' : 'web'
+  const { agent, git } = createBusinessRepository(data, { id: name, profile, business })
   const harness = join(agent, 'harness.yaml')
-  write(harness, readFileSync(harness, 'utf8').replace('loadable_assets:\n', 'loadable_assets:\n  profile: ' + (sdk ? 'sdk' : 'web') + '\n'))
-  write(join(agent, 'dsh/workspace/deployment.env.example'), 'SERVICE_URL=https://fixture.invalid\nOPTIONAL_MODEL=\n')
+  write(harness, readFileSync(harness, 'utf8') + 'project_workspace: {path: project}\n')
+  write(join(agent, 'project/AGENTS.md'), '固定 SDK 项目\n')
+  write(join(agent, 'deployment.env.example'), 'SERVICE_URL=https://fixture.invalid\nOPTIONAL_MODEL=\n')
   if (publishedGroups) {
-    write(join(agent, 'dsh/managed/web-profile.seed.patch.yml'), JSON.stringify([{ insert: [{ id: 'mcp-session-manager',
+    write(join(agent, 'dsh-home/profiles', profile, 'cordis.patch.yml'), JSON.stringify([{ insert: [{ id: 'mcp-session-manager',
       name: 'file:///opt/harness-native-mcp/index.mjs', config: { servers: [{ id: 'inventory', url: '/mcp/groups/inventory/v2', nativeBusiness: true }], groups: [] } }] }]))
     write(join(data, '.hep/state/mcp/cache/host/manager.json'), JSON.stringify({ schemaVersion: 'runtime', publicationAuth: { bearerToken: 'fixture' },
       servers: [{ id: 'local-inventory', enabled: true, url: 'http://127.0.0.1:18087/mcp/' }],
@@ -123,12 +125,12 @@ function fixture(t, { sdk = true, pg = false, frozen = false, publishedGroups = 
   if (frozen) {
     mkdirSync(variant, { recursive: true })
     copyFileSync(harness, join(variant, 'harness.yaml'))
-    cpSync(join(agent, 'dsh'), join(variant, 'dsh'), { recursive: true })
+    for (const directory of ['dsh-home', 'project']) cpSync(join(agent, directory), join(variant, directory), { recursive: true })
+    copyFileSync(join(agent, 'deployment.env.example'), join(variant, 'deployment.env.example'))
     git(['add', '.']); git(['commit', '-m', '固定 SDK 变体'])
     commit = git(['rev-parse', 'HEAD'])
     selectedSource = `${source}/variants/${variantId}@${commit}`
   }
-  write(join(data, 'workspace.json'), '{"schemaVersion":1,"id":"workspace-fixture-sdk"}\n')
   write(join(data, 'config/business-model-default.json'), JSON.stringify({ schema_version: '1.2',
     default: { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'off' } }))
   const hook = stageCli(program, root)
@@ -204,7 +206,7 @@ test('托管 SDK 连续两次运行同一冻结变体，保持来源和已登记
     const workspaceFile = 'AGENTS.md'
     const frozenText = readFileSync(join(initial.mounts.workspace, workspaceFile), 'utf8')
     write(marker, '保留已登记 HOME')
-    write(join(fx.variant, 'dsh/workspace', workspaceFile), '本次本地修改不能进入已冻结 SDK')
+    write(join(fx.variant, 'project', workspaceFile), '本次本地修改不能进入已冻结 SDK')
 
     const second = fx.run([], 'fixture-sdk-next-operation')
     assert.equal(second.status, 0, second.error?.message ?? second.stderr)
@@ -294,7 +296,7 @@ test('受控 SDK 从空名登记后使用同一固定来源装配 R02，并阻�
     nativeMcpGroupIds: ['inventory'] }
   assert.equal(preview.source_ref, 'git:' + fx.commit)
   assert.deepEqual(preview.native_mcp_group_ids, ['inventory'])
-  assert.deepEqual(fx.commands(), [])
+  assert.ok(fx.commands().every(args => args[0] === 'ps'), '预览仅允许核对现有容器')
   assert.equal(existsSync(fx.registration), false)
   const wrong = register('--registration', JSON.stringify({ ...binding, sourceDigest: 'sha256:' + 'f'.repeat(64) }))
   assert.match(wrong.stderr, /来源摘要已变化/)
@@ -309,7 +311,7 @@ test('受控 SDK 从空名登记后使用同一固定来源装配 R02，并阻�
   write(policy, JSON.stringify({ ...readAccess, operations: readAccess.operations.map(value => ({ ...value, kind: 'write' })) }))
   assert.match(register('--registration', JSON.stringify(binding)).stderr, /发布组/)
   write(policy, JSON.stringify(readAccess))
-  assert.deepEqual(fx.commands(), [])
+  assert.ok(fx.commands().every(args => args[0] === 'ps'), '拒绝的登记没有启动容器')
   const created = register('--registration', JSON.stringify(binding))
   assert.equal(created.status, 0, created.stderr)
   const prior = readJson(fx.registration)
@@ -318,9 +320,10 @@ test('受控 SDK 从空名登记后使用同一固定来源装配 R02，并阻�
   assert.equal(prior.sdk_registration_pending, true)
   assert.equal(prior.sdk_operation_id, undefined)
   assert.deepEqual(JSON.parse(created.stdout).native_mcp_group_ids, ['inventory'])
-  assert.equal(existsSync(prior.home_directory), false)
+  assert.ok(existsSync(join(prior.home_directory, 'profiles', 'sdk')))
+  assert.equal(existsSync(join(prior.home_directory, 'sessions')), false, '登记尚未创建原生会话')
   assert.equal(existsSync(join(fx.target, 'compose.yaml')), false)
-  assert.equal(control.source_digest, businessSourceDigest({ workspace, presets, managed }))
+  assert.equal(control.source_digest, businessSourceDigest({ workspace, presets, managed, optionalManaged: true }))
   assert.equal(control.sdk_provider_binding_revision, revision)
   assert.deepEqual(control.native_mcp_group_ids, ['inventory'])
   assert.ok(fx.commands().every(args => args[0] === 'ps'))
@@ -335,7 +338,7 @@ test('受控 SDK 从空名登记后使用同一固定来源装配 R02，并阻�
   const result = fx.run([], operation)
   assert.equal(result.status, 1, result.error?.message ?? result.stderr)
   const events = result.stdout.trim().split('\n').map(JSON.parse)
-  assert.deepEqual(events.map(event => event.type), ['launching', 'sdk-control-ack', 'result'])
+  assert.deepEqual(events.map(event => event.type), ['launching', 'sdk-control-ack', 'result'], result.stderr || JSON.stringify(events.at(-1)))
   assert.deepEqual(events[1], { type: 'sdk-control-ack', name, sdk_operation_id: operation, runtime_generation: operation,
     binding_digest: 'sha256:' + 'b'.repeat(64) })
   assert.equal(events[2].status, 'failed')

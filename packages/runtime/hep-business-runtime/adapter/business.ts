@@ -15,6 +15,7 @@ import { preflightGatewayRegistration, updateGatewayRegistration } from '@harnes
 import { postgresInstanceRegistry, readInstanceRegistration } from '../../../host/hep-persistence-postgres/contracts/instance-registration.ts'
 import { defaultProgramRoot, platformServiceRoot } from '../../../host/hep-context/contracts/paths.ts'
 import { writeMigrationFile } from '../../../host/hep-context/contracts/migration-file.ts'
+import { withProfileLock } from '../../../host/hep-context/contracts/profile-files.ts'
 import { bindPlatformGroupConnection, COMPOSITION_SERVICE_ID, isPlatformGroupReference, isPublishedCompositionGroup, isReservedCompositionToolName } from '../../../host/hep-mcp/contracts/connections.ts'
 import { createCompositionReader, publishedCompositionReadBinding } from '../../../host/hep-mcp/contracts/composition-catalog.ts'
 import { workspaceConfigPath } from '../../../host/hep-context/contracts/workspace.ts'
@@ -106,17 +107,22 @@ export function prepareRuntimeConfiguration(assetRoot: string, sitesFile: string
 }
 
 /** 显式重载时只同步来源的连接列表，不覆盖其他原生运行设置。 */
-export function syncSourceMcp(assetRoot: string, settings: string, seed: string, apply = false, expectedDigest?: string) {
+export function syncSourceMcp({ asset_root: assetRoot, native_home }: Record<string, any>, settings: string,
+  expected?: { before_digest: string; after_digest: string }) {
+  const seed = native_home?.profile_seed
+  if (typeof assetRoot !== 'string' || typeof seed !== 'string') throw new Error('当前业务来源缺少原生 Web Profile 配置')
   for (const file of [settings, seed]) {
-    const state = lstatSync(file)
-    if (!state.isFile() || state.isSymbolicLink()) throw new Error('MCP 设置必须是普通文件')
+    const state = lstatSync(file, { throwIfNoEntry: false })
+    if (!state?.isFile() || state.isSymbolicLink()) throw new Error('原生 MCP 设置与来源必须是普通文件')
   }
   const original = readFileSync(settings, 'utf8')
   const digest = (text: string) => `sha256:${createHash('sha256').update(text).digest('hex')}`
   const beforeDigest = digest(original)
-  if (expectedDigest && expectedDigest !== beforeDigest) throw new Error('MCP 运行设置已变化，请重新预览重载')
+  if (expected && expected.before_digest !== beforeDigest) throw new Error('MCP 运行设置已变化，请重新预览重载')
   const readManager = (text: string) => {
-    const rows = yaml.load(text, { schema: patchSchema })
+    let rows: unknown
+    try { rows = yaml.load(text, { schema: patchSchema }) }
+    catch { throw new Error('原生 Web Profile 的 MCP 配置无法解析') }
     if (!Array.isArray(rows)) throw new Error('MCP 配置种子无效')
     const managers = rows.flatMap(item => [item, ...(item?.insert ?? [])])
       .filter(item => item?.id === 'mcp-session-manager' || typeof item?.name === 'string' && /(?:^|\/)mcp-manager\/index\.(?:mjs|js|ts)$/.test(item.name))
@@ -130,17 +136,21 @@ export function syncSourceMcp(assetRoot: string, settings: string, seed: string,
   const changed = JSON.stringify(current.manager.config.servers) !== JSON.stringify(desired.manager.config.servers)
   current.manager.config.servers = desired.manager.config.servers
   const content = changed ? yaml.dump(current.rows, { schema: patchSchema, lineWidth: -1 }) : original
-  if (apply && changed) {
-    const state = lstatSync(settings)
-    const owner = process.geteuid?.() === 0 ? { uid: state.uid, gid: state.gid } : undefined
-    writeMigrationFile(assetRoot, settings, content, { mode: state.mode & 0o777, deferCollection: true }, false, target => {
-      const current = lstatSync(target)
-      if (!current.isFile() || current.dev !== state.dev || current.ino !== state.ino || readFileSync(target, 'utf8') !== original) {
-        throw new Error('MCP 运行设置已变化，请重新预览重载')
-      }
-    }, owner)
+  const afterDigest = digest(content)
+  if (expected && expected.after_digest !== afterDigest) throw new Error('MCP 来源配置已变化，请重新预览重载')
+  if (expected && changed) {
+    withProfileLock(dirname(settings), ownsLock => {
+      const state = lstatSync(settings)
+      const owner = process.geteuid?.() === 0 ? { uid: state.uid, gid: state.gid } : undefined
+      writeMigrationFile(assetRoot, settings, content, { mode: state.mode & 0o777, deferCollection: true }, false, target => {
+        const current = lstatSync(target)
+        if (!ownsLock() || !current.isFile() || current.dev !== state.dev || current.ino !== state.ino || readFileSync(target, 'utf8') !== original) {
+          throw new Error('MCP 运行设置已变化，请重新预览重载')
+        }
+      }, owner)
+    })
   }
-  return { changed, applied: apply, before_digest: beforeDigest, after_digest: digest(content), previous_server_ids: previousIds,
+  return { changed, applied: Boolean(expected), before_digest: beforeDigest, after_digest: afterDigest, previous_server_ids: previousIds,
     server_ids: desired.manager.config.servers.map((server: any) => server.id) }
 }
 
@@ -418,8 +428,8 @@ function nativeReadGroup(catalog: NonNullable<ReturnType<typeof readMcpRuntimeCa
   })
 }
 
-export function sdkNativeMcpGroupIds(assetRoot: string, managed: string): string[] {
-  const config = readManager(join(managed, 'web-profile.seed.patch.yml'))?.config
+export function sdkNativeMcpGroupIds(assetRoot: string, profileSeed: string | undefined): string[] {
+  const config = readManager(profileSeed)?.config
   if (config === undefined) return []
   const ids = sdkNativeMcpGroupDeclarations(config)
   if (!ids.length) return []
@@ -742,11 +752,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       const input = JSON.parse(readFileSync(0, 'utf8'))
       initializeBusinessWebProfile(input.assetRoot, input.settings, input.profileManifest, input.uid, input.gid, input.seed)
       console.log('{}')
-      process.exit(0)
-    }
-    if (process.argv[2] === '--sync-source-mcp') {
-      const input = JSON.parse(readFileSync(0, 'utf8'))
-      console.log(JSON.stringify(syncSourceMcp(input.assetRoot, input.settings, input.seed, input.apply === true, input.expected_digest)))
       process.exit(0)
     }
     if (process.argv[2] === '--capabilities') {

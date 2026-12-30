@@ -4,7 +4,9 @@
 
 产品 CLI 按操作分派到托管适配器。SDK 公共命令和管理 Worker 共用 TypeScript 宿主准备入口，由同一 SDK 执行器承接启动和终态登记。启用 PostgreSQL 的工作区通过 `@hep/store` 事务更新实例登记。实例适配器按选定服务根调用应用的 Node 登记入口。文件模式仍使用当前数据根中的登记。 [托管 SDK 准备](../../packages/runtime/hep-business-runtime/adapter/managed-instance-sdk-run.mts) · [SDK 执行器](../../packages/runtime/hep-business-runtime/adapter/sdk-instance.mts) · [Node 登记入口](../../apps/cli/instance-io.mts)
 
-CLI 和管理入口的重载预览、确认摘要和逐项回执由同一 TypeScript 适配器维护。普通重载的受管投影和启动补偿继续复用 `up/replace`，由私有单实例协议转交，并在宿主锁内核对同一 TypeScript 观察结果。按已装载目录复启通过现有登记权威核对原 HOME、镜像、装载回执和只读目录。[普通重载](../../packages/runtime/hep-business-runtime/adapter/managed-instance-reload.mts) · [保留目录复启](../../packages/runtime/hep-business-runtime/adapter/managed-instance-retained-reload.mts)
+CLI 和管理入口的重载预览、确认摘要和逐项回执由同一 TypeScript 适配器维护。DSH HOME 的原生装配和启动补偿复用 `up/replace`，由私有单实例协议转交，并在宿主锁内核对实例登记、原生装载和运行代次。[实例重载](../../packages/runtime/hep-business-runtime/adapter/managed-instance-reload.mts)
+
+显式同步 MCP 时，预览把现有 HOME 配置和原生 Profile 连接投影一起绑定到运行代次摘要。确认后持有 Profile 写锁更新连接。启动失败时从原装载备份恢复配置、实例和实际回执。固定业务来源按实例登记的 Git 提交重新装载。
 
 托管适配器经 JSON 接口把 CLI 和管理请求汇合到同一个事务入口，执行 Docker 失败补偿、HOME 恢复和真实监听确认。跨进程调用使用结构化请求与操作标识核对登记代次。端口占用和实例状态同时核对登记与实际宿主观察。
 
@@ -43,9 +45,8 @@ graph LR
 | `delete_instance` | 3777–3780, 3782 | 标记实例删除，清理生成文件，保留原生会话与 HOME，核对容器实际移除 |
 | `preflight_new_instance` | 3889, 3891, 3893 | 临时验证文件保留，预检执行后释放 |
 
-## 迁移和恢复顺序
+## 运行恢复
 
-1. 先完成 TS 状态接口与旧登记对账，覆盖并发选端口、已停止容器、旧项目接管、重载代次、SDK 取消、镜像回退与失败重试。
-2. 停止该数据域的写入，备份并导入实例、端口与镜像引用。对账通过后切换唯一写入方，冻结原文件。投影以 `cache` 标识，记录生成时点和登记版本。
-3. 创建及切换先登记操作，再调用 Docker，随后核对进程、镜像和端口。Docker 或数据库中断时，按操作 ID 查询或对账。PG 不可用期间保留现存容器和网关路由快照。
-4. 在首个验证窗口保留 PG 备份、文件清单和版本映射。发生异常时按域停止写入，从迁移回执恢复运行事实及前态；已产生新记录时先备份和对账，再决定恢复点。原生 HOME 和业务工作副本使用独立备份，恢复后验证同一实例身份、会话和端口。
+创建及切换先登记操作，再调用 Docker，随后核对进程、镜像和端口。Docker 或数据库中断时按操作 ID 对账。PostgreSQL 不可用期间保留现存容器和网关路由快照。
+
+按已验证的数据备份与运行回执恢复实例登记。原生 HOME 和业务工作副本使用独立备份，恢复后核对同一实例身份、会话和端口。

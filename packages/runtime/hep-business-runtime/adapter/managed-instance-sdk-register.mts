@@ -55,9 +55,9 @@ async function register(root: string, input: NonNullable<ReturnType<typeof parse
   if (source.profile !== 'sdk' || source.source_id !== input.source || source.source_ref !== `git:${input.source.slice(-40)}`) {
     throw new Error('受控 SDK 登记需要同一固定 Git 来源的 SDK Profile')
   }
-  const { managed } = source
+  const profileSeed = source.native_home.profile_seed
   const sourceDigest = businessSourceDigest(businessSourcePaths(source))
-  const groups = sdkNativeMcpGroupIds(root, managed)
+  const groups = sdkNativeMcpGroupIds(root, profileSeed)
   const publication = groups.length ? { native_mcp_group_ids: groups } : {}
   const preview = { source_id: source.source_id, agent_id: source.agent_id, source_ref: source.source_ref, source_digest: sourceDigest, ...publication }
   const selection = input.registration
@@ -68,7 +68,7 @@ async function register(root: string, input: NonNullable<ReturnType<typeof parse
   try {
     signal.throwIfAborted()
     if (!bound.workspace) throw new Error('缺少可用的工作区身份')
-    assertSdkGroupSelection(sdkNativeMcpGroupIds(root, managed), selection)
+    assertSdkGroupSelection(sdkNativeMcpGroupIds(root, profileSeed), selection)
     const saved = { name: input.name, source_id: source.source_id, agent_id: source.agent_id, profile: 'sdk', status: 'stopped' }
     bound.registry.create(bound.directory, {
       ...managedSdkRegistration(root, input.name, bound, source), ...saved,

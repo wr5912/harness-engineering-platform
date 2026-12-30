@@ -10,7 +10,6 @@ export interface RuntimeBundleOptions {
   agentId: string
   experimentId: string
   presetId: string
-  profilePatch: string
   profile?: 'web' | 'sdk'
   harnessRuntime?: unknown
   harnessRoot?: string

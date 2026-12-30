@@ -77,7 +77,7 @@ function runtimeUser(config: Record<string, string>) {
 function currentHarnessProfile(harness: string, profile: 'web' | 'sdk') {
   const definition = readFileSync(assertCandidatePath(harness, 'harness.yaml'), 'utf8')
   const nativeHome = readNativeStandalonePaths(definition, profile)
-  if (nativeHome?.home !== 'dsh-home' || lstatSync(join(harness, 'dsh'), { throwIfNoEntry: false })) {
+  if (lstatSync(join(harness, 'dsh'), { throwIfNoEntry: false })) {
     throw new Error('当前独立包只能运行使用 dsh-home 的 Harness v3')
   }
   return { definition, nativeHome }

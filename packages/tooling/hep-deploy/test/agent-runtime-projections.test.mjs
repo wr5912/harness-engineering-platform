@@ -1,11 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, statSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { sha256File } from '../manifest.mts'
-import { projectStandaloneBoundary, stageManagedProjections } from '../agent/runtime/projections.mts'
+import { projectStandaloneBoundary } from '../agent/runtime/projections.mts'
 
 const repo = fileURLToPath(new URL('../../../../', import.meta.url))
 const source = `const definition = { fixedCompositions: { a: {} } };\nfunction fixedCompositionToolName(name,binding) { return name + binding.group_target_digest; }\nexport function registerFixedCompositionTools(ctx,bindings) {\n const aliases = new Map();\n for(const [name,supplied] of Object.entries(bindings)) {\n  const binding = structuredClone(supplied);\n  const alias = fixedCompositionToolName(name,binding);\n  aliases.set(name,{ alias, async execute() { return binding; } });\n }\n return aliases;\n}\n`
@@ -51,25 +47,4 @@ test('独立威胁工具使用原生 MCP 连接，不依赖平台 Session 身份
 
 test('业务固定版本和工具别名不因独立部署被改写', () => {
   assert.deepEqual(projectStandaloneBoundary(source, repo), { content: source, changed: false })
-})
-
-test('归档投影不改冻结源文件，伴随数据保留相对路径，清单分别记录源与投影摘要', t => {
-  const stage = mkdtempSync(join(tmpdir(), 'agent-projections-'))
-  t.after(() => rmSync(stage, { recursive: true, force: true }))
-  mkdirSync(join(stage, 'assets/managed/workflow'), { recursive: true })
-  const guarded = source + `export const standaloneProjection='platform-only-v1'; export const inject=['businessRuntime']; export function apply(ctx){ctx.get('businessRuntime')}`
-  const sourceFile = join(stage, 'assets/managed/workflow/index.mjs')
-  writeFileSync(sourceFile, guarded)
-  const sourceDigest = sha256File(sourceFile)
-  writeFileSync(join(stage, 'assets/managed/workflow/fixtures.json'), '{"asset":"example"}\n')
-  const records = stageManagedProjections(stage, repo)
-  assert.equal(records.length, 1)
-  assert.equal(records[0].sourceSha256, sourceDigest)
-  assert.notEqual(records[0].sourceSha256, records[0].exportSha256)
-  assert.equal(sha256File(sourceFile), sourceDigest)
-  assert.equal(readFileSync(join(stage, 'runtime/projections/managed/workflow/fixtures.json'), 'utf8'), '{"asset":"example"}\n')
-  assert.notEqual(statSync(join(stage, 'assets/managed/workflow/index.mjs')).ino, statSync(join(stage, 'runtime/projections/managed/workflow/index.mjs')).ino)
-  assert.equal(JSON.parse(readFileSync(join(stage, 'runtime/managed-projection.json'))).files[0].sourcePath, 'assets/managed/workflow/index.mjs')
-  assert.deepEqual(stageManagedProjections(stage, repo), records)
-  assert.equal(sha256File(sourceFile), sourceDigest)
 })

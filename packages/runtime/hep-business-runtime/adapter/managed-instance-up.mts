@@ -23,7 +23,7 @@ export type UpOptions = ManagedLaunchPrepareOptions & {
   repo?: string; expected_launch_digest?: string; expected_asset_digest?: string; expected_generation_digest?: string
   retain_runtime_env?: string[]; image_tag?: string; image_id?: string; image_fingerprint?: string; image_platform?: string
   allow_missing_env?: boolean; apply_source_mcp?: boolean; startup_progress?: boolean; evaluation_startup?: boolean
-  skip_testing_notice?: boolean; reload_manifest?: JsonMap
+  skip_testing_notice?: boolean
   plugin_release?: string; expected_plugin_profile?: string
 }
 type PreparedLaunch = Awaited<ReturnType<typeof prepareManagedInstanceLaunch>>

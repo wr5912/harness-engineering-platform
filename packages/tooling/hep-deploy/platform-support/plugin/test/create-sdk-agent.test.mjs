@@ -31,9 +31,7 @@ test('SDK资产由业务Git来源读取，旧新建入口明确停用且不启�
   assert.equal(result.error.code, 'retired')
   assert.equal(existsSync(join(fx.root, 'agents')), false)
   assert.equal(existsSync(join(fx.root, 'evolution')), false)
-  const business = createBusinessRepository(fx.root, { id: 'sdk-create-test' })
-  const harness = join(business.agent, 'harness.yaml')
-  writeFileSync(harness, readFileSync(harness, 'utf8').replace('loadable_assets:', 'loadable_assets:\n  profile: sdk'))
+  const business = createBusinessRepository(fx.root, { id: 'sdk-create-test', profile: 'sdk' })
   mkdirSync(join(business.agent, 'sdk'), { recursive: true })
   writeFileSync(join(business.agent, 'sdk/README.md'), '# 官方 SDK\n核对输入和真实工具结果。\n')
   writeFileSync(join(business.agent, 'sdk/example.ts'), "import { DeepSeekHarness } from '@deepseek-ai/dsh-sdk-client'\n")
@@ -50,15 +48,13 @@ test('SDK资产由业务Git来源读取，旧新建入口明确停用且不启�
 test('SDK 调试从 H09 启动和中止，持久回执与临时输入各归其位', { timeout: 20_000 }, async t => {
   const root = mkdtempSync(join(tmpdir(), 'sdk-operation-fixture-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const { program, data } = createSdkWorkspaceLayout(root)
+  const { program, data, business: repository } = createSdkWorkspaceLayout(root)
   process.env.HARNESS_PROGRAM_ROOT = program
   const testFiles = allocateCommandScratch(root, program)
   t.after(() => { if (existsSync(testFiles.path)) testFiles.close() })
-  const business = createBusinessRepository(testFiles.path, { id: 'zz-test-sdk-v44' })
+  const business = createBusinessRepository(data, { id: 'zz-test-sdk-v44', profile: 'sdk', business: repository })
   process.env.HARNESS_ASSET_ROOT = data
   process.env.HARNESS_MANAGER_DSH_HOME = join(root, contract.repositories.managerHome)
-  const harness = join(business.agent, 'harness.yaml')
-  writeFileSync(harness, readFileSync(harness, 'utf8').replace('loadable_assets:', 'loadable_assets:\n  profile: sdk'))
 
   const release = join(testFiles.path, 'release'), cli = join(testFiles.path, 'fixture.mjs')
   writeFileSync(cli, `
@@ -97,7 +93,8 @@ console.log(JSON.stringify({ name: args[args.indexOf('--instance') + 1], profile
     assert.deepEqual(readdirSync(directory).sort(), ['operation.json', 'worker.log'])
     assert.equal(inspectTemporaryRegistration(root, relative(root, temporary)).state, 'active')
     assert.ok(['input.json', 'model-policy.json', 'worker.json'].every(file => existsSync(join(temporary, file))))
-    assert.equal(inspectLayout(root).ok, true)
+    const layout = inspectLayout(root)
+    assert.equal(layout.ok, true, JSON.stringify(layout.issues))
     if (state === 'stopped') await call('stop', { operation_id: id })
     else writeFileSync(release, '')
     const settled = await status(id, state)

@@ -3,9 +3,10 @@ import { lstatSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { isRecord } from '../../../host/hep-mcp/contracts/configuration-shape.ts'
 import { redactInstanceText } from '../../../host/hep-context/contracts/redaction.ts'
+import { syncSourceMcp } from './business.ts'
 import { inspectAssets } from './instance-assets.mts'
+import { digest } from './instance-assets.ts'
 import { harnessWorkspacePath, projectWorkspacePath } from './instance-compose.mts'
-import { execute } from './instance-execution.mts'
 import { readManagedInstanceTarget, verifyManagedDockerRegistration } from './managed-instance-target.mts'
 import { switchedSource } from './managed-instance-switch-input.mts'
 import { observeSwitchedContainer, type SwitchTarget } from './managed-instance-switch-runtime.mts'
@@ -13,7 +14,7 @@ import { observeSwitchedContainer, type SwitchTarget } from './managed-instance-
 type Json = Record<string, any>
 const hasBusinessControl = (value: unknown) => isRecord(value) ? Object.keys(value).length > 0 : Boolean(value)
 
-export async function reloadSnapshot(program: string, dataRoot: string, name: string, signal: AbortSignal) {
+export async function reloadSnapshot(program: string, dataRoot: string, name: string, signal: AbortSignal, syncMcp = false) {
   const target: SwitchTarget = readManagedInstanceTarget(program, dataRoot, name, signal)
   await verifyManagedDockerRegistration(target, signal)
   const observed = await observeSwitchedContainer(target, signal, true)
@@ -21,14 +22,17 @@ export async function reloadSnapshot(program: string, dataRoot: string, name: st
   if (!observed.running) throw new Error('已停止的实例不能重载；请按需使用启动操作')
   const generation = { id: observed.id, started_at: observed.startedAt, running: observed.running }
   const contract = switchedSource(dataRoot, target.manifest)
+  let status: Json
   try {
-    const status = inspectAssets({ contract: { ...contract }, manifest: target.manifest, directory: target.directory,
+    status = inspectAssets({ contract: { ...contract }, manifest: target.manifest, directory: target.directory,
       generation, state: 'running', cache: false }, 'status') as Json
-    return { target, generation, contract, status }
   } catch (error) {
     throw new Error('无法核对实例装载闭包；请检查来源和只读挂载，未认定资产已生效（status：' +
       redactInstanceText((error as Error).message).slice(0, 400) + '）')
   }
+  const mcp = syncMcp ? syncRegisteredSourceMcp(target.manifest, target.directory, contract) : undefined
+  if (mcp) status.generation_digest = digest([status.generation_digest, mcp.before_digest, mcp.after_digest])
+  return { target, generation, contract, status, mcp }
 }
 
 function validateReloadProjectOrigin(target: SwitchTarget, contract: Json, writable: boolean) {
@@ -88,27 +92,18 @@ function reloadWorkspace(target: SwitchTarget, contract: Json) {
     ...(persistent ? { project_workspace_host_sha256: 'sha256:' + createHash('sha256').update(join(target.directory, 'project-workspace')).digest('hex') } : {}) }
 }
 
-function mcpConnectionPreview(target: SwitchTarget, contract: Json) {
-  const { manifest, directory } = target
+export function syncRegisteredSourceMcp(manifest: Json, directory: string, contract: Json, expected?: Parameters<typeof syncSourceMcp>[2]) {
   if (!hasBusinessControl(manifest.business_control)) throw new Error('同步来源 MCP 连接仅适用于业务实例')
   const home = manifest.home_directory || join(directory, 'dsh-home')
-  const input = { assetRoot: contract.asset_root, settings: join(home, 'profiles/web/cordis.patch.yml'), seed: join(contract.managed, 'web-profile.seed.patch.yml'), apply: false }
-  const result = execute(process.execPath, [join(import.meta.dirname, 'business.ts'), '--sync-source-mcp'],
-    { input: JSON.stringify(input), unchecked: true, timeout: 30_000 })
-  if (result.code) {
-    const prefix = 'BUSINESS_STARTUP_ERROR:'
-    const reason = result.stderr.split('\n').reverse().find(line => line.startsWith(prefix))
-    throw new Error(reason?.slice(prefix.length) || '业务启动接缝校验失败；请核对网关配置、业务插件和来源文件')
-  }
-  return JSON.parse(result.stdout)
+  return syncSourceMcp(contract, join(home, 'profiles/web/cordis.patch.yml'), expected)
 }
 
-export function reloadReadOnlyPlan({ target, contract, status }: Awaited<ReturnType<typeof reloadSnapshot>>, syncMcp: boolean) {
+export function reloadReadOnlyPlan({ target, contract, status, mcp }: Awaited<ReturnType<typeof reloadSnapshot>>) {
   return { name: target.name, source_id: target.manifest.source_id, desired_source_id: contract.source_id ?? target.manifest.source_id,
     port: target.manifest.port ?? null, current_asset_digest: status.current_digest, generation_digest: status.generation_digest,
     asset_status: status, model_policy: target.manifest.model_policy ?? null, ...reloadWorkspace(target, contract),
     retention: { home: '保留', sessions: '保留', port: '保留', model: '保留', gateway_identity: '保留' },
-    ...(syncMcp ? { mcp_connection_sync: mcpConnectionPreview(target, contract) } : {}) }
+    ...(mcp ? { mcp_connection_sync: mcp } : {}) }
 }
 
 if (import.meta.main) {

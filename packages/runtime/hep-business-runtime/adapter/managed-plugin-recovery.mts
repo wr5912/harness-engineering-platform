@@ -3,6 +3,7 @@ import { lstatSync, readFileSync, realpathSync, renameSync, statSync, writeFileS
 import { dirname, join, relative } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { allocatePublicationScratch } from '../../../host/hep-context/contracts/migration-file.ts'
+import { withProfileLock } from '../../../host/hep-context/contracts/profile-files.ts'
 import { redactInstanceText } from '../../../host/hep-context/contracts/redaction.ts'
 import { registerStartedBusinessInstance } from './business.ts'
 import { InstanceRegistry } from './evaluation-workspace.mts'
@@ -112,6 +113,12 @@ export async function retainManagedPluginLaunch(program: string, dataRoot: strin
   let retain = false
   try {
     const files = await saveProjections(target, scratch.path, schema, settings, signal)
+    if (settings) {
+      const saved = files.find(file => file.path === settings)
+      if (!saved?.present || fileDigest(saved.saved) !== mcp?.before_digest) {
+        throw new Error('MCP 运行配置在备份期间已变化，请重新预览重载')
+      }
+    }
     writeFileSync(join(scratch.path, 'previous.json'), JSON.stringify({ manifest,
       files: files.map(file => ({ ...file, path: relative(directory, file.path) })) }), { flag: 'wx', mode: 0o600 })
     await sameGeneration(target, previous, signal)
@@ -126,7 +133,7 @@ export async function retainManagedPluginLaunch(program: string, dataRoot: strin
 
 type Backup = NonNullable<Awaited<ReturnType<typeof retainManagedPluginLaunch>>>
 
-async function restorePreviousLaunch(program: string, backup: Backup, candidate: JsonMap, signal: AbortSignal) {
+async function restorePreviousLaunch(program: string, backup: Backup, candidate: JsonMap, signal: AbortSignal, mcpWritten: boolean) {
   const { target, home, previous, files, settings, mcp } = backup
   const { dataRoot, directory, manifest, name } = target
   const registry = new InstanceRegistry(program, dataRoot)
@@ -135,10 +142,20 @@ async function restorePreviousLaunch(program: string, backup: Backup, candidate:
   if (await observeSwitchedContainer(current, signal, true)) {
     await unloadRegisteredManagedInstance(program, current, managedUnloadTiming, signal)
   }
-  if (settings && (!physicalProjection(settings) || ![mcp?.before_digest, mcp?.after_digest].includes(fileDigest(settings)))) {
-    throw new Error('原生 MCP 启动配置在切换期间已被编辑，保留当前文件')
-  }
-  restoreProjections(files, backup.scratch.path)
+  let keptMcpEdit = false
+  if (settings) {
+    withProfileLock(dirname(settings), ownsLock => {
+      if (!ownsLock() || !physicalProjection(settings)) {
+        throw new Error('原生 MCP 启动配置在切换期间已被编辑，保留当前文件')
+      }
+      const current = fileDigest(settings)
+      if (mcpWritten && ![mcp?.before_digest, mcp?.after_digest].includes(current)) {
+        throw new Error('原生 MCP 启动配置在本次写入后已被编辑，保留当前文件')
+      }
+      keptMcpEdit = !mcpWritten && current !== mcp?.before_digest
+      restoreProjections(keptMcpEdit ? files.filter(file => file.path !== settings) : files, backup.scratch.path)
+    })
+  } else restoreProjections(files, backup.scratch.path)
   const contract = assertPriorClosure(target, manifest)
   const { values } = switchedEnvironment(dataRoot, directory, manifest)
   const restoring = { ...target, manifest: { ...manifest, ...(registry.postgres ? { status: 'creating', route_ready: false } : {}) } }
@@ -152,25 +169,29 @@ async function restorePreviousLaunch(program: string, backup: Backup, candidate:
   if (manifest.business_control) {
     await registerStartedBusinessInstance(program, dataRoot, name, candidate.business_control?.source_digest, signal)
   }
+  const recovered = keptMcpEdit ? '上一装载已恢复，已保留并行编辑的 MCP 设置'
+    : mcp?.changed ? '上一装载及 MCP 设置已恢复并核对' : '上一发布批次已恢复并核对'
   const reloaded = registry.read(directory)
   writeSwitchedRegistration(registry, directory, { ...reloaded, asset_reload_attempt: {
-    ...reloaded.asset_reload_attempt, message: '候选插件未能激活，上一发布批次已恢复并核对', recovery: 'verified',
+    ...reloaded.asset_reload_attempt, message: recovered, recovery: 'verified',
   } })
   const temporary = current.manifest.runtime_temporary_directory
   if (temporary !== manifest.runtime_temporary_directory) {
     try { retireManagedLaunchTemporary(program, dataRoot, directory, temporary) }
     catch (error) { console.error('候选实例暂存仍保留：' + redactInstanceText((error as Error).message)) }
   }
+  return recovered
 }
 
-export async function recoverManagedPluginLaunch(program: string, backup: Backup, candidate: JsonMap, failure: unknown): Promise<never> {
+export async function recoverManagedPluginLaunch(program: string, backup: Backup, candidate: JsonMap, failure: unknown, mcpWritten: boolean): Promise<never> {
   const reason = redactInstanceText((failure as Error).message)
+  let recovered: string
   try {
-    await restorePreviousLaunch(program, backup, candidate, AbortSignal.timeout(300_000))
+    recovered = await restorePreviousLaunch(program, backup, candidate, AbortSignal.timeout(300_000), mcpWritten)
   } catch (error) {
     backup.preserve()
     throw new ManagedPluginRecoveryError(reason + '；上一批次待恢复：' + redactInstanceText((error as Error).message)
       + '；原启动备份：' + backup.scratch.path, false, failure)
   }
-  throw new ManagedPluginRecoveryError(reason + '；上一发布批次已恢复并核对', true, failure)
+  throw new ManagedPluginRecoveryError(reason + '；' + recovered, true, failure)
 }

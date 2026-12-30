@@ -8,7 +8,8 @@ import { redactText } from '../../../host/hep-context/contracts/redaction.ts'
 import type { JsonMap } from './run-record-files.mts'
 
 export function launchAssetDependencies(repo: string, contract: JsonMap, imageId?: string | null) {
-  const source = typeof contract.source_id === 'string' ? contract.source_id : ''
+  const identity = contract.dependency_source_id ?? contract.source_id
+  const source = typeof identity === 'string' ? identity : ''
   const candidate = contract.candidate_source_root || (contract.candidate_root ? dirname(contract.candidate_root) : undefined)
   const pointer = source && workspaceLocalPath(repo, 'asset-dependencies', source, 'current.json')
   const projected = contract.model_policy?.asset_dependencies

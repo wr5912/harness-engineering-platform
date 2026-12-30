@@ -106,26 +106,40 @@ test('新业务包启用独立反馈 Node 与浏览器入口，既有实例仍�
 })
 
 test('显式同步来源 MCP 只替换服务连接，预览不写入，过期设置拒绝覆盖', t => {
-  const f = fixture(t), seed = join(f.managed, 'web-profile.seed.patch.yml'), settings = join(f.root, 'settings.yml')
+  const f = fixture(t), seed = join(f.root, 'cordis-source.patch.yml'), settings = join(f.root, 'settings.yml')
+  writeFileSync(seed, readFileSync(join(f.managed, 'web-profile.seed.patch.yml')))
+  const contract = { asset_root: f.root, native_home: { profile_seed: seed } }
   const rows = [{ id: 'native-model', config: { model: 'retained' } }, { insert: [{ id: 'mcp-session-manager',
     name: 'file:///opt/dsh-managed/mcp-manager/index.mjs', config: { servers: [{ id: 'old', url: 'http://old.invalid' }], groups: ['retained'], timeout: 321 } }] }]
   writeFileSync(settings, yaml.dump(rows))
-  const original = readFileSync(settings, 'utf8'), preview = syncSourceMcp(f.root, settings, seed)
+  const original = readFileSync(settings, 'utf8'), preview = syncSourceMcp(contract, settings)
   assert.deepEqual(preview.previous_server_ids, ['old'])
   assert.deepEqual(preview.server_ids, ['soc'])
   assert.equal(readFileSync(settings, 'utf8'), original)
   writeFileSync(settings, original + '\n')
-  assert.throws(() => syncSourceMcp(f.root, settings, seed, true, preview.before_digest), /已变化/)
+  assert.throws(() => syncSourceMcp(contract, settings, preview), /运行设置已变化/)
   assert.equal(readFileSync(settings, 'utf8'), original + '\n')
-  const applied = syncSourceMcp(f.root, settings, seed, true)
+  writeFileSync(settings, original)
+  const seedBytes = readFileSync(seed, 'utf8')
+  writeFileSync(seed, seedBytes.replace('53101', '53102'))
+  assert.throws(() => syncSourceMcp(contract, settings, preview), /来源配置已变化/)
+  assert.equal(readFileSync(settings, 'utf8'), original)
+  writeFileSync(seed, seedBytes)
+  const lock = join(f.root, 'package.json.lock')
+  writeFileSync(lock, '已持有的 Profile 写锁')
+  assert.throws(() => syncSourceMcp(contract, settings, preview), /Profile 正在写入/)
+  assert.equal(readFileSync(settings, 'utf8'), original)
+  rmSync(lock)
+  const applied = syncSourceMcp(contract, settings, preview)
   assert.equal(applied.applied, true)
   const saved = yaml.load(readFileSync(settings, 'utf8'))
   rows[1].insert[0].config.servers = [{ id: 'soc', url: 'http://host.docker.internal:53101/mcp' }]
   assert.deepEqual(saved, rows)
-  assert.equal(syncSourceMcp(f.root, settings, seed).changed, false)
+  const unchanged = syncSourceMcp(contract, settings)
+  assert.equal(unchanged.changed, false)
   writeFileSync(seed, yaml.dump([{ insert: [{ ...rows[1].insert[0], config: { servers: [{ id: 'soc' }, { id: 'soc' }] } }] }]))
   const beforeFailure = readFileSync(settings, 'utf8')
-  assert.throws(() => syncSourceMcp(f.root, settings, seed, true), /重复/)
+  assert.throws(() => syncSourceMcp(contract, settings, unchanged), /重复/)
   assert.equal(readFileSync(settings, 'utf8'), beforeFailure)
 })
 
@@ -507,13 +521,15 @@ test('MCP 来源只有旧平台配置和凭据时提示先生成运行投影', t
 test('单文件 MCP 配置只按目录挂载业务所需投影，Patch 保留选择和组身份', t => {
   const f = fixture(t), root = f.config.assetRoot
   writeFileSync(join(root, 'config/sites.json'), '{"platform":"/tools/hep/"}')
-  const main = join(root, 'config/mcp-manager.json')
+  const scope = platformMcpConfigurationScope(root)
+  const main = scope.configFile()
+  mkdirSync(dirname(main), { recursive: true })
   const projection = mcpRuntimeCatalogPath(root)
   const tools = { mode: 'selected', names: ['lookup'] }
   writeFileSync(main, JSON.stringify({ schemaVersion: 2, publicationAuth: { bearerToken: 'fixture-token' },
     servers: [{ id: 'soc', enabled: true, specUrl: 'https://upstream.invalid/spec.json',
       auth: { type: 'header', name: 'X-API-Key', value: 'fixture-key' }, tools }], groups: [] }))
-  new McpConfigStore(platformMcpConfigurationScope(root), () => {}).prepareRuntimeCatalog()
+  new McpConfigStore(scope, () => {}).prepareRuntimeCatalog()
   const seed = join(f.managed, 'web-profile.seed.patch.yml')
   writeFileSync(seed, yaml.dump([{ id: 'mcp-session-manager', name: '/opt/dsh-managed/mcp-manager/index.mjs', config: {
     servers: [{ id: 'soc', enabled: true, specUrl: 'https://old.invalid/spec.json', apiKey: 'old-key', tools },

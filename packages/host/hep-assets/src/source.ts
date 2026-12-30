@@ -576,7 +576,6 @@ async function editBusinessAssets(root: string, selector: string, edits: Record<
       throw new AssetOperationError('read_only', '二进制、大文件或含凭据的只读预览不能覆盖源码')
     }
     if (edit.content !== null) {
-      assertAssetPath(target.rel, edit.content)
       if (!assetText(target.rel, edit.content).editable) throw new AssetOperationError('invalid_request', '凭据请通过运行配置维护')
     } else if (target.rel === 'harness.yaml') throw new AssetOperationError('invalid_request', '不能删除 Harness 声明')
     return { ...target, original, moved, before, mode: before === null ? undefined : lstatSync(original.file).mode & 0o777, content: edit.content as string | null }

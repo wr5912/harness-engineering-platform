@@ -80,7 +80,7 @@ async function prepareAndRunSdk(root: string, options: NonNullable<ReturnType<ty
   const source = resolveSdkSource(root, options)
   const input = readHostSdkInput(options.input)
   const operationId = process.env.HARNESS_SDK_OPERATION_ID || randomBytes(16).toString('hex')
-  const channel = readManagedSdkControl(root, options.name, operationId, process.env.HARNESS_SDK_CONTROL_FILE)
+  const channel = readManagedSdkControl(root, program, options.name, operationId, process.env.HARNESS_SDK_CONTROL_FILE)
   if (channel && isSdkDirectoryRead(input)) throw new Error('受控 SDK 尚未装配目录操作授权')
   checkpoint(signal)
   const bound = await bindManagedSdkTarget(program, root, options.name, source, signal, { hasControl: Boolean(channel) })

@@ -7,7 +7,6 @@ export interface StandaloneConfig {
   agentId: string
   experimentId: string
   presetId: string
-  profilePatch: string
   profile?: 'web' | 'sdk'
   modelPatch: unknown[]
   defaultModel?: { provider: string; model: string; reasoningEffort?: string }
@@ -26,13 +25,11 @@ export function readStandaloneConfig(home?: string): StandaloneConfig {
 }
 export function validateStandaloneConfig(value: any): StandaloneConfig {
   if (!value || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value.agentId ?? '') || typeof value.experimentId !== 'string'
-    || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value.presetId ?? '') || typeof value.profilePatch !== 'string'
-    || value.profilePatch.startsWith('/') || value.profilePatch.split('/').some((part: string) => !part || ['.', '..'].includes(part))
-    || value.profilePatch.includes('\\') || value.modelPatch !== undefined && !Array.isArray(value.modelPatch)
+    || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value.presetId ?? '') || value.modelPatch !== undefined && !Array.isArray(value.modelPatch)
     || value.profile !== undefined && !['web', 'sdk'].includes(value.profile)
     || !value.mcp || !Array.isArray(value.mcp.servers) || !Array.isArray(value.mcp.groups)) throw new Error('独立智能体配置无效，请核对模型与 MCP 配置文件')
   if (value.environmentKeys && (!Array.isArray(value.environmentKeys) || value.environmentKeys.some((key: any) => typeof key !== 'string' || !/^[A-Z][A-Z0-9_]*$/.test(key)))) throw new Error('独立智能体环境配置键无效')
-  const { compositions: _compositions, extensions: _extensions, fixedBindings: _fixedBindings, ...client } = value
+  const { compositions: _compositions, extensions: _extensions, fixedBindings: _fixedBindings, profilePatch: _profilePatch, ...client } = value
   return { ...client, modelPatch: value.modelPatch || [], mcp: { ...value.mcp,
     servers: value.mcp.servers.map((server: any) => ({ enabled: true, tools: { mode: 'all', names: [] }, ...server })),
     sharedToken: value.mcp.sharedToken || '' } }

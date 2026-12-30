@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, mkdirSync, readFileSync, readlinkSync, writeFileSync, rmSync, existsSync, realpathSync, renameSync, symlinkSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, readlinkSync, writeFileSync, rmSync, existsSync, realpathSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -39,12 +39,33 @@ test('独立 Profile 排除平台与托管插件的正式入口和历史别名�
   assert.deepEqual(projectManagedPatch(dump([{ insert: omitted }])), [])
 })
 
-function fixture(t) {
+const bundleName = '@fixture/standalone-harness'
+const nativeProfile = (name = 'web') => join('harness/dsh-home/profiles', name)
+const profilePatch = join(nativeProfile(), 'cordis.patch.yml')
+
+function fixture(t, { profile = 'web' } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'standalone-runtime-'))
   t.after(() => rmSync(directory, { recursive: true, force: true }))
   const root = join(directory, 'bundle'), home = join(directory, 'home'), installation = join(directory, 'image-cli')
-  mkdirSync(join(root, 'config-seed'), { recursive: true })
-  mkdirSync(join(root, 'assets/managed'), { recursive: true })
+  mkdirSync(join(root, 'config/seed'), { recursive: true })
+  const profileDirectory = join(root, nativeProfile(profile))
+  const bundle = join(profileDirectory, 'harness-bundle')
+  const preset = join(bundle, 'presets/demo')
+  mkdirSync(preset, { recursive: true })
+  mkdirSync(join(bundle, 'plugins'))
+  writeFileSync(join(root, 'harness/harness.yaml'),
+    `schema_version: '3.0'\nagent: {id: demo}\nloadable_assets: {home: dsh-home, profile: ${profile}, preset_id: demo}\n`)
+  writeFileSync(join(root, 'harness/dsh-home/AGENTS.md'), '# 业务测试角色\n')
+  writeFileSync(join(profileDirectory, 'package.json'), JSON.stringify({
+    dependencies: { [bundleName]: 'link:./harness-bundle' },
+    dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', `@deepseek-ai/dsh-${profile}-app`, bundleName] } },
+  }))
+  writeFileSync(join(bundle, 'package.json'), JSON.stringify({ name: bundleName, dsh: { bundle: { patch: './cordis.patch.yml' } } }))
+  writeFileSync(join(bundle, 'cordis.patch.yml'), '[]\n')
+  writeFileSync(join(preset, 'agent.cordis.yml'), JSON.stringify([{ name: '@deepseek-ai/dsh-agent-preset', config: { id: 'demo', plugins: [] } }]))
+  mkdirSync(join(home, 'profiles', profile), { recursive: true })
+  symlinkSync(join(profileDirectory, 'package.json'), join(home, 'profiles', profile, 'package.json'))
+  symlinkSync(join(home, 'standalone/native-bundle'), join(home, 'profiles', profile, 'harness-bundle'), 'dir')
   mkdirSync(join(root, 'runtime'), { recursive: true })
   writeFileSync(join(root, 'runtime/package.json'), JSON.stringify({ type: 'module' }))
   writeFileSync(join(root, 'runtime/standalone-plugin.js'), `export { validateConfiguration } from ${JSON.stringify(new URL('../lib/mcp-manager.js', import.meta.url).href)};`)
@@ -54,10 +75,10 @@ function fixture(t) {
   mkdirSync(connection, { recursive: true })
   writeFileSync(join(connection, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh-client-connection', exports: { './package.json': './package.json', './client': { default: './client.browser.js' } }, dsh: { client: { inject: [], platform: 'web', immediately: true } } }))
   writeFileSync(join(connection, 'client.browser.js'), '// 同镜像原生浏览器连接\n')
-  writeFileSync(join(root, 'assets/managed/agent.patch.yml'), '- id: agent-default-model\n  config: {provider: old, model: old}\n- insert:\n    - id: business-tools\n      name: /opt/dsh-managed/tools.mjs\n    - id: mcp-session-manager\n      name: /opt/dsh-managed/mcp-manager.mjs\n      config:\n        servers:\n          - id: group-one\n            url: http://platform.test/mcp/groups/group-one/v2\n')
-  const seed = { agentId: 'demo', experimentId: 'EXP-demo-001', presetId: 'demo', profilePatch: 'agent.patch.yml', modelPatch: [{ id: 'agent-default-model', config: { provider: 'api', model: 'model-a' } }], mcp: { servers: [], groups: [{ id: 'group-one', members: [] }], sharedToken: 'a'.repeat(64) } }
-  writeFileSync(join(root, 'config-seed/standalone.json'), JSON.stringify(seed))
-  writeFileSync(join(root, 'config-seed/environment.llm-api-key'), JSON.stringify({ DEMO_LLM_API_KEY: 'fixture-value' }))
+  writeFileSync(join(profileDirectory, 'cordis.patch.yml'), '- id: agent-default-model\n  config: {provider: old, model: old}\n- insert:\n    - id: business-tools\n      name: /opt/dsh-managed/tools.mjs\n    - id: mcp-session-manager\n      name: /opt/dsh-managed/mcp-manager.mjs\n      config:\n        servers:\n          - id: group-one\n            url: http://platform.test/mcp/groups/group-one/v2\n')
+  const seed = { agentId: 'demo', experimentId: 'EXP-demo-001', presetId: 'demo', profile, modelPatch: [{ id: 'agent-default-model', config: { provider: 'api', model: 'model-a' } }], mcp: { servers: [], groups: [{ id: 'group-one', members: [] }], sharedToken: 'a'.repeat(64) } }
+  writeFileSync(join(root, 'config/seed/standalone.json'), JSON.stringify(seed))
+  writeFileSync(join(root, 'config/seed/environment.llm-api-key'), JSON.stringify({ DEMO_LLM_API_KEY: 'fixture-value' }))
   return { root, home, seed, installAnchor: join(installation, 'package.json') }
 }
 
@@ -83,67 +104,33 @@ test('新 HOME 原生初始化一次，冻结业务配置保留，模型与 MCP 
   assert.equal(web.config.publicUrl, 'ctx.webStartup.publicUrl')
   const changed = { ...first, mcp: { ...first.mcp, sharedToken: 'b'.repeat(64) } }
   writeFileSync(join(f.home, 'standalone/config.json'), JSON.stringify(changed))
-  writeFileSync(join(f.home, 'profiles/web/cordis.patch.yml'), '# 原生UI保存的新模型\n[]\n')
-  writeFileSync(join(f.root, 'assets/managed/agent.patch.yml'), '- insert:\n    - id: changed-business-ui\n      name: /opt/dsh-managed/changed-ui.mjs\n')
+  writeFileSync(join(f.home, 'standalone/model.patch.yml'), '# 原生UI保存的新模型\n[]\n')
+  writeFileSync(join(f.root, profilePatch), '- insert:\n    - id: changed-business-ui\n      name: /opt/dsh-managed/changed-ui.mjs\n')
   assert.equal(initializeStandalone(f).initialized, false)
   const restarted = readFileSync(join(f.home, 'standalone/runtime.patch.yml'), 'utf8')
   assert.equal(load(restarted, { schema }).findLast(row => row.id === 'hmr').disabled, 'true')
   assert.match(restarted, /changed-business-ui/)
   assert.doesNotMatch(restarted, /business-tools/)
   assert.equal(readStandaloneConfig(f.home).mcp.sharedToken, 'b'.repeat(64))
-  assert.match(readFileSync(join(f.home, 'profiles/web/cordis.patch.yml'), 'utf8'), /原生UI保存/)
+  assert.match(readFileSync(join(f.home, 'standalone/model.patch.yml'), 'utf8'), /原生UI保存/)
   assert.equal(existsSync(join(f.home, 'profiles/node_modules/@fixture/cli')), true)
 })
 
-test('原生 Bundle 在独立 HOME 按发行清单装载，重启使用现有模型和 MCP 设置', t => {
-  const f = fixture(t), root = join(f.root, 'harness'), name = '@hep-business/demo'
-  const profile = join(root, 'dsh/profiles/web'), bundle = join(profile, 'harness-bundle')
-  mkdirSync(join(bundle, 'presets/demo'), { recursive: true })
-  writeFileSync(join(root, 'harness.yaml'), "schema_version: '2.0'\nloadable_assets: {home: dsh, profile: web, preset_id: demo}\nrole_instructions: {demo: dsh/AGENTS.md}\n")
-  writeFileSync(join(root, 'dsh/AGENTS.md'), '# 样例助手\n')
-  writeFileSync(join(bundle, 'presets/demo/agent.cordis.yml'), '[]\n')
-  writeFileSync(join(bundle, 'package.json'), JSON.stringify({ name, dsh: { bundle: { patch: './cordis.patch.yml' } } }))
-  const bundles = ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', '@deepseek-ai/dsh-experimental-schedule-bundle', name]
-  writeFileSync(join(profile, 'package.json'), JSON.stringify({ dependencies: { [name]: 'link:./harness-bundle' }, dsh: { profile: { bundles } } }))
-  const original = '- id: agent-default-model\n  config: {provider: fixture, model: initial}\n- id: demo-ui\n  name: ./demo.mjs\n'
-  writeFileSync(join(bundle, 'cordis.patch.yml'), original)
-  writeFileSync(join(profile, 'cordis.patch.yml'), '- id: mcp-session-manager\n  name: file:///opt/harness-native-mcp/index.mjs\n  config:\n    servers: [{id: demo, url: http://127.0.0.1:18087/test/mcp}]\n')
-  writeFileSync(join(f.root, 'config-seed/standalone.json'), JSON.stringify({ ...f.seed, profile: 'web', profilePatch: 'cordis.patch.yml' }))
-
-  assert.equal(initializeStandalone(f).initialized, true)
-  const profileHome = join(f.home, 'profiles/web')
-  assert.deepEqual(JSON.parse(readFileSync(join(profileHome, 'package.json'))).dsh.profile.bundles,
-    ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', name])
-  assert.equal(readlinkSync(join(profileHome, 'node_modules', name)), join(profileHome, 'harness-bundle'))
-  const installedBundle = join(f.home, 'standalone/native-bundle/cordis.patch.yml')
-  const installedManifest = join(f.home, 'standalone/native-bundle/package.json')
-  assert.equal(realpathSync(installedManifest), installedManifest)
-  const installedPreset = join(f.home, 'standalone/native-bundle/presets/demo/agent.cordis.yml')
-  const [binding] = load(readFileSync(installedPreset, 'utf8'))
-  assert.equal(binding.id, 'harness-model-binding')
-  assert.equal(fileURLToPath(binding.name), join(f.root, 'runtime/model-binding-runtime.js'))
-  assert.equal(binding.config.presetId, 'demo')
-  assert.equal(readFileSync(join(bundle, 'presets/demo/agent.cordis.yml'), 'utf8'), '[]\n')
-  assert.match(readFileSync(installedBundle, 'utf8'), /demo-ui/)
-  assert.doesNotMatch(readFileSync(installedBundle, 'utf8'), /agent-default-model/)
-  assert.equal(readFileSync(join(bundle, 'cordis.patch.yml'), 'utf8'), original)
-  assert.doesNotMatch(readFileSync(join(f.home, 'standalone/runtime.patch.yml'), 'utf8'), /harness-native-mcp|demo-ui/)
-  const config = readStandaloneConfig(f.home)
-  assert.equal(config.mcp.servers[0].url, 'http://127.0.0.1:18087/test/mcp')
-  config.mcp.servers[0].url = 'http://127.0.0.1:18088/test/mcp'
-  writeStandaloneConfig(config, f.home)
-  writeFileSync(join(profileHome, 'cordis.patch.yml'), '# 已保存的模型设置\n[]\n')
-  assert.equal(initializeStandalone(f).initialized, false)
-  assert.equal(readStandaloneConfig(f.home).mcp.servers[0].url, 'http://127.0.0.1:18088/test/mcp')
-  assert.match(readFileSync(join(profileHome, 'cordis.patch.yml'), 'utf8'), /已保存的模型设置/)
+test('从实际 bootstrap 入口拒绝旧 Harness，HOME 和设置目录保持缺失', t => {
+  const f = fixture(t)
+  const noHome = join(dirname(f.home), 'legacy-home')
+  writeFileSync(join(f.root, 'harness/harness.yaml'),
+    "schema_version: '2.0'\nloadable_assets: {home: dsh, profile: web, preset_id: demo}\n")
+  assert.throws(() => initializeStandalone({ ...f, home: noHome }), /Harness v3/)
+  assert.equal(existsSync(noHome), false)
 })
 
 test('缺项使用独立包投影，装载后保留既有 HOME 的 MCP 地址及凭据', t => {
   const f = fixture(t)
-  const source = join(f.root, 'assets/managed/agent.patch.yml')
+  const source = join(f.root, profilePatch)
   writeFileSync(source, readFileSync(source, 'utf8').replace('http://platform.test/mcp/groups/group-one/v2', '/mcp/groups/group-one/v2'))
   const group = { id: 'group-one', url: 'https://published.invalid/current/mcp/groups/group-one/v2', headers: [{ name: 'Authorization', value: 'Bearer seeded-fixture' }] }
-  const seed = join(f.root, 'config-seed/standalone.json')
+  const seed = join(f.root, 'config/seed/standalone.json')
   writeFileSync(seed, JSON.stringify({ ...f.seed, mcp: { ...f.seed.mcp, servers: [group] } }))
   writeStandaloneConfig({ ...f.seed, mcp: { ...f.seed.mcp, sharedToken: 'user-token' } }, f.home)
   initializeStandalone(f)
@@ -179,7 +166,7 @@ test('配置读取不生成 MCP Token，安装保存一次并保留用户已有�
   const userToken = 'd'.repeat(64)
   writeStandaloneConfig({ ...f.seed, mcp: { ...f.seed.mcp, sharedToken: userToken } }, f.home)
   assert.equal(readStandaloneConfig(f.home).mcp.sharedToken, userToken)
-  writeFileSync(join(f.root, 'config-seed/standalone.json'), JSON.stringify(f.seed))
+  writeFileSync(join(f.root, 'config/seed/standalone.json'), JSON.stringify(f.seed))
   assert.equal(initializeStandalone(f).initialized, true)
   assert.equal(readStandaloneConfig(f.home).mcp.sharedToken, userToken)
   const initialized = readFileSync(path, 'utf8')
@@ -190,7 +177,7 @@ test('配置读取不生成 MCP Token，安装保存一次并保留用户已有�
 test('无 Token 的新安装与已有初始化目录均只在初始化时补存 Token', t => {
   const f = fixture(t)
   delete f.seed.mcp.sharedToken
-  writeFileSync(join(f.root, 'config-seed/standalone.json'), JSON.stringify(f.seed))
+  writeFileSync(join(f.root, 'config/seed/standalone.json'), JSON.stringify(f.seed))
   initializeStandalone(f)
   const first = readStandaloneConfig(f.home).mcp.sharedToken
   assert.match(first, /^[a-f0-9]{64}$/)
@@ -209,14 +196,8 @@ test('无 Token 的新安装与已有初始化目录均只在初始化时补存 
 
 test('原生目录布局在 HOME 生成投影，重启读取新资产且保留当前模型、连接和会话', async t => {
   const f = fixture(t)
-  mkdirSync(join(f.root, 'harness/dsh'), { recursive: true })
-  renameSync(join(f.root, 'assets/managed'), join(f.root, 'harness/dsh/managed'))
-  mkdirSync(join(f.root, 'harness/dsh/presets'), { recursive: true })
-  mkdirSync(join(f.root, 'config'), { recursive: true })
-  renameSync(join(f.root, 'config-seed'), join(f.root, 'config/seed'))
-  writeFileSync(join(f.root, 'harness/harness.yaml'), 'loadable_assets: {}\n')
-  const managed = join(f.root, 'harness/dsh/managed')
-  const patch = join(managed, 'agent.patch.yml')
+  const managed = join(f.root, nativeProfile(), 'harness-bundle/plugins')
+  const patch = join(f.root, profilePatch)
   const original = readFileSync(patch)
   const native = "export const standaloneProjection='native-v1'; export const inject=['tools']"
   const platform = "export const standaloneProjection='platform-only-v1'; export const inject=['platformService']; export function apply(ctx){ctx.platformService.start()}"
@@ -229,14 +210,13 @@ test('原生目录布局在 HOME 生成投影，重启读取新资产且保留�
   assert.equal(initializeStandalone(f).initialized, true)
   assert.deepEqual(readFileSync(patch), original)
   assert.equal(createHash('sha256').update(readFileSync(sidecar)).digest('hex'), sourceDigest)
-  assert.equal(realpathSync(join(f.home, 'standalone/managed/agent.patch.yml')), patch)
-  assert.equal(realpathSync(join(f.home, 'standalone/managed/native-tool.mjs')), join(managed, 'native-tool.mjs'))
-  const projected = await import(pathToFileURL(join(f.home, 'standalone/managed/platform-sidecar.mjs')).href)
+  assert.equal(realpathSync(join(f.home, 'standalone/native-bundle/plugins/native-tool.mjs')), join(managed, 'native-tool.mjs'))
+  const projected = await import(pathToFileURL(join(f.home, 'standalone/native-bundle/plugins/platform-sidecar.mjs')).href)
   assert.deepEqual(projected.inject, [])
   let calls = 0
   projected.apply({ platformService: { start: () => { calls++ } } })
   assert.equal(calls, 0)
-  const model = join(f.home, 'profiles/web/cordis.patch.yml')
+  const model = join(f.home, 'standalone/model.patch.yml')
   writeFileSync(model, '- id: agent-default-model\n  config: {provider: api, model: current-model}\n')
   const config = readStandaloneConfig(f.home)
   writeFileSync(join(f.home, 'session'), 'keep session')
@@ -250,9 +230,11 @@ test('原生目录布局在 HOME 生成投影，重启读取新资产且保留�
 
 test('独立 Web 访问声明随 Harness 读取，不支持的模式明确报错而非静默匿名运行', t => {
   const f = fixture(t)
-  writeFileSync(join(f.root, 'assets/harness.yaml'), 'standalone:\n  web:\n    access: anonymous-lan\n')
+  const harness = join(f.root, 'harness/harness.yaml')
+  const native = readFileSync(harness, 'utf8')
+  writeFileSync(harness, native + 'standalone:\n  web:\n    access: anonymous-lan\n')
   initializeStandalone(f)
-  writeFileSync(join(f.root, 'assets/harness.yaml'), 'standalone:\n  web:\n    access: authenticated\n')
+  writeFileSync(harness, native + 'standalone:\n  web:\n    access: authenticated\n')
   assert.throws(() => initializeStandalone(f), /standalone.web.access/)
 })
 
@@ -261,8 +243,8 @@ test('初始化保留 Harness 直连 MCP，已有连接优先，平台地址保�
   const direct = { id: 'report-write', enabled: true, serverName: 'report-write', url: 'http://external.test/mcp', headers: [{ name: 'X-API-Key', value: 'fixture-key' }], tools: { mode: 'selected', names: ['save', 'get'] } }
   const existing = { id: 'existing', enabled: true, url: 'http://current.test/mcp', tools: { mode: 'all', names: [] } }
   f.seed.mcp.servers = [existing]
-  writeFileSync(join(f.root, 'config-seed/standalone.json'), JSON.stringify(f.seed))
-  writeFileSync(join(f.root, 'assets/managed/agent.patch.yml'), dump([{ id: 'mcp-session-manager', config: { servers: [
+  writeFileSync(join(f.root, 'config/seed/standalone.json'), JSON.stringify(f.seed))
+  writeFileSync(join(f.root, profilePatch), dump([{ id: 'mcp-session-manager', config: { servers: [
     { id: 'group-one', url: 'http://old-platform.test/mcp/groups/group-one/v2' },
     direct, { ...existing, url: 'http://stale.test/mcp' }, { id: 'minimal', url: 'http://minimal.test/mcp' }, { id: 'disabled', enabled: false, url: 'http://disabled.test/mcp' },
   ] } }]))
@@ -288,8 +270,8 @@ test('已有安装升级移除嵌入执行配置，恢复远程连接并保留�
   const bound = { id: 'bound', enabled: true, url: 'https://published.invalid/hep/mcp/groups/bound/v2', tools: { mode: 'all', names: [] } }
   const retainedGroup = { id: 'saved-group', members: [{ serverId: direct.id, names: ['status'] }] }
   const nativeGroup = { id: 'native-group', members: [{ serverId: bound.id, names: ['read'] }] }
-  writeFileSync(join(f.root, 'config-seed/standalone.json'), JSON.stringify({ ...f.seed, mcp: { ...f.seed.mcp, servers: [bound] } }))
-  writeFileSync(join(f.root, 'assets/managed/agent.patch.yml'), dump([{ id: 'mcp-session-manager', config: {
+  writeFileSync(join(f.root, 'config/seed/standalone.json'), JSON.stringify({ ...f.seed, mcp: { ...f.seed.mcp, servers: [bound] } }))
+  writeFileSync(join(f.root, profilePatch), dump([{ id: 'mcp-session-manager', config: {
     servers: [
       { id: direct.id, url: 'https://stale.invalid/mcp' },
       { id: 'group-one', url: 'http://platform.test/mcp/groups/group-one/v2' },
@@ -308,7 +290,7 @@ test('已有安装升级移除嵌入执行配置，恢复远程连接并保留�
     },
   }
   writeFileSync(join(f.home, 'standalone/config.json'), JSON.stringify(legacy))
-  writeFileSync(join(f.home, 'profiles/web/cordis.patch.yml'), '# 用户原生模型\n[]\n')
+  writeFileSync(join(f.home, 'standalone/model.patch.yml'), '# 用户原生模型\n[]\n')
   mkdirSync(join(f.home, 'sessions'), { recursive: true })
   writeFileSync(join(f.home, 'sessions/retained.json'), '{"id":"retained"}')
   assert.equal(initializeStandalone(f).initialized, false)
@@ -324,7 +306,7 @@ test('已有安装升级移除嵌入执行配置，恢复远程连接并保留�
   assert.equal('compositions' in migrated, false)
   assert.equal('extensions' in migrated, false)
   assert.equal('fixedBindings' in migrated, false)
-  assert.match(readFileSync(join(f.home, 'profiles/web/cordis.patch.yml'), 'utf8'), /用户原生模型/)
+  assert.match(readFileSync(join(f.home, 'standalone/model.patch.yml'), 'utf8'), /用户原生模型/)
   assert.equal(readFileSync(join(f.home, 'sessions/retained.json'), 'utf8'), '{"id":"retained"}')
 })
 
@@ -335,12 +317,12 @@ test('明确重配仅更新模型/MCP，保留业务身份及专用凭据路径'
   writeFileSync(path, JSON.stringify({ modelPatch: [{ id: 'agent-default-model', config: { provider: 'new-api', model: '本地模型' } }], environment: { DEMO_LLM_API_KEY: 'new-value', MODEL_DISPLAY_NAME: '业务智能体' } }))
   assert.equal((await configureStandalone(path, f)).restartRequired, true)
   assert.equal(readStandaloneConfig(f.home).agentId, 'demo')
-  assert.match(readFileSync(join(f.home, 'profiles/web/cordis.patch.yml'), 'utf8'), /new-api/)
+  assert.match(readFileSync(join(f.home, 'standalone/model.patch.yml'), 'utf8'), /new-api/)
   const environment = readFileSync(join(f.home, 'standalone/environment.llm-api-key'), 'utf8')
   assert.equal(environment, JSON.stringify({ DEMO_LLM_API_KEY: 'new-value', MODEL_DISPLAY_NAME: '业务智能体' }, null, 2) + '\n')
   const config = readFileSync(join(f.home, 'standalone/config.json'), 'utf8')
   assert.equal(config, JSON.stringify(JSON.parse(config), null, 2) + '\n')
-  assert.ok(readFileSync(join(f.home, 'profiles/web/cordis.patch.yml'), 'utf8').includes('本地模型'))
+  assert.ok(readFileSync(join(f.home, 'standalone/model.patch.yml'), 'utf8').includes('本地模型'))
   writeFileSync(path, JSON.stringify({ agentId: 'different' }))
   await assert.rejects(configureStandalone(path, f), /只接受/)
   assert.equal(readStandaloneConfig(f.home).agentId, 'demo')
@@ -357,11 +339,11 @@ test('仅重配 MCP 时不回写过期模型种子，原生设置页面的新模
   const f = fixture(t)
   initializeStandalone(f)
   const native = '# 原生UI当前配置与JS表达式保持原字节\n- id: agent-default-model\n  config: {provider: native-ui, model: model-from-ui}\n- id: llm-deepseek\n  config:\n    apiKey: !!js process.env.MODEL_API_KEY\n'
-  writeFileSync(join(f.home, 'profiles/web/cordis.patch.yml'), native)
+  writeFileSync(join(f.home, 'standalone/model.patch.yml'), native)
   const path = join(f.root, 'mcp-only.json')
   writeFileSync(path, JSON.stringify({ mcp: { servers: [], groups: [], sharedToken: 'c'.repeat(64) } }))
   await configureStandalone(path, f)
-  assert.equal(readFileSync(join(f.home, 'profiles/web/cordis.patch.yml'), 'utf8'), native)
+  assert.equal(readFileSync(join(f.home, 'standalone/model.patch.yml'), 'utf8'), native)
   assert.equal(readStandaloneConfig(f.home).mcp.sharedToken, 'c'.repeat(64))
 })
 
@@ -379,7 +361,7 @@ test('当前模型仅保存在原生设置，MCP配置中不维护另一份可�
   const persisted = JSON.parse(readFileSync(join(f.home, 'standalone/config.json')))
   assert.equal(persisted.modelPatch, undefined)
   assert.equal(persisted.defaultModel, undefined)
-  assert.match(readFileSync(join(f.home, 'profiles/web/cordis.patch.yml'), 'utf8'), /model-a/)
+  assert.match(readFileSync(join(f.home, 'standalone/model.patch.yml'), 'utf8'), /model-a/)
 })
 
 
@@ -388,7 +370,7 @@ test('MCP 重配使用真实管理器校验，坏地址和重复工具不会覆�
   initializeStandalone(f)
   const configBefore = readFileSync(join(f.home, 'standalone/config.json'), 'utf8')
   const environmentBefore = readFileSync(join(f.home, 'standalone/environment.llm-api-key'), 'utf8')
-  const modelBefore = readFileSync(join(f.home, 'profiles/web/cordis.patch.yml'), 'utf8')
+  const modelBefore = readFileSync(join(f.home, 'standalone/model.patch.yml'), 'utf8')
   const path = join(f.root, 'invalid.json')
   const server = { id: 'test', enabled: true, url: 'not-a-url', tools: { mode: 'all', names: [] } }
   writeFileSync(path, JSON.stringify({ mcp: { servers: [server], groups: [], sharedToken: 'a'.repeat(64) }, environment: { DEMO_LLM_API_KEY: 'must-not-save' } }))
@@ -399,7 +381,7 @@ test('MCP 重配使用真实管理器校验，坏地址和重复工具不会覆�
   await assert.rejects(configureStandalone(path, f), /工具名重复/)
   assert.equal(readFileSync(join(f.home, 'standalone/config.json'), 'utf8'), configBefore)
   assert.equal(readFileSync(join(f.home, 'standalone/environment.llm-api-key'), 'utf8'), environmentBefore)
-  assert.equal(readFileSync(join(f.home, 'profiles/web/cordis.patch.yml'), 'utf8'), modelBefore)
+  assert.equal(readFileSync(join(f.home, 'standalone/model.patch.yml'), 'utf8'), modelBefore)
   server.tools = { mode: 'all', names: [] }
   writeFileSync(path, JSON.stringify({ mcp: { servers: [server], groups: [], sharedToken: 'a'.repeat(64) } }))
   await configureStandalone(path, f)
@@ -407,19 +389,17 @@ test('MCP 重配使用真实管理器校验，坏地址和重复工具不会覆�
 })
 
 test('SDK 独立环境使用原生SDK组合和固定Preset，初始化及重配不自动提交输入', async t => {
-  const f = fixture(t)
-  f.seed.profile = 'sdk'
+  const f = fixture(t, { profile: 'sdk' })
   const sdk = join(dirname(f.installAnchor), 'node_modules/@deepseek-ai/dsh-sdk-client')
   mkdirSync(sdk, { recursive: true })
   writeFileSync(join(sdk, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh-sdk-client', type: 'module' }))
-  writeFileSync(join(f.root, 'config-seed/standalone.json'), JSON.stringify(f.seed))
+  writeFileSync(join(f.root, 'config/seed/standalone.json'), JSON.stringify(f.seed))
   writeFileSync(join(f.root, 'runtime/sdk-profile.patch.yml'), readFileSync(new URL('../../../../../runtime/hep-business-runtime/adapter/sdk-profile.patch.yml', import.meta.url)))
-  mkdirSync(join(f.root, 'sdk'), { recursive: true })
-  writeFileSync(join(f.root, 'sdk/example.ts'), 'import { DeepSeekHarness } from "@deepseek-ai/dsh-sdk-client"\n')
-  writeFileSync(join(f.root, 'assets/harness.yaml'), 'loadable_assets:\n  preset_id: demo\n')
+  mkdirSync(join(f.root, 'harness/sdk'), { recursive: true })
+  writeFileSync(join(f.root, 'harness/sdk/example.ts'), 'import { DeepSeekHarness } from "@deepseek-ai/dsh-sdk-client"\n')
   initializeStandalone(f)
   const manifest = JSON.parse(readFileSync(join(f.home, 'profiles/sdk/package.json'), 'utf8'))
-  assert.deepEqual(manifest.dsh.profile.bundles, ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-sdk-app'])
+  assert.deepEqual(manifest.dsh.profile.bundles, ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-sdk-app', bundleName])
   const runtime = readFileSync(join(f.home, 'standalone/runtime.patch.yml'), 'utf8')
   assert.match(runtime, /sdk-preset.mts/)
   assert.match(runtime, /host: 127\.0\.0\.1/)
@@ -439,7 +419,7 @@ test('SDK 独立环境使用原生SDK组合和固定Preset，初始化及重配�
   await configureStandalone(config, f)
   assert.equal(prepareStandaloneSdk(f).model, 'new-model')
   assert.equal(prepareStandaloneSdk(f).reasoningEffort, 'high')
-  writeFileSync(join(f.root, 'sdk/example.ts'), 'export const example = "更新后的原生 SDK 示例"\n')
+  writeFileSync(join(f.root, 'harness/sdk/example.ts'), 'export const example = "更新后的原生 SDK 示例"\n')
   assert.equal(initializeStandalone(f).initialized, false)
   const { example } = await import(pathToFileURL(join(f.home, 'standalone/sdk-app/example.ts')).href)
   assert.equal(example, '更新后的原生 SDK 示例')
@@ -472,7 +452,7 @@ test('已有内嵌组合配置迁移为原生客户端，重配不再保存组�
   f.seed.mcp.servers = [{ id: 'soc', enabled: true, specUrl: 'http://old.test/openapi.json' }]
   f.seed.mcp.groups = [{ id: 'policy-response', members: [{ serverId: 'platform-compositions', names: ['policy_change', 'get_composition_run'] }] }]
   f.seed.compositions = { schema_version: '1.0', compositions: [{ id: 'policy', published: { toolName: 'policy_change', title: '策略变更', description: '', connectionId: 'soc' } }] }
-  writeFileSync(join(f.root, 'config-seed/standalone.json'), JSON.stringify(f.seed))
+  writeFileSync(join(f.root, 'config/seed/standalone.json'), JSON.stringify(f.seed))
   initializeStandalone(f)
   await configureMcpConnection({ id: 'soc', url: 'http://platform.test/hep/mcp/servers/soc/v2', token: 'mcp-key' }, f)
   const current = readStandaloneConfig(f.home)
@@ -493,9 +473,9 @@ test('旧 OpenAPI 连接显式迁移到平台 MCP，清除上游凭据并保留�
     { id: 'soc', enabled: true, specUrl: 'http://old.test/openapi.json', apiKey: 'old-key', authType: 'credential', authHeader: 'X-API-Key' },
     { id: 'direct', enabled: true, url: 'http://old.test/mcp', headers: [{ name: 'Authorization', value: 'Bearer old-key' }, { name: 'X-Trace', value: 'preserve' }], tools: { mode: 'all', names: [] } },
   ]
-  writeFileSync(join(f.root, 'config-seed/standalone.json'), JSON.stringify(f.seed))
+  writeFileSync(join(f.root, 'config/seed/standalone.json'), JSON.stringify(f.seed))
   initializeStandalone(f)
-  const model = readFileSync(join(f.home, 'profiles/web/cordis.patch.yml'), 'utf8')
+  const model = readFileSync(join(f.home, 'standalone/model.patch.yml'), 'utf8')
   const beforeMigration = readFileSync(join(f.home, 'standalone/config.json'), 'utf8')
   await assert.rejects(configureMcpConnection({ id: 'soc', token: 'new-key' }, f), /发布后的 MCP URL.*仅更新 Token 无法迁移/)
   assert.equal(readFileSync(join(f.home, 'standalone/config.json'), 'utf8'), beforeMigration)
@@ -510,7 +490,7 @@ test('旧 OpenAPI 连接显式迁移到平台 MCP，清除上游凭据并保留�
   await configureMcpConnection({ id: 'direct', token: 'Bearer replacement' }, f)
   current = readStandaloneConfig(f.home)
   assert.deepEqual(current.mcp.servers[1].headers, [{ name: 'X-Trace', value: 'preserve' }, { name: 'Authorization', value: 'Bearer replacement' }])
-  assert.equal(readFileSync(join(f.home, 'profiles/web/cordis.patch.yml'), 'utf8'), model)
+  assert.equal(readFileSync(join(f.home, 'standalone/model.patch.yml'), 'utf8'), model)
   await configureMcpConnection({ id: 'direct', token: '' }, f)
   assert.deepEqual(readStandaloneConfig(f.home).mcp.servers[1].headers, [{ name: 'X-Trace', value: 'preserve' }])
   const before = readFileSync(join(f.home, 'standalone/config.json'), 'utf8')

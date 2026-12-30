@@ -10,7 +10,9 @@ import { createServer } from 'node:http'
 import test, { after } from 'node:test'
 import { rollbackRuntimeInstance, updateRuntimeInstance } from '../runtime-image.mts'
 import { prepareResilienceProgram } from '../../../../tests/support/resilience-program.mts'
+import { writeNativeHarnessFixture } from '../../../../tests/support/business-workspace.mjs'
 import { standardImage } from '../../../runtime/hep-business-runtime/adapter/image-identity.mts'
+import { managedRuntimeFileRoot } from '../../../runtime/hep-business-runtime/adapter/instance-assets.ts'
 
 const repo = new URL('../../../..', import.meta.url).pathname
 const standardBuild = standardImage({ platform: 'linux/amd64' })
@@ -84,7 +86,7 @@ if (state.instance && args[0] === 'compose') {
   if (args.includes('config')) process.exit(0);
   const instance = state.instance, selected = process.env.DSH_IMAGE_TAG;
   if (args.includes('up') && args.includes('--force-recreate') && !args.includes('--always-recreate-deps') && selected) {
-    const expectedFile = instance.directory+'/asset-load/expected.json';
+    const expectedFile = instance.expectedLoad;
     const expected = existsSync(expectedFile) && JSON.parse(readFileSync(expectedFile, 'utf8'));
     instance.boots.push({id:selected,nonce:expected?.nonce,digest:expected?.configuration_digest,fallback:process.env.DSH_FALLBACK_VOLUME,home:process.env.DSH_HOME_HOST});
     if (!instance.rebuildFailures?.includes(selected)) {
@@ -99,7 +101,7 @@ if (state.instance && args[0] === 'compose') {
   process.exit(2);
 }
 if (state.instance && args[0] === 'exec' && args.at(-1) === '/tmp/hep-asset-load.json') {
-  const instance = state.instance, expected = JSON.parse(readFileSync(instance.directory+'/asset-load/expected.json','utf8'));
+  const instance = state.instance, expected = JSON.parse(readFileSync(instance.expectedLoad,'utf8'));
   if (instance.loadFailures?.includes(instance.running)) console.log(JSON.stringify({ok:false,nonce:expected.nonce,error:'模拟目标原生装载失败'}));
   else console.log(JSON.stringify({ok:true,nonce:expected.nonce,source_id:expected.source_id,digest:expected.digest,preset_id:expected.preset_id,
     files_digest:'sha256:'+createHash('sha256').update(JSON.stringify(expected.files)).digest('hex'),loaded_at:instance.startedAt,pid:123}));
@@ -844,31 +846,30 @@ test('Runtime 实例切换拒绝路径穿越名称', async () => {
 function switchState(f, before, images) {
   const directory = join(f.root, '.hep/state/instances/runtime-fixture')
   const config = join(f.root, 'config')
-  const asset = join(f.root, 'business-agents/agents/runtime-fixture')
-  const dsh = join(asset, 'dsh'), home = join(directory, 'dsh-home')
+  const business = join(f.root, 'business-agents'), asset = join(business, 'agents/runtime-fixture')
+  const project = join(asset, 'project'), bundle = join(asset, 'dsh-home/profiles/web/harness-bundle')
+  const home = join(directory, 'dsh-home')
   mkdirSync(directory, { recursive: true })
   mkdirSync(config)
   mkdirSync(join(home, 'sessions'), { recursive: true, mode: 0o700 })
   writeFileSync(join(home, 'sessions/session.json'), '{"messages":["保留原生会话"]}\n')
-  for (const name of ['workspace', 'managed', 'presets/runtime-fixture']) mkdirSync(join(dsh, name), { recursive: true })
-  writeFileSync(join(dsh, 'workspace/AGENTS.md'), '固定测试角色\n')
-  writeFileSync(join(dsh, 'managed/runtime.patch.yml'), '[]\n')
-  writeFileSync(join(dsh, 'presets/runtime-fixture/agent.cordis.yml'), '[]\n')
-  writeFileSync(join(asset, 'harness.yaml'), JSON.stringify({ schema_version: '1.0',
-    agent: { id: 'runtime-fixture', name: 'Runtime Fixture' },
-    loadable_assets: { workspace: 'dsh/workspace', preset_root: 'dsh/presets', managed_root: 'dsh/managed',
-      preset_id: 'runtime-fixture', profile_patch: 'dsh/managed/runtime.patch.yml' } }))
+  writeNativeHarnessFixture(business, asset, 'runtime-fixture', { name: 'Runtime Fixture' })
+  const declaration = join(asset, 'harness.yaml')
+  writeFileSync(declaration, readFileSync(declaration, 'utf8') + 'project_workspace: {path: project}\n')
+  mkdirSync(project)
+  mkdirSync(join(bundle, 'plugins'))
   writeFileSync(join(config, 'repositories.json'), JSON.stringify({ repositories: [{ id: 'business-agents', path: '../business-agents' }] }))
   const manifest = { name: 'runtime-fixture', source_id: 'business:runtime-fixture', port: 23841,
-    asset_root: f.root, home_directory: home, mode: 'verification', session_preset: 'runtime-fixture',
-    mounts: { workspace: join(dsh, 'workspace'), presets: join(dsh, 'presets'), managed: join(dsh, 'managed') },
+    asset_root: f.root, home_directory: home, mode: 'verification', session_preset: 'runtime-fixture', harness_schema_version: '3.0',
+    mounts: { workspace: project, presets: join(bundle, 'presets'), managed: join(bundle, 'plugins') },
     ...(f.options.previous === undefined ? snapshot(before) : f.options.previous),
   }
   if (f.options.actual) Object.assign(manifest, snapshot(before))
   writeFileSync(join(directory, 'instance.json'), JSON.stringify(manifest))
   writeFileSync(join(directory, 'compose.yaml'), 'name: dsh-dev-runtime-fixture\nservices:\n  dsh:\n    image: ${DSH_IMAGE_TAG}\n')
   const state = JSON.parse(readFileSync(f.docker, 'utf8'))
-  state.instance = { directory, home, boots: [], ...(f.options.fixtureInstance ?? {}),
+  const expectedLoad = join(managedRuntimeFileRoot(directory, '3.0'), 'asset-load/expected.json')
+  state.instance = { directory, home, expectedLoad, boots: [], ...(f.options.fixtureInstance ?? {}),
     running: f.options.actual && id(f.options.actual), container: '1'.repeat(64), startedAt: '2026-11-15T00:00:00Z' }
   writeFileSync(f.docker, JSON.stringify(state))
   f.environment.HARNESS_BUSINESS_AGENTS_ROOT = join(f.root, 'business-agents')

@@ -5,7 +5,7 @@ import { synchronizeInheritedRuntimeImageReferences } from '@harness-engineering
 import { businessAccess, preflightGatewayRegistration } from '@harness-engineering-platform/hep-instances/gateway-registration'
 import { prepareGatewayHttps } from '../../../host/hep-business-control/contracts/gateway-https-control.ts'
 import { redactInstanceText } from '../../../host/hep-context/contracts/redaction.ts'
-import { prepareRuntimeConfiguration, registerStartedBusinessInstance, syncSourceMcp } from './business.ts'
+import { prepareRuntimeConfiguration, registerStartedBusinessInstance } from './business.ts'
 import { readStrictJson } from '../../../host/hep-context/contracts/strict-json.ts'
 import { managedPluginDependencies, verifyFixedBusinessRuntimeImage, verifySelectedLegacyMcp } from './evaluation-execution-plugins.mts'
 import { InstancePortConflict, sitesConfig, workspaceId } from './evaluation-workspace.mts'
@@ -14,7 +14,7 @@ import { confirmManagedInstanceLaunch, LaunchConfirmationError } from './managed
 import { validateLaunchRuntimeImage } from './managed-instance-launch-image.mts'
 import { runningManagedService } from './managed-instance-ownership.mts'
 import { chooseManagedInstancePort, reservedManagedInstancePorts } from './managed-instance-ports.mts'
-import { reloadSnapshot } from './managed-instance-reload-snapshot.mts'
+import { reloadSnapshot, syncRegisteredSourceMcp } from './managed-instance-reload-snapshot.mts'
 import { startRegisteredManagedInstance } from './managed-instance-start.mts'
 import { switchedSource } from './managed-instance-switch-input.mts'
 import { writeSwitchedRegistration } from './managed-instance-switch-runtime.mts'
@@ -45,11 +45,12 @@ export function confirmManagedUpImage({ options, contract, override, current }: 
 }
 
 export async function assertManagedReloadCas(programRoot: string, dataRoot: string, input: UpOptions, signal: AbortSignal) {
-  const { target, status } = await reloadSnapshot(programRoot, dataRoot, input.name!, signal)
+  const { target, status, mcp } = await reloadSnapshot(programRoot, dataRoot, input.name!, signal, Boolean(input.apply_source_mcp))
   if (status.current_digest !== input.expected_asset_digest || status.generation_digest !== input.expected_generation_digest) {
     throw new Error('资产来源或运行代次已变化，请重新预览重载；本次未执行')
   }
   if (!isDeepStrictEqual(target.manifest, input.reload_manifest)) throw new Error('实例登记已变化，请重新预览重载；本次未执行')
+  return mcp
 }
 
 function previousGatewayDigest(dataRoot: string, launch: Up) {
@@ -76,13 +77,6 @@ function reloadSourceDigest(dataRoot: string, launch: Up) {
   const source = inspectAssets({ contract, manifest, directory: launch.directory, includeRuntimeConfiguration: false }, 'source')
   if (Array.isArray(source) || !('digest' in source)) throw new Error('无法核对重载的来源摘要')
   return source.digest
-}
-
-function sourceMcpSync(dataRoot: string, launch: Up, apply = false, expectedDigest?: string) {
-  const manifest = launch.current?.manifest
-  if (!manifest?.business_control) throw new Error('同步来源 MCP 连接仅适用于业务实例')
-  const home = manifest.home_directory || join(launch.directory, 'dsh-home')
-  return syncSourceMcp(dataRoot, join(home, 'profiles/web/cordis.patch.yml'), join(launch.contract.managed, 'web-profile.seed.patch.yml'), apply, expectedDigest)
 }
 
 export function prepareConfiguration(dataRoot: string, launch: Up) {
@@ -154,7 +148,6 @@ async function validateUpPlan(program: string, dataRoot: string, launch: Up, sig
   if (launch.missing.length) console.error(JSON.stringify({
     warning: '缺少运行时环境变量，按显式降级启动（仅技术装载核验）', missing_env_names: launch.missing,
   }))
-  const mcpSync = options.apply_source_mcp ? sourceMcpSync(dataRoot, launch) : undefined
   const identity = await validateLaunchRuntimeImage(program, { action: 'verify', dataRoot, contract,
     current: registration, override, replace: options.replace })
   if ((await reservedManagedInstancePorts(authority, dataRoot, name)).has(port)) {
@@ -162,7 +155,7 @@ async function validateUpPlan(program: string, dataRoot: string, launch: Up, sig
   }
   confirmManagedUpImage(launch, identity)
   signal.throwIfAborted()
-  return { identity, mcpSync }
+  return identity
 }
 
 function preflightAssets(dataRoot: string, launch: Up, imageId: string) {
@@ -177,7 +170,7 @@ function preflightAssets(dataRoot: string, launch: Up, imageId: string) {
 
 async function preflightUp(program: string, dataRoot: string, launch: Up, signal: AbortSignal) {
   const { authority, options, contract, name } = launch
-  const { identity, mcpSync } = await validateUpPlan(program, dataRoot, launch, signal)
+  const identity = await validateUpPlan(program, dataRoot, launch, signal)
   preflightAssets(dataRoot, launch, identity.image_id)
   const assembly = optionsForAssembly(dataRoot, launch, identity.image_id)
   await preflightManagedInstance(program, assembly, signal)
@@ -189,9 +182,10 @@ async function preflightUp(program: string, dataRoot: string, launch: Up, signal
   if (business?.access_protocol === 'https-only') await prepareGatewayHttps(dataRoot, (await businessAccess(dataRoot)).gateway.https, signal)
   signal.throwIfAborted()
   prepareConfiguration(dataRoot, launch)
+  let mcpSync: Awaited<ReturnType<typeof assertManagedReloadCas>>
   let digest: string | undefined
   if (options.reload_manifest) {
-    await assertManagedReloadCas(authority, dataRoot, options, signal)
+    mcpSync = await assertManagedReloadCas(authority, dataRoot, options, signal)
     digest = reloadSourceDigest(dataRoot, launch)
   }
   return { identity, assembly, business, previousDigest, mcpSync, digest }
@@ -201,10 +195,7 @@ async function launchManagedCandidate(program: string, dataRoot: string, launch:
   preflight: Awaited<ReturnType<typeof preflightUp>>, replaced: Awaited<ReturnType<typeof replaceContainer>>,
   transaction?: ReturnType<typeof prepareNativeMcpHomeTransaction>) {
   const { authority, options, contract, name, port, project } = launch
-  const { identity, assembly, business, previousDigest, mcpSync, digest } = preflight
-  if (mcpSync) sourceMcpSync(dataRoot, launch, true, mcpSync.before_digest)
-  await assertPortReady(dataRoot, launch, signal)
-  signal.throwIfAborted()
+  const { identity, assembly, business, previousDigest, digest } = preflight
   transaction?.apply()
   const { directory, contract: materialized } = materializeManagedInstance(program, assembly)
   if (contract.model_policy) assertModelPolicyCurrent(contract.model_policy, dataRoot, contract)
@@ -232,16 +223,28 @@ async function startManagedUp(program: string, dataRoot: string, launch: Up, des
   const preflight = await preflightUp(program, dataRoot, launch, signal)
   const edit = options.native_mcp_home_edit
   const transaction = edit ? prepareNativeMcpHomeTransaction(authority, edit.request, edit.receipt.digest, AbortSignal.timeout(1_500_000)) : undefined
-  const backup = launch.current && options.replace && options.plugin_release !== undefined
+  const backup = launch.current && options.replace && (options.plugin_release !== undefined || preflight.mcpSync?.changed)
     ? await retainManagedPluginLaunch(authority, dataRoot, name, contract.harness_schema_version, preflight.mcpSync, signal) : undefined
+  if (preflight.mcpSync?.changed && !backup) throw new Error('无法核验原装载与 MCP 回退依据，未执行重载')
   let replaced: Awaited<ReturnType<typeof replaceContainer>>
+  let mcpWritten = false
   try {
+    const { mcpSync } = preflight
+    if (mcpSync) {
+      const current = syncRegisteredSourceMcp(options.reload_manifest!, launch.directory, contract)
+      if (current.before_digest !== mcpSync.before_digest || current.after_digest !== mcpSync.after_digest) {
+        throw new Error('MCP 运行或来源配置已变化，请重新预览重载')
+      }
+    }
     if (preflight.digest !== undefined) noteReload(launch, 'running', '正在重载；连接中断后请核对实际回执，不自动重试')
     replaced = await replaceContainer(dataRoot, launch, signal)
+    await assertPortReady(dataRoot, launch, signal)
+    signal.throwIfAborted()
+    if (mcpSync) mcpWritten = syncRegisteredSourceMcp(options.reload_manifest!, launch.directory, contract, mcpSync).changed
     return await launchManagedCandidate(program, dataRoot, launch, descriptor, signal, preflight, replaced, transaction)
   } catch (error) {
     if (await transaction?.rollback()) console.error('dsh-dev: 原生 MCP 切换未完成，已恢复原有 HOME 配置与启动登记。')
-    if (replaced && backup) return await recoverManagedPluginLaunch(authority, backup, contract, error)
+    if (replaced && backup) return await recoverManagedPluginLaunch(authority, backup, contract, error, mcpWritten)
     throw error
   } finally { backup?.close() }
 }

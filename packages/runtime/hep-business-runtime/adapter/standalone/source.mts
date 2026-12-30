@@ -25,7 +25,7 @@ export type NativeStandalonePaths = ReturnType<typeof nativeStandalonePaths>
 export function readNativeStandalonePaths(harness: string, profile: string) {
   const declaration = readHarnessDeclaration(harness)
   const home = nativeHarnessHome(declaration.schema_version)
-  if (!home) return undefined
+  if (!home) throw new Error('当前独立包只能运行使用 dsh-home 的 Harness v3')
   if (declaration.loadable_assets?.home !== home || declaration.loadable_assets.profile !== profile) {
     throw new Error('原生 Harness 的 HOME 与 Profile 须匹配独立包登记')
   }

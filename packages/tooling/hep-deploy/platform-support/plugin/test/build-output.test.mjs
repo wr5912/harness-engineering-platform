@@ -58,7 +58,7 @@ const supportCompatibility = {
     ['hep-context/paths', ['workspaceLocalRelativePath']],
     ['hep-context/workspace', ['businessAgentsRoot']],
     ['hep-assets/asset-files', ['dataPath', 'atomicWrite', 'sha256']],
-    ['hep-assets/candidate-files', ['assertAssetPath', 'BOOTSTRAP_ENV', 'candidateDigest', 'candidateFiles',
+    ['hep-assets/candidate-files', ['assertAssetPath', 'candidateDigest', 'candidateFiles',
       'candidateSnapshotAsync', 'containsLiteralLlmKey']],
     ['hep-assets/harness-runtime', ['parseHarnessRuntime']],
     ['hep-assets/version-id', ['VERSION_ID']],

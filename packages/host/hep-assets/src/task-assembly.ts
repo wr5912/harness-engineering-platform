@@ -37,13 +37,12 @@ async function prepare(root: string, input: TaskAssemblyInput) {
 async function prepareAssets(root: string, input: TaskAssemblyInput, context: AssemblyContext) {
   const reject = (message: string, details: Record<string, any> = {}): never => { throw new AssetOperationError('assembly_validation_failed', message, { ...context, ...details, next_action: 'tasks/assembly-preview' }) }
   const assetPath = (path: string) => {
-    if (path === 'dsh' || path.startsWith('dsh/')) reject('装配资产须使用当前 dsh-home 布局', { path })
-    assertAssetPath(path)
+    try { assertAssetPath(path) }
+    catch (error) { reject((error as Error).message, { path }) }
   }
   const selected = (selector: string) => {
     if (typeof selector !== 'string' || !selector.startsWith('business:')) reject('请选择 business:<agent-id>；研究来源已停用')
     const entry = businessSource(root, selector)
-    if (entry.harness_schema_version !== '3.0') reject('资产装配需要当前的 Harness v3 和 dsh-home')
     return { source: entry.source_id as string, agent_id: entry.agent_id as string, candidate: dataPath(entry.repository_root, entry.asset_root), entry }
   }
   const target = selected(input.target_source)
@@ -71,7 +70,6 @@ function requestedAssetCopies(requested: TaskAssemblyInput['files'], target: Ass
     seen.add(to)
     if (!lstatSync(from).isFile() || lstatSync(from).size > 1024 * 1024) reject('仅支持不超过 1 MiB 的普通资产文件')
     const content = readFileSync(from)
-    assertAssetPath(item.path, content); assertAssetPath(targetPath, content)
     if (sha256(content) !== item.expected_source_sha256) reject('复用来源已变化，请重新选择', { expected_sha256: item.expected_source_sha256, actual_sha256: sha256(content) })
     if (containsLiteralLlmKey(item.path, content.toString('utf8'))) reject('资产包含 LLM API Key 常量，不能装配')
     context.stage = 'target-file'; context.path = targetPath
@@ -92,7 +90,6 @@ function requestedConfigurationEdits(requested: NonNullable<TaskAssemblyInput['c
     if (seen.has(to)) reject('装配目标路径重复')
     seen.add(to)
     if (typeof edit.content !== 'string' || Buffer.byteLength(edit.content) > 1024 * 1024) reject('配置编辑内容无效或过大')
-    assertAssetPath(edit.path, edit.content)
     if (containsLiteralLlmKey(edit.path, edit.content)) reject('配置不能包含 LLM API Key 常量')
     const before = existsSync(to) ? readFileSync(to) : null
     if ((before === null ? null : sha256(before)) !== edit.expected_target_sha256) reject('装配配置已变化，请重新预览', { expected_sha256: edit.expected_target_sha256, actual_sha256: before === null ? null : sha256(before) })

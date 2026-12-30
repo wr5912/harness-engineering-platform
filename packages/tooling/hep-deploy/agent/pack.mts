@@ -134,7 +134,7 @@ async function stageAgentAssets(input: AgentPackageInput, snapshot: AgentSourceS
   if (requiredKnowledge.length) throw new Error(`运行必需的离线知识尚未补齐（${requiredKnowledge.length} 项）：\n${requiredKnowledge.map(item => `${item.url ?? item.source}：${item.message}`).join('\n')}`)
 
   const seed = { ...supplied, environment: undefined, agentId: input.agentId, experimentId: input.experimentId,
-    presetId: snapshot.source.preset_id, profilePatch: snapshot.source.patch, profile: snapshot.source.profile ?? 'web',
+    presetId: snapshot.source.preset_id, profile: snapshot.source.profile ?? 'web',
     environmentKeys: Object.keys(environment), sourceDigest: snapshot.candidateSha256,
     ...(input.mode === 'offline' && knowledge.indexPath ? { offlineKnowledge: {
       indexPath: `/opt/standalone/harness/${knowledgeDirectory}/index.json`,
@@ -236,8 +236,7 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
     const runtimeBundle = await writeRuntimeBundle(staging, { programRoot: resolve(input.programRoot), imageTag: actualImage.tag ?? actualImage.id, imageId: actualImage.id,
       imageFingerprint: actualImage.fingerprint, runtimeEnvironment,
       arch: input.arch, agentId: input.agentId, experimentId: input.experimentId, presetId: snapshot.source.preset_id,
-      profile: snapshot.source.profile ?? 'web', harnessRuntime: snapshot.source.harness_runtime,
-      profilePatch: snapshot.source.patch })
+      profile: snapshot.source.profile ?? 'web', harnessRuntime: snapshot.source.harness_runtime })
     const bundledHostResources = join(staging, 'host-resources')
     await copy(realpathSync(hostResources), bundledHostResources, hooks)
     verifyDockerResourceFiles(bundledHostResources, input.arch)
