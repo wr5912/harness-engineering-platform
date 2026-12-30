@@ -166,10 +166,17 @@ function preservedInstallationCommit(dataRoot: string, repo: Remote, head: strin
   if (snapshot?.commit === head && !sameRepositorySource(snapshot.origin, repo.url)) return snapshot.commit
 }
 
-async function verifyEnrollmentCheckout(dataRoot: string, repo: Remote, branch: string, remoteBase: string, signal: AbortSignal) {
+async function localEnrollmentBranch(repo: Remote, branch: string, expected: string, signal: AbortSignal) {
+  const head = await git(['for-each-ref', '--format=%(objectname)', personalRef(branch)], signal, repo.target)
+  if (head && head !== expected) throw new Error(`${repo.id} 的本地 ${branch} 与远端登记提交不同，请保全本机成果后重试`)
+  return Boolean(head)
+}
+
+async function verifyEnrollmentCheckout(dataRoot: string, repo: Remote, branch: string, expected: string, remoteBase: string, signal: AbortSignal) {
   if (!existsSync(repo.target) || !readdirSync(repo.target).length) return
   await configuredOrigin(repo, signal)
-  if (await git(['branch', '--show-current'], signal, repo.target) === branch) return
+  const local = await localEnrollmentBranch(repo, branch, expected, signal)
+  if (local && await git(['branch', '--show-current'], signal, repo.target) === branch) return
   await clean(repo, signal)
   const head = await git(['rev-parse', 'HEAD'], signal, repo.target)
   const installationCommit = preservedInstallationCommit(dataRoot, repo, head)
@@ -179,7 +186,7 @@ async function verifyEnrollmentCheckout(dataRoot: string, repo: Remote, branch: 
   await confirmPublishedCheckout(repo, remoteBase, signal)
 }
 
-async function switchEnrollmentCheckout(repo: Remote, branch: string, signal: AbortSignal, installationCommit?: string) {
+async function switchEnrollmentCheckout(repo: Remote, branch: string, expected: string, signal: AbortSignal, installationCommit?: string) {
   await clean(repo, signal)
   const unshallow = !installationCommit && await git(['rev-parse', '--is-shallow-repository'], signal, repo.target) === 'true'
   await fetchBranch(repo, branch, signal, unshallow)
@@ -187,7 +194,7 @@ async function switchEnrollmentCheckout(repo: Remote, branch: string, signal: Ab
   if (installationCommit && head === installationCommit) {
     await git(['update-ref', 'refs/hep/installation/' + installationCommit, installationCommit], signal, repo.target)
   } else await confirmPublishedCheckout(repo, branch, signal)
-  const local = await git(['for-each-ref', '--format=%(refname)', personalRef(branch)], signal, repo.target)
+  const local = await localEnrollmentBranch(repo, branch, expected, signal)
   if (!local) {
     await git(['switch', '--no-overwrite-ignore', '--track', 'origin/' + branch], signal, repo.target)
     return
@@ -196,7 +203,7 @@ async function switchEnrollmentCheckout(repo: Remote, branch: string, signal: Ab
   await git(['branch', '--set-upstream-to=origin/' + branch, branch], signal, repo.target)
 }
 
-async function enrollCheckout(dataRoot: string, repo: Remote, branch: string, user: GitHubIdentity, signal: AbortSignal,
+async function enrollCheckout(dataRoot: string, repo: Remote, branch: string, expected: string, user: GitHubIdentity, signal: AbortSignal,
   installationCommit?: string) {
   if (resolveWorkspaceLocation(repo.target) !== repo.target) throw new Error('业务工作树须使用实体路径')
   if (!existsSync(repo.target) || !readdirSync(repo.target).length) {
@@ -211,7 +218,7 @@ async function enrollCheckout(dataRoot: string, repo: Remote, branch: string, us
   } else {
     await configuredOrigin(repo, signal)
     const current = await git(['branch', '--show-current'], signal, repo.target)
-    if (current !== branch) await switchEnrollmentCheckout(repo, branch, signal, installationCommit)
+    if (current !== branch) await switchEnrollmentCheckout(repo, branch, expected, signal, installationCommit)
   }
   await requireTracking(repo, branch, signal)
   const identity = author(user)
@@ -234,7 +241,7 @@ export async function provisionDeveloperRepositories(root: string, username: str
       remoteCommit(repo, branch, signal)])
     await requireMainPullRequest(repo, project.administrator, signal)
     if (!commitPattern.test(base.commit.sha)) throw new Error(`${id} 的 main 未返回有效提交`)
-    const installationCommit = await verifyEnrollmentCheckout(root, repo, branch, existing ? branch : 'main', signal)
+    const installationCommit = await verifyEnrollmentCheckout(root, repo, branch, existing ?? base.commit.sha, existing ? branch : 'main', signal)
     return { repo, project: project.id, base: base.commit.sha, existing, installationCommit }
   }))
   const binding: DeveloperBinding = { githubUserId: user.id,
@@ -242,12 +249,15 @@ export async function provisionDeveloperRepositories(root: string, username: str
   const { heads, confirm } = reserve(binding, Object.fromEntries(plans.map(({ repo, base, existing }) =>
     [repo.id, { base, existing }])) as DeveloperBranchPlan)
   for (const { repo, existing, installationCommit } of plans) {
-    if (!existing) await createPersonalBranch(repo, branch, heads[repo.id], confirm, signal)
-    await enrollCheckout(root, repo, branch, user, signal, installationCommit)
+    const expected = heads[repo.id]
+    if (!existing) await createPersonalBranch(repo, branch, expected, confirm, signal)
+    await enrollCheckout(root, repo, branch, expected, user, signal, installationCommit)
   }
   for (const { repo } of plans) {
     await requireTracking(repo, branch, signal)
-    if (await remoteCommit(repo, branch, signal) !== heads[repo.id]) throw new Error(`${repo.id} 的个人分支未通过远端回读`)
+    const expected = heads[repo.id]
+    if (await remoteCommit(repo, branch, signal) !== expected) throw new Error(`${repo.id} 的个人分支未通过远端回读`)
+    if (!await localEnrollmentBranch(repo, branch, expected, signal)) throw new Error(`${repo.id} 的本地个人分支未通过回读`)
   }
   return binding
 }

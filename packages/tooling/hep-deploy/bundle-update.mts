@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process'
 import { managedState, ownsPort } from './platform-lifecycle.mts'
 import { inspectBundle, install, prepareInstalledFirewall, writeDeploymentLocator, type InstallOptions, type InstallReport } from './install.mts'
 import { managerHome } from '../../host/hep-context/contracts/manager-home.ts'
+import { assertDeveloperEnrollmentComplete, withPlatformAccountChangesPaused } from '../../host/hep-context/contracts/platform-account-store.ts'
 import { readUpdateActivity } from './update.mts'
 import { activationSnapshot } from './update-activity.mts'
 import { deploymentFirewall, firewallRuleIdentity, reconcileDeploymentFirewall } from './firewall.mts'
@@ -110,6 +111,7 @@ async function inspectBundleUpdate(options: UpdateOptions, { manifest, report }:
   const locations = selectUpdateLocation(manifest, report)
   verifyInstallationManagerMount(options, manifest)
   const { source, targets, previousRoot } = locations
+  assertDeveloperEnrollmentComplete(source.dataRoot)
   assertPluginReleaseHistory(source.dataRoot, manifest.pluginMedia)
   const managerWorkspace = targets && join(targets.root, managerWorkspaceRoot)
   const previousManagerWorkspace = targets && join(previousRoot, managerWorkspaceRoot)
@@ -406,5 +408,6 @@ export async function updateBundle(options: UpdateOptions): Promise<InstallRepor
     if (plan.targets) await prepareInstallationReplacement(plan.source, plan.target)
     return plan.report
   }
-  return withBundleUpdateGuards(plan.source, plan.target, Boolean(options.resume), () => applyBundleUpdate(options, plan))
+  return withBundleUpdateGuards(plan.source, plan.target, Boolean(options.resume), () =>
+    withPlatformAccountChangesPaused(plan.source.dataRoot, () => applyBundleUpdate(options, plan)))
 }

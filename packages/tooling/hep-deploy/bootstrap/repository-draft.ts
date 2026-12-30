@@ -1,9 +1,10 @@
-import { createHash } from 'node:crypto'
-import { lstatSync, readFileSync, rmSync } from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
+import { closeSync, linkSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join } from 'node:path'
 import { businessRepositoryUrl, type BusinessRepositoryRequest } from '../../../host/hep-assets/contracts/business-repository.ts'
 import { repositoryCredentialReference } from '../../../host/hep-assets/contracts/repository-credentials.ts'
-import { ensurePublicationParent, withPublishedFile, writeMigrationFile } from '../../../host/hep-context/contracts/migration-file.ts'
+import { openConfigLock, tryConfigLock } from '../../../host/hep-context/contracts/config-lock.ts'
+import { ensurePublicationParent, publishStagedFile, withPublishedFile, withPublicationScratch } from '../../../host/hep-context/contracts/migration-file.ts'
 import { workspaceLocator } from '../../../host/hep-context/contracts/paths.ts'
 
 export type BootstrapRepositories = { repositoryUrl?: string; businessRepository?: BusinessRepositoryRequest | null;
@@ -61,9 +62,56 @@ function revision(content: string | Buffer | undefined) {
   return content === undefined ? null : createHash('sha256').update(content).digest('hex')
 }
 
+const updatedDraft = () => new Error('Git 仓库配置已变化，请重新读取状态后保存')
+const pendingDraft = (target: string) => target + '.pending'
+
+function recoverDisplacedDraft(target: string) {
+  const pending = pendingDraft(target)
+  if (!lstatSync(pending, { throwIfNoEntry: false })) return
+  try {
+    linkSync(pending, target)
+    rmSync(pending)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+    // 当前文件由另一写入者发布。保留中断操作取出的原件，供核对。
+    const suffix = '.recovered-' + randomUUID()
+    renameSync(pending, target + suffix)
+    console.warn('Git 仓库配置存在并发版本，原件存于同目录的 bootstrap.repositories.json' + suffix)
+  }
+}
+
+function withRepositoryDraft<T>(path: string, action: (target: string) => T): T {
+  return withPublishedFile(path, target => {
+    const lock = openConfigLock(target + '.lock')
+    try {
+      if (!tryConfigLock(lock)) throw new Error('Git 仓库配置正在保存，请稍后重试')
+      recoverDisplacedDraft(target)
+      return action(target)
+    } finally { closeSync(lock) }
+  })
+}
+
+/** 先取出当时真正的文件，再核对其修订。发布或恢复只创建空出的路径。 */
+function consumeDraft(target: string, expected: string, publish?: () => void) {
+  if (revision(readContent(target)) !== expected) return false
+  const pending = pendingDraft(target)
+  try { renameSync(target, pending) }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+    throw error
+  }
+  try {
+    if (revision(readContent(pending)) !== expected) return false
+    publish?.()
+    if (revision(readContent(pending)) !== expected) return false
+    rmSync(pending)
+    return true
+  } finally { recoverDisplacedDraft(target) }
+}
+
 export function readBootstrapRepositoryDraft() {
   const path = draftPath()
-  const content = lstatSync(dirname(path), { throwIfNoEntry: false }) ? withPublishedFile(path, readContent) : undefined
+  const content = lstatSync(dirname(path), { throwIfNoEntry: false }) ? withRepositoryDraft(path, readContent) : undefined
   if (content === undefined) return { repositories: {}, revision: null }
   let input: unknown
   try { input = JSON.parse(content.toString()) }
@@ -89,17 +137,27 @@ export function saveBootstrapRepositoryDraft(input: unknown) {
   const content = JSON.stringify(settings, null, 2) + '\n'
   const path = draftPath()
   ensurePublicationParent(path, undefined, 0o700)
-  writeMigrationFile(dirname(path), path, content, 0o600, expected === null, target => {
-    if (expected !== revision(readContent(target))) throw new Error('Git 仓库配置已变化，请重新读取状态后保存')
-  })
+  withRepositoryDraft(path, () => withPublicationScratch(dirname(path), staging =>
+    publishStagedFile(staging, path, temporary => writeFileSync(temporary, content, { flag: 'wx', mode: 0o600, flush: true }),
+      (temporary, target) => publishBootstrapDraft(temporary, target, expected)), { destination: path }))
   return { repositories: settings, revision: revision(content) }
+}
+
+function publishBootstrapDraft(temporary: string, target: string, expected: string | null) {
+  const publish = () => {
+    try { linkSync(temporary, target) }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw updatedDraft()
+      throw error
+    }
+  }
+  if (expected === null) publish()
+  else if (!consumeDraft(target, expected, publish)) throw updatedDraft()
 }
 
 export function retireBootstrapRepositoryDraft(expected: string | null) {
   if (!expected) return
   const path = draftPath()
   if (!lstatSync(dirname(path), { throwIfNoEntry: false })) return
-  withPublishedFile(path, target => {
-    if (expected === revision(readContent(target))) rmSync(target, { force: true })
-  })
+  withRepositoryDraft(path, target => consumeDraft(target, expected))
 }

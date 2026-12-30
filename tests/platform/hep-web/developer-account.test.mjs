@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import test from 'node:test'
-import { activatePlatformDeveloper, developerBranch, issuePlatformAccountCode, newPlatformAccountFile, platformAccountCodePurpose,
-  platformDeveloper, redeemPlatformAccountCode, recoverPlatformAdministrator } from '../../../packages/host/hep-context/contracts/platform-account-store.ts'
+import { activatePlatformDeveloper, assertDeveloperEnrollmentComplete, developerBranch, issuePlatformAccountCode, newPlatformAccountFile,
+  platformAccountCodePurpose, platformDeveloper, redeemPlatformAccountCode, recoverPlatformAdministrator,
+  withPlatformAccountChangesPaused } from '../../../packages/host/hep-context/contracts/platform-account-store.ts'
 import { provisionDeveloperRepositories } from '../../../packages/host/hep-assets/contracts/developer-repositories.ts'
 import { platformInstallationGeneration } from '../../../packages/host/hep-context/contracts/installed-workspace-identity.ts'
 
@@ -27,6 +29,37 @@ function site(t) {
   return root
 }
 
+function divergentPersonalBranch(root, bin, checkedOut) {
+  const business = join(root, 'manager-workspace', 'business-agents')
+  mkdirSync(business, { recursive: true })
+  const git = (...args) => execFileSync('git', ['-C', business, '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgSign=false', ...args],
+    { encoding: 'utf8' }).trim()
+  const commit = message => git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-qm', message)
+  git('init', '-q', '-b', 'main')
+  commit('已登记远端基线')
+  const base = git('rev-parse', 'HEAD')
+  git('remote', 'add', 'origin', 'https://github.com/fixture/business-agents.git')
+  git('switch', '-qc', 'test-dev')
+  commit('本地个人分支尚未推送')
+  const local = git('rev-parse', 'HEAD')
+  git('update-ref', 'refs/remotes/origin/test-dev', base)
+  git('branch', '--set-upstream-to=origin/test-dev', 'test-dev')
+  if (!checkedOut) git('switch', '-q', 'main')
+  const path = process.env.PATH
+  writeFileSync(join(bin, 'git'), `#!${process.execPath}
+const { execFileSync } = require('node:child_process')
+const args = process.argv.slice(2)
+if (args.includes('ls-remote')) {
+  if (args.includes('https://github.com/fixture/business-agents.git')) console.log('${base} refs/heads/test-dev')
+} else execFileSync('git', args, { stdio: 'inherit', env: { ...process.env, PATH: ${JSON.stringify(path)} } })
+`, { mode: 0o755 })
+  return () => {
+    assert.equal(git('rev-parse', 'refs/heads/test-dev'), local)
+    assert.equal(git('branch', '--show-current'), checkedOut ? 'test-dev' : 'main')
+    assert.equal(git('status', '--porcelain'), '')
+  }
+}
+
 test('个人分支绑定在远端写入前核对 PR 规则、本机提交与随包身份', async t => {
   const cases = [
     { administrator: false, approvals: 1, allowed: true },
@@ -36,6 +69,8 @@ test('个人分支绑定在远端写入前核对 PR 规则、本机提交与随�
     { administrator: false, approvals: 0, allowed: false },
     { administrator: false, approvals: 1, allowed: true, checkout: 'bundled' },
     { administrator: false, approvals: 1, allowed: false, checkout: 'unpublished' },
+    { administrator: false, approvals: 1, allowed: false, divergent: 'current' },
+    { administrator: false, approvals: 1, allowed: false, divergent: 'parked' },
   ]
   for (const scenario of cases) {
     const root = site(t)
@@ -63,7 +98,9 @@ const result = endpoint === 'user' ? { id: 912, login: 'test-octocat' }
   : { id, full_name: endpoint.slice('repos/'.length), default_branch: 'main', permissions: { push: true, admin: input.administrator } }
 console.log(JSON.stringify(result))
 `, { mode: 0o755 })
-    if (scenario.checkout) {
+    let verifyLocal
+    if (scenario.divergent) verifyLocal = divergentPersonalBranch(root, bin, scenario.divergent === 'current')
+    else if (scenario.checkout) {
       const workspaceId = 'workspace-developer-installation-fixture'
       const business = join(root, 'manager-workspace', 'business-agents')
       const program = join(root, 'harness-engineering-platform')
@@ -101,8 +138,9 @@ else if (args.includes('rev-list') || args.includes('rev-parse') && args.at(-1) 
         throw reserved
       }, new AbortController().signal)
       if (scenario.allowed) await assert.rejects(result, error => error === reserved)
-      else await assert.rejects(result, scenario.checkout ? /当前分支包含远端/ : /Pull Request/)
+      else await assert.rejects(result, verifyLocal ? /本地 test-dev 与远端登记提交不同/ : scenario.checkout ? /当前分支包含远端/ : /Pull Request/)
     } finally { process.env.PATH = path }
+    verifyLocal?.()
   }
 })
 
@@ -119,6 +157,8 @@ test('两仓绑定成功才激活账户，连接中断后复用同一 GitHub 用
     assert.equal(platformDeveloper(root), undefined)
     throw new Error('第二仓连接中断')
   }), /第二仓连接中断/)
+  assert.throws(() => assertDeveloperEnrollmentComplete(root), /尚未完成的开发者双仓绑定/)
+  await assert.rejects(withPlatformAccountChangesPaused(root, async () => assert.fail('双仓绑定未完成时不能替换安装')), /双仓绑定/)
   assert.equal(platformAccountCodePurpose(root, username, secret), 'invite')
   await assert.rejects(activatePlatformDeveloper(root, username, secret, password, async (_, reserve) => {
     reserve({ ...binding, githubUserId: 913 }, retried)
@@ -141,6 +181,9 @@ test('两仓绑定成功才激活账户，连接中断后复用同一 GitHub 用
   assert.deepEqual(platformDeveloper(root, 'platform-account:test'), { username, branch: 'test-dev', binding })
   assert.equal(platformDeveloper(root, 'platform-account:other'), undefined)
   assert.equal(platformAccountCodePurpose(root, username, secret), undefined)
+  await withPlatformAccountChangesPaused(root, async () => {
+    assert.throws(() => issuePlatformAccountCode(root, 'admin', username, 'reset'), /账号正在更新/)
+  })
   assert.throws(() => recoverPlatformAdministrator(root, username, password), /仅用于已登记的管理员/)
   const reset = issuePlatformAccountCode(root, 'admin', username, 'reset')
   redeemPlatformAccountCode(root, username, reset.secret, 'developer-fixture-password-next')

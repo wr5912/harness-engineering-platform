@@ -7,7 +7,7 @@ import { createInterface } from 'node:readline/promises'
 import { Readable } from 'node:stream'
 import { inspectBundle, install, type InstallOptions, type InstallReport } from './install.mts'
 import { updateBundle } from './bundle-update.mts'
-import { platformDeveloper } from '../../host/hep-context/contracts/platform-account-store.ts'
+import { assertDeveloperEnrollmentComplete, platformDeveloper, withPlatformAccountChangesPaused } from '../../host/hep-context/contracts/platform-account-store.ts'
 import { readUpdateActivity } from './update.mts'
 import { readManifest, sha256File } from './manifest.mts'
 import { installationProgressOutput, safeRelative } from './fsutil.mts'
@@ -27,6 +27,7 @@ import { assertPluginReleaseHistory } from './plugin-release-media.mts'
 import { loadEnvironment } from '../../host/hep-context/contracts/environment.ts'
 import { readInstallationRepositoryDraft, retireBootstrapRepositoryDraft } from './bootstrap/repository-draft.ts'
 import { DEFAULT_PLATFORM_PORT } from '../../host/hep-context/contracts/environment-schema.ts'
+import { processBirth } from '../../host/hep-context/contracts/platform-entry.ts'
 
 export class InstallUsageError extends Error { readonly exitCode = 2 }
 interface MaintenanceOptions {
@@ -650,6 +651,7 @@ async function resumeOverwrite(options: EngineOptions, root: string, packageSha2
 async function overwriteInstallation(options: EngineOptions, root: string, packageSha256: string, verified: ReturnType<typeof verifyMedia>) {
   const path = operationPath(root)
   const location = installedLocation(options.prefix, options.dataRoot)
+  assertDeveloperEnrollmentComplete(location.dataRoot)
   if (platformDeveloper(location.dataRoot)) throw new InstallUsageError('个人开发安装请使用保留两仓工作树的更新流程')
   if (operationsRoot(location) !== root) throw new Error('安装介质与已有安装的目录布局不同')
   const original = requiredDirectoryStamp(root)
@@ -664,9 +666,10 @@ async function overwriteInstallation(options: EngineOptions, root: string, packa
   const mode = await chooseMode(options, choice, preview)
   const transaction: Transaction = { schemaVersion: 1, installationGeneration: platformInstallationGeneration, kind: 'overwrite',
     phase: 'planned', mode, original, snapshot: value, packageSha256 }
-  return lock(root, false, async () => {
+  const replace = async () => {
     if (existsSync(path)) throw new Error(`存在未完成覆盖安装事务：${path}；使用 --resume`)
     requireInstalledPlatformGeneration(location.prefix, location.dataRoot)
+    if (platformDeveloper(location.dataRoot)) throw new InstallUsageError('个人开发安装请使用保留两仓工作树的更新流程')
     const refreshed = await snapshot(location)
     if (JSON.stringify(refreshed) !== JSON.stringify(value)) throw new Error('安装资源在确认后已变化，请重新预览')
     if (JSON.stringify(repositoryState(location)) !== JSON.stringify(preview.repositories)) throw new Error('Git 状态在确认后已变化，请重新预览')
@@ -675,7 +678,8 @@ async function overwriteInstallation(options: EngineOptions, root: string, packa
     await verifyRequestedPorts(options, refreshed.host, refreshed.docker)
     writeJson(path, transaction)
     return maintain(options, transaction, path, options)
-  })
+  }
+  return lock(root, false, () => withPlatformAccountChangesPaused(location.dataRoot, replace))
 }
 
 /** 外层 ZIP 解包与随包安装脚本共用该私有暂存。手工介质不参与复用。 */
@@ -692,6 +696,13 @@ function privateZipMedia(bundleRoot: string, temporary = process.env.TMPDIR) {
   if (owned) return bundleRoot
 }
 
+function installationLauncherRunning() {
+  const launcher = Number(process.env.HEP_INSTALL_LAUNCHER_PID)
+  if (!Number.isSafeInteger(launcher) || launcher < 2) return () => true
+  const processes = [...new Set([launcher, process.ppid])].map(pid => ({ pid, started: processBirth(pid) }))
+  return () => processes.every(({ pid, started }) => started && processBirth(pid) === started)
+}
+
 async function selectFreshInstallationRepositories(options: EngineOptions) {
   if (!options.canonical) return
   if (!options.configureGit) return readInstallationRepositoryDraft()
@@ -699,6 +710,8 @@ async function selectFreshInstallationRepositories(options: EngineOptions) {
   const target = resolve(options.dataRoot)
   const host = options.host ?? '127.0.0.1'
   const port = String(options.port ?? DEFAULT_PLATFORM_PORT)
+  const launcherRunning = installationLauncherRunning()
+  if (!launcherRunning()) throw new Error('离线安装入口已退出，未执行安装')
   const setup = spawn(process.execPath,
     [join(program, 'apps/cli/manager-initialize.mts'), 'configure-repositories', target, host, port, program, '3'],
     { cwd: program, stdio: ['pipe', 2, 2, 'pipe'] })
@@ -714,8 +727,9 @@ async function selectFreshInstallationRepositories(options: EngineOptions) {
     for await (const part of channel) result += part
     return result
   }
-  const [status, output] = await Promise.all([completed, receiptText()])
-  if (status !== 0) throw new Error('Git 仓库配置未完成，请重新执行安装')
+  const watchLauncher = setInterval(() => { if (!launcherRunning()) setup.stdin?.end() }, 500).unref()
+  const [status, output] = await Promise.all([completed, receiptText()]).finally(() => clearInterval(watchLauncher))
+  if (status !== 0 || !launcherRunning()) throw new Error('Git 仓库配置未完成，请重新执行安装')
   const receipt = JSON.parse(output)
   const draft = readInstallationRepositoryDraft()
   if (receipt.root !== target || receipt.repositoryDraftRevision !== draft.revision) {

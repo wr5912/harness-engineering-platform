@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
+import fs from 'node:fs'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { syncBuiltinESMExports } from 'node:module'
+import { basename, dirname, join } from 'node:path'
 import test from 'node:test'
 import { initializeLocalAccount, initializeWorkspace, inspectWorkspace, previewWorkspace } from '../../bootstrap/workspace.ts'
 import { createBootstrapServer } from '../../bootstrap/server.mts'
+import { readBootstrapRepositoryDraft, retireBootstrapRepositoryDraft, saveBootstrapRepositoryDraft } from '../../bootstrap/repository-draft.ts'
 import { temporaryDirectory } from '../../../../../tests/support/testkit.mts'
 
 function fixture(t) {
@@ -17,6 +20,44 @@ function fixture(t) {
   })
   return { directory, root: join(directory, 'user data'), account: { username: 'basic-user', password: 'fixture-private-password' } }
 }
+
+test('文件编辑与页面发布或安装清理重叠时保留最新的磁盘配置', t => {
+  const f = fixture(t)
+  const name = 'bootstrap.repositories.json'
+  const file = join(f.directory, 'home/.config/harness-engineering-platform', name)
+  const original = { businessRepository: { url: 'https://example.invalid/original.git', baseBranch: 'main' } }
+  const external = { businessRepository: { url: 'https://example.invalid/editor.git', baseBranch: 'main' } }
+  const browser = { businessRepository: { url: 'https://example.invalid/browser.git', baseBranch: 'main' } }
+  const { revision } = saveBootstrapRepositoryDraft({ repositories: original, revision: null })
+  const move = fs.renameSync
+  let races = 0
+  const replaceAtPublication = () => {
+    execFileSync(process.execPath, ['-e', `const fs = require('node:fs')
+const file = process.argv[1], staged = file + '.file-editor'
+fs.writeFileSync(staged, process.argv[2], { flag: 'wx', mode: 0o600 })
+fs.renameSync(staged, file)`, file, JSON.stringify(external)])
+    races++
+  }
+  const beforeMove = t.mock.method(fs, 'renameSync', (source, target) => {
+    if (basename(String(source)) === name && String(target).endsWith('.pending')) replaceAtPublication()
+    return move(source, target)
+  })
+  syncBuiltinESMExports()
+  try {
+    assert.throws(() => saveBootstrapRepositoryDraft({ repositories: browser, revision }), /Git 仓库配置已变化/)
+    assert.deepEqual(JSON.parse(readFileSync(file)), external)
+    writeFileSync(file, JSON.stringify(original, null, 2) + '\n')
+    retireBootstrapRepositoryDraft(revision)
+    assert.deepEqual(JSON.parse(readFileSync(file)), external)
+    assert.equal(races, 2)
+  } finally {
+    beforeMove.mock.restore()
+    syncBuiltinESMExports()
+  }
+  move(file, file + '.pending')
+  assert.equal(readBootstrapRepositoryDraft().repositories.businessRepository.url, external.businessRepository.url)
+  assert.equal(existsSync(file + '.pending'), false)
+})
 
 test('共用账号初始化保留有效文件，拒绝损坏内容和指向外部的链接', t => {
   const f = fixture(t), file = join(f.root, '.hep/state/credentials/admin.json')

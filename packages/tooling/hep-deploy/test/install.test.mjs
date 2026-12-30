@@ -160,6 +160,7 @@ function bundle(name, deployLayout = deployToolLayout) {
   `)
   write(join(deploy, 'cli.mts'), `import { main } from ${JSON.stringify(new URL('../cli.mts', import.meta.url).href)}; process.exitCode = await main();\n`)
   write(join(deploy, 'install.sh'), '#!/bin/sh\n', true)
+  write(join(deploy, 'install-process.sh'), readFileSync(new URL('../install-process.sh', import.meta.url)))
   if (deployLayout) write(join(deploy, 'package.json'), '{"name":"@harness-engineering-platform/hep-deploy"}')
   for (const file of ['dsh-dev.mts', 'image-identity.mts', 'instance-compose.mts', 'instance.compose.json', 'instance-execution.mts',
     'instance-workspace.mts', 'instance-startup.json', 'runtime-role.mts', 'source.lock.json']) {

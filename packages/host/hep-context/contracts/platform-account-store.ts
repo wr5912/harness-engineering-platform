@@ -351,3 +351,20 @@ export function platformDeveloper(root: string, subject?: string) {
     return { username: account.username, branch: developerBranch(account.username), binding: account.developer }
   }
 }
+
+export function assertDeveloperEnrollmentComplete(root: string) {
+  if (!lstatSync(accountFile(root), { throwIfNoEntry: false })) return
+  const { managed } = readPlatformAccountFile(root)
+  if (managed?.codes.some(code => code.reservation)) {
+    throw new Error('存在尚未完成的开发者双仓绑定。请保全本机工作树并完成绑定后再替换安装。')
+  }
+}
+
+export async function withPlatformAccountChangesPaused<T>(root: string, replace: () => Promise<T>): Promise<T> {
+  if (!lstatSync(dirname(accountFile(root)), { throwIfNoEntry: false })) return replace()
+  const unlock = lockAccounts(root)
+  try {
+    assertDeveloperEnrollmentComplete(root)
+    return await replace()
+  } finally { unlock() }
+}
