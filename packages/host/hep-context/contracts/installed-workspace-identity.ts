@@ -1,11 +1,21 @@
 import { createHash } from 'node:crypto'
 import { lstatSync, readFileSync, realpathSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import layout from '../resources/directory-layout.json' with { type: 'json' }
 import { workspaceLocalPath } from './paths.ts'
 
 export type RuntimeImageIdentity = { id: string; fingerprint: string }
 export const platformInstallationGeneration = 'seven-repositories-v1'
+export const installationOperationPath = (root: string) => root + '.installation-operation.json'
+
+export function workspaceReplacementPending(dataRoot: string) {
+  const data = resolve(dataRoot)
+  const parent = dirname(data)
+  const split = data === join(parent, layout.splitWorkspace.data)
+  const workspace = split ? parent : dirname(parent)
+  if (!split && data !== join(workspace, layout.repositories.data)) return false
+  return Boolean(lstatSync(installationOperationPath(workspace), { throwIfNoEntry: false }))
+}
 
 export function installationDomainDigest(workspace: { id: string; root: string }, host: string, domain: string) {
   return createHash('sha256').update(

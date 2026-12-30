@@ -23,6 +23,7 @@ import { bundlePaths } from './bundle-layout.mts'
 import type { InstallationStateProvider } from './installation-provider.mts'
 import { createWorkspaceOperation, workspaceLocalPath, writeWorkspaceFile } from '../../host/hep-context/contracts/paths.ts'
 import { installationDiskBudget, verifyInstallationManagerMount, verifyRequestedPorts } from './installation-preflight.mts'
+import { assertNoUnboundPersonalWorktrees } from './installation-repositories.mts'
 import { assertPluginReleaseHistory } from './plugin-release-media.mts'
 import { loadEnvironment } from '../../host/hep-context/contracts/environment.ts'
 import { readInstallationRepositoryDraft, retireBootstrapRepositoryDraft } from './bootstrap/repository-draft.ts'
@@ -651,8 +652,12 @@ async function resumeOverwrite(options: EngineOptions, root: string, packageSha2
 async function overwriteInstallation(options: EngineOptions, root: string, packageSha256: string, verified: ReturnType<typeof verifyMedia>) {
   const path = operationPath(root)
   const location = installedLocation(options.prefix, options.dataRoot)
+  const checkDeveloper = () => {
+    if (platformDeveloper(location.dataRoot)) throw new InstallUsageError('个人开发安装请使用保留两仓工作树的更新流程')
+    if (location.roots[0].id === 'workspace') assertNoUnboundPersonalWorktrees(location.dataRoot)
+  }
   assertDeveloperEnrollmentComplete(location.dataRoot)
-  if (platformDeveloper(location.dataRoot)) throw new InstallUsageError('个人开发安装请使用保留两仓工作树的更新流程')
+  checkDeveloper()
   if (operationsRoot(location) !== root) throw new Error('安装介质与已有安装的目录布局不同')
   const original = requiredDirectoryStamp(root)
   assertPluginReleaseHistory(location.dataRoot, verified.manifest.pluginMedia)
@@ -669,7 +674,7 @@ async function overwriteInstallation(options: EngineOptions, root: string, packa
   const replace = async () => {
     if (existsSync(path)) throw new Error(`存在未完成覆盖安装事务：${path}；使用 --resume`)
     requireInstalledPlatformGeneration(location.prefix, location.dataRoot)
-    if (platformDeveloper(location.dataRoot)) throw new InstallUsageError('个人开发安装请使用保留两仓工作树的更新流程')
+    checkDeveloper()
     const refreshed = await snapshot(location)
     if (JSON.stringify(refreshed) !== JSON.stringify(value)) throw new Error('安装资源在确认后已变化，请重新预览')
     if (JSON.stringify(repositoryState(location)) !== JSON.stringify(preview.repositories)) throw new Error('Git 状态在确认后已变化，请重新预览')
@@ -696,21 +701,20 @@ function privateZipMedia(bundleRoot: string, temporary = process.env.TMPDIR) {
   if (owned) return bundleRoot
 }
 
-function installationLauncherRunning() {
+function installationLauncherRunning(): () => boolean {
   const launcher = Number(process.env.HEP_INSTALL_LAUNCHER_PID)
   if (!Number.isSafeInteger(launcher) || launcher < 2) return () => true
   const processes = [...new Set([launcher, process.ppid])].map(pid => ({ pid, started: processBirth(pid) }))
-  return () => processes.every(({ pid, started }) => started && processBirth(pid) === started)
+  return () => processes.every(({ pid, started }) => started !== undefined && processBirth(pid) === started)
 }
 
-async function selectFreshInstallationRepositories(options: EngineOptions) {
+async function selectFreshInstallationRepositories(options: EngineOptions, launcherRunning: () => boolean) {
   if (!options.canonical) return
   if (!options.configureGit) return readInstallationRepositoryDraft()
   const program = join(resolve(options.bundleRoot), bundlePaths.program)
   const target = resolve(options.dataRoot)
   const host = options.host ?? '127.0.0.1'
   const port = String(options.port ?? DEFAULT_PLATFORM_PORT)
-  const launcherRunning = installationLauncherRunning()
   if (!launcherRunning()) throw new Error('离线安装入口已退出，未执行安装')
   const setup = spawn(process.execPath,
     [join(program, 'apps/cli/manager-initialize.mts'), 'configure-repositories', target, host, port, program, '3'],
@@ -749,13 +753,16 @@ async function freshInstallation(options: EngineOptions, root: string) {
   verifyInstallationManagerMount(options, manifest)
   const manifestPath = join(options.bundleRoot, bundlePaths.manifest)
   const frozen = sha256File(manifestPath)
-  const draft = await selectFreshInstallationRepositories(options)
+  const launcherRunning = installationLauncherRunning()
+  const draft = await selectFreshInstallationRepositories(options, launcherRunning)
+  if (!launcherRunning()) throw new Error('离线安装入口已退出，未执行安装')
   mkdirSync(dirname(root), { recursive: true })
   return lock(root, false, async () => {
     if (existsSync(path) || existsSync(installationRecord(options.prefix)) || sha256File(manifestPath) !== frozen
       || draft && readInstallationRepositoryDraft().revision !== draft.revision) {
       throw new Error('新装目标、介质或 Git 仓库配置已变化，请重新执行安装')
     }
+    if (!launcherRunning()) throw new Error('离线安装入口已退出，未执行安装')
     const report = install({ ...options, initialRepositories: draft?.repositories,
       privateZipMedia: privateZipMedia(resolve(options.bundleRoot)) })
     if (draft?.revision) {

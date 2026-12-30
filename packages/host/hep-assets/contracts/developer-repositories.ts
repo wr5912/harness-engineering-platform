@@ -254,12 +254,16 @@ export async function provisionDeveloperRepositories(root: string, username: str
     await enrollCheckout(root, repo, branch, expected, user, signal, installationCommit)
   }
   for (const { repo } of plans) {
-    await requireTracking(repo, branch, signal)
-    const expected = heads[repo.id]
-    if (await remoteCommit(repo, branch, signal) !== expected) throw new Error(`${repo.id} 的个人分支未通过远端回读`)
-    if (!await localEnrollmentBranch(repo, branch, expected, signal)) throw new Error(`${repo.id} 的本地个人分支未通过回读`)
+    if (await remoteCommit(repo, branch, signal) !== heads[repo.id]) throw new Error(`${repo.id} 的个人分支未通过远端回读`)
   }
+  await Promise.all(plans.map(({ repo }) => confirmEnrolledCheckout(repo, branch, heads[repo.id], signal)))
   return binding
+}
+
+async function confirmEnrolledCheckout(repo: Remote, branch: string, expected: string, signal: AbortSignal) {
+  await configuredOrigin(repo, signal)
+  const current = await git(['for-each-ref', '--format=%(HEAD) %(objectname) %(upstream:short)', personalRef(branch)], signal, repo.target)
+  if (current !== `* ${expected} origin/${branch}`) throw new Error(`${repo.id} 当前检出的个人分支、上游或提交在注册期间已变化`)
 }
 
 async function createPersonalBranch(repo: Remote, branch: string, commit: string,

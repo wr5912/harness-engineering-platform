@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import test from 'node:test'
@@ -8,7 +8,7 @@ import { activatePlatformDeveloper, assertDeveloperEnrollmentComplete, developer
   platformAccountCodePurpose, platformDeveloper, redeemPlatformAccountCode, recoverPlatformAdministrator,
   withPlatformAccountChangesPaused } from '../../../packages/host/hep-context/contracts/platform-account-store.ts'
 import { provisionDeveloperRepositories } from '../../../packages/host/hep-assets/contracts/developer-repositories.ts'
-import { platformInstallationGeneration } from '../../../packages/host/hep-context/contracts/installed-workspace-identity.ts'
+import { installationOperationPath, platformInstallationGeneration } from '../../../packages/host/hep-context/contracts/installed-workspace-identity.ts'
 
 const binding = { githubUserId: 912, repositoryIds: { 'business-agents': 2003, 'dsh-business-plugins': 3004 } }
 const initial = {
@@ -144,6 +144,64 @@ else if (args.includes('rev-list') || args.includes('rev-parse') && args.at(-1) 
   }
 })
 
+test('两仓远端回读期间本地切走个人分支时，不激活账号', async t => {
+  const workspace = site(t), bin = join(workspace, 'bin')
+  const data = join(workspace, 'harness-engineering-platform-data')
+  const ids = ['business-agents', 'dsh-business-plugins']
+  mkdirSync(bin)
+  mkdirSync(join(data, 'config'), { recursive: true })
+  mkdirSync(join(data, '.hep/state/credentials'), { recursive: true })
+  writeFileSync(join(data, '.hep/state/credentials/admin.json'), JSON.stringify(newPlatformAccountFile()))
+  writeFileSync(join(workspace, '.hep/sources.json'), JSON.stringify({ directory_layout_version: 3 }))
+  const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim()
+  const checkouts = ids.map(id => {
+    const repo = join(workspace, 'manager-workspace', id), url = 'https://github.com/fixture/' + id + '.git'
+    git('init', '-q', '-b', 'main', repo)
+    git('-C', repo, '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgSign=false', '-c', 'user.name=Fixture',
+      '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-qm', '远端登记基线')
+    const head = git('-C', repo, 'rev-parse', 'HEAD')
+    git('-C', repo, 'remote', 'add', 'origin', url)
+    git('-C', repo, 'update-ref', 'refs/remotes/origin/test-dev', head)
+    git('-C', repo, 'switch', '-q', '--track', 'origin/test-dev')
+    return { id, repo, url, head }
+  })
+  writeFileSync(join(data, 'config/repositories.json'), JSON.stringify({ schemaVersion: 1,
+    repositories: checkouts.map(({ id, url }) => ({ id, path: '../manager-workspace/' + id, url, ref: 'main' })) }))
+  writeFileSync(join(bin, 'gh'), `#!${process.execPath}
+const endpoint = process.argv[5]
+const id = endpoint.includes('dsh-business-plugins') ? 3004 : 2003
+const result = endpoint === 'user' ? { id: 912, login: 'test-octocat' }
+  : endpoint === 'graphql' ? { data: { repository: { ref: { branchProtectionRule: {
+    requiresApprovingReviews: true, isAdminEnforced: true, bypassPullRequestAllowances: { totalCount: 0 }
+  } } } } } : endpoint.endsWith('/branches/main') ? { commit: { sha: 'a'.repeat(40) } }
+  : { id, full_name: endpoint.slice('repos/'.length), default_branch: 'main', permissions: { push: true, admin: false } }
+console.log(JSON.stringify(result))
+`, { mode: 0o755 })
+  const path = process.env.PATH
+  writeFileSync(join(bin, 'git'), `#!${process.execPath}
+const fs = require('node:fs'), { execFileSync } = require('node:child_process')
+const args = process.argv.slice(2), env = { ...process.env, PATH: ${JSON.stringify(path)} }
+const checkout = ${JSON.stringify(checkouts)}.find(({ url }) => args.includes(url))
+const marker = ${JSON.stringify(join(workspace, 'first-remote-read'))}
+if (args.includes('ls-remote') && checkout) {
+  if (checkout.id === 'business-agents') {
+    if (fs.existsSync(marker)) execFileSync('git', ['-C', checkout.repo, 'switch', '-q', 'main'], { env })
+    else fs.writeFileSync(marker, '')
+  }
+  console.log(checkout.head + ' refs/heads/test-dev')
+} else execFileSync('git', args, { stdio: 'inherit', env })
+`, { mode: 0o755 })
+  const { secret } = issuePlatformAccountCode(data, 'admin', 'test', 'invite', { githubLogin: 'test-octocat', adoptExisting: true })
+  process.env.PATH = bin + ':' + path
+  try {
+    await assert.rejects(activatePlatformDeveloper(data, 'test', secret, 'developer-fixture-password', (invitation, reserve) =>
+      provisionDeveloperRepositories(data, 'test', invitation, reserve, AbortSignal.timeout(30_000))), /当前检出的个人分支.*在注册期间已变化/)
+  } finally { process.env.PATH = path }
+  assert.equal(platformDeveloper(data), undefined)
+  assert.equal(git('-C', checkouts[0].repo, 'branch', '--show-current'), 'main')
+  assert.equal(git('-C', checkouts[0].repo, 'rev-parse', 'refs/heads/test-dev'), checkouts[0].head)
+})
+
 test('两仓绑定成功才激活账户，连接中断后复用同一 GitHub 用户和仓库', async t => {
   const root = site(t)
   const username = 'test'
@@ -203,6 +261,25 @@ test('创建响应丢失时，同一提交的远端分支仍需核对归属', as
     return binding
   }), /同名分支缺少本次绑定证据/)
   assert.equal(platformDeveloper(root), undefined)
+})
+
+test('替换安装的事务回执继续保护新目录中的平台账号', t => {
+  const workspace = site(t)
+  const data = join(workspace, 'harness-engineering-platform-data')
+  const credentials = join(data, '.hep/state/credentials')
+  mkdirSync(credentials, { recursive: true })
+  writeFileSync(join(workspace, '.hep/sources.json'), JSON.stringify({ directory_layout_version: 3 }))
+  const freshFile = () => writeFileSync(join(credentials, 'admin.json'), JSON.stringify(newPlatformAccountFile()))
+  freshFile()
+  writeFileSync(installationOperationPath(workspace), '{}')
+  const issue = () => issuePlatformAccountCode(data, 'admin', 'test', 'invite', { githubLogin: 'test-octocat' })
+  assert.throws(issue, /平台正在替换安装/)
+  renameSync(credentials, credentials + '-moved')
+  mkdirSync(credentials)
+  freshFile()
+  assert.throws(issue, /平台正在替换安装/)
+  rmSync(installationOperationPath(workspace))
+  assert.ok(issue().secret)
 })
 
 test('另一台安装上的同名分支须经管理员显式确认后接回', async t => {

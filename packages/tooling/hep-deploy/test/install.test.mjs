@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { platformInstallationGeneration } from '../../../host/hep-context/contracts/installed-workspace-identity.ts'
 import { runtimeArchiveFixture } from './base-image-fixture.mjs'
 import { readPlatformAccountFile } from '../../../host/hep-context/contracts/platform-account-store.ts'
+import { inspectPersonalWorktrees } from '../installation-repositories.mts'
 import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto'
 import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
@@ -888,6 +889,21 @@ function freezeFixtureMedia(media, { image, businessHarness } = {}) {
 }
 
 const replacementImage = process.env.HARNESS_TEST_DSH_IMAGE
+
+test('邀请回执清理后，待绑定的业务工作树仍阻止替换安装', () => {
+  const site = join(root, 'partly-bound-installation')
+  const data = join(site, basename(bundlePaths.data))
+  const business = join(site, bundlePaths.business)
+  mkdirSync(data, { recursive: true })
+  write(join(site, '.hep/sources.json'), JSON.stringify({ directory_layout_version: 3 }))
+  run('git', ['init', '-q', '-b', 'main', business])
+  run('git', ['-C', business, '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgSign=false',
+    '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-qm', '首次安装'])
+  assert.equal(inspectPersonalWorktrees(data), undefined)
+  run('git', ['-C', business, 'branch', 'fixture-dev'])
+  assert.throws(() => inspectPersonalWorktrees(data), /尚未完成绑定的个人工作树/)
+  assert.equal(run('git', ['-C', business, 'branch', '--show-current']).trim(), 'main')
+})
 
 test('全量更新缺少实例固定来源时，预检和应用均拒绝并保留原数据', { timeout: 120_000 }, async t => {
   const image = 'postgres:17-alpine'

@@ -7,7 +7,7 @@ import { bundlePaths } from './bundle-layout.mts'
 import { assertNoPendingPlatformSwitch } from './platform-update-receipt.mts'
 import { workspaceDirectoryLayout } from '../../host/hep-context/contracts/directory-layout.ts'
 
-export const installationOperationPath = (root: string) => root + '.installation-operation.json'
+export { installationOperationPath } from '../../host/hep-context/contracts/installed-workspace-identity.ts'
 
 export function installationLockRoot(prefix: string, dataRoot: string) {
   const workspace = dirname(prefix)

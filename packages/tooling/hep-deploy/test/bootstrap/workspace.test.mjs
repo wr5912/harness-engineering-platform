@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
 import fs from 'node:fs'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
@@ -57,6 +58,25 @@ fs.renameSync(staged, file)`, file, JSON.stringify(external)])
   move(file, file + '.pending')
   assert.equal(readBootstrapRepositoryDraft().repositories.businessRepository.url, external.businessRepository.url)
   assert.equal(existsSync(file + '.pending'), false)
+})
+
+test('文件编辑器使用同一配置锁时，页面拒绝并行写入', { timeout: 10_000 }, async t => {
+  const f = fixture(t)
+  const path = join(f.directory, 'home/.config/harness-engineering-platform/bootstrap.repositories.json')
+  const settings = { repositoryUrl: 'https://example.invalid/a.git' }
+  const next = { repositoryUrl: 'https://example.invalid/b.git' }
+  const { revision } = saveBootstrapRepositoryDraft({ repositories: settings, revision: null })
+  const editor = spawn('flock', [path + '.lock', process.execPath, '-e', `const fs = require('node:fs')
+process.stdout.write('ready\\n')
+process.stdin.once('data', () => fs.writeFileSync(process.argv[1], process.argv[2]))
+`, path, JSON.stringify(next)], { stdio: ['pipe', 'pipe', 'inherit'] })
+  const exited = once(editor, 'close')
+  t.after(() => { if (editor.exitCode === null) editor.stdin.end('收尾') })
+  await once(editor.stdout, 'data')
+  assert.throws(() => saveBootstrapRepositoryDraft({ repositories: settings, revision }), /Git 仓库配置正在保存/)
+  editor.stdin.end('提交')
+  assert.deepEqual(await exited, [0, null])
+  assert.equal(readBootstrapRepositoryDraft().repositories.repositoryUrl, next.repositoryUrl)
 })
 
 test('共用账号初始化保留有效文件，拒绝损坏内容和指向外部的链接', t => {

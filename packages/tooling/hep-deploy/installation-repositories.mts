@@ -1,7 +1,7 @@
 import { lstatSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { requireDeclaredBusinessRepository, businessRepositoryLocation } from '../../host/hep-assets/contracts/business-repository.ts'
-import { developerRepositoryIds, platformDeveloper } from '../../host/hep-context/contracts/platform-account-store.ts'
+import { developerBranchSuffix, developerRepositoryIds, platformDeveloper } from '../../host/hep-context/contracts/platform-account-store.ts'
 import { workspaceLocalPath } from '../../host/hep-context/contracts/paths.ts'
 import { sameRepositorySource } from '../../host/hep-context/contracts/repository-remotes.ts'
 import { dataRepositoryUrl } from './bootstrap/repository-draft.ts'
@@ -79,7 +79,10 @@ export function preserveInstallationDataOrigin(previous: { prefix: string; dataR
 /** 全量升级已把原安装整体搬到回退目录。个人工作树和索引从该原件恢复。 */
 export function inspectPersonalWorktrees(data: string) {
   const developer = platformDeveloper(data)
-  if (!developer) return
+  if (!developer) {
+    assertNoUnboundPersonalWorktrees(data)
+    return
+  }
   const repositories = developerRepositoryIds.map(id => {
     const { target: path } = requireDeclaredBusinessRepository(data, id)
     const gitDirectory = join(path, '.git')
@@ -95,6 +98,17 @@ export function inspectPersonalWorktrees(data: string) {
     return { id, path, actual: git('rev-parse', 'HEAD') }
   })
   return { developer, repositories }
+}
+
+export function assertNoUnboundPersonalWorktrees(data: string) {
+  for (const id of developerRepositoryIds) {
+    const { target } = businessRepositoryLocation(data, id)
+    if (!lstatSync(join(target, '.git'), { throwIfNoEntry: false })) continue
+    const refs = run('git', ['-C', target, 'for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/hep/installation'])
+    if (refs.split('\n').some(ref => ref.startsWith('refs/hep/installation/') || ref.endsWith(developerBranchSuffix))) {
+      throw new Error(`${id} 含尚未完成绑定的个人工作树，先保全开发现场并完成双仓绑定`)
+    }
+  }
 }
 
 export function restorePersonalWorktrees(sourceData: string, targetData: string) {

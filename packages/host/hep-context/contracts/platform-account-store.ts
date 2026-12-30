@@ -2,6 +2,7 @@ import { createHash, randomBytes, scrypt, scryptSync, timingSafeEqual } from 'no
 import { closeSync, constants, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { tryConfigLock } from './config-lock.ts'
+import { workspaceReplacementPending } from './installed-workspace-identity.ts'
 import { workspaceLocalPath, writeWorkspaceFile } from './paths.ts'
 import { parsePlatformAdministrators, type PlatformAccountRole } from './platform-accounts.ts'
 
@@ -18,6 +19,7 @@ export const platformPasswordMinLength = 6
 
 type Purpose = keyof typeof codeAges
 export const developerRepositoryIds = ['business-agents', 'dsh-business-plugins'] as const
+export const developerBranchSuffix = '-dev'
 export type DeveloperRepositoryId = typeof developerRepositoryIds[number]
 export type DeveloperBinding = { githubUserId: number; repositoryIds: Record<DeveloperRepositoryId, number> }
 type DeveloperHeads = Record<DeveloperRepositoryId, string>
@@ -76,7 +78,7 @@ function administrator(account?: StoredPlatformAccount) {
 export function developerBranch(username: string) {
   validatePlatformMemberUsername(username)
   if (reservedMemberNames.has(username)) throw new Error('该用户名保留给平台管理')
-  return username + '-dev'
+  return username + developerBranchSuffix
 }
 
 export function newPlatformAccountFile(): ManagedAccounts {
@@ -138,10 +140,11 @@ function currentManagedAccounts(root: string): ManagedAccounts {
   return parseManagedAccounts(state)
 }
 
-function lockAccounts(root: string) {
+function lockAccounts(root: string, replacingInstallation = false) {
   const fd = openSync(dirname(accountFile(root)), constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
   try {
     if (!tryConfigLock(fd)) throw new Error('平台账号正在更新，请重试')
+    if (!replacingInstallation && workspaceReplacementPending(root)) throw new Error('平台正在替换安装，请在事务结束后重试账号操作')
     return () => closeSync(fd)
   } catch (error) {
     closeSync(fd)
@@ -362,7 +365,7 @@ export function assertDeveloperEnrollmentComplete(root: string) {
 
 export async function withPlatformAccountChangesPaused<T>(root: string, replace: () => Promise<T>): Promise<T> {
   if (!lstatSync(dirname(accountFile(root)), { throwIfNoEntry: false })) return replace()
-  const unlock = lockAccounts(root)
+  const unlock = lockAccounts(root, true)
   try {
     assertDeveloperEnrollmentComplete(root)
     return await replace()

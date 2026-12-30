@@ -156,6 +156,7 @@ async function prepareBundleSwitch(plan: BundleUpdatePlan, checkpoint: () => voi
   if (completeInstallation(source.prefix, source.dataRoot).workspaceId !== source.workspaceId) {
     throw new Error('更新源工作区已变化')
   }
+  inspectPersonalWorktrees(source.dataRoot)
   const replacement = targets ? await prepareInstallationReplacement(source, target, checkpoint) : undefined
   const current = managedState(source.dataRoot, source.prefix)
   if (current?.pid !== state?.pid) throw new Error(state ? '平台进程在更新检查后已变化' : '目标刚启动平台，未更新')
