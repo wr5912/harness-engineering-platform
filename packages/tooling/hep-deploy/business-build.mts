@@ -40,6 +40,7 @@ interface BusinessPreparationOptions {
   offline?: boolean
   verifyOnly?: boolean
   workingTree?: boolean
+  snapshot?: { checkout: string; artifactRoot: string }
 }
 
 function declaredPaths(value: unknown, label: string): string[] {
@@ -213,7 +214,8 @@ function buildEnvironments(home: string, source: NodeJS.ProcessEnv, offline: boo
   return { install, build }
 }
 
-async function prepareBuild(dataRoot: string, build: BusinessBuild, commit: string, hooks: AgentPackageHooks, offline: boolean): Promise<void> {
+async function prepareBuild(dataRoot: string, build: BusinessBuild, commit: string, hooks: AgentPackageHooks, offline: boolean,
+  artifactRoot = dataRoot): Promise<void> {
   if (cachedFiles(installedBuildPath(dataRoot, build, commit), build, commit, installedReceipt)) return
   const target = cachePath(dataRoot, build, commit)
   if (cachedFiles(target, build, commit, localReceipt)) return
@@ -224,7 +226,7 @@ async function prepareBuild(dataRoot: string, build: BusinessBuild, commit: stri
     const source = join(temporary, 'source'), staged = join(temporary, 'result'), files = join(staged, 'files'), home = join(temporary, 'home')
     for (const entry of build.inputs) {
       const lock = build.lockedInputs.get(entry.path)
-      copyEntry(build.root, source, entry, lock && lockedBuildInput(dataRoot, lock))
+      copyEntry(build.root, source, entry, lock && lockedBuildInput(artifactRoot, lock))
     }
     mkdirSync(home, { mode: 0o700 })
     const identity = build.inputSha256 ? { HEP_BUSINESS_BUILD_INPUT_SHA256: build.inputSha256 } : { HEP_BUSINESS_BUILD_COMMIT: commit }
@@ -263,15 +265,15 @@ export async function prepareSelectedBusinessBuilds(dataRoot: string, selector: 
 
 export async function preparePlatformBusinessBuilds(dataRoot: string, hooks: AgentPackageHooks = {},
   options: BusinessPreparationOptions = {}): Promise<void> {
-  const repository = businessAgentsRoot(dataRoot)
+  const repository = options.snapshot?.checkout ?? businessAgentsRoot(dataRoot)
   if (!existsSync(join(repository, '.git'))) return
   const commit = businessGitHead(repository)
-  if (options.verifyOnly || options.workingTree) {
+  if (options.verifyOnly || options.workingTree || options.snapshot) {
     const candidates = workspaceCandidates(repository).map(relative => dataPath(repository, relative))
     if (!options.verifyOnly) {
       const offline = options.offline ?? process.env.HEP_OFFLINE === '1'
       for (const candidate of candidates) {
-        for (const build of businessBuilds(candidate)) await prepareBuild(dataRoot, build, commit, hooks, offline)
+        for (const build of businessBuilds(candidate)) await prepareBuild(dataRoot, build, commit, hooks, offline, options.snapshot?.artifactRoot)
       }
     }
     // 开发和介质验证都核对 Runtime 实际装载的输入，包含未提交的改动。
@@ -286,7 +288,8 @@ export async function preparePlatformBusinessBuilds(dataRoot: string, hooks: Age
     for (const id of selected) await prepareSelectedBusinessBuilds(dataRoot, `business:${id}@${commit}`, hooks, options)
   }
   for (const { build, commit: frozen } of variantBuilds(dataRoot, repository, repository, commit)) {
-    if (!options.verifyOnly) await prepareBuild(dataRoot, build, frozen, hooks, options.offline ?? process.env.HEP_OFFLINE === '1')
+    if (!options.verifyOnly) await prepareBuild(dataRoot, build, frozen, hooks, options.offline ?? process.env.HEP_OFFLINE === '1',
+      options.snapshot?.artifactRoot)
     if (!cachedFiles(installedBuildPath(dataRoot, build, frozen), build, frozen, installedReceipt)
       && !cachedFiles(cachePath(dataRoot, build, frozen), build, frozen, localReceipt)) {
       throw new Error(`固定变体的业务插件构建产物尚未准备：${build.directory}`)

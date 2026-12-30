@@ -1,4 +1,4 @@
-import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { requireInstalledPlatformGeneration } from '../../host/hep-context/contracts/installed-workspace-identity.ts'
@@ -18,7 +18,7 @@ import { readRepositorySnapshot, repositoryOrigin, repositorySnapshotPolicy, res
   writeRepositorySnapshot } from './repository.mts'
 import { businessSnapshotSelection } from './business-snapshot.mts'
 import { installBusinessAssetHistory } from '../../host/hep-assets/contracts/business-git-history.ts'
-import { inspectWorkspaceBusinessArtifacts, packWorkspaceBusinessArtifacts, restoreWorkspaceBusinessArtifacts } from './workspace-artifacts.mts'
+import { inspectWorkspaceBusinessArtifacts, materializeWorkspaceBusinessArtifacts, packWorkspaceBusinessArtifacts, restoreWorkspaceBusinessArtifacts } from './workspace-artifacts.mts'
 import { workspaceInstallDataPath } from './workspace.mts'
 import { componentBusinessSourceImpact } from './business-source-impact.mts'
 import { installedLocation } from './installation-files.mts'
@@ -187,25 +187,22 @@ export async function packComponent(options: PackOptions) {
       bundle: file, peerBundle: join(temporary, 'peer.bundle'), candidate, peerRoot,
     })
     const selectedData = component === dataComponent ? candidate : peerRoot
+    const selectedBusiness = component === businessComponent ? candidate : peerRoot
+    const businessCommit = component === businessComponent ? commit : peerCommit
     const arch = componentEnvironment(selectedData, environment)
     const manifest: Bundle = { schema_version: 1, gitSnapshotPolicy: repositorySnapshotPolicy,
       component, commit, program_commit: programCommit, environment, arch, origin, files: [] }
+    if (component === businessComponent) verifyBusinessCatalog(selectedData, selectedBusiness)
+    else immediatelyAvailableData(candidate, relative(data, business))
+    const materialized = materializeWorkspaceBusinessArtifacts(staging, data)
+    await preparePlatformBusinessBuilds(selectedData, {}, { snapshot: { checkout: selectedBusiness, artifactRoot: data } })
+    const variantMedia = component === businessComponent ? staging : undefined
+    copyWorkspaceBusinessOutputs(selectedBusiness, selectedData, businessCommit, selectedBusiness, variantMedia)
+    verifyBusinessImports(selectedData, selectedBusiness)
     if (component === businessComponent) {
-      verifyBusinessCatalog(selectedData, candidate)
-      // 准备过程使用隔离 Git 工作树，物料缓存按内容寻址。
-      const previous = process.env.HARNESS_BUSINESS_AGENTS_ROOT
-      process.env.HARNESS_BUSINESS_AGENTS_ROOT = candidate
-      try { await preparePlatformBusinessBuilds(peerRoot) }
-      finally {
-        if (previous === undefined) delete process.env.HARNESS_BUSINESS_AGENTS_ROOT
-        else process.env.HARNESS_BUSINESS_AGENTS_ROOT = previous
-      }
-      copyWorkspaceBusinessOutputs(candidate, peerRoot, commit, candidate, staging)
-      verifyBusinessImports(selectedData, candidate)
+      for (const path of materialized) unlinkSync(path)
       packWorkspaceBusinessArtifacts(staging, data, candidate)
     } else {
-      immediatelyAvailableData(candidate, relative(data, business))
-      verifyBusinessImports(candidate, peerRoot)
       materializeFrozenCompositionSources(candidate, data)
       manifest.extensions = makeComponentExtensions(staging, program, candidate, peerRoot)
       const frozen = publishFrozenCompositions(staging)

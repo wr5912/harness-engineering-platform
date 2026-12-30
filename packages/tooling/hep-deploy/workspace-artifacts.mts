@@ -72,6 +72,20 @@ export function verifyWorkspaceBusinessArtifacts(business: string, dataRoot: str
   }
 }
 
+export function materializeWorkspaceBusinessArtifacts(staging: string, dataRoot: string): string[] {
+  const business = dataPath(staging, bundlePaths.business)
+  const missing = [...workspaceArtifactObjects(business, dataRoot)]
+  for (const { artifact } of missing) {
+    if (lstatSync(artifact.inline, { throwIfNoEntry: false })) {
+      throw new Error(`业务快照内的制品与来源摘要不一致：${artifact.path}`)
+    }
+  }
+  return missing.map(({ artifact, source }) => {
+    copyBusinessArtifact(artifact, source, artifact.inline, 0o644, staging)
+    return artifact.inline
+  })
+}
+
 /** 原位文件随业务快照交付，缺失的冻结字节按摘要写入离线制品目录。 */
 export function packWorkspaceBusinessArtifacts(staging: string, dataRoot: string, repository?: string): void {
   const business = dataPath(staging, bundlePaths.business)
