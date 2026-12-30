@@ -66,11 +66,17 @@ function runBuildStep(label: string, command: string, args: string[], options: O
   } finally { process.umask(umask) }
 }
 
-function nativeVersion(context: PrepareContext) {
+function verifyNativeProfileInputs(context: PrepareContext) {
+  const { programRoot, home, profile } = context
   const executable = dshExecutable(context.env)
-  runtimeDsh(context.programRoot, executable, 'preflight')
-  const version = runtimeDsh(context.programRoot, executable, 'probe', runtimeEnvironment(context, context.env))
-  return { executable, version }
+  runtimeDsh(programRoot, executable, 'preflight')
+  const version = runtimeDsh(programRoot, executable, 'probe', runtimeEnvironment(context, context.env))
+  const versioned = existsSync(join(home, '.git'))
+  if (versioned) {
+    const manifest = join(profile, 'package.json')
+    managementHostLink(programRoot, isFile(manifest) ? readFileSync(manifest, 'utf8') : undefined, false)
+  }
+  return { executable, version, versioned }
 }
 
 function extensionDeclaration(workspace: WorkspaceDescriptor) {
@@ -244,12 +250,7 @@ export function preparePlatform(context: PrepareContext, options: PrepareOptions
   requireLayout(layout)
   managementHostBundleInputs(programRoot)
   const workspace = managerWorkspaceDescriptor(dataRoot)
-  const { executable, version } = nativeVersion(context)
-  const versioned = existsSync(join(home, '.git'))
-  if (versioned) {
-    const manifest = join(profile, 'package.json')
-    managementHostLink(programRoot, isFile(manifest) ? readFileSync(manifest, 'utf8') : undefined, false)
-  }
+  const { executable, version, versioned } = verifyNativeProfileInputs(context)
   const migrated = migrateStore(context, executable, options)
   let compiled: BuiltExtension[] | undefined
   try { applyCodexRetirement(planCodexRetirement(home), dataRoot) }
