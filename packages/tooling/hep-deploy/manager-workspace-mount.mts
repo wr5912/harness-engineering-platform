@@ -1,7 +1,9 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, readdirSync, readlinkSync, realpathSync } from 'node:fs'
 import { delimiter, dirname, join, resolve } from 'node:path'
-import { executablePath } from '../../host/hep-context/contracts/runtime-environment.ts'
+import { contract, managerControlGitKey, verifyManagerControlGit } from '../../host/hep-context/contracts/directory-layout.ts'
+import { execRuntimeCommand, executablePath } from '../../host/hep-context/contracts/runtime-environment.ts'
+import { checkManagerSkillProfile } from './manager-skill-profile.mts'
 
 const rootMount = ['--dev-bind', '/', '/']
 
@@ -44,6 +46,21 @@ export function managerWorkspaceMount(cwd: string, environment = process.env) {
     args: [...rootMount, ...enclosing.flatMap(mountArguments), '--chdir', root],
     enclosing,
   }
+}
+
+export function launchManager(command: string[], environment = process.env): never {
+  if (environment.DSH_HOME) checkManagerSkillProfile(environment.DSH_HOME)
+  const cwd = process.cwd()
+  const mount = managerWorkspaceMount(cwd, environment)
+  if (mount) {
+    const control = mount.enclosing.find(root => join(root, 'manager-workspace') === cwd
+      && join(root, contract.repositories.program) === environment.HARNESS_PROGRAM_ROOT)
+    const checkout = control ? ['--setenv', managerControlGitKey, verifyManagerControlGit(control)] : []
+    return execRuntimeCommand(mount.executable, [...mount.args, ...checkout, '--', ...command], environment)
+  }
+  const [executable, ...args] = command
+  if (!executable) throw new Error('缺少管理助手的原生启动命令')
+  return execRuntimeCommand(executable, args, environment)
 }
 
 /** 安装前目标尚未生成时只探测宿主能力，启动时使用真实工作区的挂载参数。 */

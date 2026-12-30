@@ -82,10 +82,10 @@ async function prepare() {
   })
   if (rules.some(rule => rule.build)) {
     const limits = await import('../../../../../tests/support/resilience-program.mts')
-    const cleanupGraceMs = limits.offlinePrepareTimeoutMs + limits.resilienceFixtureCleanupTimeoutMs
+    const cleanupGraceMs = limits.resilienceFixtureCancellationGraceMs
     timeouts['optional-plugin'] = {
       run: limits.optionalPluginScenarioTimeoutMs + limits.optionalPluginCleanupTimeoutMs + limits.resilienceControlCommandTimeoutMs,
-      cleanupGraceMs: limits.optionalPluginScenarioTimeoutMs + limits.optionalPluginCleanupTimeoutMs,
+      cleanupGraceMs: limits.optionalPluginCancellationGraceMs,
     }
     timeouts['model-429'] = { run: limits.nativeRetryScenarioTimeoutMs + limits.resilienceFixtureCleanupTimeoutMs, cleanupGraceMs }
     timeouts['supervisor-restart'] = { run: limits.supervisorResilienceScenarioTimeoutMs, cleanupGraceMs }

@@ -168,6 +168,7 @@ test('429 后 DSH 原生重试，管理会话显示运行状态并呈现固定�
       })
     assert.equal(result.status, 200)
     const envelope = (await result.json()).result
+    if (!envelope.ok) t.diagnostic('隔离平台 RPC 失败日志尾部\n' + errorLog.slice(-2800))
     assert.equal(envelope.ok, true, `${endpoint}: ${envelope.error?.code}`)
     return envelope.value
   }

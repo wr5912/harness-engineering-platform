@@ -5,7 +5,7 @@ import { Readable } from 'node:stream'
 import { readAppliedPlatform, type AppliedPlatformBinding } from '../../host/hep-context/contracts/applied-platform.ts'
 import { hasPlatformInstallation } from '../../host/hep-context/contracts/installed-workspace-identity.ts'
 import { bootstrapPreflight } from './bootstrap-preflight.mts'
-import { verifyManagerWorkspaceMount } from './manager-workspace-mount.mts'
+import { launchManager, verifyManagerWorkspaceMount } from './manager-workspace-mount.mts'
 import { initializeLocalAccount } from './bootstrap/workspace.ts'
 import { workspaceExtensionPaths } from './extensions/entries.mts'
 import { allocateCommandTemporaryDirectory } from './layout/temporary-gc.mts'
@@ -20,7 +20,7 @@ import { authoredManagerRoots, dshExecutable, inspectManagementArtifacts, manage
   profileName, selectedManagerHome, type WorkspaceDescriptor } from './profile/manager-context.mts'
 import { runtimeDsh } from './profile/runtime-dsh.mts'
 import { checkListenPort, defaultListenIPv4 } from '../../host/hep-context/contracts/listen-address.ts'
-import { execRuntimeCommand, runtimeEnvironment, type RuntimeRequest } from '../../host/hep-context/contracts/runtime-environment.ts'
+import { runtimeEnvironment, type RuntimeRequest } from '../../host/hep-context/contracts/runtime-environment.ts'
 
 
 export class LauncherExit extends Error {
@@ -138,7 +138,7 @@ function launchRuntime(request: RuntimeRequest, plan: ReturnType<typeof startPla
     const root = requirePlatformLayout(programRoot, dataRoot, request.home)
     const temporary = allocateCommandTemporaryDirectory(root, dataRoot, process.pid)
     Object.assign(environment, { TMPDIR: temporary, TMP: temporary, TEMP: temporary })
-    return execRuntimeCommand(process.execPath, [join(programRoot, 'apps/cli/manager-process.mts'), ...plan.command], environment)
+    return launchManager(plan.command, environment)
   } catch (error) { throw new LauncherExit(126, error instanceof Error ? error.message : String(error)) }
 }
 

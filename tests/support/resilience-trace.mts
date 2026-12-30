@@ -17,8 +17,14 @@ export function resilienceFixture(t: TestContext) {
   const cancel = (message: unknown) => {
     if (message === cancelResilienceFixture) cancellation.abort(Error('故障验收已取消'))
   }
+  const disconnect = () => cancellation.abort(Error('故障验收执行器已断开'))
   process.on('message', cancel)
-  t.after(() => { process.off('message', cancel) })
+  process.once('disconnect', disconnect)
+  if (process.connected === false) disconnect()
+  t.after(() => {
+    process.off('message', cancel)
+    process.off('disconnect', disconnect)
+  })
   const signal = cancellation.signal
   return {
     signal, trace,

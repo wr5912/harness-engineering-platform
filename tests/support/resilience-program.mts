@@ -26,6 +26,11 @@ export const resilienceFixtureCleanupTimeoutMs = 6 * resilienceControlCommandTim
 export const optionalPluginScenarioTimeoutMs = 1_500_000
 // 两次实例删除、镜像引用核对和独立 PostgreSQL 清理各有自己的操作上限。
 export const optionalPluginCleanupTimeoutMs = 2 * resilienceFixtureCleanupTimeoutMs
+export const resilienceFixtureCancellationGraceMs = offlinePrepareTimeoutMs + resilienceFixtureCleanupTimeoutMs
+export const optionalPluginCancellationGraceMs = optionalPluginScenarioTimeoutMs + optionalPluginCleanupTimeoutMs
+// 打包外层等待最重的夹具完成在途操作和清理，再等执行器写出终态。
+export const resilienceCancellationGraceMs = Math.max(resilienceFixtureCancellationGraceMs, optionalPluginCancellationGraceMs)
+  + resilienceControlCommandTimeoutMs
 
 export async function cancelPendingResiliencePlatform(child: ChildProcess, program: string, data: string) {
   const state = managedState(data, program)

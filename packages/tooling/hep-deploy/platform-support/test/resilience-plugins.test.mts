@@ -57,6 +57,8 @@ function retainFixturePlugin(data: string, agent: string, version: string, { ent
 }
 
 test('私有业务实例停用缺依赖的可选插件，保留其余插件及原生会话', async t => {
+  const { registerCleanup, mark, signal } = resilienceFixture(t)
+  mark('fixture')
   const root = mkdtempSync(join(tmpdir(), 'hep-resilience-plugins-'))
   const { data, business, program, home, managerWorkspace } = resilienceWorkspacePaths(root, sourceWorkspace)
   const agentId = 'zz-test-resilience', entry = join(program, 'apps/cli/hep')
@@ -68,8 +70,6 @@ test('私有业务实例停用缺依赖的可选插件，保留其余插件及�
   const workspace = `workspace-resilience-plugins-${randomUUID()}`
   const name = 'resilience-plugins-' + randomUUID().slice(0, 8)
   const shadow = name + '-control'
-  const { registerCleanup, mark, signal } = resilienceFixture(t)
-  mark('fixture')
   const postgres = corePostgresPaths(data, workspace)
   const postgresImage = corePostgresImage(postgres, process.env.HEP_TEST_POSTGRES_IMAGE)
   t.diagnostic(`隔离项目 ${postgres.project}，业务实例 ${name}`)

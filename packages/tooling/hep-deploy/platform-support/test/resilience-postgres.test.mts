@@ -92,12 +92,14 @@ async function seedDatabase(program: string, data: string, image: string) {
   assert.equal((await activateFreshDatabase(program, data, image)).status, 'activated')
 }
 
-async function observe(check: () => Promise<boolean>, timeoutMs: number) {
+async function observe(check: () => Promise<boolean>, timeoutMs: number, signal: AbortSignal) {
   const finish = AbortSignal.timeout(timeoutMs)
   while (!finish.aborted) {
+    signal.throwIfAborted()
     if (await check()) return
-    await delay(150)
+    await delay(150, undefined, { signal })
   }
+  signal.throwIfAborted()
   assert.fail('等待隔离测试 HTTP 入口超时')
 }
 
@@ -110,10 +112,10 @@ async function fixtureRequest(url: string, options: RequestInit) {
   }
 }
 
-function platformRequests(base: string, cookie: string) {
+function platformRequests(base: string, cookie: string, signal: AbortSignal) {
   const origin = new URL(base).origin
   return (path: string, method: string, payload: unknown, timeout = 10_000) => fixtureRequest(base + path, { method: 'POST',
-    headers: { origin, cookie, 'content-type': 'application/json' }, signal: AbortSignal.timeout(timeout),
+    headers: { origin, cookie, 'content-type': 'application/json' }, signal: AbortSignal.any([signal, AbortSignal.timeout(timeout)]),
     body: JSON.stringify({ type: 'client-request', rpcId: randomUUID(), method, payload }) })
 }
 
@@ -131,7 +133,7 @@ function modelReply(response: ServerResponse) {
     `data: ${stream({ role: 'assistant', content: conversationAnswer }, null)}\n\ndata: ${stream({}, 'stop')}\n\ndata: [DONE]\n\n`)
 }
 
-async function conversation(rpc: ReturnType<typeof platformRequests>, home: string) {
+async function conversation(rpc: ReturnType<typeof platformRequests>, home: string, signal: AbortSignal) {
   const native = async (method: string, request: object, timeout?: number) => {
     const response = await rpc(`api/${method}`, method, { args: { request } }, timeout)
     assert.equal(response.status, 200)
@@ -145,18 +147,18 @@ async function conversation(rpc: ReturnType<typeof platformRequests>, home: stri
     content: [{ type: 'text', text: '请给出本地固定验收答复。' }] })
   assert.equal(accepted.accepted, true)
   const file = join(home, 'storages/session_projcache/sessions', sessionId + '.json')
-  await observe(async () => existsSync(file) && readFileSync(file, 'utf8').includes(conversationAnswer), 15_000)
+  await observe(async () => existsSync(file) && readFileSync(file, 'utf8').includes(conversationAnswer), 15_000, signal)
 }
 
 test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理写入返回明确错误', { timeout: postgresResilienceScenarioTimeoutMs }, async t => {
+  const { registerCleanup, mark, signal } = resilienceFixture(t)
+  mark('fixture')
   const root = mkdtempSync(join(tmpdir(), 'hep-resilience-postgres-'))
   const sourceProgram = resolve(process.env.HARNESS_PROGRAM_ROOT || source)
   const { program, data, home, business, managerWorkspace } = resilienceWorkspacePaths(root, dirname(sourceProgram))
   const id = `workspace-resilience-pg-${randomUUID()}`
   const postgres = corePostgresPaths(data, id)
   const image = corePostgresImage(postgres, process.env.HEP_TEST_POSTGRES_IMAGE)
-  const { registerCleanup, mark, signal } = resilienceFixture(t)
-  mark('fixture')
   const platformPort = await randomPort()
   let gatewayPort = await randomPort()
   while (gatewayPort === platformPort) gatewayPort = await randomPort()
@@ -219,7 +221,7 @@ test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理�
   initialized = true
   mark('database-seed')
   await seedDatabase(program, data, image)
-  const front = (url: string) => fixtureRequest(url, { signal: AbortSignal.timeout(2_000) })
+  const front = (url: string) => fixtureRequest(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(2_000)]) })
   const startPlatform = async () => {
     const launchedAt = performance.now()
     const child = spawn(launcher, ['start', '--foreground', '--host', '127.0.0.1', '--port', String(platformPort), '--public-url', base],
@@ -227,6 +229,7 @@ test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理�
     platform = child
     let runtimeLog = '', healthProbe = '尚未返回响应'
     for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { runtimeLog = (runtimeLog + chunk).slice(-4000) })
+    mark('platform-pending')
     await observe(() => {
       assert.equal(child.exitCode ?? child.signalCode, null, runtimeLog)
       return front(base + 'healthz').then(response => {
@@ -236,7 +239,7 @@ test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理�
         healthProbe = String((error as Error).cause ?? error)
         return false
       })
-    }, initialPlatformReadyTimeoutMs).catch(error => {
+    }, initialPlatformReadyTimeoutMs, signal).catch(error => {
       const path = workspaceLocalPath(data, 'platform-service', 'platform.log')
       const serverLog = existsSync(path) ? readFileSync(path, 'utf8').slice(-3000) : ''
       throw new Error(`${error.message}（${Math.round(performance.now() - launchedAt)} ms，${healthProbe}）\n${runtimeLog}\n${serverLog}`, { cause: error })
@@ -246,11 +249,11 @@ test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理�
   }
   const authenticate = async () => {
     const login = await fixtureRequest(base + 'login', { method: 'POST', headers: { origin }, redirect: 'manual',
-      body: new URLSearchParams(account), signal: AbortSignal.timeout(5_000) })
+      body: new URLSearchParams(account), signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]) })
     assert.equal(login.status, 303)
     const cookie = login.headers.getSetCookie().map(value => value.split(';')[0]).join('; ')
     assert.ok(cookie)
-    return platformRequests(base, cookie)
+    return platformRequests(base, cookie, signal)
   }
   mark('platform-start')
   const child = await startPlatform()
@@ -273,10 +276,10 @@ test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理�
     assert.equal(result?.ok, true, JSON.stringify(result?.error))
     assert.ok(result.value.instances.some((row: { name: string }) => row.name === instance))
     return true
-  }, 20_000)
+  }, 20_000, signal)
   const activity = () => readUpdateActivity({ programRoot: program, dataRoot: data }, { url: base }, id)
   assert.deepEqual(await activity(), [])
-  await observe(() => front(gateway + businessPath).then(response => response.ok, () => false), 20_000)
+  await observe(() => front(gateway + businessPath).then(response => response.ok, () => false), 20_000, signal)
   const before = observed
   assert.ok(before > 0)
   const projection = workspaceLocalPath(data, 'platform-service', 'gateway-routes.json')
@@ -286,7 +289,7 @@ test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理�
   assert.ok(Number.isFinite(Date.parse(cache.generatedAt)))
   assert.ok(cache.routes.some((entry: { name: string }) => entry.name === instance))
   const controlProjection = workspaceLocalPath(data, 'platform-service', 'business-control.cache.json')
-  await observe(async () => existsSync(controlProjection), 15_000)
+  await observe(async () => existsSync(controlProjection), 15_000, signal)
   mark('control-projection')
   const onlineControl = await control('status')
   assert.equal(onlineControl.status, 200)
@@ -319,11 +322,11 @@ test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理�
   mark('offline-restart')
   const restarted = await startPlatform()
   assert.notEqual(restarted.pid, child.pid)
-  await observe(() => front(gateway + businessPath).then(response => response.ok, () => false), 20_000)
+  await observe(() => front(gateway + businessPath).then(response => response.ok, () => false), 20_000, signal)
   assert.equal(readFileSync(projection, 'utf8'), projected, '停库期间使用原有路由投影')
   assert.equal(readFileSync(controlProjection, 'utf8'), projectedControl, '停库期间使用原有业务控制投影')
   mark('offline-session')
-  await conversation(await authenticate(), home)
+  await conversation(await authenticate(), home, signal)
   t.diagnostic('实际停止 PG17 容器后平台仍能冷启动，网关沿用原投影，原生会话收到本地固定答复')
 
   mark('database-restart')
