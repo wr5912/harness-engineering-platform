@@ -17,6 +17,12 @@ function projectPackageDependencies(program: string, sourceRoot: string, package
   for (const directory of new Set(['', 'apps/cli', ...packages])) {
     const input = join(sourceRoot, directory, 'node_modules')
     if (!existsSync(input)) continue
+    const installedLock = join(input, '.pnpm/lock.yaml')
+    if (existsSync(installedLock)) {
+      const output = join(program, directory, 'node_modules/.pnpm/lock.yaml')
+      mkdirSync(dirname(output), { recursive: true })
+      copyFileSync(installedLock, output)
+    }
     for (const entry of readdirSync(input)) {
       if (entry.startsWith('.')) continue
       const names = entry.startsWith('@') ? readdirSync(join(input, entry)).map(name => join(entry, name)) : [entry]

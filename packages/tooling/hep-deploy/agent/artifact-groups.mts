@@ -17,10 +17,10 @@ export interface LockedBusinessArtifact {
   inline: string
 }
 
-function managedPath(candidate: string, path: string, directory: string): string {
+function managedPath(candidate: string, path: string, directory: string, read?: ArtifactReader): string {
   if (typeof path !== 'string' || !path.startsWith(directory + '/')) throw new Error(`业务制品必须位于 ${directory}`)
   assertAssetPath(path)
-  return dataPath(candidate, path)
+  return read ? resolve(candidate, path) : dataPath(candidate, path)
 }
 
 function regularFile(path: string): boolean {
@@ -43,7 +43,7 @@ export function inspectBusinessArtifact(path: string, artifact: LockedBusinessAr
 type ArtifactReader = (relative: string) => Buffer | undefined
 
 function lockedText(candidate: string, path: string, directory: string, metadata: Map<string, BusinessArtifact>, read?: ArtifactReader) {
-  const sourcePath = managedPath(candidate, path, directory)
+  const sourcePath = managedPath(candidate, path, directory, read)
   const bytes = read ? read(path) : regularFile(sourcePath) ? readFileSync(sourcePath) : undefined
   if (!bytes) return
   metadata.set(path, { sourcePath, sha256: createHash('sha256').update(bytes).digest('hex') })
@@ -62,7 +62,7 @@ function readArtifactGroup(candidate: string, plugins: string, group: { checksum
     const relative = `${directory}/${file}`
     const matches = records.filter(record => record?.[2] === file)
     if (matches.length !== 1) throw new Error(`业务制品需要唯一的内容摘要：${relative}`)
-    return { path: relative, sha256: matches[0]![1]!, inline: managedPath(candidate, relative, plugins) }
+    return { path: relative, sha256: matches[0]![1]!, inline: managedPath(candidate, relative, plugins, read) }
   })
 }
 

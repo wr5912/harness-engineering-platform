@@ -38,7 +38,7 @@ function requireCurrentStateReferences(source: string) {
   const accessPath = join(source, 'config/business-access.json')
   if (!existsSync(accessPath)) return
   const secret = JSON.parse(readFileSync(accessPath, 'utf8'))?.gateway?.sharedSecretFile
-  if (typeof secret === 'string' && resolve(source, secret) === resolve(source, retiredGatewayDirectory, 'gateway-secret.bin')) {
+  if (typeof secret === 'string' && inPaths(resolve(source, secret), [resolve(source, retiredGatewayDirectory)])) {
     throw new Error('业务网关配置引用退役目录。请为当前站点配置有效的凭据路径。')
   }
 }

@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { createConnection } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { createBusinessRepository, isolateBusinessEnvironment } from '../../support/business-workspace.mjs'
+import { createBusinessRepository, isolateBusinessEnvironment, writeNativeHarnessFixture } from '../../support/business-workspace.mjs'
+import { initializeTestWorkspace } from '../../support/resilience-program.mts'
+import { sdkOperationPath, sdkOperationScratchPath } from '../../../packages/host/hep-instances/contracts/sdk-operation-paths.ts'
+import { acknowledgeSdkControl, bootstrapSdkControl, sdkControlStatus } from '../../../packages/runtime/hep-business-runtime/adapter/sdk-control-client.mts'
 import { registerProgramPluginSources } from '../../support/program-plugin-sources.mjs'
 
 isolateBusinessEnvironment(test)
@@ -24,12 +26,15 @@ await import(${JSON.stringify(new URL('packages/host/hep-sdk/src/worker.ts', pro
 const source = 'business:sdk-test'
 const registrationLine = "const reg = join(process.env.HARNESS_ASSET_ROOT, '.hep/state/instances/sdk-demo')"
 const completedLine = 'console.log(JSON.stringify(success))'
-function fixture(t, { slow = false, fail = false, linger = false, modelPolicy, control } = {}) {
-  const root = mkdtempSync(join(tmpdir(), 'hep-sdk-operation-'))
-  const business = createBusinessRepository(root, { id: 'sdk-test' })
+function fixture(t, { slow = false, fail = false, linger = false, profile = 'sdk', modelPolicy, control } = {}) {
+  const controlRoot = mkdtempSync(join(tmpdir(), 'hep-sdk-operation-'))
+  const paths = initializeTestWorkspace(controlRoot, { split: true })
+  const root = paths.data
+  cpSync(process.env.HARNESS_PROGRAM_ROOT, paths.program, { recursive: true, verbatimSymlinks: true })
+  process.env.HARNESS_PROGRAM_ROOT = paths.program
+  const business = createBusinessRepository(root, { id: 'sdk-test', profile, business: paths.business, managerHome: paths.home })
   const candidate = business.agent
   mkdirSync(join(candidate, 'sdk'), { recursive: true })
-  writeFileSync(join(candidate, 'harness.yaml'), 'agent: {id: sdk-test}\nloadable_assets:\n  profile: sdk\n  workspace: dsh/workspace\n  preset_root: dsh/presets\n  managed_root: dsh/managed\n  preset_id: sdk-test\n  profile_patch: dsh/managed/sdk.patch.yml\ncredential_environment_keys: []\n')
   writeFileSync(join(candidate, 'sdk/README.md'), '# SDK 接入\n唯一指南正文。\n')
   writeFileSync(join(candidate, 'sdk/example.ts'), "import { DeepSeekHarness } from '@deepseek-ai/dsh-sdk-client'\n")
   const cli = join(root, 'fake-cli.mjs')
@@ -67,10 +72,12 @@ assert.equal(JSON.parse(readFileSync(join(root, '.hep/state/instances', name, 'i
       await rpc('stop', { operation_id: op.id })
       await terminal(rpc, op.id).catch(() => {})
     }
-    rmSync(root, { recursive: true, force: true })
+    rmSync(controlRoot, { recursive: true, force: true })
   })
   return { root, candidate, business, rpc, handler, cli, stopCli }
 }
+const operationFile = (root, id) => join(sdkOperationPath(root, id), 'operation.json')
+const scratchFor = (root, id) => sdkOperationScratchPath(root, JSON.parse(readFileSync(operationFile(root, id), 'utf8')).temporary)
 const request = (id, extra = {}) => ({ request_id: id, source, instance_id: 'sdk-demo', input: '执行测试', ...extra })
 
 async function registerControlledSdkFixture(fx, revision, groups) {
@@ -81,7 +88,7 @@ async function registerControlledSdkFixture(fx, revision, groups) {
   const row = { name: 'sdk-demo', profile: 'sdk', agent_id: 'sdk-test', asset_root: fx.root, source_id: source,
     source_ref: `git:${fx.business.commit}`, workspace_id: workspaceId, instance_id: 'sdk-fixture-instance',
     business_control: { access_mode: 'authenticated', identity_mode: 'published', source_digest: `sha256:${'a'.repeat(64)}`,
-      sdk_machine_subject_id: 'sdk-fixture-subject', provider_bindings: { authentication: 'fixture-provider' },
+      sdk_machine_subject_id: 'sdk-fixture-subject', provider_bindings: { authentication: 'fixture-provider', identityTrust: 'fixture-identity' },
       sdk_provider_binding_revision: revision, ...(groups === undefined ? {} : { native_mcp_group_ids: groups }) } }
   writeFileSync(join(instance, 'instance.json'), JSON.stringify(row))
   return row
@@ -135,7 +142,7 @@ writeFileSync(file, JSON.stringify({ ...record, status: 'completed' }))
   assert.equal((await pending).error?.code, 'aborted')
   assert.equal((await duplicate).error?.code, 'aborted')
   assert.equal(projections, 1)
-  assert.equal(existsSync(join(fx.root, '.hep/state/sdk-operations', id)), false)
+  assert.equal(existsSync(sdkOperationPath(fx.root, id)), false)
   assert.equal(existsSync(join(fx.root, 'worker-calls')), false)
   assert.equal((await invoke(new AbortController().signal)).ok, true)
   assert.equal((await terminal(fx.rpc, id)).status, 'completed')
@@ -209,7 +216,7 @@ process.exitCode = 1
   while (!(await status()).events.some(event => event.event === 'started') && Date.now() < deadline) await delay(25)
   assert.ok((await status()).events.some(event => event.event === 'started'))
   assert.equal((await fx.rpc('stop', { operation_id: id })).ok, true)
-  const input = join(fx.root, '.hep/state/sdk-operations', id, 'input.json')
+  const input = join(scratchFor(fx.root, id), 'input.json')
   const done = await terminal(fx.rpc, id, () => !existsSync(input))
   assert.equal(existsSync(released), true)
   assert.equal(done.status, 'stopped')
@@ -226,17 +233,18 @@ test('SDK 启动预留期间收到停止会清除私有输入并禁止派发', {
     read: unexpected, issue: unexpected, verify: unexpected,
   } })
   await registerControlledSdkFixture(fx, revision)
-  const pending = fx.rpc('start', request(id)), directory = join(fx.root, '.hep/state/sdk-operations', id)
+  const pending = fx.rpc('start', request(id))
   try {
     await Promise.race([entered.promise, pending.then(result => assert.fail(JSON.stringify(result)))])
-    assert.equal(existsSync(join(directory, 'input.json')), true)
+    const scratch = scratchFor(fx.root, id)
+    assert.equal(existsSync(join(scratch, 'input.json')), true)
     const stopped = await fx.rpc('stop', { operation_id: id })
     assert.equal(stopped.ok, true, JSON.stringify(stopped))
     assert.equal(stopped.value.status, 'stopping')
     const repeated = await fx.rpc('stop', { operation_id: id })
     assert.equal(repeated.ok, true, JSON.stringify(repeated))
     assert.equal(repeated.value.status, 'stopping')
-    assert.equal(existsSync(join(directory, 'stop-requested')), true)
+    assert.equal(existsSync(join(scratch, 'stop-requested')), true)
   } finally {
     release.resolve()
     await pending
@@ -244,18 +252,18 @@ test('SDK 启动预留期间收到停止会清除私有输入并禁止派发', {
   const result = await pending
   assert.equal(result.ok, true, JSON.stringify(result))
   assert.equal(result.value.status, 'stopped')
-  for (const file of ['input.json', 'control.json', 'worker.json']) assert.equal(existsSync(join(directory, file)), false, file)
+  for (const file of ['input.json', 'control.json', 'worker.json']) assert.equal(existsSync(join(scratchFor(fx.root, id), file)), false, file)
   assert.equal(existsSync(join(fx.root, 'calls')), false)
 })
 
 test('SDK 模型投影拒绝时保留失败状态并清除未派发的输入', async t => {
   const fx = fixture(t, { modelPolicy: async () => { throw new Error('测试模型投影被拒') } })
-  const id = 'sdk-prelaunch-policy-rejected', directory = join(fx.root, '.hep/state/sdk-operations', id)
+  const id = 'sdk-prelaunch-policy-rejected'
   const result = await fx.rpc('start', request(id))
   assert.equal(result.ok, false, JSON.stringify(result))
   const { value: operation } = await fx.rpc('status', { operation_id: id })
   assert.equal(operation.status, 'failed')
-  for (const file of ['input.json', 'model-policy.json', 'worker.json']) assert.equal(existsSync(join(directory, file)), false, file)
+  for (const file of ['input.json', 'model-policy.json', 'worker.json']) assert.equal(existsSync(join(scratchFor(fx.root, id), file)), false, file)
   assert.equal(existsSync(join(fx.root, 'calls')), false)
 })
 
@@ -274,8 +282,7 @@ test('SDK 预留拒绝无效登记发布组并清理私有输入', async t => {
   assert.match(result.error.message, /发布组登记无效/)
   const { value: operation } = await fx.rpc('status', { operation_id: id })
   assert.equal(operation.status, 'failed')
-  const directory = join(fx.root, '.hep/state/sdk-operations', id)
-  for (const file of ['input.json', 'control.json', 'worker.json']) assert.equal(existsSync(join(directory, file)), false, file)
+  for (const file of ['input.json', 'control.json', 'worker.json']) assert.equal(existsSync(join(scratchFor(fx.root, id), file)), false, file)
   assert.equal(existsSync(join(fx.root, 'calls')), false)
 })
 
@@ -296,23 +303,15 @@ test('SDK 私有通道核对宿主预留的发布组并拒绝同代登记漂移'
     evidence: { method: 'sdk-machine-credential', externalSubject: current.subjectId, scope: { ...scope, providerBindingRevision: revision } } }
   const started = await fx.rpc('start', request(id))
   assert.equal(started.ok, true, JSON.stringify(started))
-  const descriptor = JSON.parse(readFileSync(join(fx.root, '.hep/state/sdk-operations', id, 'control.json'), 'utf8'))
-  const token = readFileSync(descriptor.capabilityFile, 'utf8')
-  async function call(type, extra = {}) {
-    const socket = createConnection({ path: descriptor.socketPath })
-    socket.write(JSON.stringify({ version: 1, operationId: id, token, type, ...extra }) + '\n')
-    const chunks = []
-    for await (const chunk of socket) chunks.push(chunk)
-    return JSON.parse(Buffer.concat(chunks).toString())
-  }
-  const bootstrap = await call('bootstrap')
-  assert.equal(bootstrap.ok, true)
+  const connection = JSON.parse(readFileSync(join(scratchFor(fx.root, id), 'control.json'), 'utf8'))
+  const bootstrap = await bootstrapSdkControl(connection, t.signal)
+  assert.equal(bootstrap.subject, current.subjectId)
   assert.equal(Object.hasOwn(bootstrap, 'nativeMcpGroupIds'), false)
-  const ack = await call('ack', { scope: bootstrap.scope, bindingDigest: revision })
-  assert.equal(ack.ok, true)
-  assert.equal((await call('status')).ok, true)
+  const ack = await acknowledgeSdkControl(connection, bootstrap.scope, revision, t.signal)
+  assert.equal(ack.bindingDigest, revision)
+  assert.equal((await sdkControlStatus(connection, t.signal)).bindingDigest, revision)
   current = { ...current, nativeMcpGroupIds: ['different-inventory'] }
-  assert.deepEqual(await call('status'), { ok: false, error: 'sdk_control_denied' })
+  await assert.rejects(sdkControlStatus(connection, t.signal), /SDK 本次控制通道不可用或回执无效/u)
   assert.equal((await fx.rpc('stop', { operation_id: id })).ok, true)
   assert.equal((await terminal(fx.rpc, id)).status, 'stopped')
 })
@@ -323,7 +322,7 @@ test('调试错误保留失败，模型环境凭据不进入操作记录', async
   await fx.rpc('start', request('sdk-failed-1'))
   const done = await terminal(fx.rpc, 'sdk-failed-1')
   assert.equal(done.status, 'failed'); assert.match(done.error, /REDACTED/)
-  assert.equal(readFileSync(join(fx.root, '.hep/state/sdk-operations/sdk-failed-1/operation.json'), 'utf8').includes(secret), false)
+  assert.equal(readFileSync(operationFile(fx.root, 'sdk-failed-1'), 'utf8').includes(secret), false)
 })
 
 test('指南读取所选版本唯一资产并提供工作区身份，无效路径不产生操作', async t => {
@@ -337,13 +336,13 @@ test('指南读取所选版本唯一资产并提供工作区身份，无效路�
 })
 
 test('Web版本拒绝SDK调用，持久运行记录丢进程后标记未知且不重跑', async t => {
-  const fx = fixture(t)
-  const file = join(fx.candidate, 'harness.yaml')
-  writeFileSync(file, readFileSync(file, 'utf8').replace('profile: sdk', 'profile: web'))
-  assert.equal((await fx.rpc('start', request('sdk-wrong-profile'))).ok, false)
-  const directory = join(fx.root, '.hep/state/sdk-operations/sdk-lost-1')
+  const fx = fixture(t, { profile: 'web' })
+  const invalid = await fx.rpc('start', request('sdk-wrong-profile'))
+  assert.equal(invalid.ok, false)
+  assert.match(invalid.error.message, /该版本使用 Web 方式/u)
+  const directory = sdkOperationPath(fx.root, 'sdk-lost-1')
   mkdirSync(directory, { recursive: true })
-  const guideFile = readFileSync(file, 'utf8').replace('profile: web', 'profile: sdk'); writeFileSync(file, guideFile)
+  writeNativeHarnessFixture(fx.business.business, fx.candidate, 'sdk-test', { profile: 'sdk' })
   const guide = await fx.rpc('guide', { source })
   const instance = join(fx.root, '.hep/state/instances/sdk-demo'); mkdirSync(instance, { recursive: true }); writeFileSync(join(instance, 'instance.json'), JSON.stringify({ profile: 'sdk', source_id: source, sdk_operation_id: 'sdk-lost-1', asset_root: fx.root }))
   writeFileSync(join(directory, 'operation.json'), JSON.stringify({ id: 'sdk-lost-1', workspace_id: guide.value.workspace_id, instance_id: 'sdk-demo', source, status: 'running', worker_pid: 99999999, created_at: new Date().toISOString(), events: [] }))
@@ -356,7 +355,7 @@ test('旧SDK操作不能停止后来同名的Web实例或另一SDK执行代次',
   const fx = fixture(t, { linger: true })
   await fx.rpc('start', request('sdk-old-operation'))
   await terminal(fx.rpc, 'sdk-old-operation')
-  const directory = join(fx.root, '.hep/state/sdk-operations/sdk-old-operation')
+  const directory = sdkOperationPath(fx.root, 'sdk-old-operation')
   const operation = JSON.parse(readFileSync(join(directory, 'operation.json'), 'utf8'))
   operation.status = 'unknown'; writeFileSync(join(directory, 'operation.json'), JSON.stringify(operation))
   const manifestFile = join(fx.root, '.hep/state/instances/sdk-demo/instance.json')
@@ -364,7 +363,7 @@ test('旧SDK操作不能停止后来同名的Web实例或另一SDK执行代次',
     writeFileSync(manifestFile, JSON.stringify({ ...replacement, source_id: source, asset_root: fx.root }))
     const stopped = await fx.rpc('stop', { operation_id: 'sdk-old-operation' })
     assert.equal(stopped.ok, false); assert.match(stopped.error.message, /已被替换|不属于/)
-    assert.equal(existsSync(join(directory, 'stop-requested')), false)
+    assert.equal(existsSync(join(scratchFor(fx.root, 'sdk-old-operation'), 'stop-requested')), false)
     assert.equal((await fx.rpc('status', { operation_id: 'sdk-old-operation' })).value.status, 'unknown')
   }
   // 测试清理只结束旧操作记录，不对替换后的实例执行停止。
@@ -454,7 +453,7 @@ process.exitCode = 1`
   const done = await terminal(fx.rpc, 'sdk-stderr-utf8')
   assert.equal(done.status, 'unknown'); assert.match(done.error, /中文诊断😀/)
   assert.equal(done.error.includes(secret), false)
-  assert.equal(readFileSync(join(fx.root, '.hep/state/sdk-operations/sdk-stderr-utf8/operation.json'), 'utf8').includes(secret), false)
+  assert.equal(readFileSync(operationFile(fx.root, 'sdk-stderr-utf8'), 'utf8').includes(secret), false)
 })
 
 
@@ -480,7 +479,7 @@ test('业务仓 SDK 入口读取当前主线并将真实资产目录交给模型
 function sdkVariant(fx) {
   const variant = join(fx.candidate, 'variants', 'VAR-sdk-guide')
   mkdirSync(join(variant, 'sdk'), { recursive: true })
-  cpSync(join(fx.candidate, 'dsh'), join(variant, 'dsh'), { recursive: true })
+  cpSync(join(fx.candidate, 'dsh-home'), join(variant, 'dsh-home'), { recursive: true })
   cpSync(join(fx.candidate, 'harness.yaml'), join(variant, 'harness.yaml'))
   const writeGuide = (scope, text) => {
     writeFileSync(join(scope, 'sdk/README.md'), `${text}指南\n`)
@@ -530,7 +529,7 @@ test('SDK 草稿变体在模型投影和操作登记前拒绝启动', async t =>
   assert.equal(rejected.ok, false, JSON.stringify(rejected))
   assert.match(rejected.error.message, /变体实例须使用已冻结的 Git 提交/)
   assert.equal(projections, 0)
-  assert.equal(existsSync(join(fx.root, '.hep/state/sdk-operations', id)), false)
+  assert.equal(existsSync(sdkOperationPath(fx.root, id)), false)
   assert.equal(existsSync(join(fx.root, 'calls')), false)
 })
 
@@ -547,7 +546,7 @@ test('SDK 草稿变体仍可用相同请求读取已接受的历史操作，不�
   const timestamp = '2026-01-01T00:00:00.000Z'
   const receipt = { id, request_id: id, fingerprint, workspace_id: guide.value.workspace_id, source: draft, instance_id: body.instance_id,
     status: 'failed', created_at: timestamp, updated_at: timestamp, events: [], error: '历史回执' }
-  const directory = join(fx.root, '.hep/state/sdk-operations', id)
+  const directory = sdkOperationPath(fx.root, id)
   mkdirSync(directory, { recursive: true })
   const record = join(directory, 'operation.json'), bytes = JSON.stringify(receipt)
   writeFileSync(record, bytes)

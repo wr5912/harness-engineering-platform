@@ -1781,16 +1781,19 @@ test('组合回执或只读查询失败时拒绝空闲判断', async t => {
   await assert.rejects(readUpdateActivity(f.options, f.state, 'workspace-update-test'), /组合执行状态不完整/)
 })
 
-test('SDK未知状态仍有属于该操作的worker时保留在途状态', async t => {
+test('SDK未知状态只核对当前操作目录中的Worker', async t => {
   const responses = { 'session/list': { items: [] }, 'agents/eval/list': { jobs: [] }, 'agents/sdk/list': [] }
   const f = await activityFixture(t, responses)
-  for (const relative of ['.hep/state/instance-operations/sdk/sdk-unknown', '.hep/state/sdk-operations/sdk-unknown']) {
+  for (const [relative, expected] of [
+    ['.hep/state/instance-operations/sdk/sdk-unknown', [{ kind: 'sdk', id: 'sdk-unknown', state: 'unknown-live' }]],
+    ['.hep/state/sdk-operations/sdk-unknown', []],
+  ]) {
     const directory = join(f.options.dataRoot, relative)
     const worker = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', directory], { stdio: 'ignore' })
     await once(worker, 'spawn'); t.after(() => worker.kill())
     responses['agents/sdk/list'] = [{ id: 'sdk-unknown', instance_id: 'sdk-fixture', status: 'unknown', worker_pid: worker.pid }]
     const busy = await readUpdateActivity(f.options, f.state, 'workspace-update-test')
-    assert.deepEqual(busy, [{ kind: 'sdk', id: 'sdk-unknown', state: 'unknown-live' }])
+    assert.deepEqual(busy, expected)
   }
 })
 

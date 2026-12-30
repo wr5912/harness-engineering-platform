@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -37,6 +37,10 @@ test('生成制品只在能用本次检查的 TypeScript 输入重现时免于�
   const verify = (bytes: Buffer, check = context) => verifiedManagedBuildArtifact(check, join(prefix, target), join(prefix, source), bytes)
   // 暂存声明是检查输入，即使工作树随后改用了另一个 Profile。
   writeFileSync(join(root, receiptPath), JSON.stringify({ schema_version: '3.0', loadable_assets: { home: 'dsh-home', profile: 'sdk' } }))
+  const plugins = dirname(entry)
+  const workingCopy = join(root, 'working-copy-plugins')
+  renameSync(plugins, workingCopy)
+  symlinkSync(workingCopy, plugins, 'dir')
   assert.equal(await verify(actual), true)
   assert.equal(await verify(actual, { ...context, read: path => path.endsWith('.ts') ? Buffer.from('export const name = "other"\n') : read(path) }), false)
   const changed = Buffer.concat([actual, Buffer.from('\n// 更改后的输出\n')])

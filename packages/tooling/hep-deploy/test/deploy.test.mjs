@@ -1137,6 +1137,11 @@ test('同代更新保留网关凭据和构建回执，拒绝复制仍引用旧�
   assert.throws(() => copyDataState(source, target), /网关配置引用退役目录/u)
   assert.equal(existsSync(target), false)
   assert.equal(readFileSync(join(source, 'config/business-access.json'), 'utf8'), retiredAccess)
+  write('config/business-access.json', JSON.stringify({ gateway: {
+    sharedSecretFile: join(source, '.hep/state/business-control-mock/keys/site-key.bin'),
+  } }))
+  assert.throws(() => copyDataState(source, target), /网关配置引用退役目录/u)
+  assert.equal(existsSync(target), false)
   const currentAccess = JSON.stringify({ gateway: { sharedSecretFile: currentSecret }, retained: true })
   write('config/business-access.json', currentAccess)
   copyDataState(source, target)
