@@ -717,7 +717,7 @@ async function autostartCommand(dataRoot: string, rest: string[]) {
   const unlock = await lockPlatformServiceOperation(dataRoot)
   try {
     assertNoPendingPlatformSwitch(programRoot)
-    return manageAutostart(command, dataRoot, flags.includes('--json'))
+    return await manageAutostart(command, dataRoot, flags.includes('--json'))
   } finally { unlock() }
 }
 

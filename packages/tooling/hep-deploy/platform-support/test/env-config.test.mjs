@@ -287,6 +287,34 @@ test('原生管理子进程按 PATH 运行 DSH 锁定的 pnpm，父级构建工�
   assert.equal(parent.HEP_PNPM, old)
 })
 
+test('源码自启动交接已准备的原生 pnpm 入口', async t => {
+  const { program, data, home, env } = isolatedWorkspace(t, 'hep-source-autostart-pnpm-')
+  const lock = join(program, 'packages/runtime/hep-business-runtime/adapter')
+  const userTools = join(home, 'bin')
+  const runtime = join(home, 'native tools')
+  for (const directory of [lock, userTools, runtime]) mkdirSync(directory, { recursive: true })
+  const pnpm = join(runtime, 'pnpm.mjs')
+  writeFileSync(pnpm, '#!/bin/sh\nprintf "11.28.5\\n"\n', { mode: 0o700 })
+  writeFileSync(join(userTools, 'loginctl'), '#!/bin/sh\nprintf "Linger=yes\\n"\n', { mode: 0o700 })
+  writeFileSync(join(userTools, 'systemctl'), '#!/bin/sh\nexit 0\n', { mode: 0o700 })
+  writeFileSync(join(lock, 'source.lock.json'), '{"package_manager":"pnpm@11.28.5"}')
+  const id = 'workspace-zz-test-autostart-pnpm'
+  writeFileSync(join(data, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id }))
+  const ready = await nativePlatformRuntimeEnvironment(program, { ...env, PATH: '/usr/bin:/bin', HEP_PNPM: pnpm })
+  assert.equal(ready.HEP_PNPM, pnpm)
+  const result = spawnSync(process.execPath, [join(project, 'apps/cli/platform.mts'), 'autostart', 'enable'], {
+    env: { ...env, HEP_PNPM: pnpm, PATH: [userTools, '/usr/bin', '/bin'].join(':') },
+    encoding: 'utf8', timeout: 10_000,
+  })
+  assert.equal(result.status, 0, result.stdout + result.stderr)
+  const unit = readFileSync(join(home, '.config/systemd/user', 'hep-platform-' + id + '.service'), 'utf8')
+  const assignment = unit.split('\n').find(line => line.startsWith('Environment="HEP_PNPM='))
+  assert.ok(assignment, '源码服务必须记录已准备的包管理器入口')
+  const selected = JSON.parse(assignment.slice('Environment='.length)).slice('HEP_PNPM='.length)
+  const restored = await nativePlatformRuntimeEnvironment(program, { ...env, PATH: '/usr/bin:/bin', HEP_PNPM: selected })
+  assert.equal(restored.HEP_PNPM, pnpm)
+})
+
 test('已初始化平台检查锁定 pnpm 后再重启，引导和纯平台构建仍可运行', async t => {
   const { root, home, env } = isolatedWorkspace(t, 'hep-env-lifecycle-pnpm-')
   const program = join(root, contract.repositories.program), data = join(root, contract.splitWorkspace.data)

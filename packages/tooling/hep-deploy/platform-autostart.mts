@@ -21,13 +21,15 @@ function systemdQuote(value: string) {
 function systemdPath(value: string) {
   return value.replaceAll('\\', '\\\\').replaceAll('%', '%%').replaceAll(/\s/g, character => `\\x${character.charCodeAt(0).toString(16).padStart(2, '0')}`)
 }
-export function renderAutostartUnit(root = programRoot, dataRoot = defaultAssetRoot(), runtimePath = [dirname(process.execPath), process.env.PATH].filter(Boolean).join(':'), installedBoot?: string) {
+export function renderAutostartUnit(root = programRoot, dataRoot = defaultAssetRoot(),
+  runtimePath = [dirname(process.execPath), process.env.PATH].filter(Boolean).join(':'), installedBoot?: string, sourcePnpm?: string) {
   const start = installedBoot
     ? [process.execPath, installedBoot, root, dataRoot].map(systemdQuote).join(' ')
     : systemdQuote(join(root, 'packages/tooling/hep-deploy/platform-support/dsh-platform')) + ' start --foreground --recover'
   return [autostartMarker, '[Unit]', 'Description=Harness Engineering Platform', '', '[Service]', 'Type=simple',
     `WorkingDirectory=${systemdPath(root)}`, `Environment=${systemdQuote(`HARNESS_PROGRAM_ROOT=${root}`)}`,
     `Environment=${systemdQuote(`HARNESS_ASSET_ROOT=${dataRoot}`)}`, `Environment=${systemdQuote(`PATH=${runtimePath}`)}`,
+    ...(sourcePnpm ? [`Environment=${systemdQuote(`HEP_PNPM=${sourcePnpm}`)}`] : []),
     `Environment=${systemdQuote(`HARNESS_MANAGER_DSH_HOME=${managerHome(dataRoot)}`)}`,
     `EnvironmentFile=-${systemdPath(platformEnvPath(root))}`,
     `ExecStart=${start}`, 'Restart=always', 'RestartPreventExitStatus=78', 'RestartSec=500ms',
@@ -97,7 +99,7 @@ function restoreAutostartUnit(path: string, previous: string | undefined) {
   try { systemctl(['daemon-reload']) } catch { /* 保留原始失败。 */ }
 }
 
-export function manageAutostart(subcommand: string, dataRoot: string, asJson: boolean) {
+export async function manageAutostart(subcommand: string, dataRoot: string, asJson: boolean) {
   if (process.platform !== 'linux') throw new Error('自启动当前只支持 Linux systemd；AMD64 与 ARM64 使用同一套入口')
   const autostartService = workspaceAutostartService(dataRoot)
   const unitPath = autostartUnitPath(autostartService), directory = dirname(unitPath)
@@ -115,10 +117,16 @@ export function manageAutostart(subcommand: string, dataRoot: string, asJson: bo
   const guard = installed ? acquireUpdateLock(programRoot) : undefined
   try {
     const boot = installed ? workspaceLocalPath(programRoot, 'platform-update-boot.mjs') : undefined
+    let sourcePnpm: string | undefined
     if (boot) writeMigrationFile(programRoot, boot, buildPlatformUpdateExecutable('platform-update-boot'), 0o600)
+    else {
+      // 源码准备的发行入口可能叫 pnpm.mjs，需要通过 systemd 单元交接。
+      const { preparedNativePnpmAsync } = await import('./build/build-env.mts')
+      sourcePnpm = await preparedNativePnpmAsync(programRoot, process.env)
+    }
     ensurePlatformEnvironment(programRoot)
     ensureLinger(); systemctl(['show-environment']); mkdirSync(directory, { recursive: true, mode: 0o700 })
-    writeMigrationFile(userHome(), unitPath, renderAutostartUnit(programRoot, dataRoot, undefined, boot))
+    writeMigrationFile(userHome(), unitPath, renderAutostartUnit(programRoot, dataRoot, undefined, boot, sourcePnpm))
     try { systemctl(['daemon-reload']); systemctl(['enable', autostartService]) }
     catch (error) {
       restoreAutostartUnit(unitPath, existing)
