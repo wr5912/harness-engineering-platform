@@ -1479,7 +1479,7 @@ test('显式启动窗口等待完整 HTTP、区分失败和超时，普通启动
 })
 
 // 只替换外部 systemctl，真实外层进程仍按 serviceOwner 选择 systemd 并等待本机 HTTP。
-function installSystemdFixture(f) {
+function installSystemdFixture(f, { expectNoBlock = true } = {}) {
   const autostart = join(f.repo, 'packages/tooling/hep-deploy/platform-autostart.mts')
   const unitName = f.unit.split('/').at(-1)
   const source = readFileSync(autostart, 'utf8').replace(
@@ -1509,7 +1509,9 @@ if (action === 'show') {
   else console.log('ActiveState=active\\nSubState=running\\nResult=success')
 }
 if (action === 'start' && mode === 'http') {
-  if (!process.argv.includes('--no-block')) throw new Error('测试期望 systemd 接管异步启动')
+  if (process.argv.includes('--no-block') !== ${expectNoBlock}) {
+    throw new Error('systemd 启动方式与用例预期不符')
+  }
   fs.renameSync(unit, unit + '.disabled')
   const launcher = ${JSON.stringify(join(f.repo, 'packages/tooling/hep-deploy/platform-support/dsh-platform'))}
   const child = spawn(launcher, ['start', '--foreground', '--recover'],
@@ -1801,7 +1803,7 @@ test('直启对称恢复使用自定义窗口，仅在完整 HTTP 后返回 runn
 })
 
 test('systemd 对称恢复将同一自定义窗口用于完整 HTTP，并保留超时类别', async t => {
-  const f = await restoreFixture(t), { mode } = installSystemdFixture(f)
+  const f = await restoreFixture(t), { mode } = installSystemdFixture(f, { expectNoBlock: false })
   writeFileSync(mode, 'waiting')
   const timeout = await f.restore(275, f.serviceEnv)
   assert.equal(timeout.status, 124, timeout.stderr)
