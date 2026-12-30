@@ -479,7 +479,7 @@ function prepareInstalledPlatform({ options, report, workspace }: InstallContext
 
 function initializeInstallDatabase({ options, deployDirectory, report, manifest }: InstallContext, env: NodeJS.ProcessEnv, postgresImage: string) {
   const { prefix, dataRoot, warnings } = report
-  console.error('install: 正在启动和迁移工作区 PostgreSQL')
+  console.error('install: 正在启动并初始化工作区 PostgreSQL')
   try {
     const node = env.HEP_NODE ?? env.HARNESS_NODE ?? process.execPath
     const database: NonNullable<InstallReport['database']> = JSON.parse(run(node,

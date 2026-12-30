@@ -356,6 +356,9 @@ test('已初始化平台检查锁定 pnpm 后再重启，引导和纯平台构�
   assert.match(missingReceipt.stderr, /缺少安装回执/)
   const stateRoot = join(program, '.hep/state')
   mkdirSync(stateRoot, { recursive: true })
+  const dependencies = 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'
+  mkdirSync(join(program, dependencies))
+  symlinkSync(realpathSync(join(project, dependencies, 'zod')), join(program, dependencies, 'zod'), 'dir')
   const commit = 'a'.repeat(40), origin = 'https://example.invalid/platform-fixture.git'
   writeFileSync(join(stateRoot, 'installation.json'), JSON.stringify({
     schemaVersion: 1,

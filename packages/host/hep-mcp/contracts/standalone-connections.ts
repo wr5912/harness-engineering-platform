@@ -1,10 +1,9 @@
 import { COMPOSITION_SERVICE_ID, isPlatformGroupReference } from './connections.ts'
-import { harnessMcpConnections, mcpConnectionsFromPatches } from './harness-connections.ts'
+import { mcpConnectionsFromPatches } from './harness-connections.ts'
 
 type StandaloneServer = { id: string; url?: string; enabled?: boolean }
 type StandaloneGroup = { id: string; members?: { serverId: string }[] }
 type StandaloneConnectionInput = {
-  profilePatch: string
   mcp: { servers?: StandaloneServer[]; groups?: StandaloneGroup[]; mountServerIds?: string[] }
   compositions?: unknown
   extensions?: unknown
@@ -25,10 +24,10 @@ export function missingStandaloneMcpServers(declared: StandaloneServer[], curren
   })
 }
 
-export function migrateStandaloneConnections<T extends StandaloneConnectionInput>(value: T, managed: string | readonly string[], readPackaged: () => StandaloneServer[] = () => []) {
+export function migrateStandaloneConnections<T extends StandaloneConnectionInput>(value: T, profilePatches: readonly string[], readPackaged: () => StandaloneServer[] = () => []) {
   if (!['compositions', 'extensions', 'fixedBindings'].some(key => key in value)) return value
   const { compositions: _compositions, extensions: _extensions, fixedBindings: _fixedBindings, ...client } = value
-  const native = typeof managed === 'string' ? harnessMcpConnections(managed, value.profilePatch) : mcpConnectionsFromPatches(managed)
+  const native = mcpConnectionsFromPatches(profilePatches)
   const servers = (value.mcp.servers || []).filter(server => server.id !== COMPOSITION_SERVICE_ID)
   servers.push(...missingStandaloneMcpServers(native.servers, servers, readPackaged))
   const groups = (value.mcp.groups || []).filter(group => !group.members?.some(member => member.serverId === COMPOSITION_SERVICE_ID))

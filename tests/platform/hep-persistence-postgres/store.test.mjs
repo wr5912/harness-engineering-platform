@@ -780,7 +780,7 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
     assert.deepEqual(restoredAudit.json.issues, [])
     const restoredDoctor = dataCommand('doctor')
     assert.equal(restoredDoctor.status, 0, restoredDoctor.stderr || JSON.stringify(restoredDoctor.json))
-    assert.equal(restoredDoctor.json.value?.instances.legacy_source, 'absent')
+    assert.deepEqual(restoredDoctor.json.value.instances.issues, [])
     assert.deepEqual(restoredDoctor.json.value.domains, {
       instances: { authority: 'postgres', status: 'reconciled' },
       business_control: { authority: 'postgres', status: 'reconciled' },

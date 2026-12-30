@@ -180,7 +180,7 @@ export async function verifyExternalRoute(adminFile, appFile, postgresImage) {
     const sends = () => upstream.filter(row => row.method === 'POST').length
 
     const missingCutover = await rpcOld('invoke', { id: instanceId, operation: 'session:create', requestId: 'weather-direct' }, signal, owner)
-    assert.equal(missingCutover.error?.code, 'external_migration_required', '旧业务权威缺少外接迁移时没有关门')
+    assert.equal(missingCutover.error?.code, 'external_migration_required', '缺少现行外接会话权威时应拒绝执行')
     await sql`update hep.domain_imports set external_access_imported = true where workspace_id = ${old.workspace} and domain = 'business-control'`.execute(admin)
     assert.equal((await rpcOld('list', {}, signal, owner)).error?.code, 'external_management_migration_required')
     await sql`update hep.domain_imports set external_access_imported = true, external_management_imported = true
@@ -193,7 +193,7 @@ export async function verifyExternalRoute(adminFile, appFile, postgresImage) {
     await assert.rejects(runFile(cli, ['data', 'migrate-domain', 'business-control', '--backfill-external',
       '--root', install, '--data-root', old.data, '--url-file', appFile, '--json', '--apply']), { code: 2 })
     assert.deepEqual(readFileSync(old.file), oldBytes)
-    assert.equal((await rpcOld('list', {}, signal, owner)).error?.code, 'external_management_migration_required')
+    assert.equal((await rpcOld('list', {}, signal, owner)).error?.code, 'external_migration_required')
     assert.equal((await call('request', { requestId: legacyAudit.requestId })).value?.found, false)
     assert.equal((await call('request', { requestId: forgedAudit.requestId })).value?.found, false)
     const managementReceipts = await sql`select request_id from hep.external_management_receipts

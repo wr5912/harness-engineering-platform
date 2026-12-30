@@ -37,9 +37,9 @@ export async function externalPostgresOperation<T>(operation: () => Promise<T>):
   catch (error) {
     if (error instanceof ExternalAccessError) throw error
     const code = (error as { code?: string } | undefined)?.code
-    if (code === 'external_migration_required') throw new ExternalAccessError(code, '外接会话数据尚未随业务控制域迁移', 503)
-    if (code === 'external_management_migration_required') throw new ExternalAccessError(code, '外接管理状态和回执尚未随业务控制域迁移', 503)
-    if (code === 'external_audit_migration_required') throw new ExternalAccessError(code, '外接审计归档尚未迁移，请先核对和补录', 503)
+    if (code === 'external_migration_required') throw new ExternalAccessError(code, '当前工作区的外接会话 PostgreSQL 权威尚未启用', 503)
+    if (code === 'external_management_migration_required') throw new ExternalAccessError(code, '当前工作区的外接管理 PostgreSQL 权威尚未启用', 503)
+    if (code === 'external_audit_migration_required') throw new ExternalAccessError(code, '当前工作区的外接审计 PostgreSQL 权威尚未启用', 503)
     if (code === 'external-management-conflict') throw new ExternalAccessError('conflict', '请求标识已用于不同操作', 409)
     if (code === 'external-other-save-pending') throw new ExternalAccessError('external_other_save_pending', '该实例已有未完成的保存请求，请先核对原操作', 409)
     if (code === 'request_conflict') throw new ExternalAccessError(code, '请求标识已用于其他操作', 409)

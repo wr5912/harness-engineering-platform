@@ -147,7 +147,7 @@ async function setup(t, { localTools = [], emptyWorkspace = false, registrationF
   await ctx.plugin(ApprovalService, { policy: 'ask' })
   const workspacePath = join(fixtureRoot, 'workspace'); mkdirSync(workspacePath)
   await ctx.plugin({ name: 'fixture-business-file-services', apply(inner) {
-    inner.provide('workingDirectory', { ensure: async () => workspacePath })
+    inner.provide('workingDirectory', { ensure: async () => workspacePath, host: () => undefined })
     if (!nativeSessions) inner.provide('fs', { resolve() { assert.fail('路由夹具不得读写文件') } })
   } })
   function workspaceRow(id, path, title) {
@@ -444,6 +444,56 @@ for (const mode of ['development', 'feedback', 'published']) test(`业务文件�
   const write = await native('write', { file_path: 'result.md', content: '原生文件工具写入' })
   assert.equal(Boolean(write.isError), false, JSON.stringify(write))
   assert.equal(readFileSync(join(workspacePath, 'result.md'), 'utf8'), '原生文件工具写入')
+})
+
+test('原生 skill 加载只为当前业务会话开放本技能引用的读取', async t => {
+  const home = temporaryDirectory(t, 'hep-business-skill-home-')
+  const skill = join(home, 'skills', 'reference-fixture')
+  const reference = join(skill, 'references', 'guide.md')
+  mkdirSync(dirname(reference), { recursive: true })
+  writeFileSync(join(skill, 'SKILL.md'), '---\nname: reference-fixture\ndescription: 业务技能引用测试\n---\n读取 references/guide.md。')
+  writeFileSync(reference, '已加载技能的操作指引')
+
+  const previous = process.env.DSH_HOME
+  process.env.DSH_HOME = home
+  let fixture
+  try {
+    fixture = await setup(t, { nativeSessions: true, nativeFilesystem: true, localTools: ['skill', 'read', 'write'] })
+  } finally {
+    if (previous === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previous
+  }
+  const { ctx, control, context, workspacePath } = fixture
+  const [registry, filesystem, skillTool, fileTools] = await Promise.all(
+    ['dsh-skill', 'dsh-skill-filesystem', 'dsh-tool-skill', 'dsh-tool-fs'].map(name => runtimeModule('@deepseek-ai/' + name)))
+  await ctx.plugin(registry.default, {})
+  await ctx.plugin(filesystem, { dshHome: home, agentsHome: join(home, 'agents'), watch: false })
+  await ctx.plugin(skillTool, {})
+  await ctx.plugin(fileTools, { readImage: false, edit: false })
+
+  async function caller(subject) {
+    const { agent, dispose } = await ctx.agents.create({ sessionId: SessionId(`skill-${randomUUID()}`), meta: { cwd: workspacePath } })
+    t.after(dispose)
+    control.bindSession(context(subject), agent.session.id)
+    return (name, args) => executeNative(ctx, { agent, name, arguments: args,
+      callId: `skill-${randomUUID()}`, signal: AbortSignal.timeout(10000) })
+  }
+  const a = await caller('A')
+  const b = await caller('B')
+  const blocked = async call => {
+    const response = await call
+    assert.equal(response.isError, true)
+    assert.match(response.error.message, /必须位于当前业务实例的任务工作区内/u)
+  }
+  await blocked(a('read', { file_path: reference }))
+  const loaded = await a('skill', { name: 'reference-fixture' })
+  assert.equal(Boolean(loaded.isError), false, JSON.stringify(loaded))
+  const read = await a('read', { file_path: reference })
+  assert.equal(Boolean(read.isError), false, JSON.stringify(read))
+  assert.match(read.content.map(part => part.text).join(''), /已加载技能的操作指引/u)
+  await blocked(b('read', { file_path: reference }))
+  await blocked(a('write', { file_path: reference, content: '尝试写入技能引用' }))
+  assert.equal(readFileSync(reference, 'utf8'), '已加载技能的操作指引')
 })
 
 for (const options of [{ sharedDevelopment: true }, { development: true, noSecret: true }]) test('业务原生 Fetch 首页在拒绝和放行时都报告实际接入版本', async t => {

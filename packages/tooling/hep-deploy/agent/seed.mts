@@ -59,7 +59,8 @@ export function agentSeed(snapshot: AgentSourceSnapshot, supplied: AgentSeed = {
   const modelPatch = projectSeedModel(patches, supplied, code)
   if (code) client.defaultModel = code
   const explicit = supplied.mcp?.servers
-  const nativeServers = unshadowedStandaloneMcpServers(connections.servers, supplied.mcp?.groups ?? [])
+  const groups = supplied.mcp?.groups ?? connections.groups
+  const nativeServers = unshadowedStandaloneMcpServers(connections.servers, groups)
   const supplemental = explicit ? nativeServers.filter(server =>
     isPlatformGroupReference(server) && !explicit.some(current => current.id === server.id)) : nativeServers
   const servers = [...(explicit ?? []), ...supplemental].map(server => {
@@ -67,5 +68,5 @@ export function agentSeed(snapshot: AgentSourceSnapshot, supplied: AgentSeed = {
     if (!groupUrl) throw new Error(`MCP 分组 ${server.id} 尚未绑定平台入口`)
     return bindPlatformGroupConnection(server, groupUrl)
   })
-  return { ...client, modelPatch, mcp: { ...supplied.mcp, servers, groups: supplied.mcp?.groups ?? connections.groups }, environment }
+  return { ...client, modelPatch, mcp: { ...supplied.mcp, servers, groups }, environment }
 }

@@ -226,6 +226,17 @@ function checkManagerInitialization(program: string) {
   }
 }
 
+export function dataReconciliationCliLayout(launcher: string, entry: (path: string) => 'file' | 'other' | undefined): CliApplicationLayout {
+  const reconciliation = entry(cliDataReconcile)
+  const routesReconciliation = launcher.includes('data-reconcile.mts')
+  if (retiredDataImports.some(path => entry(path) !== undefined)) {
+    throw new Error('CLI 包含已退役的数据导入入口')
+  }
+  if (!routesReconciliation && reconciliation === undefined) return 'apps-cli-v1'
+  if (!routesReconciliation || reconciliation !== 'file') throw new Error('CLI 的数据对账入口缺失或声明不一致')
+  return 'apps-cli-v2'
+}
+
 export function programCliLayout(program: string): CliApplicationLayout | undefined {
   const entry = join(program, 'packages/tooling/hep-deploy/platform-support/hep')
   const info = lstatSync(entry, { throwIfNoEntry: false })
@@ -237,7 +248,6 @@ export function programCliLayout(program: string): CliApplicationLayout | undefi
     throw new Error('新程序布局缺少可执行 CLI，或仍含旧分派实现')
   }
   const descriptor = JSON.parse(readFileSync(join(program, 'apps/cli/package.json'), 'utf8'))
-  const dataReconcile = lstatSync(join(program, cliDataReconcile), { throwIfNoEntry: false })
   const launcher = readFileSync(join(program, 'apps/cli/hep.mts'), 'utf8')
   checkCliColdHelpers(program, launcher, descriptor.exports)
   if (checkRelocatedCliEntry(program, launcher, 'platform.mts', ['platform/lifecycle.mts'])
@@ -263,12 +273,11 @@ export function programCliLayout(program: string): CliApplicationLayout | undefi
     retiredAgentEntries.some(path => lstatSync(join(program, path), { throwIfNoEntry: false })))) {
     throw new Error('CLI 的智能体入口缺件或同时含旧实现')
   }
-  const routesDataReconcile = launcher.includes('data-reconcile.mts')
-  if (!routesDataReconcile && !dataReconcile) return 'apps-cli-v1'
-  if (!routesDataReconcile || !dataReconcile?.isFile() || retiredDataImports.some(path => lstatSync(join(program, path), { throwIfNoEntry: false }))) {
-    throw new Error('CLI 的数据对账入口缺件或同时含旧实现')
-  }
-  return 'apps-cli-v2'
+  return dataReconciliationCliLayout(launcher, path => {
+    const entry = lstatSync(join(program, path), { throwIfNoEntry: false })
+    if (!entry) return undefined
+    return entry.isFile() ? 'file' : 'other'
+  })
 }
 
 /** 打包暂存路径。安装数据根由介质声明的目录版本决定。 */

@@ -288,22 +288,24 @@ test('单 Agent 快照读取实际未提交字节、保留来源身份，排除�
   assert.equal(existsSync(join(staging, 'assets/.env')), false)
 })
 
-test('独立包使用种子中的本地分组并绑定其余平台分组引用', t => {
+test('独立包使用种子或原生 Profile 的本地分组，绑定其余平台分组引用', t => {
   const f = fixture(t)
   const local = { id: 'local-read', members: [{ serverId: 'inventory', names: ['read'] }] }
   const servers = [local.id, 'remote-read'].map(id => ({ id, url: `/mcp/groups/${id}/v2` }))
   write(join(f.candidate, 'dsh-home/profiles/web/cordis.patch.yml'), JSON.stringify([
-    { id: 'mcp-session-manager', config: { servers } },
+    { id: 'mcp-session-manager', config: { servers, groups: [local] } },
   ]))
   const source = inspectAgentSnapshot(f.input)
-  const seed = { mcp: { servers: [{ id: 'inventory', url: 'http://127.0.0.1:18087/mcp/' }], groups: [local] } }
-  const resolved = agentSeed(source, seed, {}, id => {
-    assert.equal(id, 'remote-read')
-    return 'https://platform.example/hep/mcp/groups/remote-read/v2'
-  })
-  assert.deepEqual(resolved.mcp.groups, [local])
-  assert.deepEqual(resolved.mcp.servers.map(({ id, url }) => ({ id, url })), [...seed.mcp.servers,
-    { id: 'remote-read', url: 'https://platform.example/hep/mcp/groups/remote-read/v2' }])
+  const inventory = { id: 'inventory', url: 'http://127.0.0.1:18087/mcp/' }
+  for (const groups of [[local], undefined]) {
+    const resolved = agentSeed(source, { mcp: { servers: [inventory], groups } }, {}, id => {
+      assert.equal(id, 'remote-read')
+      return 'https://platform.example/hep/mcp/groups/remote-read/v2'
+    })
+    assert.deepEqual(resolved.mcp.groups, [local])
+    assert.deepEqual(resolved.mcp.servers.map(({ id, url }) => ({ id, url })), [inventory,
+      { id: 'remote-read', url: 'https://platform.example/hep/mcp/groups/remote-read/v2' }])
+  }
 })
 
 test('独立包与运行更新共用不可变快照，复制过程中变化不能改写摘要', t => {

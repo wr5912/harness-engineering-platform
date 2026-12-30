@@ -12,6 +12,7 @@ import { compareCatalog, mcpCatalogPolicy, mcpContract } from '../../../packages
 import { reconcileAudit } from '@harness-engineering-platform/hep-persistence-postgres/audit'
 import { openMcpContractStore } from '../../../packages/host/hep-persistence-postgres/contracts/mcp-contract-store.ts'
 import { createPlatformPersistence } from '../../../packages/host/hep-persistence-postgres/src/persistence.ts'
+import { registerAuthenticatedUser } from '@harness-engineering-platform/hep-context/authenticated-peer'
 import { migrateMcpRegistry, planMcpRegistryImport } from '@harness-engineering-platform/hep-deploy/mcp-registry-maintenance'
 import { refreshMcpRegistry } from '@harness-engineering-platform/hep-mcp/postgres-registry'
 import { createStore, readDatabaseUrl } from '@harness-engineering-platform/hep-persistence-postgres/postgres-store'
@@ -585,7 +586,8 @@ test('真实 owner MCP 确认复核指定摘要、审计并按工具继续限制
     webServer: { register: () => () => {} }, on() {},
     effect(register) { t.after(register()) },
   })
-  const owner = { principal: { kind: 'owner' } }
+  const owner = { principal: { kind: 'owner' }, signal: t.signal }
+  registerAuthenticatedUser(owner, () => 'owner')
   const call = (endpoint, payload, peer = owner) => route(endpoint, payload, AbortSignal.timeout(7000), peer)
   const draftRequest = compositionId => ({
     compositionId, version: 'draft', revision: readCompositions(compositionsFile).revision, input: { asset: 'Demo' },
@@ -605,6 +607,7 @@ test('真实 owner MCP 确认复核指定摘要、审计并按工具继续限制
   assert.equal(first.state, 'spec_drift')
   assert.match(first.pendingDigest, /^[a-f0-9]{64}$/)
   assert.equal((await accept(first.pendingDigest, { principal: { kind: 'external' } })).error.code, 'forbidden')
+  assert.equal((await accept(first.pendingDigest, { ...owner })).error.code, 'forbidden')
   assert.equal((await publish('forecast')).error.code, 'spec_drift')
   const listed = await call('list', {})
   assert.equal(listed.value.connections.find(item => item.id === openapi.id).contract.pendingDigest, first.pendingDigest)
@@ -758,8 +761,11 @@ test('管理端保存天气服务凭据后自动探测并清除 401 授权失效
   await refreshMcpRegistry(data, postgresFile)
   setEnvironment({ root: program, entries: ['HEP_MCP_PG_ENABLED=true', 'HEP_DATABASE_URL_FILE=' + postgresFile] })
 
-  const [{ Context }, { default: tools }, { default: prompt }, manager, { createPlatformContext }] = await Promise.all([
-    ...['@deepseek-ai/cordis', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-system-prompt'].map(name => runtimeModule(name)), import(outfile),
+  const [{ Context }, { default: tools }, { default: prompt }, { default: projections }, { default: sessionData },
+    manager, { createPlatformContext }] = await Promise.all([
+    ...['cordis', 'dsh-tools', 'dsh-system-prompt', 'dsh-session-projection', 'dsh-session-data-persisted']
+      .map(name => runtimeModule('@deepseek-ai/' + name)),
+    import(outfile),
     import('../../../packages/host/hep-context/lib/index.js'),
   ])
   const ctx = new Context(), probes = new EventEmitter()
@@ -772,6 +778,7 @@ test('管理端保存天气服务凭据后自动探测并清除 401 授权失效
   process.env.HARNESS_ASSET_ROOT = data
   const persistence = await createPlatformPersistence(() => ({ dataRoot: data, programRoot: program }))
   try {
+    assert.ok(persistence.service.mcpContracts(mcpCatalogPolicy), '隔离工作区应装载 PostgreSQL MCP 合同服务')
     await ctx.plugin({ name: 'fixture-mcp-management-services', apply(inner) {
       inner.provide('platformContext', createPlatformContext(data))
       inner.provide('platformPersistence', persistence.service)
@@ -785,10 +792,18 @@ test('管理端保存天气服务凭据后自动探测并清除 401 授权失效
         probes.emit('error', new Error(channel + ' ' + reason))
       }, register(_ctx, channel, handler) { if (channel === 'mcp') route = handler } })
     } })
+    await ctx.plugin(sessionData)
+    await ctx.plugin(projections)
     await ctx.plugin(prompt)
     await ctx.plugin(tools)
-    await Promise.all([nextProbe('未收到初始 MCP 合同探测通知'), ctx.plugin(manager, {})])
-    const call = (endpoint, payload) => route(endpoint, payload, AbortSignal.timeout(5000), { principal: { kind: 'owner' } })
+    const mounted = ctx.plugin(manager, {})
+    await Promise.all([nextProbe('未收到初始 MCP 合同探测通知'), mounted.then(() => {
+      assert.equal(mounted.state, 2, 'MCP 插件应完成原生加载')
+      assert.equal(typeof route, 'function', 'MCP 插件应注册管理路由')
+    })])
+    const owner = { principal: { kind: 'owner' }, signal: t.signal }
+    registerAuthenticatedUser(owner, () => 'owner')
+    const call = (endpoint, payload) => route(endpoint, payload, AbortSignal.timeout(5000), owner)
     const status = async () => {
       const result = await call('list', {})
       assert.equal(result.ok, true, JSON.stringify(result.error))
