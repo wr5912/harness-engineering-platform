@@ -47,11 +47,23 @@ function dependencyDeclaration(name: string, candidate: string, importer: string
   }
 }
 
-export async function compileManagedAsset(input: { program: string; candidate: string; entry: string; output: string;
-  standardDependencyIssues: (manifest: Record<string, unknown>, name: string) => string[];
-  define?: Record<string, string>; beforeBundle?: (sources: { path: string; sha256: string }[], compiler: { typescript: string; esbuild: string }, platformSources: { path: string; sha256: string }[]) => Record<string, string> | void }, signal?: AbortSignal) {
-  const { program } = input
-  const { ts, esbuild } = assetCompiler(program), modules = join(program, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'), runtime = join(program, WORKFLOW_RUNTIME)
+type SourceDigest = { path: string; sha256: string }
+type LoadedSource = SourceDigest & { root: string }
+type AssetBuildTools = ReturnType<typeof assetCompiler>
+type BuildInput = {
+  program: string
+  candidate: string
+  entry: string
+  output: string
+  standardDependencyIssues: (manifest: Record<string, unknown>, name: string) => string[]
+  define?: Record<string, string>
+  beforeBundle?: (sources: SourceDigest[], compiler: { typescript: string; esbuild: string }, platformSources: SourceDigest[]) => Record<string, string> | void
+}
+
+const packageName = (name: string) => name.startsWith('@') ? name.split('/').slice(0, 2).join('/') : name.split('/')[0]
+
+function workflowSourcePolicy(program: string, candidate: string) {
+  const runtime = join(program, WORKFLOW_RUNTIME)
   const modelRolesFile = join(program, WORKFLOW_MODEL_ROLES)
   const workflowContracts = new Map([...workflowContractSources].map(([name, file]) => [name, join(program, file)]))
   workflowContracts.set(modelRolesFile, modelRolesFile)
@@ -80,28 +92,24 @@ export async function compileManagedAsset(input: { program: string; candidate: s
     throw sourcePolicyError
   }
   const rejectWorkflowContract = () => rejectSource('Managed 入口不能直接导入平台工作流内部实现')
-  const packageName = (name: string) => name.startsWith('@') ? name.split('/').slice(0, 2).join('/') : name.split('/')[0]
-  const standardLock = JSON.parse(readFileSync(join(program, 'packages/runtime/hep-business-runtime/adapter/standalone-deps/package.json'), 'utf8')).dependencies ?? {}
-  const standardImports = new Map<string, { file: string; version: string; directory: string }>(), declarations = new Map<string, string>()
-  const prepareCommand = `packages/tooling/hep-deploy/platform-support/dsh-deploy release-prepare --environment lab --kind platform --program-root ${program}`
-  const options: import('typescript').CompilerOptions = { target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.ESNext,
-    moduleResolution: ts.ModuleResolutionKind.Bundler, strict: true, skipLibCheck: true, noEmit: true, allowImportingTsExtensions: true,
-    esModuleInterop: true, resolveJsonModule: true, types: ['node'], typeRoots: [join(modules, '@types')], baseUrl: program,
-    paths: { [SDK]: [runtime], [DSH_RUNTIME]: [resolver],
-      ...Object.fromEntries([...workflowContracts].map(([name, file]) => [name, [file]])),
-      '@deepseek-ai/*': [join(modules, '@deepseek-ai/*')] } }
-  const host = ts.createCompilerHost(options)
   const assertBuildSource = (file: string) => {
-    if (inside(input.candidate, resolve(file)) && protectedBuildSource(relative(input.candidate, resolve(file)).split('\\').join('/'))) {
+    if (inside(candidate, resolve(file)) && protectedBuildSource(relative(candidate, resolve(file)).split('\\').join('/'))) {
       rejectSource('Managed 构建不能读取凭据文件；请使用运行环境引用')
     }
   }
-  const readSource = host.readFile
-  host.readFile = file => {
-    assertBuildSource(file)
-    if (legacySource(resolve(file))) rejectWorkflowContract()
-    return readSource(file)
-  }
+  const rethrowSourceError = () => { if (sourcePolicyError) throw sourcePolicyError }
+  return { runtime, resolver, workflowContracts, contractFiles, trusted, legacySource, sdkImport, permitsWorkflowContract,
+    rejectWorkflowContract, assertBuildSource, rethrowSourceError }
+}
+
+type WorkflowSourcePolicy = ReturnType<typeof workflowSourcePolicy>
+
+function standardTypeImports(input: BuildInput, ts: AssetBuildTools['ts'],
+  options: import('typescript').CompilerOptions, host: import('typescript').CompilerHost) {
+  const { program } = input
+  const standardLock = JSON.parse(readFileSync(join(program, 'packages/runtime/hep-business-runtime/adapter/standalone-deps/package.json'), 'utf8')).dependencies ?? {}
+  const standardImports = new Map<string, { file: string; version: string; directory: string }>(), declarations = new Map<string, string>()
+  const prepareCommand = `packages/tooling/hep-deploy/platform-support/dsh-deploy release-prepare --environment lab --kind platform --program-root ${program}`
   const standardImport = (name: string, containing: string) => {
     const pkg = packageName(name), version = standardLock[pkg]
     if (!version) throw new AssetCompileError('dependency_pending', `标准 Runtime 尚未包含业务模块 ${pkg}；请更新 Runtime 依赖锁并重建共享镜像`)
@@ -121,6 +129,45 @@ export async function compileManagedAsset(input: { program: string; candidate: s
     standardImports.set(name, { file: found.resolvedFileName, version, directory })
     return found
   }
+  return { standardImports, declarations, standardImport }
+}
+
+function valueExports(ts: AssetBuildTools['ts'], checker: import('typescript').TypeChecker, module: import('typescript').Symbol) {
+  return checker.getExportsOfModule(module).filter(item => {
+    try { return ((item.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(item) : item).flags & ts.SymbolFlags.Value) !== 0 }
+    catch { return false }
+  }).map(item => item.name)
+}
+
+function importedNativeExports(ts: AssetBuildTools['ts'], compiler: import('typescript').Program, checker: import('typescript').TypeChecker) {
+  const dshExports = new Map<string, string[]>()
+  for (const file of compiler.getSourceFiles()) for (const statement of file.statements) {
+    const specifier = (ts.isImportDeclaration(statement) || ts.isExportDeclaration(statement)) && statement.moduleSpecifier
+    if (!specifier || !ts.isStringLiteral(specifier) || !specifier.text.startsWith('@deepseek-ai/')) continue
+    const module = checker.getSymbolAtLocation(specifier)
+    if (module) dshExports.set(specifier.text, valueExports(ts, checker, module))
+  }
+  return dshExports
+}
+
+function checkManagedTypes(input: BuildInput, ts: AssetBuildTools['ts'], modules: string, policy: WorkflowSourcePolicy) {
+  const { program } = input
+  const { runtime, resolver, workflowContracts, contractFiles, trusted, legacySource, sdkImport, permitsWorkflowContract,
+    rejectWorkflowContract, assertBuildSource, rethrowSourceError } = policy
+  const options: import('typescript').CompilerOptions = { target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.ESNext,
+    moduleResolution: ts.ModuleResolutionKind.Bundler, strict: true, skipLibCheck: true, noEmit: true, allowImportingTsExtensions: true,
+    esModuleInterop: true, resolveJsonModule: true, types: ['node'], typeRoots: [join(modules, '@types')], baseUrl: program,
+    paths: { [SDK]: [runtime], [DSH_RUNTIME]: [resolver],
+      ...Object.fromEntries([...workflowContracts].map(([name, file]) => [name, [file]])),
+      '@deepseek-ai/*': [join(modules, '@deepseek-ai/*')] } }
+  const host = ts.createCompilerHost(options)
+  const readSource = host.readFile
+  host.readFile = file => {
+    assertBuildSource(file)
+    if (legacySource(resolve(file))) rejectWorkflowContract()
+    return readSource(file)
+  }
+  const { standardImports, declarations, standardImport } = standardTypeImports(input, ts, options, host)
   host.resolveModuleNames = (names, containing) => names.map(specifier => {
     const name = sdkImport(specifier, containing)
     if ((isAbsolute(name) || name.startsWith('.')) && legacySource(resolve(dirname(containing), name))) rejectWorkflowContract()
@@ -137,35 +184,31 @@ export async function compileManagedAsset(input: { program: string; candidate: s
     }
     return resolved
   })
-  const compiler = ts.createProgram([input.entry], options, host), checker = compiler.getTypeChecker(), diagnostics = ts.getPreEmitDiagnostics(compiler)
-  if (sourcePolicyError) throw sourcePolicyError
+  const compiler = ts.createProgram([input.entry], options, host), diagnostics = ts.getPreEmitDiagnostics(compiler)
+  rethrowSourceError()
   if (diagnostics.length) throw new AssetCompileError('build_failed', `TypeScript 检查失败：${diagnostics.slice(0, 8).map(item => ts.flattenDiagnosticMessageText(item.messageText, ' ')).join('；')}`)
   const sources = compiler.getSourceFiles().map(item => resolve(item.fileName)).filter(file => inside(input.candidate, file)).map(file => ({ path: relative(input.candidate, file).split('\\').join('/'), sha256: hash(readFileSync(file)) })).sort((a, b) => a.path.localeCompare(b.path))
   for (const [file, sha256] of declarations) if (!sources.some(item => item.path === relative(input.candidate, file))) sources.push({ path: relative(input.candidate, file).split('\\').join('/'), sha256 })
   const platformSources = [...new Set([...compiler.getSourceFiles().map(item => resolve(item.fileName)).filter(file => trusted(file)), join(program, RESOLVER)])]
     .map(file => ({ path: relative(program, file).split('\\').join('/'), sha256: hash(readFileSync(file)) })).sort((a, b) => a.path.localeCompare(b.path))
-  const loadedSources = new Map<string, { path: string; sha256: string; root: string }>()
-  const dshExports = new Map<string, string[]>()
-  for (const file of compiler.getSourceFiles()) for (const statement of file.statements) {
-    const specifier = (ts.isImportDeclaration(statement) || ts.isExportDeclaration(statement)) && statement.moduleSpecifier
-    if (!specifier || !ts.isStringLiteral(specifier) || !specifier.text.startsWith('@deepseek-ai/')) continue
-    const module = checker.getSymbolAtLocation(specifier)
-    if (module) dshExports.set(specifier.text, checker.getExportsOfModule(module).filter(item => {
-      try { return ((item.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(item) : item).flags & ts.SymbolFlags.Value) !== 0 } catch { return false }
-    }).map(item => item.name))
-  }
-  const declaredDsh = JSON.parse(readFileSync(join(program, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'), 'utf8'))
-  const nativePackages = new Set(Object.keys({ ...declaredDsh.peerDependencies, ...declaredDsh.devDependencies }).filter(name => name.startsWith('@deepseek-ai/')))
+  const checker = compiler.getTypeChecker()
+  const dshExports = importedNativeExports(ts, compiler, checker)
   const standardExports = new Map([...standardImports].map(([name, source]) => {
     const symbol = checker.getSymbolAtLocation(compiler.getSourceFile(source.file)!)
-    return [name, symbol ? checker.getExportsOfModule(symbol).filter(item => {
-      try { return ((item.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(item) : item).flags & ts.SymbolFlags.Value) !== 0 } catch { return false }
-    }).map(item => item.name) : []] as const
+    return [name, symbol ? valueExports(ts, checker, symbol) : []] as const
   }))
-  signal?.throwIfAborted()
-  if ([...sources.map(item => ({ ...item, root: input.candidate })), ...platformSources.map(item => ({ ...item, root: program }))]
-    .some(item => hash(readFileSync(join(item.root, item.path))) !== item.sha256)) throw new AssetCompileError('conflict', '编译期间来源或共享运行器已变化，请重新预览')
-  const bundle = async (defines: Record<string, string> = {}) => {
+  return { sources, platformSources, standardImports, dshExports, standardExports }
+}
+
+function managedBundler(input: BuildInput, esbuild: AssetBuildTools['esbuild'], modules: string, policy: WorkflowSourcePolicy,
+  types: ReturnType<typeof checkManagedTypes>, loadedSources: Map<string, LoadedSource>) {
+  const { program } = input
+  const { runtime, resolver, workflowContracts, contractFiles, trusted, legacySource, sdkImport, permitsWorkflowContract,
+    rejectWorkflowContract, assertBuildSource, rethrowSourceError } = policy
+  const { standardImports, dshExports, standardExports } = types
+  const declaredDsh = JSON.parse(readFileSync(join(program, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'), 'utf8'))
+  const nativePackages = new Set(Object.keys({ ...declaredDsh.peerDependencies, ...declaredDsh.devDependencies }).filter(name => name.startsWith('@deepseek-ai/')))
+  return async (defines: Record<string, string> = {}) => {
     try { return await esbuild.build({ absWorkingDir: input.candidate, entryPoints: [input.entry], outfile: input.output, bundle: true, write: false, metafile: true,
     platform: 'node', target: 'node24', format: 'esm', packages: 'bundle', logLevel: 'silent', nodePaths: [modules],
     define: { ...input.define, ...defines },
@@ -223,10 +266,24 @@ export async function compileManagedAsset(input: { program: string; candidate: s
       build.onLoad({ filter: /.*/, namespace: 'workflow-sdk' }, loadSource)
       build.onLoad({ filter: /.*/, namespace: 'workflow-contract' }, loadSource)
     } }] }) } catch (error) {
-      if (sourcePolicyError) throw sourcePolicyError
+      rethrowSourceError()
       throw error
     }
   }
+}
+
+export async function compileManagedAsset(input: BuildInput, signal?: AbortSignal) {
+  const { program } = input
+  const { ts, esbuild } = assetCompiler(program)
+  const modules = join(program, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules')
+  const policy = workflowSourcePolicy(program, input.candidate)
+  const types = checkManagedTypes(input, ts, modules, policy)
+  const { sources, platformSources } = types
+  const loadedSources = new Map<string, LoadedSource>()
+  signal?.throwIfAborted()
+  if ([...sources.map(item => ({ ...item, root: input.candidate })), ...platformSources.map(item => ({ ...item, root: program }))]
+    .some(item => hash(readFileSync(join(item.root, item.path))) !== item.sha256)) throw new AssetCompileError('conflict', '编译期间来源或共享运行器已变化，请重新预览')
+  const bundle = managedBundler(input, esbuild, modules, policy, types, loadedSources)
   let built = await bundle()
   signal?.throwIfAborted()
   for (const item of loadedSources.values()) {

@@ -417,6 +417,17 @@ test('构建及冷审读仅认当前 SDK 回执，拒绝旧目录和旧编译器
     assert.equal(existsSync(output), false)
   }
 })
+test('真实受控编译在登记输入后仍可取消', async t => {
+  const f = fixture(t), cancellation = new AbortController()
+  const source = join(f.candidate, entry), output = source.replace(/\.ts$/u, '.mjs')
+  await assert.rejects(compileManagedAsset({
+    program: process.env.HARNESS_PROGRAM_ROOT, candidate: f.candidate, entry: source, output,
+    standardDependencyIssues: () => [],
+    beforeBundle() { cancellation.abort() },
+  }, cancellation.signal), { name: 'AbortError' })
+  assert.equal(cancellation.signal.aborted, true)
+  assert.equal(existsSync(output), false)
+})
 test('业务Harness生成制品复用原生Cordis、消息工厂与工具输出校验，workflow SDK保留真实执行摘要', async t => {
   const f = fixture(t), handler = createAssetBuildHandler(f.data)
   const marker = join(f.root, 'source-script-ran')
