@@ -1,3 +1,4 @@
+import { resilienceFixture } from '../../../../../tests/support/resilience-trace.mts'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -154,6 +155,8 @@ test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理�
   const id = `workspace-resilience-pg-${randomUUID()}`
   const postgres = corePostgresPaths(data, id)
   const image = corePostgresImage(postgres, process.env.HEP_TEST_POSTGRES_IMAGE)
+  const { registerCleanup, mark, signal } = resilienceFixture(t)
+  mark('fixture')
   const platformPort = await randomPort()
   let gatewayPort = await randomPort()
   while (gatewayPort === platformPort) gatewayPort = await randomPort()
@@ -192,7 +195,7 @@ test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理�
     }
     platform = undefined
   }
-  t.after(async () => {
+  registerCleanup(async () => {
     try {
       if (platform) await cancelPendingResiliencePlatform(platform, program, data)
       await stopPlatform()
@@ -206,13 +209,15 @@ test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理�
     }
     rmSync(root, { recursive: true, force: true })
   })
-  await once(upstream, 'listening')
+  await once(upstream, 'listening', { signal })
   prepareResilienceWorkspace(root, sourceProgram)
   prepareWorkspace(data, home, id, gateway, tcpAddress(upstream))
+  mark('prepare-offline')
   const prepare = spawnSync(launcher, ['prepare', '--offline', '--use-prebuilt'], { env, encoding: 'utf8', timeout: offlinePrepareTimeoutMs })
   assert.ifError(prepare.error)
   assert.equal(prepare.status, 0, prepare.stderr)
   initialized = true
+  mark('database-seed')
   await seedDatabase(program, data, image)
   const front = (url: string) => fixtureRequest(url, { signal: AbortSignal.timeout(2_000) })
   const startPlatform = async () => {
@@ -247,13 +252,16 @@ test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理�
     assert.ok(cookie)
     return platformRequests(base, cookie)
   }
+  mark('platform-start')
   const child = await startPlatform()
   // HTTP 夹具模拟业务 Runtime，首启后再登记，免去冷启动时对不存在的业务容器执行镜像审计。
   const businessOrigin = tcpAddress(upstream)
+  mark('instance-registration')
   await saveInstance(data, postgres.appUrlFile, { name: instance, agent_id: agent, asset_root: data, workspace_id: id,
     source_id: `business:${agent}`, port: Number(new URL(businessOrigin).port), status: 'running', web_base_path: businessPath,
     business_control: { runtime_generation: 'fixture-generation', source_digest: `sha256:${'a'.repeat(64)}`, access_mode: 'anonymous',
       identity_mode: 'development', origin: businessOrigin } })
+  mark('login')
   const rpc = await authenticate()
   const management = (action: string, payload: unknown = {}) => rpc(`harness-platform/instances/${action}`, `instances/${action}`, payload)
   const control = (action: string, payload: unknown = {}) => rpc(`harness-platform/mcp/control/${action}`, `mcp/control/${action}`, payload)
@@ -279,6 +287,7 @@ test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理�
   assert.ok(cache.routes.some((entry: { name: string }) => entry.name === instance))
   const controlProjection = workspaceLocalPath(data, 'platform-service', 'business-control.cache.json')
   await observe(async () => existsSync(controlProjection), 15_000)
+  mark('control-projection')
   const onlineControl = await control('status')
   assert.equal(onlineControl.status, 200)
   assert.equal((await onlineControl.json()).result?.ok, true)
@@ -291,29 +300,36 @@ test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理�
   assert.equal(JSON.parse(projectedControl).cache, true)
   assert.equal(JSON.parse(projectedControl).value.restrictions[0]?.active, true)
 
+  mark('database-stop')
   stopCorePostgres(postgres, image)
   assert.ok(corePostgresResources(postgres).containers.some(row => row.endsWith(' exited')))
   t.diagnostic('已确认本次隔离 PostgreSQL 容器停止')
+  mark('offline-reads')
   assert.equal((await front(base + 'healthz')).status, 200)
   const route = await front(gateway + businessPath)
   assert.equal(route.status, 200)
   assert.equal(await route.text(), businessAnswer)
   assert.equal(observed, before + 1)
   assert.equal(child.exitCode, null)
+  mark('offline-rejections')
   await assertPostgresUnavailable(await management('list'))
   await assertPostgresUnavailable(await management('start-operation', { operation_id: randomUUID(), operation: 'delete', name: instance }))
   await assertPostgresUnavailable(await control('saveConfiguration'))
   await stopPlatform()
+  mark('offline-restart')
   const restarted = await startPlatform()
   assert.notEqual(restarted.pid, child.pid)
   await observe(() => front(gateway + businessPath).then(response => response.ok, () => false), 20_000)
   assert.equal(readFileSync(projection, 'utf8'), projected, '停库期间使用原有路由投影')
   assert.equal(readFileSync(controlProjection, 'utf8'), projectedControl, '停库期间使用原有业务控制投影')
+  mark('offline-session')
   await conversation(await authenticate(), home)
   t.diagnostic('实际停止 PG17 容器后平台仍能冷启动，网关沿用原投影，原生会话收到本地固定答复')
 
+  mark('database-restart')
   const recovered = await initializeCorePostgres(program, data, image)
   assert.equal(recovered.status.state, 'ready')
+  mark('database-readback')
   const recoveredRpc = await authenticate()
   const recoveredList = await recoveredRpc('harness-platform/instances/list', 'instances/list', {})
   assert.equal(recoveredList.status, 200)
@@ -321,4 +337,5 @@ test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理�
   assert.equal((await loadBusinessAuthority(data, postgres.appUrlFile)).restrictions[0]?.active, true)
   assert.equal(await (await front(gateway + businessPath)).text(), businessAnswer)
   t.diagnostic('PostgreSQL 恢复后，平台回读原实例，业务控制记录与网关响应均保留')
+  mark('verified')
 })

@@ -37,29 +37,39 @@ function processListenerSockets(pid: number, sockets: ReadonlySet<string>): stri
   })
 }
 
+type ListenerProcess = { pid: number; birth: string }
+
 /** 在原进程树仍可核对时记录实际持有的 IPv4 监听。 */
-function ownedListenerSockets(pid: number, birth: string, sockets: ReadonlySet<string>): Set<string> {
-  const owned = new Set<string>(), pids = [pid]
+function* listenerOwners(pid: number, birth: string, sockets: ReadonlySet<string>) {
+  if (!sockets.size) return
+  const pids = [pid]
   for (const current of pids) {
-    if (owned.size === sockets.size) break
     const observedBirth = processBirth(current)
     if (!observedBirth || (current === pid && observedBirth !== birth)) continue
     try {
       const matches = processListenerSockets(current, sockets)
       if (processBirth(current) !== observedBirth) continue
-      for (const socket of matches) owned.add(socket)
+      if (matches.length) yield { pid: current, birth: observedBirth, sockets: matches }
       const children = readFileSync(`/proc/${current}/task/${current}/children`, 'utf8').trim()
       if (children) pids.push(...children.split(' ').map(Number))
     } catch { /* 进程可能已退出，继续核对其余已发现的进程。 */ }
   }
-  return owned
+}
+
+/** 同一受管进程树中真正持有监听描述符的进程。 */
+export function platformListeners(pid: number, host: string, port: number): ListenerProcess[] {
+  try {
+    const birth = processBirth(pid)
+    if (!birth) return []
+    return Array.from(listenerOwners(pid, birth, listeningSockets(host, port)), ({ pid, birth }) => ({ pid, birth }))
+  } catch { return [] }
 }
 
 /** 初始化服务器也可能是受管进程的子进程。 */
 export function ownsPort(pid: number, host: string, port: number): boolean {
   const birth = processBirth(pid)
   try {
-    return Boolean(birth && ownedListenerSockets(pid, birth, listeningSockets(host, port)).size)
+    return Boolean(birth && !listenerOwners(pid, birth, listeningSockets(host, port)).next().done)
   } catch { /* 进程退出或尚未监听。 */ }
   return false
 }
@@ -72,7 +82,7 @@ function signalPlatformStop({ pid, birth, detached }: PlatformServiceState, sign
 
 export async function stopPlatformProcess(state: PlatformServiceState, signal: 'SIGTERM' | 'SIGKILL' = 'SIGTERM'): Promise<void> {
   const { pid, birth, host, port, log } = state
-  const owned = ownedListenerSockets(pid, birth, listeningSockets(host, port))
+  const owned = new Set(Array.from(listenerOwners(pid, birth, listeningSockets(host, port))).flatMap(owner => owner.sockets))
   signalPlatformStop(state, signal)
   const deadline = performance.now() + 30_000
   for (;;) {

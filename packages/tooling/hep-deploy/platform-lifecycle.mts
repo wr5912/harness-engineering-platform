@@ -67,11 +67,12 @@ async function reportPreparedRuntime(status: number, flags: ReadonlySet<string>,
   return status
 }
 
-async function reportBusinessDiagnostics(dataRoot: string, mode: 'images' | 'entries' | 'all') {
+async function reportBusinessDiagnostics(dataRoot: string, mode: 'images' | 'entries' | 'all', signal?: AbortSignal) {
   try {
     const diagnostics = await import('./business-readiness.mts')
+    if (signal?.aborted) return
     if (mode !== 'entries') await diagnostics.reportBusinessRuntimeImages(programRoot, dataRoot)
-    if (mode !== 'images') await diagnostics.reportBusinessReadiness(programRoot, dataRoot)
+    if (mode !== 'images') await diagnostics.reportBusinessReadiness(programRoot, dataRoot, signal)
   } catch { console.error('平台已启动，业务诊断模块暂不可用') }
 }
 export function platformNodeOptions(options = '', heapMb = DEFAULT_HEAP_MB): string {
@@ -235,16 +236,22 @@ function systemdServiceState(service: string, timeout: number) {
   return Object.fromEntries(unit.output.split('\n').map(line => line.split('=', 2)))
 }
 
-function checkSystemdStartup(service: string, timeout: number, logs: string) {
-  // Type=simple 的 start 成功只表示进程已交给 systemd，进程可能随后进入自动重启。
+export function assertSystemdStartup(fields: Record<string, string>, logs: string, recovering = false) {
+  const { ActiveState: active, SubState: sub, Result: result, ExecMainStatus: status } = fields
+  // 首次启动失败和故障注入后的合法重启必须区分。78 被单元明确禁止重启。
+  const restarting = sub?.startsWith('auto-restart')
+  if (active !== 'inactive' && active !== 'failed' && !restarting) return
+  const detail = `systemd 平台启动失败（${active}/${sub}，Result=${result ?? 'unknown'}，ExecMainStatus=${status ?? 'unknown'}）；请运行 ${logs}`
+  if (result === 'exit-code' && status === '78') throw new ConfigurationError(detail)
+  if (active === 'inactive' && Number(fields.Job) > 0) return
+  if (recovering && restarting && active === 'activating') return
+  throw new Error(detail)
+}
+
+export function checkSystemdStartup(service: string, timeout: number, logs = `journalctl --user -u ${service}`, recovering = false) {
   const fields = systemdServiceState(service, timeout)
-  if (!fields) return
-  if (fields.ActiveState === 'inactive' && Number(fields.Job) > 0) return
-  if (['failed', 'inactive'].includes(fields.ActiveState) || fields.SubState?.startsWith('auto-restart')) {
-    const detail = `systemd 平台启动失败（${fields.ActiveState}/${fields.SubState}，Result=${fields.Result ?? 'unknown'}，ExecMainStatus=${fields.ExecMainStatus ?? 'unknown'}）；请运行 ${logs}`
-    if (fields.Result === 'exit-code' && fields.ExecMainStatus === '78') throw new ConfigurationError(detail)
-    throw new Error(detail)
-  }
+  if (fields) assertSystemdStartup(fields, logs, recovering)
+  return fields
 }
 
 async function readyManagedService(state: State | undefined, deadline: number, full: boolean) {
@@ -666,9 +673,11 @@ async function startDirectProcess(input: Launch, launch: { environment: NodeJS.P
   const log = join(service, 'platform.log')
   const logOffset = existsSync(log) ? statSync(log).size : 0
   const foreground = flags.has('--foreground')
+  const diagnostics = new AbortController()
   let child: ReturnType<typeof spawn> | undefined
   let state: State | undefined
   const forward = (signal: NodeJS.Signals) => {
+    diagnostics.abort()
     if (!state || processBirth(state.pid) !== state.birth) return
     try { process.kill(-state.pid, signal) }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error }
@@ -677,11 +686,15 @@ async function startDirectProcess(input: Launch, launch: { environment: NodeJS.P
   // 先接管信号，再在同一同步阶段派生和登记独立进程组。
   process.on('SIGINT', sigint); process.on('SIGTERM', sigterm)
   try {
+    const beforeSpawn = performance.now()
     child = spawnPlatformProcess(input, launch.environment, log, foreground)
     const tracked = trackPlatformProcess(child, dataRoot, autostartService, log, logOffset)
     if (!child.pid) throw new Error('无法执行平台 Node.js 启动入口')
     const birth = processBirth(child.pid)
     if (!birth) return await tracked.failStart()
+    if (input.recover) console.error('平台恢复派生：' + JSON.stringify({
+      pid: child.pid, birth, launcherMs: Math.round(beforeSpawn), spawnMs: Math.round(performance.now() - beforeSpawn),
+    }))
     const bootstrapTarget = dataRoot === sourceBootstrapServicePath(programRoot) ? sourceDataRoot(programRoot) : undefined
     const launched: State = { pid: child.pid, birth, programRoot, dataRoot, ...address!, publicUrlExplicit: explicitPublicUrl, log,
       phase: bootstrapTarget ? 'initializing' : 'starting', detached: true, nodeHeapMb, bootstrapTarget, startRequestId: input.startRequestId }
@@ -700,10 +713,14 @@ async function startDirectProcess(input: Launch, launch: { environment: NodeJS.P
     recordPlatformReadiness(readyState, phase)
     printReady(readyState)
     unlock()
-    if (readyState.phase === 'running') await reportBusinessDiagnostics(readyState.dataRoot, 'entries')
+    if (readyState.phase === 'running') {
+      if (foreground) void tracked.exited.then(() => diagnostics.abort())
+      await reportBusinessDiagnostics(readyState.dataRoot, 'entries', diagnostics.signal)
+    }
     if (foreground) return await tracked.exited
     return 0
   } finally {
+    diagnostics.abort()
     child?.unref()
     process.off('SIGINT', sigint)
     process.off('SIGTERM', sigterm)
@@ -736,7 +753,7 @@ async function dispatchLaunch(input: Launch) {
     console.log(JSON.stringify({ ...JSON.parse(checked), node_heap_mb: input.nodeHeapMb }, null, 2))
     return 0
   }
-  if (serviceOwner(input.dataRoot) && !insideService(input.autostartService)) return launchWithSystemd(input)
+  if (!input.recover && serviceOwner(input.dataRoot) && !insideService(input.autostartService)) return launchWithSystemd(input)
   return launchDirect(input)
 }
 
@@ -778,6 +795,9 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
   const requestPath = systemdStartRequestPath(dataRoot)
   if (recover && (!insideService(autostartService) || !flags.has('--foreground'))) {
     throw new ConfigurationError('--recover 仅供平台 systemd 服务恢复已应用制品')
+  }
+  if (recover && process.env.HEP_PROGRAM_LOCAL !== workspaceLocalPath(programRoot)) {
+    throw new ConfigurationError('systemd 平台恢复路径与程序根不一致；请重新执行 dsh-platform autostart enable')
   }
   const configuration = initial
   if (command === 'autostart') return autostartCommand(dataRoot, rest)

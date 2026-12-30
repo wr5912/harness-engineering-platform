@@ -1,3 +1,4 @@
+import { resilienceFixture } from '../../../../../tests/support/resilience-trace.mts'
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
@@ -67,6 +68,8 @@ test('私有业务实例停用缺依赖的可选插件，保留其余插件及�
   const workspace = `workspace-resilience-plugins-${randomUUID()}`
   const name = 'resilience-plugins-' + randomUUID().slice(0, 8)
   const shadow = name + '-control'
+  const { registerCleanup, mark, signal } = resilienceFixture(t)
+  mark('fixture')
   const postgres = corePostgresPaths(data, workspace)
   const postgresImage = corePostgresImage(postgres, process.env.HEP_TEST_POSTGRES_IMAGE)
   t.diagnostic(`隔离项目 ${postgres.project}，业务实例 ${name}`)
@@ -76,7 +79,9 @@ test('私有业务实例停用缺依赖的可选插件，保留其余插件及�
   delete env.HEP_DATABASE_URL_FILE
   delete env.HEP_TEST_INSTANCE_REGISTRY
   let commandDeadline = performance.now() + optionalPluginScenarioTimeoutMs
+  let cleanup = false
   function run(executable: string, args: string[], timeout = 20_000) {
+    if (!cleanup) signal.throwIfAborted()
     const remaining = Math.ceil(commandDeadline - performance.now())
     assert.ok(remaining > 0, '隔离插件验证操作超时')
     return spawnSync(executable, args, { env, cwd: program, encoding: 'utf8', timeout: Math.min(timeout, remaining) })
@@ -90,7 +95,8 @@ test('私有业务实例停用缺依赖的可选插件，保留其余插件及�
   function scopedContainers(target = name) {
     return checked(docker('ps', '-aq', '--filter', `label=io.hep.workspace=${workspace}`, '--filter', `label=io.hep.instance=${target}`), '查询本次容器')
   }
-  t.after(async () => {
+  registerCleanup(async () => {
+    cleanup = true
     commandDeadline = performance.now() + optionalPluginCleanupTimeoutMs
     try {
       for (const target of [name, shadow]) {
@@ -187,6 +193,7 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
   const initialSource = commit(business)
 
   postgresAllocated = true
+  mark('database-init')
   const initialized = await initializeCorePostgres(program, data, postgresImage)
   assert.equal(initialized.location, 'local')
   assert.equal(initialized.status.state, 'ready')
@@ -199,6 +206,7 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
     '--image-fingerprint', fingerprint, '--image-platform', `${image.Os}/${image.Architecture}`]
   const launchFor = (target: string, commit: string, ...args: string[]) => ['up', '--source', `business:${agentId}@${commit}`, '--name', target, ...launch, ...args]
   const launchAt = (commit: string, ...args: string[]) => launchFor(name, commit, ...args)
+  mark('optional-failure-isolation')
   const initial = JSON.parse(checked(instance(launchAt(initialSource), instanceStartupTimeoutMs), '启动含可选故障的实例'))
   assert.equal(initial.source_ref, `git:${initialSource}`)
   assert.equal(initial.dsh_running, true)
@@ -223,13 +231,15 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
     const rpcId = randomUUID()
     const response = await fetch(new URL('api/' + method, base), { method: 'POST', headers: {
       origin: base.origin, 'content-type': 'application/json', connection: 'close' },
-      body: JSON.stringify({ type: 'client-request', rpcId, method, payload: { args } }), signal: AbortSignal.timeout(10_000) })
+      body: JSON.stringify({ type: 'client-request', rpcId, method, payload: { args } }),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) })
     assert.equal(response.status, 200)
     const body = await response.json()
     assert.equal(body.rpcId, rpcId)
     assert.equal(body.result.ok, true)
     return body.result.value
   }
+  mark('native-session')
   const selected = await native('workspace/create', { request: { path: initial.workspace_path } })
   const session = await native('session/create', { request: { workspaceId: selected.workspace.workspaceId, agentPreset: agentId } })
   assert.ok(session.sessionId, '原生会话可创建')
@@ -240,6 +250,7 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
   // 发布预览与应用共用来源解析、资产校验与插件组合准备。
   const previewRelease = (args: string[], label: string) => {
     const started = performance.now()
+    mark('plugin-preview')
     const result = checked(instance([...args, '--dry-run'], instanceStartupTimeoutMs), label)
     t.diagnostic(`${label}耗时 ${Math.round(performance.now() - started)} ms`)
     return JSON.parse(result)
@@ -251,6 +262,7 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
       '--expected-generation-digest', preview.generation_digest, '--expected-plugin-profile', preview.plugin_profile.expected]
   }
   const switchRelease = (release: string) => {
+    mark('plugin-apply-request')
     const receipt = JSON.parse(checked(instance(releaseCommand(release), instanceStartupTimeoutMs), '应用托管发布插件'))
     const { loaded, plugin_profile: profile } = receipt.asset_status
     if (release === 'none') assert.equal(profile, undefined)
@@ -275,6 +287,7 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
   assertPackageVersion('1.0.0')
   const shadowCommand = launchFor(shadow, initialSource, '--plugin-release', second)
   const shadowPreview = previewRelease(shadowCommand, '预览未选实例的初始发布批次')
+  mark('second-instance')
   const shadowLaunch = JSON.parse(checked(instance([...shadowCommand, '--expected-plugin-profile', shadowPreview.plugin_profile.expected],
     instanceStartupTimeoutMs), '启动使用同一插件不同版本的第二个实例'))
   const shadowBase = new URL(shadowLaunch.base_url), shadowContainer = scopedContainers(shadow)
@@ -286,6 +299,7 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
   assertPackageVersion('3.0.0')
   const duplicate = retainFixturePlugin(data, agentId, '4.0.0', { entryId: 'fixture-preset' })
   const running = scopedContainers()
+  mark('duplicate-rejection')
   const refused = instance(releaseCommand(duplicate), instanceStartupTimeoutMs)
   assert.ifError(refused.error)
   assert.notEqual(refused.status, 0)
@@ -295,6 +309,7 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
   const taskFile = join(initial.state_dir, 'project-workspace/rollback-fixture.txt')
   writeFileSync(taskFile, '已完成的任务输出\n')
   const failing = retainFixturePlugin(data, agentId, '5.0.0', { failsApply: true })
+  mark('rollback-request')
   const restored = instance(releaseCommand(failing), instanceStartupTimeoutMs)
   assert.ifError(restored.error)
   assert.notEqual(restored.status, 0)
@@ -304,6 +319,7 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
   assert.equal(scopedContainers(shadow), shadowContainer)
   assertPackageVersion('3.0.0')
   assertPackageVersion('2.0.0', shadowBase)
+  mark('rollback-readback')
   const afterRecovery = await readInstanceRegistration(program, data, name)
   assert.equal(afterRecovery?.asset_reload_attempt?.recovery, 'verified')
   assert.equal(afterRecovery?.published_plugin_profile?.release, third)
@@ -327,6 +343,7 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
 
   json(packageFile, { dependencies })
   const missingSource = commit(business)
+  mark('required-dependency')
   const missing = instance(launchAt(missingSource, '--replace'), 60_000)
   assert.ifError(missing.error)
   assert.notEqual(missing.status, 0)
@@ -339,10 +356,12 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
   json(packageFile, { hep: { required: false }, dependencies })
   json(applyPackage, { hep: { required: true } })
   const invalidSource = commit(business)
+  mark('required-start')
   const failed = instance(launchAt(invalidSource, '--replace'), instanceStartupTimeoutMs)
   assert.ifError(failed.error)
   assert.notEqual(failed.status, 0)
   assert.match(failed.stderr, /必要插件 .*apply-error.*装载失败/)
+  mark('instance-readback')
   const final = JSON.parse(checked(instance(['ps', '--all']), '查询失败实例'))
   assert.notEqual(final.instances.find((item: { name: string }) => item.name === name)?.state, 'running')
   t.diagnostic('必要插件装载异常时，启动失败且实例不报告为运行中')

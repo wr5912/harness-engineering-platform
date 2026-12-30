@@ -29,6 +29,7 @@ export function renderAutostartUnit(root = programRoot, dataRoot = defaultAssetR
   return [autostartMarker, '[Unit]', 'Description=Harness Engineering Platform', '', '[Service]', 'Type=simple',
     `WorkingDirectory=${systemdPath(root)}`, `Environment=${systemdQuote(`HARNESS_PROGRAM_ROOT=${root}`)}`,
     `Environment=${systemdQuote(`HARNESS_ASSET_ROOT=${dataRoot}`)}`, `Environment=${systemdQuote(`PATH=${runtimePath}`)}`,
+    `Environment=${systemdQuote(`HEP_AUTOSTART_STATE_ROOT=${workspaceLocalPath(root)}`)}`,
     ...(sourcePnpm ? [`Environment=${systemdQuote(`HEP_PNPM=${sourcePnpm}`)}`] : []),
     `Environment=${systemdQuote(`HARNESS_MANAGER_DSH_HOME=${managerHome(dataRoot)}`)}`,
     `EnvironmentFile=-${systemdPath(platformEnvPath(root))}`,

@@ -1,3 +1,4 @@
+import { resilienceFixture } from '../../../../../../tests/support/resilience-trace.mts'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, copyFileSync } from 'node:fs'
@@ -42,6 +43,8 @@ async function observe(read, signal, diagnostic) {
 
 test('429 后 DSH 原生重试，管理会话显示运行状态并呈现固定回复',
   { skip: process.env.HEP_RESILIENCE_NATIVE !== '1', timeout: nativeRetryScenarioTimeoutMs }, async t => {
+  const { registerCleanup, mark, signal, trace } = resilienceFixture(t)
+  mark('fixture')
   const bufferedReply = Promise.withResolvers()
   const observedRequests = []
   const chunk = (delta, finish_reason) => JSON.stringify({ id: 'fixture', object: 'chat.completion.chunk', created: 1, model,
@@ -55,21 +58,22 @@ test('429 后 DSH 原生重试，管理会话显示运行状态并呈现固定�
     if (request.method !== 'POST' || request.url !== '/v1/chat/completions') { response.writeHead(404).end(); return }
     request.resume()
     if (observedRequests.length === 0) {
+      trace('upstream-429')
       observedRequests.push(429)
       response.writeHead(429, { 'content-type': 'application/json', 'retry-after': '0' })
       response.end(JSON.stringify({ error: { message: '模拟速率限制', code: 'rate_limit_exceeded' } }))
       return
     }
+    trace('upstream-retry')
     observedRequests.push(200)
     // 控制第二次响应直到原生会话 RPC 确认仍处于运行中。
     bufferedReply.promise.then(() => {
       if (response.destroyed) return
+      trace('upstream-200')
       response.writeHead(200, { 'content-type': 'text/event-stream' })
       response.end(`data: ${chunk({ role: 'assistant', content: answer }, null)}\n\ndata: ${chunk({}, 'stop')}\n\ndata: [DONE]\n\n`)
     }).catch(() => response.destroy())
   }).listen(0, '127.0.0.1')
-  await once(upstream, 'listening')
-
   const root = mkdtempSync(join(tmpdir(), 'hep-resilience-native-'))
   const { data: dataRoot, home, program: privateProgram, business, managerWorkspace } = resilienceWorkspacePaths(root, dirname(resolve(program)))
   const launcher = join(privateProgram, 'packages/tooling/hep-deploy/platform-support/dsh-platform')
@@ -78,7 +82,7 @@ test('429 后 DSH 原生重试，管理会话显示运行状态并呈现固定�
     HARNESS_ASSET_ROOT: dataRoot, HARNESS_BUSINESS_AGENTS_ROOT: business, HARNESS_MANAGER_WORKSPACE_ROOT: managerWorkspace,
     HARNESS_MANAGER_DSH_HOME: home, HEP_RESILIENCE_MODEL_KEY: 'fixture-local-only' }
   let child
-  t.after(async () => {
+  registerCleanup(async () => {
     bufferedReply.resolve()
     try {
       if (child) {
@@ -96,6 +100,7 @@ test('429 后 DSH 原生重试，管理会话显示运行状态并呈现固定�
     }
     rmSync(root, { force: true, recursive: true })
   })
+  await once(upstream, 'listening', { signal })
   prepareResilienceWorkspace(root)
 
   for (const directory of [profile, join(home, 'skills'), join(dataRoot, 'config'), join(dataRoot, '.hep/state/credentials'), join(business, 'agents')]) {
@@ -132,26 +137,31 @@ test('429 后 DSH 原生重试，管理会话显示运行状态并呈现固定�
     provider: ${provider}
     model: ${model}
 `)
+  mark('prepare-offline')
   const prepare = spawnSync(launcher, ['prepare', '--offline', '--use-prebuilt'], { cwd: privateProgram, env, encoding: 'utf8', timeout: offlinePrepareTimeoutMs })
   assert.ifError(prepare.error)
   assert.equal(prepare.status, 0, prepare.stderr)
+  mark('platform-start')
   child = spawn(launcher, ['start', '--foreground', '--host', '127.0.0.1', '--port', String(platformPort), '--public-url', base],
     { env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
   let errorLog = ''
   for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { errorLog = (errorLog + chunk).slice(-4000) })
   await observe(async () => {
+    signal.throwIfAborted()
     assert.equal(child.exitCode ?? child.signalCode, null, errorLog)
-    try { return (await fetch(base + 'healthz', { signal: AbortSignal.timeout(1500) })).ok }
+    try { return (await fetch(base + 'healthz', { signal: AbortSignal.any([signal, AbortSignal.timeout(1500)]) })).ok }
     catch { return false }
   }, AbortSignal.timeout(initialPlatformReadyTimeoutMs), () => `管理平台健康入口超时：${errorLog}`)
 
-  const login = await fetch(base + 'login', { method: 'POST', redirect: 'manual', headers: { origin }, body: new URLSearchParams(account) })
+  mark('login')
+  const login = await fetch(base + 'login', { method: 'POST', redirect: 'manual', headers: { origin },
+    signal, body: new URLSearchParams(account) })
   assert.equal(login.status, 303)
   const cookie = login.headers.getSetCookie().map(value => value.split(';')[0]).join('; ')
   async function native(endpoint, payload, timeout = 4000) {
     const began = performance.now()
     const result = await fetch(base + 'api/' + endpoint, { method: 'POST',
-      headers: { origin, cookie, 'content-type': 'application/json' }, signal: AbortSignal.timeout(timeout),
+      headers: { origin, cookie, 'content-type': 'application/json' }, signal: AbortSignal.any([signal, AbortSignal.timeout(timeout)]),
       body: JSON.stringify({ type: 'client-request', rpcId: randomUUID(), method: endpoint, payload }) })
       .catch(error => {
         throw new Error(`原生 ${endpoint} 等待 ${Math.round(performance.now() - began)} ms：${error.message}`, { cause: error })
@@ -161,16 +171,19 @@ test('429 后 DSH 原生重试，管理会话显示运行状态并呈现固定�
     assert.equal(envelope.ok, true, `${endpoint}: ${envelope.error?.code}`)
     return envelope.value
   }
+  mark('session-create')
   const opening = performance.now()
   const { sessionId } = await native('session/create', { args: { request: { agentPreset: 'standard' } } }, resilienceControlCommandTimeoutMs)
   t.diagnostic(`原生会话冷建耗时 ${Math.round(performance.now() - opening)} ms`)
+  mark('prompt-submit')
   const accepted = await native('session/prompt', { args: { request: {
     sessionId, requestId: randomUUID(), mode: 'queue', content: [{ type: 'text', text: prompt }],
   } } })
   assert.equal(accepted.accepted, true)
+  mark('queue-accepted')
   const session = async () => (await native('session/list', { args: { _request: {} } })).items.find(item => item.sessionId === sessionId)
   try {
-    await observe(async () => observedRequests.includes(200) && (await session())?.running, AbortSignal.timeout(20_000),
+    await observe(async () => observedRequests.includes(200) && (await session())?.running, AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
       () => `原生重试或运行状态等待超时，模拟上游收到响应序列 ${JSON.stringify(observedRequests)}`)
   } catch (error) {
     const running = await session().then(item => item?.running, () => undefined)
@@ -179,10 +192,12 @@ test('429 后 DSH 原生重试，管理会话显示运行状态并呈现固定�
   }
   assert.equal(observedRequests[0], 429)
   bufferedReply.resolve()
+  mark('session-projection')
   const view = join(home, 'storages/session_projcache/sessions', sessionId + '.json')
   await observe(async () => {
     try { return readFileSync(view, 'utf8').includes(answer) && (await session())?.running === false }
     catch (error) { if (error.code !== 'ENOENT') throw error; return false }
-  }, AbortSignal.timeout(15_000), () => '会话投影未呈现本机固定答复或未结束运行')
-  assert.equal((await fetch(base + 'healthz')).status, 200)
+  }, AbortSignal.any([signal, AbortSignal.timeout(15_000)]), () => '会话投影未呈现本机固定答复或未结束运行')
+  assert.equal((await fetch(base + 'healthz', { signal })).status, 200)
+  mark('verified')
 })

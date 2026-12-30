@@ -326,15 +326,17 @@ test('源码自启动交接已准备的原生 pnpm 入口', async t => {
     load --platform-recovery
     "$HEP_NODE" --input-type=module -e '
       const { preparedNativePnpmAsync } = await import(process.argv[1])
-      console.log(await preparedNativePnpmAsync(process.argv[2], process.env))
+      console.log(JSON.stringify({ pnpm: await preparedNativePnpmAsync(process.argv[2], process.env),
+        state: process.env.HEP_PROGRAM_LOCAL }))
     ' "$1" "$2"
   `, join(project, 'packages/tooling/hep-deploy/platform-support/dsh-platform'),
   join(project, 'packages/tooling/hep-deploy/build/build-env.mts'), program], {
-    env: { ...env, HARNESS_PROGRAM_ROOT: project, HEP_NODE: process.execPath, HEP_PNPM: selected, PATH: '/usr/bin:/bin' },
+    env: { ...env, HARNESS_PROGRAM_ROOT: project, HEP_NODE: process.execPath, HEP_PNPM: selected, PATH: '/usr/bin:/bin',
+      HEP_PROGRAM_LOCAL: workspaceLocalPath(program), HEP_AUTOSTART_STATE_ROOT: '' },
     encoding: 'utf8', timeout: 10_000,
   })
   assert.equal(recovered.status, 0, recovered.stdout + recovered.stderr)
-  assert.equal(recovered.stdout.trim(), localPnpm)
+  assert.deepEqual(JSON.parse(recovered.stdout), { pnpm: localPnpm, state: workspaceLocalPath(project) })
 })
 
 test('已初始化平台检查锁定 pnpm 后再重启，引导和纯平台构建仍可运行', async t => {
@@ -597,4 +599,43 @@ test('C-CFG-01 与 C-CFG-05 使用 Git 暂存区文本执行同一解析规则',
   assert.deepEqual(JSON.parse(result.stdout).repositories[0].checks.map(rule => [rule.id, rule.status]), [
     ['C-CFG-01', 'fail'], ['C-CFG-05', 'fail'],
   ])
+})
+
+test('systemd 启动终态区分配置错误、排队和自动恢复', async () => {
+  const { assertSystemdStartup } = await import('../../platform-lifecycle.mts')
+  const failed = { ActiveState: 'failed', SubState: 'failed', Result: 'exit-code', ExecMainStatus: '78' }
+  const restarting = { ActiveState: 'activating', SubState: 'auto-restart', Result: 'exit-code', ExecMainStatus: '1' }
+  for (const recovering of [true, false]) {
+    assert.throws(() => assertSystemdStartup(failed, 'journal', recovering),
+      error => error.exitCode === 78 && /ExecMainStatus=78/.test(error.message))
+    assert.throws(() => assertSystemdStartup({ ...failed, ExecMainStatus: '1' }, 'journal', recovering), /启动失败/)
+    assert.doesNotThrow(() => assertSystemdStartup({ ActiveState: 'inactive', Job: '42' }, 'journal', recovering))
+    assert.doesNotThrow(() => assertSystemdStartup({ ActiveState: 'active', SubState: 'running' }, 'journal', recovering))
+  }
+  assert.throws(() => assertSystemdStartup(restarting, 'journal'), /启动失败/)
+  assert.doesNotThrow(() => assertSystemdStartup(restarting, 'journal', true))
+  assert.throws(() => assertSystemdStartup({ ...restarting, ExecMainStatus: '78' }, 'journal', true), { exitCode: 78 })
+})
+
+test('自启动工具配置无效时返回阻止重复重启的退出码', t => {
+  const { root } = isolatedWorkspace(t, 'hep-recovery-bad-tool-')
+  const launcher = join(project, 'packages/tooling/hep-deploy/platform-support/dsh-platform')
+  const env = { ...process.env, HEP_NODE: join(root, 'missing-node') }
+  const recovery = spawnSync(launcher, ['start', '--foreground', '--recover'], { env, encoding: 'utf8' })
+  assert.equal(recovery.status, 78, recovery.stderr)
+  assert.match(recovery.stderr, /HEP_NODE 指向的文件不可执行/)
+  const interactive = spawnSync(launcher, ['start'], { env, encoding: 'utf8' })
+  assert.equal(interactive.status, 2, interactive.stderr)
+})
+
+test('就绪探测拒绝旧监听的 HTTP，确认响应后再次核对进程', async t => {
+  const { waitForPlatformHttp } = await import('../../platform-readiness.mts')
+  const request = t.mock.method(globalThis, 'fetch', async () => new Response('running'))
+  const options = { timeout: 1000, url: 'http://127.0.0.1/', full: true, ownsListener: () => false }
+  await assert.rejects(waitForPlatformHttp({ ...options, checkProcess() { throw Error('已退出') } }), /已退出/)
+  assert.equal(request.mock.callCount(), 0)
+  let checked = 0
+  await assert.rejects(waitForPlatformHttp({ ...options, ownsListener: () => true,
+    checkProcess() { if (++checked === 2) throw Error('已被替换') } }), /已被替换/)
+  assert.equal(request.mock.callCount(), 1)
 })

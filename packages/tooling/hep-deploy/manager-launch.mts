@@ -57,15 +57,20 @@ function asDshCommand(patches: string[], executable: string, host: string, port:
   return command
 }
 
-function startPlan(request: RuntimeRequest, options: StartOptions, workspace: WorkspaceDescriptor, binding?: AppliedPlatformBinding) {
+function startPlan(request: RuntimeRequest, options: StartOptions, workspace: WorkspaceDescriptor,
+  binding: AppliedPlatformBinding | undefined, mark: (phase: string) => void) {
   const { programRoot, dataRoot, home } = request
   requireLayout(requirePlatformLayout(programRoot, dataRoot, home))
   assertDurableRuntimePaths([programRoot, dataRoot], [home, request.managerRoot, request.businessRoot, request.python])
+  mark('workspace-mount')
   verifyManagerWorkspaceMount(request.managerRoot)
+  mark('platform-artifacts')
   const artifacts = inspectManagementArtifacts(programRoot, { required: true })
   const executable = dshExecutable(process.env)
   assertDurableRuntimePaths([programRoot, dataRoot], [executable])
-  const version = runtimeDsh(programRoot, executable, options.applied && options.dryRun ? 'applied-preflight' : 'preflight')
+  mark('dsh-version')
+  const packagedVersion = options.applied && options.dryRun ? runtimeDsh(programRoot, executable, 'applied-preflight') : null
+  const version = packagedVersion
     ?? runtimeDsh(programRoot, executable, 'probe', runtimeEnvironment({ ...request, applied: false }))
   const profile = join(home, 'profiles', profileName)
   const patch = join(profile, overlayName)
@@ -151,6 +156,12 @@ function protectManagerCredentials(home: string) {
 }
 
 export async function startManager(programRoot: string, options: StartOptions) {
+  const mark = (phase: string) => {
+    if (options.applied && !options.dryRun) {
+      console.error('平台原生启动阶段：' + JSON.stringify({ phase, processMs: Math.round(performance.now()) }))
+    }
+  }
+  mark('applied-platform')
   let dataRoot = defaultAssetRoot()
   if (hasPlatformInstallation(programRoot)) {
     const { verifyInstalledDatabaseAuthority } = await import('./fresh-database.mts')
@@ -183,13 +194,15 @@ export async function startManager(programRoot: string, options: StartOptions) {
     runtime = nativePlatformRuntimeEnvironment(programRoot, process.env, false, tools)
   }
   const preflight = Promise.resolve().then(async () => {
-    const { plan, extensions, selections, released, overlays } = startPlan(request, options, workspace, binding)
+    const { plan, extensions, selections, released, overlays } = startPlan(request, options, workspace, binding, mark)
+    mark('plugin-composition')
     await validateHostPluginComposition(home, plan.profile, overlays, plan.dsh, selections, released)
     return { plan, extensions }
   })
   const [{ plan, extensions }, prepared] = await Promise.all([preflight, runtime])
   if (options.dryRun) return plan
   if (prepared) Object.assign(process.env, { HEP_PNPM: prepared.HEP_PNPM, PATH: prepared.PATH })
+  mark('listen-and-home')
   await checkListenPort(plan.host, plan.port)
   initializeLocalAccount(dataRoot)
   protectManagerCredentials(home)
@@ -198,5 +211,6 @@ export async function startManager(programRoot: string, options: StartOptions) {
   migrateNativeProfileReferences(plan.profile, dataRoot)
   console.log(`平台地址：${plan.public_url}（打开页面登录）`)
   console.log('正在启动平台监听。可用 dsh-platform status 查询状态。')
+  mark('exec-native')
   return launchRuntime(request, plan, workspace, extensions, binding)
 }

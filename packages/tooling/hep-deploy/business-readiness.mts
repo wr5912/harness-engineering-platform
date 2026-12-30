@@ -28,29 +28,33 @@ export async function reportBusinessRuntimeImages(programRoot: string, dataRoot:
   }
 }
 
-export async function checkRunningBusinessEntries(programRoot: string, dataRoot: string): Promise<(BusinessEntryCheck & { name: string })[]> {
+export async function checkRunningBusinessEntries(programRoot: string, dataRoot: string, signal?: AbortSignal): Promise<(BusinessEntryCheck & { name: string })[]> {
+  signal?.throwIfAborted()
   const access = join(dataRoot, 'config/business-access.json')
   if (!existsSync(access) || !effectiveBusinessAccess(dataRoot, JSON.parse(readFileSync(access, 'utf8'))).gateway?.instances?.length) return []
   const { stdout } = await execute(process.env.HEP_NODE || process.env.HARNESS_NODE || process.execPath,
     [join(programRoot, 'packages/runtime/hep-business-runtime/adapter/managed-instance-ps.mts'), '--repo', dataRoot, 'ps', '--all'], {
-    env: { ...process.env, HARNESS_ASSET_ROOT: dataRoot, HARNESS_PROGRAM_ROOT: programRoot }, timeout: 30_000, maxBuffer: 4 * 1024 * 1024,
+    env: { ...process.env, HARNESS_ASSET_ROOT: dataRoot, HARNESS_PROGRAM_ROOT: programRoot }, signal, timeout: 30_000, maxBuffer: 4 * 1024 * 1024,
   })
   const observed = JSON.parse(stdout) as { instances: { name: string; agent_id: string; state: string; business_gateway: boolean }[] }
   return Promise.all(observed.instances.filter(instance => instance.state === 'unknown' || instance.business_gateway && instance.state === 'running').map(async instance => {
     if (instance.state === 'unknown') return { name: instance.name, url: '', ready: false, detail: '容器状态读取失败，无法确认业务入口' }
     try {
       const { checkBusinessGatewayEntry } = await import('../../host/hep-gateway/contracts/entry.ts')
-      return { name: instance.name, ...await checkBusinessGatewayEntry(dataRoot, instance.agent_id, instance.name) }
+      return { name: instance.name, ...await checkBusinessGatewayEntry(dataRoot, instance.agent_id, instance.name, signal) }
     }
     catch (error) { return { name: instance.name, url: '', ready: false, detail: error instanceof Error ? error.message : '业务入口配置或实例登记无效，请核对当前工作区' } }
   }))
 }
 
-export async function reportBusinessReadiness(programRoot: string, dataRoot: string): Promise<void> {
+export async function reportBusinessReadiness(programRoot: string, dataRoot: string, signal?: AbortSignal): Promise<void> {
   try {
-    const entries = await checkRunningBusinessEntries(programRoot, dataRoot)
+    const entries = await checkRunningBusinessEntries(programRoot, dataRoot, signal)
+    if (signal?.aborted) return
     const failed = entries.filter(entry => !entry.ready)
     if (failed.length) console.error(`平台已启动，以下业务实例入口仍不可用：\n${failed.map(entry => `${entry.name}：${entry.detail}`).join('\n')}`)
     else if (entries.length) console.log(`已核对 ${entries.length} 个运行中业务实例的网页入口与接入版本`)
-  } catch { console.error('平台已启动，但业务实例入口检查未完成；请执行部署在线核验并检查 Docker 状态') }
+  } catch {
+    if (!signal?.aborted) console.error('平台已启动，但业务实例入口检查未完成；请执行部署在线核验并检查 Docker 状态')
+  }
 }
