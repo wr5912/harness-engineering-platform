@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { assetCompiler, compileManagedAsset } from '@harness-engineering-platform/hep-engineering/asset-compiler'
+import { readBusinessArtifactLocks } from '../../packages/tooling/hep-deploy/agent/artifact-groups.mts'
 import type { Context } from './types.mts'
 import { verifiedBrowserBuildArtifact, verifiedManagedBuildArtifact } from './quality-build-artifact.mts'
 
@@ -31,16 +32,36 @@ test('生成制品只在能用本次检查的 TypeScript 输入重现时免于�
       source_sha256: digest(input), build_digest: digest(input), esm_sha256: digest(bytes), source_files: compiled.sources },
   } }))
   const actual = Buffer.from(compiled.artifact)
-  const snapshot = new Map([[join(prefix, source), input], [receiptPath, receipt(actual)]])
+  const plugins = dirname(source), artifactLock = join(plugins, 'artifacts.json'), checksums = join(plugins, 'kit/SHA256SUMS')
+  const lock = (checksumPath: string) => Buffer.from(JSON.stringify({
+    schemaVersion: 1, groups: [{ checksums: checksumPath, files: ['resource.txt'] }],
+  }))
+  const checksumBytes = Buffer.from(digest(Buffer.from('fixture-resource')) + '  resource.txt\n')
+  const snapshot = new Map([[join(prefix, source), input], [receiptPath, receipt(actual)],
+    [join(prefix, artifactLock), lock(checksums)], [join(prefix, checksums), checksumBytes]])
+  mkdirSync(dirname(join(candidate, checksums)), { recursive: true })
+  writeFileSync(join(root, receiptPath), receipt(actual))
+  writeFileSync(join(candidate, checksums), checksumBytes)
+  const readArtifact = (path: string) => snapshot.get(join(prefix, path))
+  for (const checksumPath of [`${plugins}/kit/./SHA256SUMS`, `${plugins}/kit/../kit/SHA256SUMS`, `${plugins}/kit//SHA256SUMS`]) {
+    const invalidLock = lock(checksumPath)
+    writeFileSync(join(candidate, artifactLock), invalidLock)
+    snapshot.set(join(prefix, artifactLock), invalidLock)
+    assert.throws(() => readBusinessArtifactLocks(candidate), /Harness 路径/u)
+    assert.throws(() => readBusinessArtifactLocks(candidate, undefined, readArtifact), /Harness 路径/u)
+  }
+  writeFileSync(join(candidate, artifactLock), lock(checksums))
+  snapshot.set(join(prefix, artifactLock), lock(checksums))
+  assert.deepEqual(readBusinessArtifactLocks(candidate, undefined, readArtifact), readBusinessArtifactLocks(candidate))
   const read = (path: string) => snapshot.get(path)
   const context: Pick<Context, 'root' | 'read' | 'allFiles'> = { root, read, allFiles: [...snapshot.keys()] }
   const verify = (bytes: Buffer, check = context) => verifiedManagedBuildArtifact(check, join(prefix, target), join(prefix, source), bytes)
   // 暂存声明是检查输入，即使工作树随后改用了另一个 Profile。
   writeFileSync(join(root, receiptPath), JSON.stringify({ schema_version: '3.0', loadable_assets: { home: 'dsh-home', profile: 'sdk' } }))
-  const plugins = dirname(entry)
+  const workingPlugins = dirname(entry)
   const workingCopy = join(root, 'working-copy-plugins')
-  renameSync(plugins, workingCopy)
-  symlinkSync(workingCopy, plugins, 'dir')
+  renameSync(workingPlugins, workingCopy)
+  symlinkSync(workingCopy, workingPlugins, 'dir')
   assert.equal(await verify(actual), true)
   assert.equal(await verify(actual, { ...context, read: path => path.endsWith('.ts') ? Buffer.from('export const name = "other"\n') : read(path) }), false)
   const changed = Buffer.concat([actual, Buffer.from('\n// 更改后的输出\n')])

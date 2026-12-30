@@ -7,6 +7,7 @@ import { ensurePublicationParent, publishStagedFile, withPublicationScratch } fr
 import { runtimeSource } from '@harness-engineering-platform/hep-assets/source'
 import { dataPath } from '../../../host/hep-assets/contracts/asset-files.ts'
 import { assertAssetPath } from '../../../host/hep-assets/contracts/candidate-files.ts'
+import { harnessRelativePath } from '../../../host/hep-assets/contracts/candidate-path.ts'
 import { sha256File } from '../manifest.mts'
 
 export const businessArtifactStoreDirectory = workspaceLocalRelativePath('artifacts', 'business-assets')
@@ -19,8 +20,9 @@ export interface LockedBusinessArtifact {
 
 function managedPath(candidate: string, path: string, directory: string, read?: ArtifactReader): string {
   if (typeof path !== 'string' || !path.startsWith(directory + '/')) throw new Error(`业务制品必须位于 ${directory}`)
-  assertAssetPath(path)
-  return read ? resolve(candidate, path) : dataPath(candidate, path)
+  const relative = harnessRelativePath(path)
+  assertAssetPath(relative)
+  return read ? resolve(candidate, relative) : dataPath(candidate, relative)
 }
 
 function regularFile(path: string): boolean {
