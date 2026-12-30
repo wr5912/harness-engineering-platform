@@ -28,9 +28,12 @@ import { copyBusinessArtifact } from '../agent/artifact-groups.mts'
 import { stageBusinessAccessFile } from '@harness-engineering-platform/hep-business-control/configuration'
 import { invalidateMcpAuthorityProjection, readMcpAuthorityProjection, writeMcpAuthorityProjection } from '@harness-engineering-platform/hep-mcp/credential-projection'
 import { assertFixtureScratchCollected } from '../../../../tests/support/testkit.mts'
+import { initializeTestWorkspace } from '../../../../tests/support/resilience-program.mts'
 
 const program = new URL('../../../../', import.meta.url).pathname
 const scratch = join(program, '.tmp/work')
+const managerLaunch = 'import { launchManager } from ' + JSON.stringify(new URL('../manager-workspace-mount.mts', import.meta.url).href)
+  + '; launchManager(process.argv.slice(1))'
 const errorCode = code => error => error.issues?.some(issue => issue.code === code)
 const temporaryGcCommand = (root, ...args) => spawnSync(process.execPath,
   ['--experimental-transform-types', join(program, 'apps/cli/gc.mts'), 'gc', '--tmp', '--control-root', root, ...args], { encoding: 'utf8' })
@@ -528,19 +531,19 @@ test('网关配置草稿已登记，取消时保留原配置，确认后才发�
   assert.deepEqual(readdirSync(directory), ['business-access.json'])
 })
 
-test('开发平台的真实管理挂载隐藏控制仓 Git，仍可按五仓合同创建暂存', t => {
-  const root = workspace(t), manager = join(root, 'manager-workspace')
+test('开发平台管理挂载隐藏控制仓 Git，并在数据仓分配暂存', t => {
+  const root = area(t), { managerWorkspace: manager } = initializeTestWorkspace(root, { split: true })
   verifyManagerWorkspaceMount(manager)
   const layout = new URL('../../../host/hep-context/contracts/directory-layout.ts', import.meta.url).href
-  const launch = join(program, 'apps/cli/manager-process.mts')
-  const temporary = `${contract.repositories.data}/.tmp/work`
+  const temporary = `${contract.splitWorkspace.data}/.tmp/work`
   const script = `
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { ensureDirectory } from ${JSON.stringify(layout)}
 assert.equal(existsSync(${JSON.stringify(join(root, '.git'))}), false)
 assert.equal(ensureDirectory(${JSON.stringify(root)}, ${JSON.stringify(temporary)}), ${JSON.stringify(join(root, temporary))})`
-  execFileSync(process.execPath, [launch, process.execPath, '--input-type=module', '-e', script], {
+  execFileSync(process.execPath, ['--input-type=module', '-e', managerLaunch, '--',
+    process.execPath, '--input-type=module', '-e', script], {
     cwd: manager, env: { ...process.env, DSH_HOME: undefined, HARNESS_MANAGER_WORKSPACE_ROOT: manager,
       HARNESS_PROGRAM_ROOT: join(root, contract.repositories.program) }, timeout: 20_000, stdio: 'pipe',
   })
@@ -591,7 +594,7 @@ withPublicationScratch(data, staging => {
   copyBusinessArtifact({ path: 'fixture.txt', inline, sha256 }, source, inline, 0o644, staging, data)
 })
 assert.equal(cleanTmp(root, { apply: true, automatic: true, inspectOccupancy: () => () => false }).status, 'completed')`
-  execFileSync(process.execPath, [join(program, 'apps/cli/manager-process.mts'), process.execPath,
+  execFileSync(process.execPath, ['--input-type=module', '-e', managerLaunch, '--', process.execPath,
     '--input-type=module', '-e', script, root, currentData, target], {
     cwd: manager, env: { ...process.env, DSH_HOME: undefined, HARNESS_MANAGER_WORKSPACE_ROOT: manager,
       HARNESS_PROGRAM_ROOT: programRoot }, timeout: 20_000, stdio: 'pipe',

@@ -356,11 +356,6 @@ function preparedLauncher(t) {
 }
 
 function captureNativeStart(f) {
-  for (const file of ['apps/cli/manager-process.mts', 'packages/tooling/hep-deploy/manager-skill-profile.mts']) {
-    const destination = join(f.program, file)
-    mkdirSync(dirname(destination), { recursive: true })
-    copyFileSync(join(programSource, file), destination)
-  }
   symlinkSync(join(programSource, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'), join(f.program, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'))
   writeFileSync(f.dsh, `#!${process.execPath}
 import { appendFileSync } from 'node:fs'

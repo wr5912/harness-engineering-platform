@@ -2,13 +2,24 @@ import ts from 'typescript'
 import { parse } from 'yaml'
 import type { Context, Finding } from './types.mts'
 
+function functionCalls(source: ts.SourceFile, name: string) {
+  const target = source.statements.find(statement =>
+    ts.isFunctionDeclaration(statement) && statement.name?.text === name)
+  const calls = new Set<string>()
+  function visit(node: ts.Node) {
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) calls.add(node.expression.text)
+    ts.forEachChild(node, visit)
+  }
+  if (target) visit(target)
+  return calls
+}
+
 function checkManagerStartEntrypoints(read: Context['read']): Finding[] {
   const findings: Finding[] = []
   const deploy = 'packages/tooling/hep-deploy'
   const launch = `${deploy}/manager-launch.mts`
   for (const [entry, retired, consumer] of [
     ['manager-start.mts', 'platform/env/manager-start.mts', `${deploy}/platform-lifecycle.mts`],
-    ['manager-process.mts', 'platform/env/manager-process.mts', launch],
     ['manager-initialize.mts', 'platform/bootstrap/start.mts', launch],
   ]) {
     const current = 'apps/cli/' + entry
@@ -18,6 +29,28 @@ function checkManagerStartEntrypoints(read: Context['read']): Finding[] {
     if (!source.includes(current) || source.includes(retired)) {
       findings.push({ path: consumer, message: `管理启动必须调用 ${current}` })
     }
+  }
+  const handoff = `${deploy}/manager-workspace-mount.mts`
+  const launchText = read(launch)?.toString('utf8') ?? ''
+  for (const retired of ['platform/env/manager-process.mts', 'apps/cli/manager-process.mts']) {
+    if (read(retired)) findings.push({ path: retired, message: '管理助手由部署工具直接交接原生进程' })
+    if (launchText.includes(retired)) findings.push({ path: launch, message: '管理启动引用了已退役的二次启动入口' })
+  }
+  const source = ts.createSourceFile(launch, launchText, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+  const importsHandoff = source.statements.some(statement => {
+    if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)
+      || statement.moduleSpecifier.text !== './manager-workspace-mount.mts') return false
+    const bindings = statement.importClause?.namedBindings
+    return bindings && ts.isNamedImports(bindings)
+      && bindings.elements.some(binding => binding.name.text === 'launchManager' && !binding.propertyName)
+  })
+  if (!importsHandoff || !functionCalls(source, 'launchRuntime').has('launchManager')) {
+    findings.push({ path: launch, message: '管理入口须通过部署工具直接启动原生 DSH' })
+  }
+  const handoffSource = ts.createSourceFile(handoff, read(handoff)?.toString('utf8') ?? '', ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+  const calls = functionCalls(handoffSource, 'launchManager')
+  if (['checkManagerSkillProfile', 'managerWorkspaceMount', 'verifyManagerControlGit', 'execRuntimeCommand'].some(name => !calls.has(name))) {
+    findings.push({ path: handoff, message: '原生启动须校验 Skill、管理工作区和 Git 归属后再交接进程' })
   }
   const contracts = { './bootstrap-preflight': './bootstrap-preflight.mts', './bootstrap-server': './bootstrap/server.mts' }
   const migrated = [['inspection.mts', 'bootstrap-preflight.mts'], ['server.ts', 'bootstrap/server.mts'],

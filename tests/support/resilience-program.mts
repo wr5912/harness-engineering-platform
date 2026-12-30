@@ -89,7 +89,7 @@ export function prepareResilienceProgram(program: string, sourceRoot = source, {
   // 入口按自身路径定位程序配置。私有程序根隔离正式配置，仅复用源码和已构建制品。
   project('apps', [], ['cli', 'web'])
   project('apps/cli', ['package.json', 'hep', 'hep.mts', 'agent.mts', 'agent-management.mts',
-    'manager-start.mts', 'manager-process.mts', 'manager-initialize.mts', 'mcp.mts', 'paths.mts', 'platform.mts', 'task-files.mts',
+    'manager-start.mts', 'manager-initialize.mts', 'mcp.mts', 'paths.mts', 'platform.mts', 'task-files.mts',
     'instance-io.mts', 'evaluation-io.mts'], workspaceDependencies ? ['node_modules'] : [])
   project('apps/web', [])
   const managedPackages = nativeManagementPackages(sourceRoot)

@@ -49,6 +49,8 @@ export function managerWorkspaceMount(cwd: string, environment = process.env) {
 }
 
 export function launchManager(command: string[], environment = process.env): never {
+  const [executable, ...args] = command
+  if (!executable) throw new Error('缺少管理助手的原生启动命令')
   if (environment.DSH_HOME) checkManagerSkillProfile(environment.DSH_HOME)
   const cwd = process.cwd()
   const mount = managerWorkspaceMount(cwd, environment)
@@ -58,8 +60,6 @@ export function launchManager(command: string[], environment = process.env): nev
     const checkout = control ? ['--setenv', managerControlGitKey, verifyManagerControlGit(control)] : []
     return execRuntimeCommand(mount.executable, [...mount.args, ...checkout, '--', ...command], environment)
   }
-  const [executable, ...args] = command
-  if (!executable) throw new Error('缺少管理助手的原生启动命令')
   return execRuntimeCommand(executable, args, environment)
 }
 

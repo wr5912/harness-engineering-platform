@@ -41,7 +41,8 @@ const report = {
 const save = () => { if (options.report) writeReport(resolve(options.report), report) }
 const controller = new AbortController()
 const { signal } = controller
-for (const name of ['SIGINT', 'SIGTERM'] as const) process.once(name, () => {
+for (const name of ['SIGINT', 'SIGTERM'] as const) process.on(name, () => {
+  if (signal.aborted) return
   controller.abort(Error('已取消 ' + name))
   process.exitCode = name === 'SIGINT' ? 130 : 143
 })

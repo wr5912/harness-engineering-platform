@@ -254,7 +254,7 @@ function sourceSnapshot(options: UpdateOptions) {
     'packages/tooling/hep-deploy/business-runtime-projection.mts',
     'packages/tooling/hep-deploy/update-profile.mts', 'packages/tooling/hep-deploy/security-operations-extension.mts',
     'packages/tooling/hep-deploy/workspace-extension-artifact.mts',
-    'apps/cli/manager-start.mts', 'apps/cli/manager-process.mts', 'apps/cli/manager-initialize.mts', 'apps/cli/agent-access-connector.mts',
+    'apps/cli/manager-start.mts', 'apps/cli/manager-initialize.mts', 'apps/cli/agent-access-connector.mts',
     'packages/tooling/hep-deploy/package.json', 'packages/tooling/hep-deploy/manager-launch.mts', 'packages/tooling/hep-deploy/bootstrap-preflight.mts',
     'packages/tooling/hep-deploy/manager-workspace-mount.mts',
     'packages/tooling/hep-deploy/platform-support/runtime-env.sh', 'platform/paths-cli.mts', 'apps/cli/paths.mts', 'apps/cli/package.json',
