@@ -7,13 +7,16 @@ export const dataStatePaths = ['config', '.local', 'mcp/.local', 'mcp/manager.js
 export const isDataState = (path: string) => path === 'workspace.json'
   || dataStatePaths.some(root => path === root || path.startsWith(root + '/'))
 
-const regenerated = ['.local/build-cache', '.local/cache', '.local/tmp', '.local/platform-service', '.local/platform-runtime', 'mcp/.local/build-cache', 'mcp/.local/cache', 'mcp/.local/runtime', 'mcp/manager.json.lock']
+const regenerated = ['.local/build-cache', '.local/cache', '.local/tmp', '.local/platform-service', '.local/platform-runtime',
+  'mcp/.local/build-cache', 'mcp/.local/cache', 'mcp/.local/runtime', 'mcp/manager.json.lock']
+const tlsStateFiles = new Set(['ca.crt', 'ca.next.crt', 'internal-ca.json', 'internal-ca.next.json', 'internal-ca.previous.json', 'certificate.json'])
 const homeTransient = new Set(['.git', 'node_modules', 'cache', 'tmp', 'logs'])
 export const deploymentInstanceStatePaths = ['.local/instances'] as const
 
 /** 新部署采用用户配置和资产；源主机的容器、运行绑定及实例 HOME 不属于目标。 */
 export function initializeDeploymentInstanceState(target: string): void {
   for (const path of deploymentInstanceStatePaths) rmSync(join(target, path), { recursive: true, force: true })
+  rmSync(join(target, '.local/gateway-tls'), { recursive: true, force: true })
   const accessPath = join(target, 'config/business-access.json')
   if (existsSync(accessPath)) {
     const access = JSON.parse(readFileSync(accessPath, 'utf8'))
@@ -53,6 +56,7 @@ export function copyDataState(source: string, target: string, includeHome = true
     copyTree(join(source, path), join(target, path), file => {
       const name = relative(source, file).split('\\').join('/')
       if (isExcluded(name)) return false
+      if (name.startsWith('.local/gateway-tls/') && !tlsStateFiles.has(name.slice('.local/gateway-tls/'.length))) return false
       // 独立部署有自己的 HOME、镜像和容器内绝对链接，不作为平台数据再次打包；现场更新仍完整保留。
       if (excludeStandaloneDeployments && existsSync(join(file, 'manifest.json'))) {
         let manifest: any

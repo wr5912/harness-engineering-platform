@@ -8,6 +8,8 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { defaultAssetRoot } from './plugin/src/workspace.ts'
 import { platformEntryUrl, validatePlatformEntryUrl } from './plugin/src/business-control/group-link.ts'
 import { initializeBusinessGateway } from './plugin/src/business-control/configuration.ts'
+import { gatewayHttps, gatewayHttpsOrigin } from './plugin/src/business-control/access-protocol.ts'
+import { checkGatewayHttps, gatewayCa, gatewayHttpsStatus, gatewayTlsDirectory, requestGatewayHttps, type GatewayHttpsStatus } from './plugin/src/business-control/gateway-https-control.ts'
 import { addressRequiresMigration, automaticAddress, platformAddressArgs, processBirth } from './plugin/src/business-control/runtime-address.ts'
 import { prepareBusinessRuntimeFile } from './plugin/src/business-control/secret-file.ts'
 import { reportBusinessRuntimeImages, reportBusinessReadiness } from './business-readiness.mts'
@@ -105,6 +107,47 @@ export function ownsPort(pid: number, host: string, port: number): boolean {
     }
   } catch { /* 进程退出或尚未监听。 */ }
   return false
+}
+
+function configuredGateway(dataRoot: string) {
+  const path = join(dataRoot, 'config/business-access.json')
+  return existsSync(path) ? json(path)?.gateway : undefined
+}
+
+type GatewayHttpsInspection = Omit<Partial<GatewayHttpsStatus>, 'state'> & {
+  state: GatewayHttpsStatus['state'] | 'disabled' | 'offline'
+  url?: string
+  caFile?: string
+  pendingCaFile?: string
+  verified?: boolean
+}
+
+export async function inspectBusinessGatewayHttps(dataRoot: string, verify = false): Promise<GatewayHttpsInspection> {
+  try {
+    const gateway = configuredGateway(dataRoot)
+    const settings = gatewayHttps(gateway?.https, gateway?.port)
+    if (!settings) {
+      if (gateway?.instances?.some((instance: { accessProtocol?: string }) => instance.accessProtocol === 'https-only')) {
+        throw new Error('仍有仅 HTTPS 实例，请恢复业务 HTTPS 配置')
+      }
+      return { state: 'disabled' }
+    }
+    const status = gatewayHttpsStatus(dataRoot)
+    const url = gatewayHttpsOrigin(settings).origin
+    if (!status || JSON.stringify(status.settings) !== JSON.stringify(settings)) {
+      return { state: 'offline', url, error: '运行中的网关尚未加载当前 HTTPS 配置' }
+    }
+    const directory = gatewayTlsDirectory(dataRoot)
+    const result = { ...status, url, caFile: status.caFingerprint ? join(directory, 'ca.crt') : undefined,
+      pendingCaFile: status.pendingCaFingerprint ? join(directory, 'ca.next.crt') : undefined }
+    if (!verify || !status.listening) return result
+    try {
+      await checkGatewayHttps(settings, gateway.host, gatewayCa(dataRoot), status.fingerprint)
+      return { ...result, verified: true }
+    } catch (error) {
+      return { ...result, state: 'failed', verified: false, error: (error as Error).message }
+    }
+  } catch (error) { return { state: 'failed', error: (error as Error).message } }
 }
 
 function validateReadyTimeout(timeoutMs: number) {
@@ -435,7 +478,7 @@ export async function restoreManagedProcess(original: State, command: string[], 
 export async function main(args = process.argv.slice(2)): Promise<number> {
   const [command, ...rest] = args
   if (!command || ['-h', '--help'].includes(command)
-    || ['prepare', 'start', 'stop', 'restart', 'status', 'autostart'].includes(command) && rest.some(arg => ['-h', '--help'].includes(arg))) {
+    || ['prepare', 'start', 'stop', 'restart', 'status', 'autostart', 'https'].includes(command) && rest.some(arg => ['-h', '--help'].includes(arg))) {
     console.log(`用法：
   dsh-platform prepare [--offline] [--build-only | --use-prebuilt]
   dsh-platform start [启动选项] [--dry-run]
@@ -443,6 +486,9 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
   dsh-platform stop
   dsh-platform status [--json]
   dsh-platform autostart enable|disable|status [--json]
+  dsh-platform https status [--json]
+  dsh-platform https stage-ca
+  dsh-platform https activate-ca SHA-256指纹
 
 启动选项：
   --host IPv4                  本机监听地址，默认沿用当前配置或自动确定
@@ -467,6 +513,25 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
   const dataRoot = defaultAssetRoot()
   process.env.HARNESS_PROGRAM_ROOT = programRoot
   process.env.HARNESS_ASSET_ROOT = dataRoot
+  if (command === 'https') {
+    const [action = 'status', ...options] = rest
+    if (action === 'status' && (!options.length || options.length === 1 && options[0] === '--json')) {
+      const result = await inspectBusinessGatewayHttps(dataRoot, true)
+      console.log(JSON.stringify(result, null, 2))
+      return ['failed', 'degraded', 'offline'].includes(result.state) || result.dependencyError ? 1 : 0
+    }
+    const fingerprint = action === 'activate-ca' && options[0]?.toUpperCase()
+    if (!(action === 'stage-ca' && !options.length)
+      && !(action === 'activate-ca' && options.length === 1 && fingerprint && /^(?:[0-9A-F]{2}:){31}[0-9A-F]{2}$/.test(fingerprint))) {
+      throw new Error('使用 https status、https stage-ca 或 https activate-ca SHA-256指纹')
+    }
+    const gateway = configuredGateway(dataRoot)
+    const settings = gatewayHttps(gateway?.https, gateway?.port)
+    if (!settings) throw new Error('当前环境尚未配置业务 HTTPS')
+    await requestGatewayHttps(dataRoot, settings, action as 'stage-ca' | 'activate-ca', fingerprint || undefined)
+    console.log(JSON.stringify(await inspectBusinessGatewayHttps(dataRoot, true), null, 2))
+    return 0
+  }
   if (command === 'autostart') {
     const [subcommand = 'status', ...autostartArgs] = rest
     if (autostartArgs.some(arg => arg !== '--json') || autostartArgs.filter(arg => arg === '--json').length > 1) throw new Error('自启动仅支持一次 --json')
@@ -499,7 +564,8 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     const owner = serviceOwner(dataRoot) ? 'systemd' : 'direct'
     const logSource = owner === 'systemd' ? `journalctl --user -u ${autostartService}` : state?.log
     const runtimeNodeHeapMb = state ? processHeapMb(state.pid) : undefined
-    console.log(flags.has('--json') ? JSON.stringify({ status, ...state, runtimeNodeHeapMb, owner, logSource, lastExit: existsSync(join(dataRoot, '.local/platform-service/last-exit.json')) ? json(join(dataRoot, '.local/platform-service/last-exit.json')) : undefined }, null, 2) : `${status}${state ? ` ${state.publicUrl ?? state.url}\nPID：${state.pid}\n堆启动配置：${state.nodeHeapMb === undefined ? '未知（旧启动记录）' : `${state.nodeHeapMb} MiB`}\n运行进程堆参数：${runtimeNodeHeapMb === undefined ? '未知（未读取到显式参数）' : `${runtimeNodeHeapMb} MiB`}\n日志：${logSource}` : ''}`)
+    const businessHttps = await inspectBusinessGatewayHttps(dataRoot)
+    console.log(flags.has('--json') ? JSON.stringify({ status, ...state, runtimeNodeHeapMb, owner, logSource, businessHttps, lastExit: existsSync(join(dataRoot, '.local/platform-service/last-exit.json')) ? json(join(dataRoot, '.local/platform-service/last-exit.json')) : undefined }, null, 2) : `${status}${state ? ` ${state.publicUrl ?? state.url}\nPID：${state.pid}\n堆启动配置：${state.nodeHeapMb === undefined ? '未知（旧启动记录）' : `${state.nodeHeapMb} MiB`}\n运行进程堆参数：${runtimeNodeHeapMb === undefined ? '未知（未读取到显式参数）' : `${runtimeNodeHeapMb} MiB`}\n日志：${logSource}\n业务 HTTPS：${businessHttps.state}${businessHttps.caWarning ? '，' + businessHttps.caWarning : ''}${businessHttps.error ? '，' + businessHttps.error : ''}` : ''}`)
     return 0
   }
   const address = command === 'stop' ? undefined : launchAddress(dataRoot, values['--host'], values['--port'], values['--public-url'])

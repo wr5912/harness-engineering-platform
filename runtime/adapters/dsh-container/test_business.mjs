@@ -290,6 +290,25 @@ test('业务渲染改独立bridge和回环映射，标准镜像及MCP配置保�
   assert.ok(!compose.services.dsh.volumes.some(item => /\/(?:agents|evolution|credentials)$/.test(item.source)))
 })
 
+test('业务实例的 HTTPS 链接独立于容器内的协调器地址，并与创建预览一致', t => {
+  const f = fixture(t)
+  writeFileSync(join(f.config.assetRoot, 'config/business-access.json'), JSON.stringify({ schemaVersion: 1, enabled: true, gateway: {
+    port: 53106,
+    publicOrigin: 'http://172.16.138.228:53106',
+    https: { ip: '172.16.138.228', listenPort: 53107, publicPort: 53107, issuer: { kind: 'internal' } },
+  } }))
+  const config = readBusinessLaunchConfig(f.file)
+  const publicUrl = 'https://172.16.138.228:53107/agents/soc/instances/business-test/'
+  const input = { ...f.input, accessProtocol: 'https-only', expectedPublicUrl: publicUrl }
+  const result = renderBusinessInstance(config, input)
+  const patch = yaml.load(result.patch)
+  assert.equal(patch.find(item => item.id === 'web-runtime').config.publicUrl, publicUrl)
+  assert.equal(result.runtimeConfig.coordinatorOrigin, 'http://host.docker.internal:53190')
+  assert.equal(result.registration.access_protocol, 'https-only')
+  assert.equal(result.registration.public_url, publicUrl)
+  assert.throws(() => renderBusinessInstance(config, { ...input, expectedPublicUrl: publicUrl.replace('53107', '53108') }), /与预览不一致/)
+})
+
 test('未迁移的凭据拒绝生成研究挂载，不回退到整个数据根', t => {
   const f = fixture(t)
   rmSync(mcpCredentialPaths(f.config.assetRoot).directory, { recursive: true })

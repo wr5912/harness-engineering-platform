@@ -1,6 +1,8 @@
 import { instanceDesiredSource, versionSources, VERSION_ID } from '../agents/version-source.ts'
 import { businessIdentity, businessSources, businessVersionCatalogAsync, runtimeSource } from '../agents/business-source.ts'
 import { instanceStateRoot, programRoot, workspaceIdentity, workspaceOwnsInstance } from '../workspace.ts'
+import { isBusinessAccessProtocol, type BusinessAccessProtocol } from '../business-control/access-protocol.ts'
+import { businessHttpsOption } from '../business-control/gateway-https-control.ts'
 import { businessGatewayEntry } from '../business-control/entry.ts'
 import { businessAccessPath, businessAccess, preflightGatewayRegistration } from '../business-control/registration.ts'
 import { pendingInstanceDelete } from '../business-control/instance.ts'
@@ -47,6 +49,8 @@ export interface InstanceActionRequest {
   /** 请求的工作区能力；可写能力必须由 Candidate 的 project_workspace 声明授权。 */
   workspace_mode?: 'read-only' | 'workspace-write'
   business_control?: boolean
+  access_protocol?: BusinessAccessProtocol
+  expected_access_url?: string
   access_mode?: 'authenticated' | 'anonymous'
   identity_mode?: 'development' | 'published'
   port?: number
@@ -382,7 +386,8 @@ async function runUpWithModelPolicy(assetRoot: string, args: string[], request: 
   } finally { await rm(directory, { recursive: true, force: true }) }
 }
 
-async function listSources(assetRoot: string, signal?: AbortSignal): Promise<{ sources: RegisteredSource[]; business_gateway_available: boolean }> {
+async function listSources(assetRoot: string, signal?: AbortSignal): Promise<{ sources: RegisteredSource[]; business_gateway_available: boolean;
+  business_https_available: boolean; business_https_detail: string }> {
   const sources: RegisteredSource[] = []
   const business = businessSources(assetRoot)
   const versions = await businessVersionCatalogAsync(assetRoot, Object.keys(business.sources), signal)
@@ -395,11 +400,13 @@ async function listSources(assetRoot: string, signal?: AbortSignal): Promise<{ s
       ...(source?.harness_runtime?.model_bindings?.main ? { model_binding: source.harness_runtime.model_bindings.main } : {}),
     })
   }
-  const businessGatewayAvailable = await businessAccess(assetRoot).then(() => true, () => false)
+  const access = await businessAccess(assetRoot).catch(() => undefined)
+  const tls = businessHttpsOption(assetRoot, access?.gateway)
   return { sources: sources.sort((a, b) => a.agent_id.localeCompare(b.agent_id)
       || Number(b.source_id.startsWith('business:')) - Number(a.source_id.startsWith('business:'))
       || b.experiment_id.localeCompare(a.experiment_id, 'en', { numeric: true })),
-    business_gateway_available: businessGatewayAvailable }
+    business_gateway_available: Boolean(access),
+    business_https_available: tls.available, business_https_detail: tls.detail }
 }
 
 async function manifestFor(assetRoot: string, name: string): Promise<Record<string, unknown> | null> {
@@ -428,7 +435,7 @@ async function listInstances(assetRoot: string, signal?: AbortSignal): Promise<{
   const result = await runDsh(assetRoot, ['ps', '--all'], signal)
   const parsed = JSON.parse(result.stdout || '{}') as { instances?: Record<string, unknown>[] }
   const observedAt = new Date().toISOString()
-  const gatewayRows = await businessAccess(assetRoot, false).then(value => value.gateway.instances as Record<string, unknown>[], () => [])
+  const gatewayRows = await businessAccess(assetRoot, false).then(value => value.gateway.instances, () => [])
   const gatewayUrl = (instance: Record<string, unknown>): string | undefined => {
     if (!instance.business_gateway || typeof instance.agent_id !== 'string' || typeof instance.name !== 'string') return undefined
     try { return businessGatewayEntry(assetRoot, instance.agent_id, instance.name) }
@@ -443,6 +450,7 @@ async function listInstances(assetRoot: string, signal?: AbortSignal): Promise<{
       ...(instance.business_gateway ? {
         access_mode: gatewayRows.find(row => row.instanceId === instance.name && row.agentId === instance.agent_id)?.accessMode ?? instance.access_mode,
         identity_mode: gatewayRows.find(row => row.instanceId === instance.name && row.agentId === instance.agent_id)?.identityMode ?? instance.identity_mode,
+        access_protocol: instance.access_protocol ?? 'http',
         access_url: gatewayUrl(instance),
       } : {}) }) as InstanceRecord),
   }
@@ -507,21 +515,30 @@ async function requestForUp(assetRoot: string, request: InstanceActionRequest, r
   const access = businessControl ? await businessAccess(assetRoot) : undefined
   if (request.access_mode && (!businessControl || request.operation !== 'create')) throw new Error('访问方式只能在创建受控实例时选择')
   if (request.identity_mode && (!businessControl || request.operation !== 'create')) throw new Error('智能体身份验证阶段只能在创建网关实例时选择')
-  const registered = (access?.gateway.instances as Record<string, unknown>[] | undefined)
+  if (request.access_protocol !== undefined && (!businessControl || request.operation !== 'create')) {
+    throw new Error('访问协议只能在创建业务网关实例时选择')
+  }
+  const registered = access?.gateway.instances
     ?.find(row => row.instanceId === request.name && row.agentId === manifest?.agent_id)
-  const recordedBusiness = manifest?.business_control as { launch_config_file?: unknown; config_file?: unknown; access_mode?: string; identity_mode?: string } | undefined
+  const recordedBusiness = manifest?.business_control as { launch_config_file?: unknown; config_file?: unknown; access_mode?: string; identity_mode?: string; access_protocol?: BusinessAccessProtocol } | undefined
   if (recordedBusiness && typeof recordedBusiness.launch_config_file !== 'string' && typeof recordedBusiness.config_file !== 'string') {
     throw new Error('此旧受控实例未记录启动配置路径；请先核对原启动配置，不自动替换为当前网关配置')
   }
   const accessMode = request.access_mode ?? (manifest ? (registered?.accessMode ?? recordedBusiness?.access_mode) === 'anonymous' ? 'anonymous' : 'authenticated' : 'anonymous')
   if (businessControl && access?.enabled !== true && accessMode !== 'anonymous') throw new Error('需要登录的实例尚未启用业务访问')
+  const accessProtocol = request.access_protocol ?? recordedBusiness?.access_protocol ?? 'http'
+  if (registered && (registered.accessProtocol ?? 'http') !== accessProtocol) throw new Error('实例访问协议与网关登记不一致')
+  if (accessProtocol === 'https-only' && request.operation === 'create') {
+    const tls = businessHttpsOption(assetRoot, access?.gateway)
+    if (!tls.available) throw new Error(tls.detail)
+  }
   const reloadStatus = (manifest?.asset_reload_attempt as { status?: string } | undefined)?.status
   const interruptedReload = reloadStatus === 'running' || reloadStatus === 'unknown'
   return {
     ...request, manifest,
     business_control: businessControl,
     ...(businessControl ? {
-      access_mode: accessMode,
+      access_mode: accessMode, access_protocol: accessProtocol,
       identity_mode: request.identity_mode ?? (manifest ? (registered?.identityMode ?? recordedBusiness?.identity_mode) === 'development' ? 'development' : 'published' : 'development'),
       ...(interruptedReload && typeof registered?.sourceDigest === 'string' ? { registered_source_digest: registered.sourceDigest } : {}),
     } : {}),
@@ -537,8 +554,10 @@ function upArgs(assetRoot: string, request: InstanceActionRequest & { manifest?:
   if (request.business_control) args.push('--business-control', request.manifest?.business_control?.launch_config_file
     || request.manifest?.business_control?.config_file || businessAccessPath(assetRoot))
   if (request.business_control && request.operation === 'create') {
-    args.push('--business-access-mode', request.access_mode!, '--business-identity-mode', request.identity_mode!)
+    args.push('--business-access-mode', request.access_mode!, '--business-identity-mode', request.identity_mode!,
+      '--business-access-protocol', request.access_protocol ?? 'http')
   }
+  if (request.expected_access_url) args.push('--expected-business-url', request.expected_access_url)
   if (request.port) args.push('--port', String(request.port))
   const sourceRef = instanceSourceRef(request.manifest)
   if (sourceRef) args.push('--source-ref', sourceRef)
@@ -592,9 +611,11 @@ async function previewOne(assetRoot: string, request: InstanceActionRequest, sig
     const agentId = await ensureRealSource(assetRoot, source, instanceSourceRef(prepared.manifest))
     const projected = await runUpWithModelPolicy(assetRoot, upArgs(assetRoot, { ...prepared, name, source }, true), prepared, agentId,
       modelPolicy, prepared.model_selection, undefined, registeredModelSnapshot(prepared.manifest), signal)
-    return { operation: request.operation, name, plan: JSON.parse(projected.result.stdout), retention: retention(request.operation),
+    const plan = JSON.parse(projected.result.stdout)
+    return { operation: request.operation, name, plan, retention: retention(request.operation),
       workspace_capability: prepared.workspace_capability,
-      ...(prepared.business_control ? { access_mode: prepared.access_mode, identity_mode: prepared.identity_mode } : {}),
+      ...(prepared.business_control ? { access_mode: prepared.access_mode, identity_mode: prepared.identity_mode,
+        access_protocol: prepared.access_protocol, access_url: plan.business_control?.public_url } : {}),
       model_selection: projected.model_selection, model_policy_hash: projected.model_policy_hash }
   }
   const deletion = request.operation === 'delete' ? await deleteRegistration(assetRoot, name) : undefined
@@ -698,13 +719,17 @@ async function runOne(assetRoot: string, request: InstanceActionRequest, signal?
         if (prepared.business_control) {
           const preview = await runUpWithModelPolicy(assetRoot, upArgs(assetRoot, { ...prepared, name, source }, true), prepared, agentId,
             modelPolicy, prepared.model_selection, request.expected_model_policy_hash, registeredModelSnapshot(prepared.manifest), signal)
-          const plan = JSON.parse(preview.result.stdout) as { business_control?: { source_digest?: string } }
+          const plan = JSON.parse(preview.result.stdout) as { business_control?: { source_digest?: string; public_url?: string } }
           if (!request.expected_source_digest || plan.business_control?.source_digest !== request.expected_source_digest) {
             throw new Error('业务来源摘要与预览不一致，请重新预览；本次未执行')
           }
+          if ((prepared.access_protocol === 'https-only' || request.expected_access_url !== undefined)
+            && (!request.expected_access_url || plan.business_control?.public_url !== request.expected_access_url)) {
+            throw new Error('业务实例入口与预览不一致，请重新预览')
+          }
           await preflightGatewayRegistration(assetRoot, { agentId, instanceId: name, sourceId: source,
             sourceDigest: request.expected_source_digest,
-            accessMode: prepared.access_mode, identityMode: prepared.identity_mode }, false, previousSourceDigest)
+            accessMode: prepared.access_mode, identityMode: prepared.identity_mode, accessProtocol: prepared.access_protocol }, false, previousSourceDigest)
         }
         signal?.throwIfAborted()
         // 写入开始后完成 CLI 与网关登记，连接中断不能中止父进程而遗留 Docker 操作和模型锁。
@@ -713,13 +738,15 @@ async function runOne(assetRoot: string, request: InstanceActionRequest, signal?
         if (prepared.business_control) {
           try {
             const manifest = await manifestFor(assetRoot, name)
-            const registration = manifest?.business_control as { source_digest?: string } | undefined
+            const registration = manifest?.business_control as { source_digest?: string; access_protocol?: BusinessAccessProtocol } | undefined
             const sourceDigest = registration?.source_digest
             if (manifest?.source_id !== source || manifest?.agent_id !== agentId
-              || !sourceDigest || sourceDigest !== request.expected_source_digest) {
+              || !sourceDigest || sourceDigest !== request.expected_source_digest
+              || (registration?.access_protocol ?? 'http') !== prepared.access_protocol) {
               throw new Error('受控实例启动后来源登记与预览不一致')
             }
-            businessGatewayEntry(assetRoot, agentId, name)
+            const entry = businessGatewayEntry(assetRoot, agentId, name)
+            if (request.expected_access_url !== undefined && entry !== request.expected_access_url) throw new Error('启动后的业务入口与预览不一致')
           } catch (error) {
             try { await runDsh(assetRoot, ['stop', name]) }
             catch { throw new Error(`实例已启动但网关登记失败，回退状态未知；请刷新实例与网关配置。${(error as Error).message}`) }
@@ -791,6 +818,15 @@ function actionRequest(payload: unknown): InstanceActionRequest {
     port: optionalPort(object.port),
     allow_missing_env: optionalBoolean(object.allow_missing_env, 'allow_missing_env'),
     business_control: optionalBoolean(object.business_control, 'business_control'),
+  }
+  if (object.access_protocol !== undefined) {
+    if (operation !== 'create' || !isBusinessAccessProtocol(object.access_protocol)) throw new Error('只可在创建时选择有效的访问协议')
+    request.access_protocol = object.access_protocol
+  }
+  if (object.expected_access_url !== undefined) {
+    if (!['create', 'start', 'restart'].includes(request.operation) || typeof object.expected_access_url !== 'string'
+      || !/^https?:\/\/[^\s]+$/.test(object.expected_access_url)) throw new Error('业务入口预览无效，请重新预览')
+    request.expected_access_url = object.expected_access_url
   }
   if (object.access_mode !== undefined) {
     if (!['authenticated', 'anonymous'].includes(String(object.access_mode))) throw new Error('访问方式无效')

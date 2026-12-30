@@ -626,7 +626,7 @@ test('平台省略网关参数仍创建匿名开发网关实例，原子登记�
   const callsBeforeConflict = readFileSync(join(fx.root, 'runtime/adapters/dsh-container/dsh-dev.calls'), 'utf8')
   const rejected = await handler('run', { ...restart, expected_source_id: source, expected_source_digest: refreshed.value.plan.business_control.source_digest }, signal)
   assert.equal(rejected.value.ok, false)
-  assert.match(rejected.value.error.message, /业务网关中同名实例的来源、访问方式或实例阶段不一致/)
+  assert.match(rejected.value.error.message, /业务网关中同名实例的来源、访问方式、协议或实例阶段不一致/)
   const mutatingCalls = value => value.trim().split('\n').map(line => JSON.parse(line))
     .filter(args => args[0] === 'stop' || args[0] === 'up' && !args.includes('--dry-run'))
   assert.deepEqual(mutatingCalls(readFileSync(join(fx.root, 'runtime/adapters/dsh-container/dsh-dev.calls'), 'utf8')),

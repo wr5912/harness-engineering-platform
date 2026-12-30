@@ -10,7 +10,7 @@ import { installRuntime } from './runtime.mts'
 import { dockerAvailable, findAvailableImage, loadImageArchive } from './image.mts'
 import { inspectDataRoot } from './data.mts'
 import { restoreRepository } from './repository.mts'
-import { prepareDeploymentFirewall } from './firewall.mts'
+import { deploymentAccessPorts, prepareDeploymentFirewall } from './firewall.mts'
 import { validatePlatformEntryUrl } from '../plugin/src/business-control/group-link.ts'
 import { copyDataState, initializeDeploymentInstanceState } from './state.mts'
 import { alignBusinessRepository, copyManagerState, restrictManagerCredentialPermissions, workspaceTargets } from './workspace.mts'
@@ -273,8 +273,7 @@ export function install(options: InstallOptions): InstallReport {
       const gatewayPath = join(dataRoot, 'config/business-access.json')
       const access = existsSync(gatewayPath) ? JSON.parse(readFileSync(gatewayPath, 'utf8')) : undefined
       try {
-        warnings.push(prepareDeploymentFirewall(options.host, [options.port,
-          ...(access?.enabled === true && access.gateway ? [access.gateway.port] : [])]))
+        warnings.push(prepareDeploymentFirewall(options.host, deploymentAccessPorts(options.port, access)))
       } catch (error) {
         throw new Error(`安装目录已保留；${error instanceof Error ? error.message : '防火墙配置失败'}`)
       }

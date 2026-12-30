@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { join } from 'node:path'
 import { isIP } from 'node:net'
 import type { BusinessGatewayConfig } from './gateway.ts'
+import { businessInstanceUrl, isBusinessAccessProtocol } from './access-protocol.ts'
 import { ensureBusinessSecret, prepareBusinessRuntimeFile } from './secret-file.ts'
 import { addressRequiresMigration, automaticAddress, rebasePlatformOperations } from './runtime-address.ts'
 
@@ -13,10 +14,8 @@ export function validateBusinessGateway(value: unknown): asserts value is Busine
     throw new Error('业务网关配置不完整，请核对 config/business-access.json 后重新启动平台')
   }
   if (gateway.instances.some(item => item.identityMode !== undefined && !['development', 'published'].includes(item.identityMode))) throw new Error('业务实例身份模式无效')
-  const origin = new URL(gateway.publicOrigin)
-  if (!['http:', 'https:'].includes(origin.protocol) || origin.username || origin.password || origin.href !== `${origin.origin}/`) {
-    throw new Error('业务网关 publicOrigin 必须是无路径和凭据的 HTTP(S) 地址')
-  }
+  if (gateway.instances.some(item => item.accessProtocol !== undefined && !isBusinessAccessProtocol(item.accessProtocol))) throw new Error('业务实例访问协议无效')
+  businessInstanceUrl(gateway, { agentId: 'gateway', instanceId: 'check' })
 }
 
 /** 初始化缺失字段；保留用户明确关闭的开关、现有登记和自定义网关地址。 */

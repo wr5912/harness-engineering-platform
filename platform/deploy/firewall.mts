@@ -1,5 +1,16 @@
 import { spawnSync } from 'node:child_process'
 import { isIP } from 'node:net'
+import { gatewayHttps } from '../plugin/src/business-control/access-protocol.ts'
+
+export function deploymentAccessPorts(port: number, access?: { enabled?: boolean; gateway?: { port: number; https?: unknown } }): number[] {
+  if (!access?.enabled || !access.gateway) return [port]
+  const ports = [port, access.gateway.port]
+  try {
+    const tls = gatewayHttps(access.gateway.https, access.gateway.port)
+    if (tls) ports.push(tls.listenPort)
+  } catch { /* HTTPS 配置错误由核验命令报告，保留 HTTP 启动。 */ }
+  return ports
+}
 
 /** 只开放部署所需的入口，不重载防火墙或暴露容器内部端口。 */
 export function prepareDeploymentFirewall(host: string, ports: number[]): string {

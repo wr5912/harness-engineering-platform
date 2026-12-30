@@ -10,6 +10,8 @@ import { businessGatewayEntry, checkBusinessGatewayEntry } from '../../../platfo
 import { effectiveBusinessAccess } from '../../../platform/plugin/src/business-control/runtime-address.ts'
 import { resolveBusinessInstance } from '../../../platform/plugin/src/business-control/instance.ts'
 import { preflightGatewayRegistration, updateGatewayRegistration } from '../../../platform/plugin/src/business-control/registration.ts'
+import { businessInstanceUrl, gatewayHttps, isBusinessAccessProtocol, type BusinessAccessProtocol } from '../../../platform/plugin/src/business-control/access-protocol.ts'
+import { requestGatewayHttps } from '../../../platform/plugin/src/business-control/gateway-https-control.ts'
 import { instanceStateRoot } from '../../../platform/plugin/src/workspace.ts'
 import { bindPlatformGroupConnection } from '../../../platform/plugin/src/mcp/connections.ts'
 import { mcpRuntimeCatalogPath, readMcpRuntimeCatalog } from '../../../platform/plugin/src/mcp/store.ts'
@@ -148,13 +150,16 @@ export interface BusinessRenderInput {
   name: string; agentId: string; workspaceId: string; sourceDigest: string; runtimeGeneration?: string
   identityMode?: 'development' | 'published'
   accessMode?: 'anonymous' | 'authenticated'
+  accessProtocol?: BusinessAccessProtocol
+  expectedPublicUrl?: string
   port: number; compose: string; profileManifest: string; basePath: string; presetId?: string; workspacePath?: string; runtimeSettings?: string; managedPatch?: string
   sourcePaths?: { managed: string }
 }
 
 interface BusinessTarget {
   agentId: string; name: string; identityMode?: 'development' | 'published'; accessMode?: 'anonymous' | 'authenticated'
-  startupModes?: { identity_mode: 'development' | 'published'; access_mode: 'anonymous' | 'authenticated' }
+  accessProtocol?: BusinessAccessProtocol
+  startupModes?: { identity_mode: 'development' | 'published'; access_mode: 'anonymous' | 'authenticated'; access_protocol?: BusinessAccessProtocol }
 }
 
 export function readLocalCapabilities(managed: string): { localTools: string[]; localModelRoutes: LocalModelRoute[] } {
@@ -221,9 +226,16 @@ function businessLaunchModes(access: any, target?: BusinessTarget) {
     || previous && target?.identityMode && previous.identityMode !== target.identityMode) throw new Error('业务实例身份模式无效')
   if ([previous?.accessMode, target?.accessMode].some(mode => mode !== undefined && !['anonymous', 'authenticated'].includes(mode))
     || previous && target?.accessMode && previous.accessMode !== target.accessMode) throw new Error('业务实例访问方式无效')
+  const recordedProtocol = target?.startupModes?.access_protocol ?? (target?.startupModes ? 'http' : undefined)
+  const registeredProtocol = selected ? selected.accessProtocol ?? 'http' : undefined
+  if ([recordedProtocol, registeredProtocol, target?.accessProtocol].some(mode => mode !== undefined && !isBusinessAccessProtocol(mode))
+    || new Set([recordedProtocol, registeredProtocol, target?.accessProtocol].filter(mode => mode !== undefined)).size > 1) {
+    throw new Error('业务实例访问协议与登记不一致')
+  }
+  const accessProtocol = registeredProtocol ?? recordedProtocol ?? target?.accessProtocol ?? 'http'
   const identityMode = previous?.identityMode ?? target?.identityMode ?? 'published'
   return { registered: Boolean(selected), development: identityMode === 'development', identityMode,
-    accessMode: previous?.accessMode ?? target?.accessMode ?? 'authenticated' }
+    accessMode: previous?.accessMode ?? target?.accessMode ?? 'authenticated', accessProtocol }
 }
 
 function isUnrestrictedLaunch(access: any, target?: BusinessTarget): boolean { return isUnrestrictedBusinessAccess(businessLaunchModes(access, target)) }
@@ -302,7 +314,10 @@ export function renderBusinessInstance(config: BusinessLaunchConfig, input: Busi
   }
   const capabilities = readLocalCapabilities(input.sourcePaths?.managed ?? dirname(input.profileManifest))
   const runtimeGeneration = input.runtimeGeneration ?? randomUUID()
-  const businessBasePath = `/agents/${input.agentId}/instances/${input.name}/`
+  const publicUrl = businessInstanceUrl({ ...access.gateway, publicOrigin: config.coordinatorOrigin },
+    { agentId: input.agentId, instanceId: input.name, accessProtocol: modes.accessProtocol })
+  if (input.expectedPublicUrl && input.expectedPublicUrl !== publicUrl) throw new Error('业务实例入口与预览不一致，请重新预览')
+  const businessBasePath = new URL(publicUrl).pathname
   const runtimeConfig = {
     assetRoot: containerAssets, stateRoot: '/var/lib/dsh/business-control-state', ...(!unrestricted ? { sharedSecretFile: containerSecret } : {}),
     coordinatorOrigin: config.coordinatorOrigin, basePath: businessBasePath,
@@ -332,7 +347,7 @@ export function renderBusinessInstance(config: BusinessLaunchConfig, input: Busi
   const patch = [
     { id: 'webserver', config: { host: '0.0.0.0', port: input.port, compression: 'gzip', compressionLevel: 1, compressionThresholdBytes: 1024 } },
     ...connectionPatches,
-    { id: 'web-runtime', config: { publicUrl: new URL(businessBasePath, config.coordinatorOrigin).href } },
+    { id: 'web-runtime', config: { publicUrl } },
     ...(manager ? [{ id: manager.id, disabled: true }] : []),
     ...createBusinessRuntimePatch(runtimeConfig, `${containerPlugin}/business/runtime.js`,
       manager ? `${containerPlugin}/business/mcp-manager.js` : undefined, managerConfig),
@@ -385,7 +400,7 @@ export function renderBusinessInstance(config: BusinessLaunchConfig, input: Busi
   )
   return { compose: yaml.dump(compose, { lineWidth: -1, noRefs: true }), patch: yaml.dump(patch, { lineWidth: -1, noRefs: true, schema: patchSchema }),
     registration: { runtime_generation: runtimeGeneration, source_digest: input.sourceDigest,
-      access_mode: modes.accessMode, identity_mode: modes.identityMode,
+      access_mode: modes.accessMode, identity_mode: modes.identityMode, access_protocol: modes.accessProtocol, public_url: publicUrl,
       origin: `http://127.0.0.1:${input.port}`, scheduling_supported: true },
     runtimeConfig, localModelRoutes: capabilities.localModelRoutes }
 }
@@ -414,7 +429,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     }
     if (process.argv[2] === '--preflight-registration') {
       const input = JSON.parse(readFileSync(0, 'utf8'))
-      await preflightGatewayRegistration(resolve(process.argv[3]!), input.registration, false, input.previousSourceDigest)
+      const assetRoot = resolve(process.argv[3]!)
+      await preflightGatewayRegistration(assetRoot, input.registration, false, input.previousSourceDigest)
+      if (input.registration.accessProtocol === 'https-only') {
+        const { gateway } = JSON.parse(readFileSync(join(assetRoot, 'config/business-access.json'), 'utf8'))
+        const settings = gatewayHttps(gateway?.https, gateway?.port)
+        if (!settings) throw new Error('业务网关尚未配置 HTTPS')
+        await requestGatewayHttps(assetRoot, settings)
+      }
       console.log(JSON.stringify({ valid: true }))
       process.exit(0)
     }
@@ -423,7 +445,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       const { manifest } = JSON.parse(readFileSync(0, 'utf8'))
       const registration = { agentId: manifest.agent_id, instanceId, sourceId: manifest.source_id,
         sourceDigest: manifest.business_control?.source_digest, accessMode: manifest.business_control?.access_mode,
-        identityMode: manifest.business_control?.identity_mode }
+        identityMode: manifest.business_control?.identity_mode, accessProtocol: manifest.business_control?.access_protocol }
       if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(instanceId)
         || [registration.agentId, registration.sourceId, registration.sourceDigest].some(value => typeof value !== 'string' || !value)) {
         throw new Error('受控实例来源登记不完整，请先核对实例与网关配置')
@@ -439,7 +461,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       const manifest = JSON.parse(readFileSync(join(instanceStateRoot(assetRoot), instanceId, 'instance.json'), 'utf8'))
       const registration = { agentId: manifest.agent_id, instanceId, sourceId: manifest.source_id,
         sourceDigest: manifest.business_control?.source_digest, accessMode: manifest.business_control?.access_mode,
-        identityMode: manifest.business_control?.identity_mode }
+        identityMode: manifest.business_control?.identity_mode, accessProtocol: manifest.business_control?.access_protocol }
       resolveBusinessInstance(assetRoot, registration)
       await updateGatewayRegistration(assetRoot, registration, false, process.argv[5])
       console.log(JSON.stringify({ url: businessGatewayEntry(assetRoot, registration.agentId, instanceId) }))
@@ -462,8 +484,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const access = JSON.parse(readFileSync(join(config.assetRoot, 'config/business-access.json'), 'utf8'))
     const modes = businessLaunchModes(access, input)
     if (input?.compose && input?.sourcePaths && businessSourceDigest(input.sourcePaths) !== input.sourceDigest) throw new Error('业务资产在计划后已改变')
+    const publicUrl = input?.agentId && input?.name ? businessInstanceUrl({ ...access.gateway, publicOrigin: config.coordinatorOrigin },
+      { agentId: input.agentId, instanceId: input.name, accessProtocol: modes.accessProtocol }) : undefined
     console.log(JSON.stringify(input?.compose ? renderBusinessInstance(config, input) : {
-      valid: true, assetRoot: config.assetRoot, pluginRoot: config.pluginRoot, ...modes,
+      valid: true, assetRoot: config.assetRoot, pluginRoot: config.pluginRoot, ...modes, publicUrl,
       ...(input?.sourcePaths ? { sourceDigest: businessSourceDigest(input.sourcePaths) } : {}),
     }))
   } catch (error) {
@@ -472,7 +496,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       'MCP manager 声明冲突或缺少连接列表', 'MCP 连接身份无效或重复',
       '业务数据根或共享密钥文件无效', '业务访问配置尚未启用', '协调器必须使用不含路径和凭据的 HTTP 来源地址',
       '业务实例身份模式无效',
-      '业务实例访问方式无效',
+      '业务实例访问方式无效', '业务实例访问协议与登记不一致',
+      '业务实例入口与预览不一致，请重新预览', '业务网关尚未配置 HTTPS', '业务 HTTPS 需要固定 IP 和内部 CA 签发配置',
+      '业务 HTTPS 需要与 HTTP 不同的有效端口',
       '业务实例创建模式快照无效',
       'bridge 容器不能使用宿主回环地址访问协调器；请配置可达宿主地址', '业务插件根路径无效',
       '业务 Runtime 插件尚未构建', '业务 MCP manager 插件尚未构建', '业务来源 MCP 配置种子无效',
@@ -492,7 +518,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       '实例名必须是小写 kebab-case',
       '业务网关配置持续被占用或保存锁未释放；请稍后重试并核对配置锁',
     ])
-    const reason = error instanceof Error && (known.has(error.message) || ['--preflight-unregister', '--unregister', '--prepare-mounts'].includes(process.argv[2]!)) ? error.message
+    const reason = error instanceof Error && (known.has(error.message) || ['--preflight-registration', '--preflight-unregister', '--unregister', '--prepare-mounts'].includes(process.argv[2]!)) ? error.message
       : ['--entry', '--check-entry'].includes(process.argv[2]!) ? '业务网页入口配置或实例登记读取失败，请核对当前数据工作区与网关登记'
         : '业务启动配置或来源文件解析失败'
     console.error(`BUSINESS_STARTUP_ERROR:${reason}`)

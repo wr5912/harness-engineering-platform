@@ -120,7 +120,7 @@ function copyData(dataRoot: string, staging: string, assets: string, workingTree
   const repository = snapshotRepository(dataRoot, target, join(staging, bundlePaths.repositories, 'data.bundle'), workingTree)
   removeTree(join(target, '.git'))
   copyDataState(dataRoot, target, !externalHome, [
-    '.local/asset-dependencies', '.local/artifacts/agent-deployments',
+    '.local/asset-dependencies', '.local/artifacts/agent-deployments', '.local/gateway-tls',
     `.local/platform-home/${managerSubscriptionsState}`, ...deploymentInstanceStatePaths,
   ], true)
   if (!externalHome) restrictManagerCredentialPermissions(join(target, '.local/platform-home'))

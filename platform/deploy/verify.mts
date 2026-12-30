@@ -3,7 +3,8 @@ import { execFile, spawnSync } from 'node:child_process'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { inspectDataRoot } from './data.mts'
-import { managedState, ownsPort } from '../lifecycle.mts'
+import { inspectBusinessGatewayHttps, managedState, ownsPort } from '../lifecycle.mts'
+import { gatewayHttps, gatewayHttpsOrigin } from '../plugin/src/business-control/access-protocol.ts'
 import { managerWorkspaceRoot, workspaceIdentity } from '../plugin/src/workspace.ts'
 import { sha256File, type Manifest } from './manifest.mts'
 import { validateBusinessGateway } from '../plugin/src/business-control/configuration.ts'
@@ -80,6 +81,16 @@ export async function verifyDeployment(options: VerifyOptions): Promise<{ checks
   } catch (error) {
     checks.push({ id: 'business-gateway', status: 'mismatch', detail: error instanceof Error ? error.message : '业务网关配置无效' })
   }
+  try {
+    const gateway = JSON.parse(readFileSync(join(dataRoot, 'config/business-access.json'), 'utf8')).gateway
+    const settings = gatewayHttps(gateway?.https, gateway?.port)
+    if (!settings && gateway?.instances?.some((instance: { accessProtocol?: string }) => instance.accessProtocol === 'https-only')) {
+      throw new Error('仍有仅 HTTPS 实例，请恢复业务 HTTPS 配置')
+    }
+    checks.push({ id: 'business-https', status: 'ok', detail: settings ? gatewayHttpsOrigin(settings).origin : '业务 HTTPS 未启用' })
+  } catch (error) {
+    checks.push({ id: 'business-https', status: 'mismatch', detail: (error as Error).message })
+  }
   checks.push({
     id: 'workspace-assets',
     status: data.missing.length === 0 ? 'ok' : 'missing',
@@ -152,6 +163,23 @@ export async function verifyDeployment(options: VerifyOptions): Promise<{ checks
       checks.push({ id: 'online-business-gateway', status: 'mismatch', detail: error instanceof Error ? error.message : '业务网关监听核验失败' })
     }
     try {
+      const state = managedState(dataRoot, prefix)
+      const tls = await inspectBusinessGatewayHttps(dataRoot, true)
+      if (tls.state === 'disabled') checks.push({ id: 'online-business-https', status: 'ok', detail: '业务 HTTPS 未启用' })
+      else {
+        if (!state || !tls.pid || !tls.settings || tls.dependencyError) {
+          throw new Error(tls.error ?? tls.dependencyError ?? '业务 HTTPS 配置尚未加载')
+        }
+        if (tls.state === 'awaiting-creation' && !tls.instances) {
+          checks.push({ id: 'online-business-https', status: 'ok', detail: `${tls.url}，等待首次创建签发证书` })
+        } else if (tls.verified && tls.state === 'ready') {
+          const gateway = JSON.parse(readFileSync(join(dataRoot, 'config/business-access.json'), 'utf8')).gateway
+          if (!ownsPort(state.pid, gateway.host, tls.settings.listenPort)) throw new Error('HTTPS 端口未由当前平台进程监听')
+          checks.push({ id: 'online-business-https', status: 'ok', detail: `${tls.url}，已核对 TLS 信任链、IP SAN 与证书指纹` })
+        } else throw new Error(tls.error ?? `业务 HTTPS 当前状态 ${tls.state}`)
+      }
+    } catch (error) { checks.push({ id: 'online-business-https', status: 'mismatch', detail: (error as Error).message }) }
+    try {
       if (!['online-workspace', 'online-business-gateway'].every(id => checks.find(check => check.id === id)?.status === 'ok')) throw new Error('平台与业务网关归属尚未通过核对，未执行实例入口检查')
       const entries = await checkRunningBusinessEntries(prefix, dataRoot)
       const failed = entries.filter(entry => !entry.ready)
@@ -159,5 +187,5 @@ export async function verifyDeployment(options: VerifyOptions): Promise<{ checks
         detail: failed.length ? failed.map(entry => `${entry.name}：${entry.detail}`).join('；') : `已核对 ${entries.length} 个运行中业务实例的网页入口与接入版本` })
     } catch (error) { checks.push({ id: 'online-business-instances', status: 'mismatch', detail: `运行中业务实例入口检查失败：${error instanceof Error ? error.message : error}` }) }
   }
-  return { checks, onlineVerified: Boolean(options.url && ['online-workspace', 'online-business-gateway', 'online-business-instances'].every(id => checks.find(check => check.id === id)?.status === 'ok')), ok: checks.every(check => check.status === 'ok') }
+  return { checks, onlineVerified: Boolean(options.url && ['online-workspace', 'online-business-gateway', 'online-business-https', 'online-business-instances'].every(id => checks.find(check => check.id === id)?.status === 'ok')), ok: checks.every(check => check.status === 'ok') }
 }

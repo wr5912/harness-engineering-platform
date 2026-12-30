@@ -335,7 +335,13 @@ function freezeInstanceOperation(input: MapValue, preview: any): MapValue {
       }
       const frozen: MapValue = { ...input, business_control: true, expected_source_id: source, port, model_selection: selected,
         expected_model_policy_hash: hash, expected_source_digest: digest }
+      if (value.access_protocol === 'https-only') {
+        if (typeof value.access_url !== 'string' || !value.access_url.startsWith('https://')) throw new Error('业务实例预览缺少 HTTPS 入口，请重新核对')
+        frozen.expected_access_url = value.access_url
+      }
       if (input.operation === 'create') {
+        if (input.access_protocol && input.access_protocol !== (value.access_protocol ?? 'http')) throw new Error('业务实例协议与预览不一致，请重新核对')
+        frozen.access_protocol = value.access_protocol ?? 'http'
         if (!['authenticated', 'anonymous'].includes(value.access_mode)) throw new Error('业务实例预览缺少访问方式，请重新核对')
         if (!['development', 'published'].includes(value.identity_mode)) throw new Error('业务实例预览缺少身份验证阶段，请重新核对')
         frozen.access_mode = value.access_mode

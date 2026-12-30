@@ -5,6 +5,8 @@ import { request as httpsRequest } from 'node:https'
 import { BUSINESS_TRANSPORT_HEADER, BUSINESS_TRANSPORT_VERSION } from './contracts.ts'
 import { resolveBusinessInstance } from './instance.ts'
 import { effectiveBusinessAccess } from './runtime-address.ts'
+import { businessInstanceUrl } from './access-protocol.ts'
+import { gatewayCa } from './gateway-https-control.ts'
 
 /** CLI 与实例管理共用同一业务公开入口合同。 */
 export function businessGatewayEntry(assetRoot: string, agentId: string, instanceId: string): string {
@@ -13,9 +15,7 @@ export function businessGatewayEntry(assetRoot: string, agentId: string, instanc
   const selected = gateway?.instances?.find((value: { agentId: string; instanceId: string }) => value.agentId === agentId && value.instanceId === instanceId)
   if (!selected || access.enabled !== true && selected.accessMode !== 'anonymous') throw new Error('实例未向业务网关开放')
   resolveBusinessInstance(assetRoot, selected)
-  const origin = new URL(gateway.publicOrigin)
-  if (!['http:', 'https:'].includes(origin.protocol) || origin.username || origin.password || origin.pathname !== '/' || origin.search || origin.hash) throw new Error('业务网关公开来源无效')
-  return `${origin.origin}/agents/${agentId}/instances/${instanceId}/`
+  return businessInstanceUrl(gateway, selected)
 }
 
 export interface BusinessEntryCheck {
@@ -23,10 +23,10 @@ export interface BusinessEntryCheck {
 }
 
 /** 不使用系统代理、不跟随重定向；只核验 HTTP 入口，浏览器交互另行验收。 */
-function entryResponse(url: string): Promise<{ status: number; type: string; version?: string }> {
+function entryResponse(url: string, ca?: string): Promise<{ status: number; type: string; version?: string }> {
   return new Promise((resolve, reject) => {
     const request = (url.startsWith('https:') ? httpsRequest : httpRequest)(url, {
-      method: 'GET', headers: { accept: 'text/html' }, signal: AbortSignal.timeout(5000),
+      method: 'GET', headers: { accept: 'text/html' }, ...(ca ? { ca } : {}), signal: AbortSignal.timeout(5000),
     }, async response => {
       const header = response.headers[BUSINESS_TRANSPORT_HEADER]
       let version = Array.isArray(header) ? header[0] : header
@@ -57,7 +57,7 @@ export async function checkBusinessGatewayEntry(assetRoot: string, agentId: stri
   let stage = '业务网关'
   let checkedUrl = url
   try {
-    const entry = await entryResponse(url)
+    const entry = await entryResponse(url, selected.accessProtocol === 'https-only' ? gatewayCa(assetRoot) : undefined)
     const anonymous = selected.accessMode === 'anonymous'
     if (entry.status !== (anonymous ? 200 : 401)) {
       // 网关自身也可能拒绝请求；缺少响应头时核对 Runtime，避免误报为未重载。

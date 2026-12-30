@@ -6,7 +6,7 @@ import { managedState, ownsPort } from '../lifecycle.mts'
 import { inspectBundle, install, type InstallOptions, type InstallReport } from './install.mts'
 import { activationSnapshot } from './remote-update.mts'
 import { readUpdateActivity } from './update.mts'
-import { prepareDeploymentFirewall } from './firewall.mts'
+import { deploymentAccessPorts, prepareDeploymentFirewall } from './firewall.mts'
 import { workspaceTargets } from './workspace.mts'
 import { platformAddressArgs } from '../plugin/src/business-control/runtime-address.ts'
 
@@ -68,8 +68,7 @@ export async function updateBundle(options: InstallOptions): Promise<InstallRepo
       if (options.host) {
         const accessPath = join(dataRoot, 'config/business-access.json')
         const access = existsSync(accessPath) ? JSON.parse(readFileSync(accessPath, 'utf8')) : undefined
-        installed.warnings.push(prepareDeploymentFirewall(options.host, [options.port,
-          ...(access?.enabled === true && access.gateway ? [access.gateway.port] : [])]))
+        installed.warnings.push(prepareDeploymentFirewall(options.host, deploymentAccessPorts(options.port, access)))
       }
       command(['start', ...address])
       const current = managedState(dataRoot, prefix)

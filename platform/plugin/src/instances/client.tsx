@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import type { BusinessAccessProtocol } from '../business-control/access-protocol.ts'
 import type { MouseEvent } from 'react'
 import { useQueuedRefresh } from '../realtime/refresh.ts'
 import type { ModelCatalog, ModelSelection } from '@deepseek-ai/dsh-api-session-controller'
@@ -31,6 +32,7 @@ interface InstanceRow {
   port?: number
   business_gateway?: boolean
   access_mode?: 'authenticated' | 'anonymous'
+  access_protocol?: BusinessAccessProtocol
   identity_mode?: 'development' | 'published'
   access_url?: string
   lan_access?: boolean
@@ -80,12 +82,14 @@ interface ActionRequest {
   expected_source_id?: string
   expected_instance_id?: string
   expected_source_digest?: string
+  expected_access_url?: string
   expected_asset_digest?: string
   expected_generation_digest?: string
   expected_state?: string
   port?: number
   business_control?: boolean
   access_mode?: 'authenticated' | 'anonymous'
+  access_protocol?: BusinessAccessProtocol
   identity_mode?: 'development' | 'published'
   model_selection?: ModelSelection
   expected_model_policy_hash?: string
@@ -106,7 +110,7 @@ interface Receipt {
   operation_id?: string
   requested_source_id?: string
   model_selection?: ModelSelection
-  registration?: { status: 'checking' | 'verified' | 'unknown'; observed?: Pick<InstanceRow, 'source_id' | 'state' | 'business_gateway' | 'access_mode' | 'identity_mode' | 'access_url' | 'asset_status'> | null; checked_at?: string }
+  registration?: { status: 'checking' | 'verified' | 'unknown'; observed?: Pick<InstanceRow, 'source_id' | 'state' | 'business_gateway' | 'access_mode' | 'access_protocol' | 'identity_mode' | 'access_url' | 'asset_status'> | null; checked_at?: string }
   value?: unknown
   error?: { code?: string; message: string; details?: { stage?: string; path?: string; reason?: string; next_action?: string } }
 }
@@ -138,7 +142,7 @@ interface OperationPreview {
   name: string
   operation: Operation
   ok: boolean
-  value?: { name: string; operation: Operation; plan?: Record<string, unknown>; source_id?: string; instance_id?: string; port?: number; retention?: Record<string, string>; model_selection?: ModelSelection; model_policy_hash?: string; observed_state?: string; observed_at?: string; access_mode?: 'authenticated' | 'anonymous'; identity_mode?: 'development' | 'published' }
+  value?: { name: string; operation: Operation; plan?: Record<string, unknown>; source_id?: string; instance_id?: string; port?: number; retention?: Record<string, string>; model_selection?: ModelSelection; model_policy_hash?: string; observed_state?: string; observed_at?: string; access_protocol?: BusinessAccessProtocol; access_url?: string; access_mode?: 'authenticated' | 'anonymous'; identity_mode?: 'development' | 'published' }
   error?: Receipt['error']
 }
 
@@ -249,8 +253,9 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
   const actionOpener = useRef<HTMLElement | null>(null)
   const createOpener = useRef<HTMLElement | null>(null)
   const runtimeImageOpener = useRef<HTMLElement | null>(null)
-  const [form, setForm] = useState<{ name: string; source: string; port: string; access_mode: 'authenticated' | 'anonymous'; identity_mode: 'development' | 'published' }>({ name: '', source: '', port: '', access_mode: 'anonymous', identity_mode: 'development' })
+  const [form, setForm] = useState<{ name: string; source: string; port: string; access_protocol: BusinessAccessProtocol; access_mode: 'authenticated' | 'anonymous'; identity_mode: 'development' | 'published' }>({ name: '', source: '', port: '', access_protocol: 'http', access_mode: 'anonymous', identity_mode: 'development' })
   const [businessGatewayAvailable, setBusinessGatewayAvailable] = useState(false)
+  const [businessHttps, setBusinessHttps] = useState({ available: false, detail: '' })
   const [sources, setSources] = useState<SourceOption[]>([])
   const [agents, setAgents] = useState<AgentOption[]>([])
   const [models, setModels] = useState<ModelList | null>(null)
@@ -444,15 +449,20 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
     setSourceLoading(true)
     setSourceError('')
     const [sourceResult, agentResult] = await Promise.allSettled([
-      call<{ sources: SourceOption[]; business_gateway_available?: boolean }>('sources', {}),
+      call<{ sources: SourceOption[]; business_gateway_available?: boolean; business_https_available?: boolean; business_https_detail?: string }>('sources', {}),
       rpc.call(CHANNEL, 'agents/list', {}).then(result => {
         if (!result.ok) throw new Error(result.error.message)
         return result.value as { agents: AgentOption[] }
       }),
     ])
     if (request !== sourceRequest.current) return
-    if (sourceResult.status === 'fulfilled') { setSources(sourceResult.value.sources); setBusinessGatewayAvailable(sourceResult.value.business_gateway_available === true); setSourcesLoaded(true) }
-    else { setBusinessGatewayAvailable(false); setSourceError(sourceResult.reason instanceof Error ? sourceResult.reason.message : String(sourceResult.reason)) }
+    if (sourceResult.status === 'fulfilled') {
+      setSources(sourceResult.value.sources)
+      setBusinessGatewayAvailable(sourceResult.value.business_gateway_available === true)
+      setBusinessHttps({ available: sourceResult.value.business_https_available === true, detail: sourceResult.value.business_https_detail ?? '' })
+      setSourcesLoaded(true)
+    }
+    else { setBusinessGatewayAvailable(false); setBusinessHttps({ available: false, detail: '' }); setSourceError(sourceResult.reason instanceof Error ? sourceResult.reason.message : String(sourceResult.reason)) }
     if (agentResult.status === 'fulfilled') setAgents(agentResult.value.agents)
     setSourceLoading(false)
   }
@@ -691,7 +701,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
       source: form.source,
       port: form.port ? Number(form.port) : undefined,
       business_control: true,
-      access_mode: form.access_mode,
+      access_mode: form.access_mode, access_protocol: form.access_protocol,
       identity_mode: form.identity_mode,
       ...(createModel && (createModelDraft !== undefined || !chosenSource?.model_binding) ? { model_selection: createModel } : {}),
     }
@@ -813,7 +823,15 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
             skipped.push({ ...item, ok: false, status: 'not_dispatched', error: { message } })
             return { ...result, ok: false, error: { message } }
           }
+          const url = result.value.access_url
+          if ((item.access_protocol && item.access_protocol !== result.value.access_protocol)
+            || (result.value.access_protocol === 'https-only' && !url?.startsWith('https://'))) {
+            const message = '预览未确认业务实例的访问协议和入口，请重新预览。'
+            skipped.push({ ...item, ok: false, status: 'not_dispatched', error: { message } })
+            return { ...result, ok: false, error: { message } }
+          }
           frozen.push({ ...item, model_selection: selected, expected_model_policy_hash: hash, expected_source_id: source,
+            ...(url ? { expected_access_url: url } : {}),
             ...(typeof sourceDigest === 'string' ? { expected_source_digest: sourceDigest } : {}), port: plannedPort as number })
         } else if (operation === 'reload') {
           const asset = result.value.plan?.current_asset_digest
@@ -1181,6 +1199,10 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
         <label className="instance-field">访问方式<select aria-label="访问方式" value={form.access_mode} onChange={event => updateForm({ ...form, access_mode: event.target.value as 'authenticated' | 'anonymous' })} className="instance-field-input">
           <option value="authenticated">经过网关，需要登录</option><option value="anonymous">经过网关，无需认证（共享数据和会话）</option>
         </select><span className="instance-field-hint">无需登录时，所有访问者共享此实例的历史会话、任务与工作区数据。未发布实例不做风险评估，网关全部放行。</span></label>
+        <label className="instance-field">访问协议<select aria-label="访问协议" value={form.access_protocol}
+          onChange={event => updateForm({ ...form, access_protocol: event.target.value as BusinessAccessProtocol })} className="instance-field-input">
+          <option value="http">HTTP（默认）</option><option value="https-only" disabled={!businessHttps.available}>仅 HTTPS</option>
+        </select>{businessHttps.detail && (!businessHttps.available || form.access_protocol === 'https-only') && <span className="instance-field-hint">{businessHttps.detail}</span>}</label>
         <div className="instance-create-model" aria-label="设置新实例默认模型">
           <div className="instance-create-model-heading"><strong>此实例默认模型</strong>{modelError && <button type="button" className="instance-button" disabled={modelLoading} onClick={() => void loadModels()}>刷新模型{modelLoading ? <LoadingIndicator label="读取业务模型目录" /> : null}</button>}</div>
           <p className="instance-field-hint">{chosenSource?.model_binding && createModelDraft === undefined ? '使用所选版本的主角色模型绑定；此实例也可另选已配置模型。' : '版本未绑定模型时使用“设置 → 模型”的业务统一默认；此实例也可另选已配置模型。'}</p>
@@ -1193,7 +1215,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
         </>}
         <p className="instance-create-impact">将创建独立实例；现有业务实例不会因创建操作而停止或切换版本。</p>
         </div>
-        <footer className="instance-dialog-actions"><button type="button" onClick={() => setCreating(false)} className="instance-button">取消</button>{chosenSource?.profile === 'sdk' ? <button type="button" className="harness-primary" disabled={busy || !form.name || !chosenSource.selectable || sourceLoading} onClick={() => { setCreating(false); openSdk({ name: form.name, source_id: form.source, agent_id: chosenSource.agent_id }) }}>前往 SDK 调试</button> : <button type="button" className="harness-primary" disabled={busy || !businessGatewayAvailable || !form.name || !form.source || Boolean(sourceFieldError) || sourceLoading || modelLoading || Boolean(createModelIssue) || !currentSourceRun || currentSourceRun.loading} onClick={() => prepare('create', [])}>查看创建预览</button>}</footer>
+        <footer className="instance-dialog-actions"><button type="button" onClick={() => setCreating(false)} className="instance-button">取消</button>{chosenSource?.profile === 'sdk' ? <button type="button" className="harness-primary" disabled={busy || !form.name || !chosenSource.selectable || sourceLoading} onClick={() => { setCreating(false); openSdk({ name: form.name, source_id: form.source, agent_id: chosenSource.agent_id }) }}>前往 SDK 调试</button> : <button type="button" className="harness-primary" disabled={busy || !businessGatewayAvailable || (form.access_protocol === 'https-only' && !businessHttps.available) || !form.name || !form.source || Boolean(sourceFieldError) || sourceLoading || modelLoading || Boolean(createModelIssue) || !currentSourceRun || currentSourceRun.loading} onClick={() => prepare('create', [])}>查看创建预览</button>}</footer>
         </>}
       </dialog>
       <dialog ref={runtimeImageDialog} id="runtime-image-picker" aria-labelledby="runtime-image-picker-title" className="instance-dialog runtime-image-dialog" onCancel={event => { event.preventDefault(); setRuntimeImageOpen(false) }}>
@@ -1290,7 +1312,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
                     title={item.state !== 'running' ? '实例运行后可访问' : item.business_gateway ? item.access_mode === 'anonymous' ? '经业务网关打开；无需登录' : '经业务网关打开；需要业务用户登录' : item.lan_access ? '在新标签页打开' : '仅宿主机浏览器可访问'}>
                     {opening.has(item.name) ? '正在打开…' : '打开 Web'}
                   </button>
-                  <div className="instance-muted instance-access-note">{item.state !== 'running' ? '实例运行后可访问' : !item.port ? '未记录端口' : item.business_gateway ? `${item.identity_mode === 'development' ? '开发调试' : '对外服务'} · 经统一网关 · ${item.access_mode === 'anonymous' ? '无需登录' : '需个人登录'}` : !item.lan_access ? '仅宿主机' : null}</div>
+                  <div className="instance-muted instance-access-note">{item.state !== 'running' ? '实例运行后可访问' : !item.port ? '未记录端口' : item.business_gateway ? `${item.identity_mode === 'development' ? '开发调试' : '对外服务'} · ${item.access_protocol === 'https-only' ? '仅 HTTPS' : 'HTTP'} · ${item.access_mode === 'anonymous' ? '无需登录' : '需个人登录'}` : !item.lan_access ? '仅宿主机' : null}</div>
                   {item.business_gateway && (item.access_url ? <button type="button" className="instance-access-address" title={item.access_url} aria-label={`查看 ${item.name} 的完整访问地址`} onClick={event => void openDetail(item.name, false, false, event.currentTarget)}>{item.access_url}</button> : <div className="instance-muted instance-access-note">网关深链尚未核对</div>)}</>}
                 </td>
                 <td className="instance-list-td" data-label="操作"><div className="instance-actions">
@@ -1347,7 +1369,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
               {[
                 ['智能体', detail.instance.agent_id || '未记录'],
                 ...(isSdk(detail.instance) ? [['使用方式', '官方 TypeScript SDK · 同容器调用']] : [[detail.instance.business_gateway ? '内部 Web 端口' : '访问端口', detail.instance.port || '未记录']]),
-                ...(detail.instance.business_gateway ? [['实例阶段', detail.instance.identity_mode === 'development' ? '开发调试' : detail.instance.access_mode === 'anonymous' ? '对外服务，无需身份签名' : '对外服务，验证智能体身份签名'], ['访问方式', detail.instance.access_mode === 'anonymous' ? '经过网关，无需认证（共享数据和会话）' : '经统一网关，需要个人登录'], ['已登记网关入口', detail.instance.access_url || '尚未核对，请刷新实例登记']] : []),
+                ...(detail.instance.business_gateway ? [['实例阶段', detail.instance.identity_mode === 'development' ? '开发调试' : detail.instance.access_mode === 'anonymous' ? '对外服务，无需身份签名' : '对外服务，验证智能体身份签名'], ['访问方式', detail.instance.access_mode === 'anonymous' ? '经过网关，无需认证（共享数据和会话）' : '经统一网关，需要个人登录'], ['访问协议', detail.instance.access_protocol === 'https-only' ? '仅 HTTPS' : 'HTTP'], ['已登记网关入口', detail.instance.access_url || '尚未核对，请刷新实例登记']] : []),
               ].map(([label, value]) => <div key={label} className="instance-fact"><dt className="instance-muted">{label}</dt><dd className="instance-fact-value">{value}</dd></div>)}
             </dl>
             <p className="instance-muted">容器状态来自当前观察；来源和镜像为实例登记记录。当前 Session 的实际装载需通过运行观察核对。</p>
@@ -1435,8 +1457,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
             const observed = instances.find(instance => instance.name === item.name)
             const runForPreview = previewRun?.source === source ? previewRun : null
             const businessCreate = item.operation === 'create' && (value?.access_mode === 'anonymous' || value?.access_mode === 'authenticated')
-            const agentId = sourceById.get(String(source))?.agent_id
-            const plannedGatewayPath = businessCreate && agentId ? `/agents/${agentId}/instances/${item.name}/` : ''
+            const plannedGatewayPath = value?.access_url ?? ''
             const singleReference = previews.length === 1 && (item.operation === 'create' || item.operation === 'stop')
             return <article key={`${item.operation}-${item.name}`} className={`instance-preview-item${singleReference ? ' instance-reference-preview' : ''}`} data-ok={item.ok}>
               {!singleReference && <h3>{item.name} <span className="instance-muted">· {labels[item.operation]}</span></h3>}
@@ -1454,7 +1475,7 @@ export function InstancesPage({ rpc, updates, onContext, target, onNavigate, act
                 </dl></div>
                 {item.operation === 'stop' && <div className="instance-preview-warning" role="note"><strong>业务访问将中断</strong><span>进行中的业务请求可能终止，需要再次启动后恢复访问。</span></div>}
                 <div className="instance-preview-impact"><h4>{item.operation === 'create' ? '执行后的影响' : '数据与任务影响'}</h4><ul>{item.operation === 'create' ? <>
-                  <li>{businessCreate ? <>创建成功并完成登记后，经统一网关路径 <code>{plannedGatewayPath || '待登记核对'}</code> 访问；{value?.access_mode === 'anonymous' ? '无需登录' : '需要个人登录'}。</> : <>新增独立业务访问入口{typeof port === 'number' ? ` 127.0.0.1:${port}` : '，端口以执行回执为准'}。</>}</li>
+                  <li>{businessCreate ? <>创建成功并完成登记后，经统一网关入口 <code>{plannedGatewayPath || '待登记核对'}</code> 访问；{value?.access_mode === 'anonymous' ? '无需登录' : '需要个人登录'}。</> : <>新增独立业务访问入口{typeof port === 'number' ? ` 127.0.0.1:${port}` : '，端口以执行回执为准'}。</>}</li>
                   <li>现有 {instances.filter(instance => instance.state === 'running').length} 个运行中业务实例保持当前状态。</li>
                   <li>创建不代表业务验证通过；请按来源版本的评测范围核对结果。</li>
                 </> : <>
