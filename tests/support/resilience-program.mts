@@ -5,16 +5,19 @@ import { fileURLToPath } from 'node:url'
 import { nativeManagementPackages, nativePlugins, platformSupportSources, programToolPackages } from '../../packages/host/hep-context/contracts/plugin-catalog.ts'
 import { contract as directoryContract, workspaceDirectoryLayout } from '../../packages/host/hep-context/contracts/directory-layout.ts'
 import { platformInstallationGeneration } from '../../packages/host/hep-context/contracts/installed-workspace-identity.ts'
+import { foregroundReadyTimeoutMs, platformStartPreflightTimeoutMs } from '../../packages/tooling/hep-deploy/platform-readiness.mts'
 
 const source = fileURLToPath(new URL('../../', import.meta.url))
 // 离线准备包含 DSH 与 LFX 冷装载，以及最长 120 秒的镜像同步。
 export const offlinePrepareTimeoutMs = 240_000
-// 命令先运行启动预检，再等待应用就绪，两段各有自己的 60 秒预算。
-export const initialPlatformReadyTimeoutMs = 120_000
-// 隔离程序投影的磁盘用时独立于离线准备与模型响应时限。
-export const nativeRetryScenarioTimeoutMs = 360_000 + offlinePrepareTimeoutMs + 90_000
+// 控制命令须先完成 Node.js 冷装载，再执行实际的实例或 systemd 操作。
+export const resilienceControlCommandTimeoutMs = 60_000
+// 首次启动沿用正式入口的预检和前台就绪时限，并计入冷装载。
+export const initialPlatformReadyTimeoutMs = resilienceControlCommandTimeoutMs + platformStartPreflightTimeoutMs + foregroundReadyTimeoutMs
+export const nativeRetryScenarioTimeoutMs = offlinePrepareTimeoutMs + initialPlatformReadyTimeoutMs + 90_000
 export const postgresResilienceScenarioTimeoutMs = offlinePrepareTimeoutMs + 2 * initialPlatformReadyTimeoutMs + 240_000
-export const supervisorResilienceScenarioTimeoutMs = offlinePrepareTimeoutMs + 3 * initialPlatformReadyTimeoutMs + 90_000
+export const supervisorResilienceScenarioTimeoutMs = offlinePrepareTimeoutMs + resilienceControlCommandTimeoutMs
+  + initialPlatformReadyTimeoutMs + 240_000 + 90_000
 
 function projectPackageDependencies(program: string, sourceRoot: string, packages: Set<string>) {
   const privatePackages = new Map([...packages].map(path => [realpathSync(join(sourceRoot, path)), join(program, path)]))

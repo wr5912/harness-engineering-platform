@@ -4,7 +4,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { parseArgs } from 'node:util'
-import { nativeRetryScenarioTimeoutMs, postgresResilienceScenarioTimeoutMs, supervisorResilienceScenarioTimeoutMs } from '../../../../../tests/support/resilience-program.mts'
+import { nativeRetryScenarioTimeoutMs, postgresResilienceScenarioTimeoutMs, resilienceControlCommandTimeoutMs, supervisorResilienceScenarioTimeoutMs } from '../../../../../tests/support/resilience-program.mts'
 import { inspectImage } from '../../image.mts'
 import { prepareBuildDependencies } from '../../build/build-env.mts'
 import { platformBuildEntry } from '../../build/platform-build-entry.mts'
@@ -28,7 +28,7 @@ const cases = {
   'optional-plugin': { command: () => testCommand('packages/tooling/hep-deploy/platform-support/test/resilience-plugins.test.mts'),
     timeout: 1_500_000, requiresBuild: true, requiresDsh: true, requiresPostgres: true },
   'model-429': { command: () => testCommand('packages/tooling/hep-deploy/platform-support/plugin/test/resilience-native.test.mjs'),
-    timeout: nativeRetryScenarioTimeoutMs + 20_000, env: { HEP_RESILIENCE_NATIVE: '1' },
+    timeout: nativeRetryScenarioTimeoutMs + resilienceControlCommandTimeoutMs, env: { HEP_RESILIENCE_NATIVE: '1' },
     requiresBuild: true, requiresDsh: true, requiresLfx: true },
   'supervisor-restart': { command: () => testCommand('packages/tooling/hep-deploy/platform-support/test/resilience-supervisor.test.mts'),
     timeout: supervisorResilienceScenarioTimeoutMs, requiresBuild: true, requiresDsh: true, requiresLfx: true },
@@ -40,7 +40,7 @@ const cases = {
       'hep-resilience', fixture, ...testCommand(modules, 'ENOSPC')],
   },
   'postgres-offline': { command: () => testCommand('packages/tooling/hep-deploy/platform-support/test/resilience-postgres.test.mts'),
-    timeout: postgresResilienceScenarioTimeoutMs + 20_000, requiresBuild: true, requiresDsh: true, requiresPostgres: true, requiresLfx: true },
+    timeout: postgresResilienceScenarioTimeoutMs + resilienceControlCommandTimeoutMs, requiresBuild: true, requiresDsh: true, requiresPostgres: true, requiresLfx: true },
 } as const
 
 type Scenario = keyof typeof cases
@@ -112,10 +112,13 @@ const results = scenarios.map(id => {
     const passed = Number(/^# pass (\d+)/m.exec(ran.stdout ?? '')?.[1] ?? 0)
     if (ran.status === 0 && passed > 0) {
       const durations = id === 'supervisor-restart' ? /^# 平台进程恢复 (\d+) ms，HTTP 恢复 (\d+) ms/m.exec(ran.stdout) : null
+      console.error(`hep resilience: ${id} 已通过`)
       return { id, status: 'passed', passed, ...(durations ? { recoveryMs: Number(durations[1]), healthRecoveryMs: Number(durations[2]) } : {}) }
     }
-    const output = [ran.stderr, ran.stdout].filter(Boolean).join('\n').trim().slice(-1900)
+    const captured = [ran.stdout, ran.stderr].filter(Boolean).join('\n').trim()
+    const output = captured.length <= 3800 ? captured : `${captured.slice(0, 2600)}\n…\n${captured.slice(-1200)}`
     const detail = [ran.error?.message, output].filter(Boolean).join('\n') || '没有执行断言'
+    console.error(`hep resilience: ${id} 失败`)
     return { id, status: 'failed', passed, detail }
   } finally { if (fixture) rmSync(fixture, { force: true, recursive: true }) }
 })

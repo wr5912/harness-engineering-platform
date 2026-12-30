@@ -21,7 +21,7 @@ import { tryConfigLock } from '../../host/hep-context/contracts/config-lock.ts'
 import { ensurePublicationParent } from '../../host/hep-context/contracts/migration-file.ts'
 import { assertNoPendingPlatformSwitch, assertPlatformLaunchReady } from './platform-update-receipt.mts'
 import { hasPlatformInstallation, requireInstalledPlatformGeneration } from '../../host/hep-context/contracts/installed-workspace-identity.ts'
-import { existingHttpPhase, formatPlatformStatus, httpPhase, preflightSummary, printReady, ReadyTimeoutError, remainingReadyTime, startupDiagnostic,
+import { existingHttpPhase, formatPlatformStatus, httpPhase, platformStartPreflightTimeoutMs, preflightSummary, printReady, ReadyTimeoutError, remainingReadyTime, startupDiagnostic,
   stripLauncherPrefix, waitForDirectHttp, waitForPlatformHttp, waitForPlatformModules } from './platform-readiness.mts'
 
 import { managedState, ownsPort, stopPlatformProcess, type PlatformServiceState as State } from './platform-service-state.mts'
@@ -180,12 +180,12 @@ class ConfigurationError extends Error { exitCode = 78 }
 async function runStartPreflight(args: string[]): Promise<string> {
   try {
     const { stdout } = await execute(process.execPath, managerStartArgs([...args, '--dry-run']), {
-      encoding: 'utf8', timeout: defaultReadyTimeoutMs, killSignal: 'SIGKILL',
+      encoding: 'utf8', timeout: platformStartPreflightTimeoutMs, killSignal: 'SIGKILL',
     })
     return stdout.trim()
   } catch (error) {
     const failure = error as ExecFileException & { stdout?: string; stderr?: string }
-    if (failure.killed) throw new ReadyTimeoutError(`启动预检等待超过 ${defaultReadyTimeoutMs} 毫秒`)
+    if (failure.killed) throw new ReadyTimeoutError(`启动预检等待超过 ${platformStartPreflightTimeoutMs} 毫秒`)
     if (failure.signal) throw new Error(`启动预检异常退出（${failure.signal}）`)
     if (typeof failure.code !== 'number') throw new Error(`无法执行启动预检：${failure.message}`)
     const output = stripLauncherPrefix(`${failure.stderr ?? ''}${failure.stdout ?? ''}`).trim()

@@ -16,7 +16,7 @@ import { createPostgresRegistry } from '@harness-engineering-platform/hep-instan
 import { activateFreshDatabase } from '../../fresh-database.mts'
 import { readUpdateActivity } from '../../update-activity.mts'
 import { loadBusinessAuthority } from '../store/business-control.mts'
-import { initialPlatformReadyTimeoutMs, offlinePrepareTimeoutMs, postgresResilienceScenarioTimeoutMs, prepareResilienceWorkspace, resilienceWorkspacePaths } from '../../../../../tests/support/resilience-program.mts'
+import { initialPlatformReadyTimeoutMs, offlinePrepareTimeoutMs, postgresResilienceScenarioTimeoutMs, prepareResilienceWorkspace, resilienceControlCommandTimeoutMs, resilienceWorkspacePaths } from '../../../../../tests/support/resilience-program.mts'
 
 const source = fileURLToPath(new URL('../../../../../', import.meta.url))
 const { saveInstance } = createPostgresRegistry(source)
@@ -156,7 +156,7 @@ test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理�
     HARNESS_ASSET_ROOT: data, HARNESS_BUSINESS_AGENTS_ROOT: business, HARNESS_MANAGER_WORKSPACE_ROOT: managerWorkspace,
     HARNESS_MANAGER_DSH_HOME: home, DSH_HOME: home, XDG_CONFIG_HOME: join(root, 'xdg'), HEP_RESILIENCE_MODEL_KEY: 'local-fixture-only' }
   delete env.HEP_DATABASE_URL_FILE
-  let started = false
+  let platform: ReturnType<typeof spawn> | undefined
   let initialized = false
   let observed = 0
   const upstream = createServer((request, response) => {
@@ -173,14 +173,18 @@ test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理�
     observed++
     response.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' }).end(businessAnswer)
   }).listen(0, '127.0.0.1')
-  const stopPlatform = () => {
-    const stopped = spawnSync(launcher, ['stop'], { env, encoding: 'utf8', timeout: 25_000 })
+  const stopPlatform = async () => {
+    if (!platform) return
+    const stopped = spawnSync(launcher, ['stop'], { env, encoding: 'utf8', timeout: resilienceControlCommandTimeoutMs })
     assert.equal(stopped.status, 0, stopped.error?.message ?? stopped.stderr)
-    started = false
+    if (platform.exitCode === null && platform.signalCode === null) {
+      await once(platform, 'exit', { signal: AbortSignal.timeout(resilienceControlCommandTimeoutMs) })
+    }
+    platform = undefined
   }
   t.after(async () => {
     try {
-      try { if (started) stopPlatform() } finally {
+      try { await stopPlatform() } finally {
         if (initialized) {
           purgeCorePostgres(postgres, image)
           assert.deepEqual(corePostgresResources(postgres), { containers: [], volumes: [] })
@@ -189,8 +193,8 @@ test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理�
     } finally {
       upstream.closeAllConnections()
       await new Promise<void>(resolve => upstream.close(() => resolve()))
-      rmSync(root, { recursive: true, force: true })
     }
+    rmSync(root, { recursive: true, force: true })
   })
   await once(upstream, 'listening')
   prepareResilienceWorkspace(root, sourceProgram)
@@ -204,11 +208,11 @@ test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理�
     const launchedAt = performance.now()
     const child = spawn(launcher, ['start', '--foreground', '--host', '127.0.0.1', '--port', String(platformPort), '--public-url', base],
       { env, stdio: ['ignore', 'pipe', 'pipe'] })
-    started = true
+    platform = child
     let runtimeLog = '', healthProbe = '尚未返回响应'
     for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { runtimeLog = (runtimeLog + chunk).slice(-4000) })
     await observe(() => {
-      assert.equal(child.exitCode, null, runtimeLog)
+      assert.equal(child.exitCode ?? child.signalCode, null, runtimeLog)
       return front(base + 'healthz').then(response => {
         healthProbe = `HTTP ${response.status}`
         return response.ok
@@ -287,9 +291,7 @@ test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理�
   await assertPostgresUnavailable(await management('list'))
   await assertPostgresUnavailable(await management('start-operation', { operation_id: randomUUID(), operation: 'delete', name: instance }))
   await assertPostgresUnavailable(await control('saveConfiguration'))
-  const firstExit = once(child, 'exit')
-  stopPlatform()
-  await firstExit
+  await stopPlatform()
   const restarted = await startPlatform()
   assert.notEqual(restarted.pid, child.pid)
   await observe(() => front(gateway + businessPath).then(response => response.ok, () => false), 20_000)

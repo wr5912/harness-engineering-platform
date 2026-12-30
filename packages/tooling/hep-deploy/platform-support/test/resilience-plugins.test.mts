@@ -15,7 +15,7 @@ import { linkNativeManagementPackagePeers } from '../../profile/native-package-l
 import { corePostgresImage, corePostgresPaths, corePostgresResources, initializeCorePostgres, purgeCorePostgres } from '@harness-engineering-platform/hep-deploy/postgres-core'
 import { activateFreshDatabase } from '../../fresh-database.mts'
 import { readInstanceRegistration } from '../../../../host/hep-persistence-postgres/contracts/instance-registration.ts'
-import { prepareResilienceWorkspace, resilienceWorkspacePaths } from '../../../../../tests/support/resilience-program.mts'
+import { prepareResilienceWorkspace, resilienceControlCommandTimeoutMs, resilienceWorkspacePaths } from '../../../../../tests/support/resilience-program.mts'
 import { allocatePublicationScratch } from '../../../../host/hep-context/contracts/migration-file.ts'
 import { pluginArchiveName } from '../../../../host/hep-context/contracts/plugin-release-media.ts'
 import { retainPluginReleaseMedia } from '../../plugin-release-media.mts'
@@ -82,7 +82,7 @@ test('私有业务实例停用缺依赖的可选插件，保留其余插件及�
     assert.equal(result.status, 0, `${label}：${[result.error?.message, result.stderr].filter(Boolean).join('\n')}`)
     return result.stdout.trim()
   }
-  const instance = (args: string[], timeout?: number) => run(entry, ['instance', '--repo', data, ...args], timeout)
+  const instance = (args: string[], timeout = resilienceControlCommandTimeoutMs) => run(entry, ['instance', '--repo', data, ...args], timeout)
   const docker = (...args: string[]) => run('docker', args)
   function scopedContainers(target = name) {
     return checked(docker('ps', '-aq', '--filter', `label=io.hep.workspace=${workspace}`, '--filter', `label=io.hep.instance=${target}`), '查询本次容器')
@@ -235,7 +235,7 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
   assert.deepEqual(row.asset_status.loaded.unavailable_plugins, pluginRows)
   const releaseCommand = (release: string) => {
     const args = ['reload', name, '--plugin-release', release]
-    const preview = JSON.parse(checked(instance([...args, '--dry-run'], 40_000), '预览托管发布插件'))
+    const preview = JSON.parse(checked(instance([...args, '--dry-run']), '预览托管发布插件'))
     return [...args, '--expected-asset-digest', preview.current_asset_digest,
       '--expected-generation-digest', preview.generation_digest, '--expected-plugin-profile', preview.plugin_profile.expected]
   }
@@ -263,7 +263,7 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
   assert.match(originalRelease, /^[a-f0-9]{64}$/u)
   assertPackageVersion('1.0.0')
   const shadowCommand = launchFor(shadow, initialSource, '--plugin-release', second)
-  const shadowPreview = JSON.parse(checked(instance([...shadowCommand, '--dry-run'], 40_000), '预览未选实例的初始发布批次'))
+  const shadowPreview = JSON.parse(checked(instance([...shadowCommand, '--dry-run']), '预览未选实例的初始发布批次'))
   const shadowLaunch = JSON.parse(checked(instance([...shadowCommand, '--expected-plugin-profile', shadowPreview.plugin_profile.expected],
     instanceStartupTimeoutMs), '启动使用同一插件不同版本的第二个实例'))
   const shadowBase = new URL(shadowLaunch.base_url), shadowContainer = scopedContainers(shadow)

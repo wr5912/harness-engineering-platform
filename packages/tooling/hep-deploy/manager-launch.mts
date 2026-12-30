@@ -197,6 +197,6 @@ export async function startManager(programRoot: string, options: StartOptions) {
   linkProfile(programRoot, plan.profile, { includeAggregate: false })
   migrateNativeProfileReferences(plan.profile, dataRoot)
   console.log(`平台地址：${plan.public_url}（打开页面登录）`)
-  console.log('平台运行中；使用 dsh-platform stop 停止，重启复用同一平台 HOME。')
+  console.log('正在启动平台监听。可用 dsh-platform status 查询状态。')
   return launchRuntime(request, plan, workspace, extensions, binding)
 }

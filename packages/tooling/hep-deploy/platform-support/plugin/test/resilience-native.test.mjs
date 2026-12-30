@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { initialPlatformReadyTimeoutMs, nativeRetryScenarioTimeoutMs, offlinePrepareTimeoutMs, prepareResilienceWorkspace, resilienceWorkspacePaths } from '../../../../../../tests/support/resilience-program.mts'
+import { initialPlatformReadyTimeoutMs, nativeRetryScenarioTimeoutMs, offlinePrepareTimeoutMs, prepareResilienceWorkspace, resilienceControlCommandTimeoutMs, resilienceWorkspacePaths } from '../../../../../../tests/support/resilience-program.mts'
 import { setTimeout as delay } from 'node:timers/promises'
 
 const program = fileURLToPath(new URL('../../../../../../', import.meta.url))
@@ -77,12 +77,21 @@ test('429 后 DSH 原生重试，管理会话显示运行状态并呈现固定�
   const env = { ...process.env, HEP_ROOT: privateProgram, HARNESS_PROGRAM_ROOT: privateProgram, HEP_DATA_ROOT: dataRoot,
     HARNESS_ASSET_ROOT: dataRoot, HARNESS_BUSINESS_AGENTS_ROOT: business, HARNESS_MANAGER_WORKSPACE_ROOT: managerWorkspace,
     HARNESS_MANAGER_DSH_HOME: home, HEP_RESILIENCE_MODEL_KEY: 'fixture-local-only' }
-  let started = false
+  let child
   t.after(async () => {
     bufferedReply.resolve()
-    if (started) spawnSync(launcher, ['stop'], { env, timeout: 15_000, stdio: 'ignore' })
-    upstream.closeAllConnections()
-    await new Promise(resolve => upstream.close(resolve))
+    try {
+      if (child) {
+        const stopped = spawnSync(launcher, ['stop'], { env, timeout: resilienceControlCommandTimeoutMs, encoding: 'utf8' })
+        assert.equal(stopped.status, 0, `停止隔离平台：${stopped.error?.message ?? stopped.stderr}`)
+        if (child.exitCode === null && child.signalCode === null) {
+          await once(child, 'exit', { signal: AbortSignal.timeout(resilienceControlCommandTimeoutMs) })
+        }
+      }
+    } finally {
+      upstream.closeAllConnections()
+      await new Promise(resolve => upstream.close(resolve))
+    }
     rmSync(root, { force: true, recursive: true })
   })
   prepareResilienceWorkspace(root)
@@ -123,14 +132,13 @@ test('429 后 DSH 原生重试，管理会话显示运行状态并呈现固定�
 `)
   const prepare = spawnSync(launcher, ['prepare', '--offline', '--use-prebuilt'], { cwd: privateProgram, env, encoding: 'utf8', timeout: offlinePrepareTimeoutMs })
   assert.equal(prepare.status, 0, prepare.error?.message ?? prepare.stderr)
-  const child = spawn(launcher, ['start', '--foreground', '--host', '127.0.0.1', '--port', String(platformPort), '--public-url', base],
+  child = spawn(launcher, ['start', '--foreground', '--host', '127.0.0.1', '--port', String(platformPort), '--public-url', base],
     { env, stdio: ['ignore', 'pipe', 'pipe'] })
-  started = true
   let errorLog = ''
   for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { errorLog = (errorLog + chunk).slice(-4000) })
   await observe(async () => {
-    assert.equal(child.exitCode, null, errorLog)
-    try { return (await fetch(base + 'healthz', { signal: AbortSignal.timeout(350) })).ok }
+    assert.equal(child.exitCode ?? child.signalCode, null, errorLog)
+    try { return (await fetch(base + 'healthz', { signal: AbortSignal.timeout(1500) })).ok }
     catch { return false }
   }, AbortSignal.timeout(initialPlatformReadyTimeoutMs), () => `管理平台健康入口超时：${errorLog}`)
 

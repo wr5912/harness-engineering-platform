@@ -4,6 +4,7 @@ import { processBirth } from '../../host/hep-context/contracts/platform-entry.ts
 import type { PlatformServiceState } from './platform-service-state.mts'
 
 export const foregroundReadyTimeoutMs = 10 * 60_000
+export const platformStartPreflightTimeoutMs = 60_000
 
 export function remainingReadyTime(deadline: number, max = 1000): number {
   return Math.max(0, Math.min(max, Math.ceil(deadline - performance.now())))

@@ -14,7 +14,7 @@ import { expectedImage, inspectImage, verifySharedRuntimeImage } from '../../ima
 import { platformEnvPath, setEnvironment } from '../../../../host/hep-context/contracts/environment.ts'
 import { managedState, systemdUserEnvironment, workspaceAutostartService } from '../../platform-lifecycle.mts'
 import { platformEntryProjectionPath } from '../../../../host/hep-context/contracts/platform-entry.ts'
-import { initialPlatformReadyTimeoutMs, offlinePrepareTimeoutMs, prepareResilienceWorkspace, resilienceWorkspacePaths } from '../../../../../tests/support/resilience-program.mts'
+import { initialPlatformReadyTimeoutMs, offlinePrepareTimeoutMs, prepareResilienceWorkspace, resilienceControlCommandTimeoutMs, resilienceWorkspacePaths } from '../../../../../tests/support/resilience-program.mts'
 
 const program = fileURLToPath(new URL('../../../../../', import.meta.url)).replace(/\/$/, '')
 const instancePort = 17881
@@ -131,7 +131,7 @@ test('systemd 在五秒内恢复平台，已运行 DSH 实例保持原进程', a
   unitFile = join(homedir(), '.config/systemd/user', unit)
   assert.equal(existsSync(unitFile), false)
   cli(['prepare', '--offline', '--use-prebuilt'], offlinePrepareTimeoutMs)
-  cli(['autostart', 'enable'])
+  cli(['autostart', 'enable'], resilienceControlCommandTimeoutMs)
   const unitText = readFileSync(unitFile, 'utf8')
   assert.ok(unitText.includes(dataRoot) && unitText.includes(`HARNESS_MANAGER_DSH_HOME=${home}`))
 
