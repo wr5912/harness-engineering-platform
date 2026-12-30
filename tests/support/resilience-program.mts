@@ -9,7 +9,8 @@ import { platformInstallationGeneration } from '../../packages/host/hep-context/
 const source = fileURLToPath(new URL('../../', import.meta.url))
 // 离线 prepare 内部的镜像同步有 120 秒预算，测试的准备阶段要等到实际回执。
 export const offlinePrepareTimeoutMs = 150_000
-export const nativeRetryScenarioTimeoutMs = offlinePrepareTimeoutMs + 90_000
+// 隔离程序投影的磁盘用时独立于离线准备与模型响应时限。
+export const nativeRetryScenarioTimeoutMs = 360_000 + offlinePrepareTimeoutMs + 90_000
 
 function projectPackageDependencies(program: string, sourceRoot: string, packages: Set<string>) {
   const privatePackages = new Map([...packages].map(path => [realpathSync(join(sourceRoot, path)), join(program, path)]))

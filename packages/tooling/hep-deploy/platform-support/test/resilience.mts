@@ -8,6 +8,10 @@ import { nativeRetryScenarioTimeoutMs } from '../../../../../tests/support/resil
 import { inspectImage } from '../../image.mts'
 import { prepareBuildDependencies } from '../../build/build-env.mts'
 import { platformBuildEntry } from '../../build/platform-build-entry.mts'
+import { runtimeDsh } from '../../profile/runtime-dsh.mts'
+import { runtimeRequire } from '../../../../host/hep-context/contracts/dsh-runtime.ts'
+import { postgresImage } from '../../postgres-archive.mts'
+import { prepareLfxRuntime } from '../../prepare.mts'
 
 const program = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../..')
 const modules = 'tests/platform/hep-web/module-isolation.test.mjs'
@@ -17,21 +21,26 @@ const testCommand = (file: string, pattern?: string) => {
   return [process.execPath, ...nodeOptions, ...(pattern ? ['--test-name-pattern', pattern] : []), join(program, file)]
 }
 const cases = {
-  'module-start': { command: () => testCommand(modules, '可选条目') },
-  'async-reject': { command: () => testCommand(modules, '异步事件') },
+  'module-start': { command: () => testCommand(modules, '可选条目'), requiresDsh: true },
+  'async-reject': { command: () => testCommand(modules, '异步事件'), requiresDsh: true },
   'mcp-upstream': { command: () => testCommand('tests/platform/hep-mcp/mcp-contracts.test.mjs', 'C-EXT-0[34]|合同探测区分'), requiresBuild: true },
   // 多次真实容器切换和回退完成后，还需回收两个实例和独立数据库。
-  'optional-plugin': { command: () => testCommand('packages/tooling/hep-deploy/platform-support/test/resilience-plugins.test.mts'), timeout: 1_500_000, requiresBuild: true },
+  'optional-plugin': { command: () => testCommand('packages/tooling/hep-deploy/platform-support/test/resilience-plugins.test.mts'),
+    timeout: 1_500_000, requiresBuild: true, requiresDsh: true, requiresPostgres: true },
   'model-429': { command: () => testCommand('packages/tooling/hep-deploy/platform-support/plugin/test/resilience-native.test.mjs'),
-    timeout: nativeRetryScenarioTimeoutMs + 20_000, env: { HEP_RESILIENCE_NATIVE: '1' }, requiresBuild: true },
-  'supervisor-restart': { command: () => testCommand('packages/tooling/hep-deploy/platform-support/test/resilience-supervisor.test.mts'), timeout: 450_000, requiresBuild: true },
+    timeout: nativeRetryScenarioTimeoutMs + 20_000, env: { HEP_RESILIENCE_NATIVE: '1' },
+    requiresBuild: true, requiresDsh: true, requiresLfx: true },
+  'supervisor-restart': { command: () => testCommand('packages/tooling/hep-deploy/platform-support/test/resilience-supervisor.test.mts'),
+    timeout: 450_000, requiresBuild: true, requiresDsh: true, requiresLfx: true },
   'evidence-disk': {
+    requiresDsh: true,
     command: (fixture: string) => ['unshare', '--user', '--map-root-user', '--mount', '--propagation', 'private',
       'sh', '-eu', '-c',
       'mount -t tmpfs -o size=64k,mode=0700,nosuid,nodev tmpfs "$1"; shift; exec "$@"',
       'hep-resilience', fixture, ...testCommand(modules, 'ENOSPC')],
   },
-  'postgres-offline': { command: () => testCommand('packages/tooling/hep-deploy/platform-support/test/resilience-postgres.test.mts'), timeout: 420_000, requiresBuild: true },
+  'postgres-offline': { command: () => testCommand('packages/tooling/hep-deploy/platform-support/test/resilience-postgres.test.mts'),
+    timeout: 420_000, requiresBuild: true, requiresDsh: true, requiresPostgres: true, requiresLfx: true },
 } as const
 
 type Scenario = keyof typeof cases
@@ -56,6 +65,18 @@ if (list.some(item => !Object.hasOwn(cases, item))) {
 
 const scenarios = list as Scenario[]
 const runtimeImage = options['runtime-image'] ? inspectImage(options['runtime-image']).id : undefined
+if (scenarios.some(id => 'requiresDsh' in cases[id])) {
+  const entry = process.env.HARNESS_DSH_ENTRY
+  if (!entry) throw new Error('韧性验收需要宿主准备同一锁定 DSH，再加载工作区环境')
+  runtimeDsh(program, entry, 'probe')
+  runtimeRequire('@deepseek-ai/dsh-host-webserver')
+}
+if (scenarios.some(id => 'requiresPostgres' in cases[id])) {
+  inspectImage(process.env.HEP_TEST_POSTGRES_IMAGE ?? postgresImage)
+}
+if (scenarios.some(id => 'requiresLfx' in cases[id])) {
+  await prepareLfxRuntime({ programRoot: program, arch: process.arch === 'arm64' ? 'arm64' : 'amd64', offline: true })
+}
 if (scenarios.some(id => 'requiresBuild' in cases[id])) {
   const environment = { ...process.env, CI: 'true' }
   await prepareBuildDependencies(program, environment)
@@ -77,6 +98,7 @@ function git(...args: string[]) {
 const commit = git('rev-parse', 'HEAD')
 const dirtyAtStart = Boolean(git('--no-optional-locks', 'status', '--porcelain'))
 const results = scenarios.map(id => {
+  console.error(`hep resilience: 执行 ${id}`)
   const scenario = cases[id]
   const fixture = id === 'evidence-disk' ? mkdtempSync(join(tmpdir(), 'hep-resilience-disk-')) : undefined
   try {
@@ -92,7 +114,8 @@ const results = scenarios.map(id => {
       const durations = id === 'supervisor-restart' ? /^# 平台进程恢复 (\d+) ms，HTTP 恢复 (\d+) ms/m.exec(ran.stdout) : null
       return { id, status: 'passed', passed, ...(durations ? { recoveryMs: Number(durations[1]), healthRecoveryMs: Number(durations[2]) } : {}) }
     }
-    const detail = (ran.error?.message ?? (ran.stderr || ran.stdout || '没有执行断言')).trim().slice(-2000)
+    const output = [ran.stderr, ran.stdout].filter(Boolean).join('\n').trim().slice(-1900)
+    const detail = [ran.error?.message, output].filter(Boolean).join('\n') || '没有执行断言'
     return { id, status: 'failed', passed, detail }
   } finally { if (fixture) rmSync(fixture, { force: true, recursive: true }) }
 })
