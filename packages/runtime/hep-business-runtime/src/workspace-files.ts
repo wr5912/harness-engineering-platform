@@ -72,6 +72,13 @@ async function patchPaths(input: string): Promise<string[]> {
   return (await nativePatchParser)(input).flatMap(item => item.moveTo === undefined ? [item.path] : [item.path, item.moveTo])
 }
 
+async function canReadSkillReference(fs: BusinessFileSystem, path: unknown, roots: ReadonlySet<string> | undefined, signal: AbortSignal) {
+  if (typeof path !== 'string' || !roots || resolve(path) !== path
+    || ![...roots].some(root => path.startsWith(root + sep))) return false
+  const target = await fs.resolve(path, { signal })
+  return fs.processPath(target) === path && (await fs.stat(target, signal))?.type === 'file'
+}
+
 export async function assertBusinessWorkspaceTool(fs: BusinessFileSystem, workspace: string, name: string, args: unknown,
   cwd: () => Promise<string | undefined>, signal: AbortSignal, skillReferenceRoots?: ReadonlySet<string>): Promise<void> {
   const input = args as Record<string, unknown> | undefined
@@ -81,11 +88,7 @@ export async function assertBusinessWorkspaceTool(fs: BusinessFileSystem, worksp
   const paths = name === 'apply_patch' && typeof value === 'string' ? await patchPaths(value)
     : typeof value === 'string' ? [value] : (name === 'grep' || name === 'glob') && value === undefined ? ['.'] : []
   if (paths.length === 0) return
-  if (name === 'read' && typeof value === 'string' && skillReferenceRoots && resolve(value) === value
-    && [...skillReferenceRoots].some(root => value.startsWith(root + sep))) {
-    const target = await fs.resolve(value, { signal })
-    if (fs.processPath(target) === value && (await fs.stat(target, signal))?.type === 'file') return
-  }
+  if (name === 'read' && await canReadSkillReference(fs, value, skillReferenceRoots, signal)) return
   const actualCwd = await cwd() ?? workspace
   for (const path of paths) await workspaceTarget(fs, workspace, path, actualCwd, signal)
 }

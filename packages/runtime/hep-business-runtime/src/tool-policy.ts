@@ -130,11 +130,22 @@ async function readScheduleToolReceipt(next: () => Promise<ToolExecutionResult>,
   return { value: result, task }
 }
 
+type ToolAgent = NonNullable<ToolExecution['agent']>
+
+function rememberSkillReferences(roots: WeakMap<ToolAgent, Set<string>>, skillsRoot: string,
+  exec: ToolExecution, value: unknown) {
+  if (exec.name !== 'skill' || !exec.agent || exec.definition?.host !== 'independent') return
+  const root = loadedSkillReferenceRoot(skillsRoot, exec.arguments, value)
+  if (!root) return
+  const references = roots.get(exec.agent) ?? new Set<string>()
+  references.add(root)
+  roots.set(exec.agent, references)
+}
+
 export function registerWorkspaceAndScheduleTools(ctx: Context, control: BusinessControl, workspacePath: string,
   schedule: () => NativeSchedules | undefined, connection: BusinessConnection, scheduleAuthority: BusinessConnection['scheduleAdmission']) {
-  type Agent = NonNullable<ToolExecution['agent']>
-  const workingDirectory = ctx.get('workingDirectory') as { ensure(agent: Agent, signal: AbortSignal): Promise<string> }
-  const skillReferences = new WeakMap<Agent, Set<string>>()
+  const workingDirectory = ctx.get('workingDirectory') as { ensure(agent: ToolAgent, signal: AbortSignal): Promise<string> }
+  const skillReferences = new WeakMap<ToolAgent, Set<string>>()
   const skillsRoot = join(process.env.DSH_HOME ?? '/var/lib/dsh', 'skills')
   ctx.on('tools/pre-execute', async (exec: ToolExecution, next: () => Promise<PreToolDecision>) => {
     try {
@@ -158,14 +169,7 @@ export function registerWorkspaceAndScheduleTools(ctx: Context, control: Busines
     const decision = await next()
     if (result.isError || decision.kind !== 'accept' || decision.value !== undefined) return decision
     const value = result.value
-    if (exec.name === 'skill' && exec.agent && exec.definition?.host === 'independent') {
-      const root = loadedSkillReferenceRoot(skillsRoot, exec.arguments, value)
-      if (root) {
-        const references = skillReferences.get(exec.agent) ?? new Set<string>()
-        references.add(root)
-        skillReferences.set(exec.agent, references)
-      }
-    }
+    rememberSkillReferences(skillReferences, skillsRoot, exec, value)
     if (exec.name !== 'schedule_view' || !value || typeof value !== 'object' || Array.isArray(value) || typeof value.id !== 'string') return decision
     const sessionId = exec.agent?.session.id
     const owner = sessionId && control.contextForSession(sessionId)
