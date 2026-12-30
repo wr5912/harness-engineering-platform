@@ -6,8 +6,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import test from 'node:test'
-import { spawn, spawnSync } from 'node:child_process'
-import { once } from 'node:events'
+import { spawnSync } from 'node:child_process'
 import { defaultAssetRoot, localBusinessPaths, workspaceLocalPath } from '@harness-engineering-platform/hep-context/paths'
 import { businessAgentsRoot } from '@harness-engineering-platform/hep-context/workspace'
 import { contract } from '@harness-engineering-platform/hep-context/directory-layout'
@@ -25,8 +24,7 @@ import { verifyFrozenCompositionSources } from '../frozen-compositions.mts'
 import { verifyDeployment } from '../verify.mts'
 import { install } from '../install.mts'
 import { copyDataState, platformHostStatePaths } from '../state.mts'
-import { migrateSdkOperationHistory, prepareSdkOperationHistory } from '../layout/sdk-operation-history.mts'
-import { legacySdkOperationsRelative, sdkOperationPath } from '@harness-engineering-platform/hep-instances/sdk-operation-paths'
+import { sdkOperationPath } from '@harness-engineering-platform/hep-instances/sdk-operation-paths'
 import { compileProgramArtifacts } from '../compiled-artifacts.mts'
 import { copyRuntimeInspectionModules, writePlatformPnpmFixture, writeRuntimeProjection } from './agent-fixture.mjs'
 import { loadFrozenLfxBundle } from '../../../host/hep-mcp/contracts/lfx-frozen-assets.ts'
@@ -83,65 +81,29 @@ function pathMappingWorkspace() {
   return { root: data, home, close }
 }
 
-test('升级副本按旧工作区归属迁移 SDK 回执，暂存不随数据复制', t => {
+test('同代更新保留当前 SDK 回执并跳过旧操作和临时内容', t => {
   const { root, close } = workspace()
   t.after(close)
   const source = join(root, 'source'), target = join(root, 'target'), id = 'sdk-history-one'
-  const old = join(source, legacySdkOperationsRelative, id)
-  mkdirSync(old, { recursive: true })
-  mkdirSync(target)
-  writeFileSync(join(source, 'workspace.json'), '{"schemaVersion":1,"id":"workspace-sdk-history-source"}')
-  writeFileSync(join(target, 'workspace.json'), '{"schemaVersion":1,"id":"workspace-sdk-history-target"}')
-  const record = { id, workspace_id: 'workspace-sdk-history-source', status: 'running', worker_pid: 123 }
-  writeFileSync(join(old, 'operation.json'), JSON.stringify(record))
-  writeFileSync(join(old, 'worker.log'), '历史诊断')
-  writeFileSync(join(old, 'control-ack.json'), '{}')
-  writeFileSync(join(old, 'input.json'), '{"input":"本次临时输入"}')
-  writeFileSync(join(old, 'control-result.json'), '{"finalResponse":"待审结果"}')
+  const current = sdkOperationPath(source, id)
+  const retired = join(source, '.hep/state/sdk-operations', id)
+  const temporary = join(source, '.tmp/work/test-sdk-scratch')
+  for (const path of [current, retired, temporary]) mkdirSync(path, { recursive: true })
+  const receipt = JSON.stringify({ id, workspace_id: 'workspace-sdk-history-source', status: 'completed' })
+  writeFileSync(join(current, 'operation.json'), receipt)
+  writeFileSync(join(current, 'worker.log'), '当前诊断')
+  writeFileSync(join(retired, 'operation.json'), '{"status":"running"}')
+  writeFileSync(join(temporary, 'input.json'), '{"input":"本次临时输入"}')
 
   copyDataState(source, target)
-  const migrated = sdkOperationPath(target, id)
-  assert.deepEqual(readdirSync(migrated).sort(), ['control-ack.json', 'operation.json', 'worker.log'])
-  const saved = JSON.parse(readFileSync(join(migrated, 'operation.json'), 'utf8'))
-  assert.deepEqual([saved.id, saved.workspace_id, saved.status, saved.worker_pid], [id, record.workspace_id, 'unknown', undefined])
-  assert.equal(readFileSync(join(migrated, 'worker.log'), 'utf8'), '历史诊断')
-  assert.equal(existsSync(join(target, legacySdkOperationsRelative)), false)
-  assert.equal(existsSync(join(old, 'input.json')), true)
-
-  migrateSdkOperationHistory(target, { sourceRoot: source })
-  writeFileSync(join(migrated, 'worker.log'), '不同回执')
-  assert.throws(() => migrateSdkOperationHistory(target, { sourceRoot: source }), /不同的同名记录/u)
-  assert.equal(readFileSync(join(migrated, 'worker.log'), 'utf8'), '不同回执')
-  assert.deepEqual(JSON.parse(readFileSync(join(old, 'operation.json'), 'utf8')), record)
-})
-
-test('现场迁移等待旧 SDK Worker 退出，保留持久历史并退役通道目录', async t => {
-  const { root, close } = workspace()
-  const program = join(root, 'program'), data = join(root, 'data'), id = 'sdk-legacy-worker'
-  const old = join(data, legacySdkOperationsRelative, id), channel = join(program, '.hep/state/sdk-control/c-fixture')
-  mkdirSync(old, { recursive: true })
-  mkdirSync(channel, { recursive: true })
-  writeFileSync(join(channel, 'capability'), '已废止的测试凭据')
-  writeFileSync(join(data, 'workspace.json'), '{"schemaVersion":1,"id":"workspace-sdk-migrate-worker"}')
-  const worker = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', old])
-  const exited = once(worker, 'exit')
-  t.after(async () => {
-    if (worker.exitCode === null && worker.signalCode === null) worker.kill('SIGTERM')
-    await exited
-    close()
-  })
-  await once(worker, 'spawn')
-  writeFileSync(join(old, 'operation.json'), JSON.stringify({
-    id, workspace_id: 'workspace-sdk-migrate-worker', status: 'running', worker_pid: worker.pid,
-  }))
-  assert.throws(() => prepareSdkOperationHistory(program, data), /旧 SDK Worker 仍在运行/u)
-  assert.ok(existsSync(old) && existsSync(channel))
-  worker.kill('SIGTERM')
-  await exited
-  prepareSdkOperationHistory(program, data)
-  assert.equal(existsSync(old), false)
-  assert.equal(existsSync(join(program, '.hep/state/sdk-control')), false)
-  assert.equal(JSON.parse(readFileSync(join(sdkOperationPath(data, id), 'operation.json'))).status, 'unknown')
+  const copied = sdkOperationPath(target, id)
+  assert.deepEqual(readdirSync(copied).sort(), ['operation.json', 'worker.log'])
+  assert.equal(readFileSync(join(copied, 'operation.json'), 'utf8'), receipt)
+  assert.equal(readFileSync(join(copied, 'worker.log'), 'utf8'), '当前诊断')
+  assert.equal(existsSync(join(target, '.hep/state/sdk-operations')), false)
+  assert.equal(existsSync(join(target, '.tmp/work')), false)
+  assert.equal(existsSync(join(retired, 'operation.json')), true)
+  assert.equal(existsSync(join(temporary, 'input.json')), true)
 })
 
 test('程序离线快照保留标准镜像采用的完整 Web 编译输入，不混入未提交源码', () => {
@@ -1121,73 +1083,73 @@ test('安装接受仍位于旧HOME中的完整目标路径，保留字面特殊�
 })
 
 
-test('在候选副本迁移旧 Runtime 登记和原始归档，保留原位置与文件摘要', () => {
+test('同代更新保留现行 Runtime 登记与原始归档，跳过旧制品目录', t => {
   const { root, close } = workspace()
-  try {
-    const source = join(root, 'source'), target = join(root, 'target')
-    const legacy = join(source, '.hep/state/runtime-images')
-    const current = join(target, '.hep/state/artifacts/runtime-images')
-    const image = 'a'.repeat(64), archive = 'fixture original archive'
-    const sha256 = createHash('sha256').update(archive).digest('hex')
-    const registration = JSON.stringify({ schemaVersion: 1, environment: 'fixture', previousByInstance: {} })
-    const archiveDirectory = join(legacy, 'archives', image)
-    mkdirSync(archiveDirectory, { recursive: true })
-    writeFileSync(join(legacy, 'registry.json'), registration)
-    writeFileSync(join(archiveDirectory, 'archive.json'), JSON.stringify({
-      id: `sha256:${image}`, arch: 'amd64', fingerprint: `sha256:${'b'.repeat(64)}`, sha256,
-    }))
-    writeFileSync(join(archiveDirectory, 'archive.lock'), '')
-    writeFileSync(join(archiveDirectory, sha256 + '.tar'), archive)
+  t.after(close)
+  const source = join(root, 'source'), target = join(root, 'target')
+  const retired = join(source, '.hep/state/runtime-images')
+  const current = '.hep/state/artifacts/runtime-images'
+  const image = 'a'.repeat(64), archive = 'fixture original archive'
+  const sha256 = createHash('sha256').update(archive).digest('hex')
+  const registration = JSON.stringify({ schemaVersion: 1, environment: 'fixture', previousByInstance: {} })
+  const archiveDirectory = join(source, current, 'archives', image)
+  mkdirSync(archiveDirectory, { recursive: true })
+  mkdirSync(retired, { recursive: true })
+  writeFileSync(join(source, current, 'registry.json'), registration)
+  writeFileSync(join(archiveDirectory, 'archive.json'), JSON.stringify({
+    id: `sha256:${image}`, arch: 'amd64', fingerprint: `sha256:${'b'.repeat(64)}`, sha256,
+  }))
+  writeFileSync(join(archiveDirectory, 'archive.lock'), '')
+  writeFileSync(join(archiveDirectory, sha256 + '.tar'), archive)
+  writeFileSync(join(retired, 'registry.json'), '{"generation":"retired"}')
 
-    copyDataState(source, target)
-    assert.equal(readFileSync(join(current, 'registry.json'), 'utf8'), registration)
-    assert.equal(sha256File(join(current, 'archives', image, sha256 + '.tar')), sha256)
-    assert.equal(sha256File(join(archiveDirectory, sha256 + '.tar')), sha256)
-    assert.equal(existsSync(join(target, '.hep/state/runtime-images')), false)
+  copyDataState(source, target)
+  assert.equal(readFileSync(join(target, current, 'registry.json'), 'utf8'), registration)
+  assert.equal(sha256File(join(target, current, 'archives', image, sha256 + '.tar')), sha256)
+  assert.equal(sha256File(join(archiveDirectory, sha256 + '.tar')), sha256)
+  assert.equal(existsSync(join(target, '.hep/state/runtime-images')), false)
+  assert.equal(readFileSync(join(retired, 'registry.json'), 'utf8'), '{"generation":"retired"}')
 
-    copyDataState(source, target, ['.hep/state/artifacts/runtime-images/archives'])
-    assert.equal(existsSync(join(current, 'archives')), false)
-    assert.equal(readFileSync(join(current, 'registry.json'), 'utf8'), registration)
-
-    writeFileSync(join(archiveDirectory, sha256 + '.tar'), 'changed archive')
-    assert.throws(() => copyDataState(source, target), /旧 Runtime 归档文件或摘要无效/)
-    assert.equal(existsSync(join(current, 'registry.json')), false)
-    assert.equal(readFileSync(join(target, '.hep/state/runtime-images/registry.json'), 'utf8'), registration)
-  } finally { close() }
+  copyDataState(source, target, [current + '/archives'])
+  assert.equal(existsSync(join(target, current, 'archives')), false)
+  assert.equal(readFileSync(join(target, current, 'registry.json'), 'utf8'), registration)
 })
 
-test('迁移仍被配置引用的网关凭据与镜像构建回执，旧源码缓存按需重建', () => {
+test('同代更新保留网关凭据和构建回执，拒绝复制仍引用旧凭据目录的配置', t => {
   const { root, close } = workspace()
-  try {
-    const source = join(root, 'source'), target = join(root, 'target')
-    const oldSecret = '.hep/state/business-control-mock/gateway-secret.bin'
-    const newSecret = '.hep/state/credentials/business-gateway-mock.bin'
-    const evidence = 'dsh-image-build-20261215T062059Z-389468.json'
-    const write = (path, value) => {
-      mkdirSync(dirname(join(source, path)), { recursive: true }); writeFileSync(join(source, path), value)
-    }
-    const signature = Buffer.alloc(40, 23)
-    const access = JSON.stringify({ gateway: { sharedSecretFile: oldSecret }, retained: true })
-    write('config/business-access.json', access)
-    write(oldSecret, signature)
-    write('.hep/state/image-build/' + evidence, '{"build_status":"pass"}')
-    write('.hep/state/business-sources/example/ignored', 'rebuildable source')
+  t.after(close)
+  const source = join(root, 'source'), target = join(root, 'target')
+  const oldSecret = '.hep/state/business-control-mock/gateway-secret.bin'
+  const currentSecret = '.hep/state/credentials/business-gateway-mock.bin'
+  const evidence = '.hep/state/artifacts/runtime-images/build-evidence/dsh-image-build-20261215T062059Z-389468.json'
+  const write = (path, value) => {
+    mkdirSync(dirname(join(source, path)), { recursive: true }); writeFileSync(join(source, path), value)
+  }
+  const signature = Buffer.alloc(40, 23)
+  const retiredAccess = JSON.stringify({ gateway: { sharedSecretFile: oldSecret }, retained: true })
+  write('config/business-access.json', retiredAccess)
+  write(oldSecret, signature)
+  write(currentSecret, signature)
+  write(evidence, '{"build_status":"pass"}')
+  write('.hep/state/image-build/retired.json', '{}')
+  write('.hep/state/business-sources/example/ignored', 'rebuildable source')
 
-    copyDataState(source, target)
-    assert.deepEqual(readFileSync(join(target, newSecret)), signature)
-    assert.deepEqual(readFileSync(join(source, oldSecret)), signature)
-    assert.equal(readFileSync(join(source, 'config/business-access.json'), 'utf8'), access)
-    assert.deepEqual(JSON.parse(readFileSync(join(target, 'config/business-access.json'), 'utf8')), {
-      gateway: { sharedSecretFile: newSecret }, retained: true,
-    })
-    assert.equal(readFileSync(join(target, '.hep/state/artifacts/runtime-images/build-evidence', evidence), 'utf8'), '{"build_status":"pass"}')
-    for (const retired of ['business-control-mock', 'image-build', 'business-sources']) {
-      assert.equal(existsSync(join(target, '.hep/state', retired)), false)
-    }
-  } finally { close() }
+  assert.throws(() => copyDataState(source, target), /网关配置引用退役目录/u)
+  assert.equal(existsSync(target), false)
+  assert.equal(readFileSync(join(source, 'config/business-access.json'), 'utf8'), retiredAccess)
+  const currentAccess = JSON.stringify({ gateway: { sharedSecretFile: currentSecret }, retained: true })
+  write('config/business-access.json', currentAccess)
+  copyDataState(source, target)
+  assert.deepEqual(readFileSync(join(target, currentSecret)), signature)
+  assert.deepEqual(readFileSync(join(source, oldSecret)), signature)
+  assert.equal(readFileSync(join(target, 'config/business-access.json'), 'utf8'), currentAccess)
+  assert.equal(readFileSync(join(target, evidence), 'utf8'), '{"build_status":"pass"}')
+  for (const retired of ['business-control-mock', 'image-build', 'business-sources']) {
+    assert.equal(existsSync(join(target, '.hep/state', retired)), false)
+  }
 })
 
-test('迁移保留数据身份、MCP 配置及外置原生 HOME 文件，缓存与进程文件重新生成', () => {
+test('同代更新保留业务会话、MCP 配置及原生 HOME，缓存与进程文件重新生成', () => {
   const { root, close } = workspace()
   const previous = process.env.HARNESS_MANAGER_DSH_HOME
   const previousAssetRoot = process.env.HARNESS_ASSET_ROOT
@@ -1196,15 +1158,12 @@ test('迁移保留数据身份、MCP 配置及外置原生 HOME 文件，缓存�
     const write = (file, value) => { mkdirSync(join(file, '..'), { recursive: true }); writeFileSync(file, value) }
     const retained = ['config/mcp-manager.json', '.hep/state/credentials/models.llm-api-key',
       'mcp/manager.json', '.hep/state/mcp/runs/one.json']
-    const migratedBusiness = [
-      ['.hep/state/agent-access/state.json', localBusinessPaths.machineState],
-      ['.hep/state/agent-access/records/2026-12-15.jsonl', localBusinessPaths.machineRecords + '/2026-12-15.jsonl'],
-      ['.hep/state/external-instances/records/2026-12-15.jsonl', localBusinessPaths.externalRecords + '/2026-12-15.jsonl'],
-    ]
+    const business = [localBusinessPaths.machineState, localBusinessPaths.machineRecords + '/2026-12-29.jsonl',
+      localBusinessPaths.externalRecords + '/2026-12-29.jsonl', 'external-instances/sessions.json']
+    const retiredBusiness = ['.hep/state/agent-access/state.json', '.hep/state/external-instances/records/2026-12-15.jsonl']
     for (const path of retained) write(join(source, path), path)
-    for (const [from] of migratedBusiness) write(join(source, from), from)
-    const imageFiles = ['proofs/' + 'a'.repeat(64) + '.json', 'evidence/' + 'b'.repeat(64) + '.json', 'proofs/.registry-migrated']
-    for (const path of imageFiles) write(join(source, '.hep/state/runtime-images', path), path)
+    for (const path of business) write(workspaceLocalPath(source, path), path)
+    for (const path of retiredBusiness) write(join(source, path), path)
     for (const path of ['.hep/state/build-cache/obsolete', '.hep/state/mcp/cache/source/obsolete', '.hep/state/platform-service/status.json',
       '.hep/state/mcp/cache/host/manager.json', 'mcp/manager.json.lock']) write(join(source, path), 'transient')
     for (const path of ['AGENTS.md', 'skills/sample/SKILL.md', 'profiles/harness-platform/cordis.patch.yml', 'sessions/private', 'storages/workspace.json']) write(join(home, path), path)
@@ -1215,16 +1174,11 @@ test('迁移保留数据身份、MCP 配置及外置原生 HOME 文件，缓存�
     process.env.HARNESS_ASSET_ROOT = source
     copyDataState(source, target)
     for (const path of retained) assert.equal(readFileSync(join(target, path), 'utf8'), path)
-    for (const [from, to] of migratedBusiness) {
-      assert.equal(readFileSync(workspaceLocalPath(target, to), 'utf8'), from)
-      assert.equal(readFileSync(join(source, from), 'utf8'), from)
-      assert.equal(existsSync(join(target, from)), false)
+    for (const path of business) assert.equal(readFileSync(workspaceLocalPath(target, path), 'utf8'), path)
+    for (const path of retiredBusiness) {
+      assert.equal(readFileSync(join(source, path), 'utf8'), path)
+      assert.equal(existsSync(join(target, path)), false)
     }
-    for (const path of imageFiles) {
-      assert.equal(readFileSync(join(target, '.hep/state/artifacts/runtime-images', path), 'utf8'), path)
-      assert.equal(readFileSync(join(source, '.hep/state/runtime-images', path), 'utf8'), path)
-    }
-    assert.equal(existsSync(join(target, '.hep/state/runtime-images')), false)
     assert.equal(existsSync(join(target, '.hep/state/platform-home')), false)
     for (const path of ['.hep/state/build-cache', '.hep/state/mcp/cache', '.hep/state/platform-service',
       '.hep/state/mcp/runtime', 'mcp/manager.json.lock']) assert.equal(existsSync(join(target, path)), false)

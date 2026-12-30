@@ -99,24 +99,17 @@ function pythonRequirements(candidate: string, item: Declaration) {
   return lines.join('\n') + '\n'
 }
 
-function pluginManifestForDeclaration(candidate: string, plugins: string, path: string) {
-  if (!path.startsWith(plugins + '/')) return
-  const [plugin, child] = path.slice(plugins.length + 1).split('/')
-  if (!child) return
-  const file = dataPath(candidate, `${plugins}/${plugin}/package.json`)
-  return existsSync(file) ? { file, manifest: readNodeManifest(file) } : undefined
-}
-
 export function readAssetDependencyDeclarations(candidate: string, rootExclusions: string[]) {
   const { items: declarationsFound, plugins } = declarations(candidate, rootExclusions)
   if (!declarationsFound.length) return undefined
   const entries = declarationsFound.map(item => {
-    const plugin = pluginManifestForDeclaration(candidate, plugins, item.path)
+    const manifest = item.kind === 'node' ? readNodeManifest(dataPath(candidate, item.path)) : undefined
+    const pluginRoot = dirname(item.directory) === plugins
     return {
       path: item.path,
-      manifest: item.kind === 'node' ? readNodeManifest(dataPath(candidate, item.path)) : undefined,
+      manifest,
       requirements: item.kind === 'python' ? pythonRequirements(candidate, item).trim().split('\n').filter(Boolean) : [],
-      optionalPlugin: Boolean(plugin && !requiredBusinessPlugin(plugin.manifest, plugin.file)),
+      optionalPlugin: Boolean(pluginRoot && manifest && !requiredBusinessPlugin(manifest, item.path)),
     }
   })
   return { entries, receipt: { declarations_sha256: declarationHash(declarationsFound) } }

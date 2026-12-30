@@ -3,7 +3,6 @@ import { contract } from '@harness-engineering-platform/hep-context/directory-la
 import { workspaceLocalRelativePath } from '@harness-engineering-platform/hep-context/paths'
 
 export const sdkOperationsRelative = workspaceLocalRelativePath('instance-operations', 'sdk')
-export const legacySdkOperationsRelative = workspaceLocalRelativePath('sdk-operations')
 export const sdkOperationId = new RegExp(`^${contract.segments['sdk-operation-id']}$`, 'u')
 const commandScratch = new RegExp(`^operation-command-${contract.segments.UUID}$`, 'u')
 

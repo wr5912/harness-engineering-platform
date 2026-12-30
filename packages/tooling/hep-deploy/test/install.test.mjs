@@ -7,7 +7,7 @@ import { activateFreshDatabase } from '../fresh-database.mts'
 import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto'
 import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
-import { hostname, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
 import { createServer as createHttpServer } from 'node:http'
@@ -900,6 +900,20 @@ function freezeFixtureMedia(media, { image, businessHarness } = {}) {
 
 const replacementImage = process.env.HARNESS_TEST_DSH_IMAGE
 
+async function withoutSystemGit(work) {
+  const bin = mkdtempSync(join(root, 'offline-no-system-git-')), previousPath = process.env.PATH
+  for (const command of readdirSync('/usr/bin')) {
+    if (command !== 'git' && !command.startsWith('git-') && existsSync(join('/usr/bin', command))) {
+      symlinkSync(join('/usr/bin', command), join(bin, command))
+    }
+  }
+  process.env.PATH = bin
+  try {
+    assert.equal(spawnSync('git', ['--version']).error?.code, 'ENOENT')
+    return await work()
+  } finally { process.env.PATH = previousPath }
+}
+
 test('邀请回执清理后，待绑定的业务工作树仍阻止替换安装', () => {
   const site = join(root, 'partly-bound-installation')
   const data = join(site, basename(bundlePaths.data))
@@ -915,8 +929,8 @@ test('邀请回执清理后，待绑定的业务工作树仍阻止替换安装',
   assert.equal(run('git', ['-C', business, 'branch', '--show-current']).trim(), 'main')
 })
 
-test('全量更新缺少实例固定来源时，预检和应用均拒绝并保留原数据', { timeout: 120_000 }, async t => {
-  const image = 'postgres:17-alpine'
+test('无系统 Git 时全量更新仍核对实例固定来源，预检和应用拒绝缺失并保留原数据', { timeout: 120_000 }, async t => {
+  const image = process.env.HEP_TEST_POSTGRES_IMAGE ?? 'postgres:17-alpine'
   if (spawnSync('docker', ['image', 'inspect', image], { stdio: 'ignore' }).status !== 0) return t.skip('缺少隔离用 PostgreSQL 镜像')
   const original = replacementMedia('retirement-original', { businessHarness: 'original-harness' })
   const medium = replacementMedia('retirement-candidate', { businessHarness: 'current-harness' })
@@ -930,24 +944,24 @@ test('全量更新缺少实例固定来源时，预检和应用均拒绝并保�
   const workspace = workspaceIdentity(dataRoot).id, local = corePostgresPaths(dataRoot)
   let db
   t.after(async () => { await db?.destroy(); purgeCorePostgres(local, image) })
-  setEnvironment({ root: prefix, entries: ['HEP_DATABASE_URL_FILE=' + local.appUrlFile, 'HEP_INSTANCE_PG_ENABLED=true'] })
+  setEnvironment({ root: prefix, entries: ['HEP_DATABASE_URL_FILE=' + local.appUrlFile] })
   await initializeCorePostgres(prefix, dataRoot, image)
+  assert.equal((await activateFreshDatabase(prefix, dataRoot, image)).status, 'activated')
   db = createStore(readDatabaseUrl(local.adminUrlFile))
   const commit = readManifest(join(original, bundlePaths.manifest)).workspace.repositories.find(row => row.name === 'business').commit
   const name = 'zz-test-retired-upgrade', instanceId = 'e'.repeat(32), source = 'business:example@' + commit
   const directory = workspaceLocalPath(dataRoot, 'instances', name), home = join(directory, 'dsh-home')
   const payload = { name, agent_id: 'example', instance_id: instanceId, source_id: source, source_ref: 'git:' + commit,
     profile: 'web', workspace_id: workspace, asset_root: dataRoot, home_directory: home, project: scopedManagedProject(name, workspace) }
-  await sql`insert into hep.workspaces (id, root, host) values (${workspace}, ${dataRoot}, ${hostname()})`.execute(db)
-  await sql`insert into hep.domain_imports (workspace_id, domain, source_digest, row_count, activated_at)
-    values (${workspace}, 'instances', ${'2'.repeat(64)}, 1, now())`.execute(db)
   await sql`insert into hep.instances (id, workspace_id, name, agent_id, mode, status, payload)
     values (${instanceId}, ${workspace}, ${name}, 'example', 'managed', 'stopped', ${JSON.stringify(payload)}::jsonb)`.execute(db)
   write(join(home, 'original-session.json'), 'retired')
   const update = { ...config, bundleRoot: medium }
-  for (const dryRun of [true, false]) {
-    await assert.rejects(updateBundle({ ...update, dryRun }), /缺少实例 zz-test-retired-upgrade 的固定业务来源/)
-  }
+  await withoutSystemGit(async () => {
+    for (const dryRun of [true, false]) {
+      await assert.rejects(updateBundle({ ...update, dryRun }), /缺少实例 zz-test-retired-upgrade 的固定业务来源/)
+    }
+  })
   assert.equal(readFileSync(join(home, 'original-session.json'), 'utf8'), 'retired')
   assert.equal(JSON.parse(readFileSync(join(site, bundlePaths.business, 'agents/example/harness.yaml'), 'utf8')).agent.name, 'original-harness')
   assert.deepEqual((await sql`select id from hep.instances where workspace_id = ${workspace}`.execute(db)).rows, [{ id: instanceId }])
@@ -1052,18 +1066,25 @@ async function resumeBundleAfterChildExit(resume) {
   }
 }
 
-test('当前代际原址更新期间安装器被终止，按原事务预览、恢复和重试', { timeout: 90_000 }, async t => {
+test('当前代际原址更新期间安装器被终止，按原事务预览、恢复和重试', { timeout: 150_000 }, async t => {
+  const image = process.env.HEP_TEST_POSTGRES_IMAGE ?? 'postgres:17-alpine'
+  if (spawnSync('docker', ['image', 'inspect', image], { stdio: 'ignore' }).status !== 0) return t.skip('缺少隔离用 PostgreSQL 镜像')
   const account = join(root, 'interrupted-layout-account'), site = join(account, 'hep-lab'), prefix = join(site, bundlePaths.program)
   mkdirSync(account)
   const dataRoot = join(site, basename(bundlePaths.data))
-  const source = replacementMedia('interrupted-layout-before')
+  const source = replacementMedia('interrupted-layout-before', { postgres: true })
   await installDeployment({ ...options(source, prefix), dataRoot, skipImage: true })
+  const local = corePostgresPaths(dataRoot)
+  t.after(() => purgeCorePostgres(local, image))
+  setEnvironment({ root: prefix, entries: ['HEP_DATABASE_URL_FILE=' + local.appUrlFile] })
+  await initializeCorePostgres(prefix, dataRoot, image)
+  assert.equal((await activateFreshDatabase(prefix, dataRoot, image)).status, 'activated')
   const workspaceId = workspaceIdentity(dataRoot).id, originalInode = statSync(site).ino
   const task = '.tmp/33333333-3333-4333-8333-333333333333'
   const draft = join(site, 'manager-workspace', task, 'out/draft.txt')
   mkdirSync(join(site, 'manager-workspace', task, 'tmp'), { recursive: true })
   write(draft, '中断前的管理任务草稿')
-  const medium = replacementMedia('interrupted-layout-new', { account }), scratch = join(account, '.tmp/work')
+  const medium = replacementMedia('interrupted-layout-new', { account, postgres: true }), scratch = join(account, '.tmp/work')
   const gate = join(scratch, 'prepare-started')
   writeLauncher(medium, `import os, sys, time\nif os.getenv('HEP_TEST_BUNDLE_SWITCH_GATE') and sys.argv[1] == 'prepare':\n    open(os.environ['HEP_TEST_BUNDLE_SWITCH_GATE'], 'x').close()\n    time.sleep(60)\n`)
   const manifestFile = join(medium, bundlePaths.manifest), candidate = readManifest(manifestFile)
@@ -1299,16 +1320,7 @@ test('无系统 Git 的当前代际更新使用随包 Git 并保留原生会话�
   const media = replacementMedia('git-offline-current', { businessHarness: 'after', postgres: true })
   const candidate = readManifest(join(media, bundlePaths.manifest))
   const git = run('which', ['git']).trim()
-  const bin = join(root, 'offline-no-system-git'), previousPath = process.env.PATH
-  mkdirSync(bin)
-  for (const command of readdirSync('/usr/bin')) {
-    if (command !== 'git' && !command.startsWith('git-') && existsSync(join('/usr/bin', command))) {
-      symlinkSync(join('/usr/bin', command), join(bin, command))
-    }
-  }
-  process.env.PATH = bin
-  try {
-    assert.equal(spawnSync('git', ['--version']).error?.code, 'ENOENT')
+  await withoutSystemGit(async () => {
     const result = await updateBundle({ ...splitOptions(media, site), skipImage: true })
     assert.equal(result.status, 'updated')
     assert.equal(result.prepare, 'ok')
@@ -1319,7 +1331,7 @@ test('无系统 Git 的当前代际更新使用随包 Git 并保留原生会话�
     assert.equal(readFileSync(authorization, 'utf8'), '{"fixture":true}')
     assert.equal(statSync(authorization).mode & 0o777, 0o600)
     assert.equal(JSON.parse(readFileSync(join(result.businessRoot, 'agents/example/harness.yaml'), 'utf8')).agent.name, 'after')
-  } finally { process.env.PATH = previousPath }
+  })
 })
 
 function platformArtifactSource() {

@@ -54,8 +54,10 @@ export function runtimeDependencyRoots(schemaVersion: unknown, profile: unknown,
   return roots
 }
 
-export function businessPluginDirectory(candidate: string): string {
-  const harness = readHarnessDeclaration(readFileSync(join(candidate, 'harness.yaml'), 'utf8'))
+export function businessPluginDirectory(candidate: string, read?: (path: string) => Buffer | undefined): string {
+  const declaration = read ? read('harness.yaml')?.toString('utf8') : readFileSync(join(candidate, 'harness.yaml'), 'utf8')
+  if (declaration === undefined) throw new Error('检查快照缺少 Harness 声明')
+  const harness = readHarnessDeclaration(declaration)
   if (!nativeHarnessHome(harness.schema_version) || harness.loadable_assets?.home !== 'dsh-home') throw Error('业务插件要求使用 dsh-home 的 Harness v3')
   return `${nativeHarnessBundle(harness.loadable_assets.profile, harness.loadable_assets.home)}/plugins`
 }

@@ -363,35 +363,17 @@ test('类型错误、外部源码导入和陈旧CAS不能落盘', async t => {
   write(f.root, `${base}/${entry}`, `export {secret} from ${JSON.stringify(join(f.root, 'outside.ts'))}\n`)
   assert.equal((await handler('preview', { experiment_id: id, entry_path: entry })).ok, false)
 })
-test('旧 SDK 回执可按原字节复验，新编译拒绝旧目录中的源码', async t => {
+test('构建及冷审读仅认当前 SDK 回执，拒绝旧目录和旧编译器', async t => {
   const f = fixture(t), originalProgram = process.env.HARNESS_PROGRAM_ROOT, program = join(dirname(f.data), 'program')
-  const historicalPaths = [
-    'platform/plugin/src/evaluation/model-attempts.ts',
-    'platform/plugin/src/workflows/code-only-route.ts',
-    'platform/plugin/src/workflows/fixed-composition.ts',
-    'platform/plugin/src/workflows/graph.ts',
-    'platform/plugin/src/workflows/model-roles.ts',
-    'platform/plugin/src/workflows/runtime.ts',
-    'runtime/adapters/dsh-web/src/resolve-runtime.ts',
-  ]
   const resolver = 'packages/host/hep-context/contracts/dsh-runtime.ts'
   for (const path of ['packages/tooling/hep-deploy/platform-support/plugin/package.json', 'packages/tooling/hep-deploy/platform-support/plugin/pnpm-lock.yaml',
     'packages/runtime/hep-business-runtime/adapter/standalone-deps/package.json', 'packages/runtime/hep-business-runtime/adapter/standalone-deps/package-lock.json',
     resolver]) write(program, path, readFileSync(join(originalProgram, path)))
-  const frozenSources = JSON.parse(readFileSync(join(originalProgram,
-    'packages/host/hep-engineering/resources/historical-workflow-sources.json'), 'utf8'))
-  assert.equal(frozenSources.schemaVersion, 1)
-  assert.deepEqual(frozenSources.files.map(file => file.path), historicalPaths)
-  for (const file of frozenSources.files) write(program, file.path, file.content)
   symlinkSync(join(originalProgram, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'), join(program, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'), 'dir')
   t.after(overrideProgramRoot(program))
 
   const digest = value => createHash('sha256').update(value).digest('hex')
   const row = path => ({ path, sha256: digest(readFileSync(join(program, path))) })
-  const historical = historicalPaths.map(row)
-  // 源清单摘要取自旧 H05 编译器在隔离环境的实际产出。
-  assert.equal(digest(JSON.stringify(historical)), 'ab511c699cc9bb6aa3de0029454f10244416db198315c9e36e821b41d014dc81')
-  assert.equal(digest(JSON.stringify(historical)), frozenSources.platformSourcesSha256)
   const handler = createAssetBuildHandler(f.data), request = { experiment_id: id, entry_path: entry }
   const preview = await handler('preview', request)
   assert.equal(preview.ok, true, JSON.stringify(preview))
@@ -399,6 +381,11 @@ test('旧 SDK 回执可按原字节复验，新编译拒绝旧目录中的源码
   const result = await handler('build', { ...request, expected_candidate_sha256: preview.value.candidate_sha256,
     expected_preview_sha256: preview.value.preview_sha256 })
   assert.equal(result.ok, true, JSON.stringify(result))
+  assert.equal(inspectAssetBuild(f.data, id, entry).verified, true)
+  const evidence = assetBuildReviewEvidence(f.data, id)
+  assert.equal(evidence.generated.length, 1)
+  assert.deepEqual(evidence.sources.filter(item => item.origin === 'platform').map(({ path, content }) => ({ path, sha256: digest(content) })), [row(resolver)])
+
   const change = f.change()
   const { build_digest: _build, esm_sha256, runtime_imports, ...inputs } = change.asset_builds[entry]
   const writeReceipt = (platform_sources, compiler = inputs.compiler) => {
@@ -406,77 +393,29 @@ test('旧 SDK 回执可按原字节复验，新编译拒绝旧目录中的源码
     change.asset_builds[entry] = { ...recorded, runtime_imports, esm_sha256, build_digest: digest(JSON.stringify(recorded)) }
     write(f.root, `${base}/harness.yaml`, dump(change, { lineWidth: -1, noRefs: true }))
   }
-  writeReceipt(historical)
-  const verified = inspectAssetBuild(f.data, id, entry)
-  assert.equal(verified.verified, true, JSON.stringify(verified.reasons))
-  assert.deepEqual(verified.receipts[0].platform_sources, historical)
-  const evidence = assetBuildReviewEvidence(f.data, id)
-  assert.deepEqual(evidence.sources.filter(item => item.origin === 'platform').map(({ path, content }) => ({ path, sha256: digest(content) })), historical)
-
-  for (const path of historicalPaths) rmSync(join(program, path))
-  assert.equal(inspectAssetBuild(f.data, id, entry).verified, false)
-  assert.deepEqual(assetBuildReviewEvidence(f.data, id), evidence)
-  const currentPreview = await handler('preview', request)
-  assert.equal(currentPreview.ok, true, JSON.stringify(currentPreview))
-  assert.deepEqual(currentPreview.value.platform_sources, [row(resolver)])
-  writeReceipt(currentPreview.value.platform_sources, frozenSources.compiler)
+  writeReceipt([row(resolver)], { ...inputs.compiler, standard_lock_sha256: '0'.repeat(64) })
   assert.deepEqual(inspectAssetBuild(f.data, id, entry).reasons, ['编译器或平台依赖锁已变化'])
-  const frozenBuild = assetBuildReviewEvidence(f.data, id)
-  assert.equal(frozenBuild.generated.length, 1)
-  assert.deepEqual(frozenBuild.generated[0].build.compiler, frozenSources.compiler)
-  writeReceipt(currentPreview.value.platform_sources, { ...frozenSources.compiler, standard_lock_sha256: '0'.repeat(64) })
-  assert.deepEqual(assetBuildReviewEvidence(f.data, id).generated, [])
-  const [first, ...rest] = historical
-  writeReceipt([{ ...first, sha256: '0'.repeat(64) }, ...rest])
   assert.deepEqual(assetBuildReviewEvidence(f.data, id).generated, [])
 
-  const extra = 'packages/tooling/hep-deploy/platform-support/plugin/src/workflows/fixture-extra.ts'
-  write(program, extra, 'export const value = 1; export type Fixture = number\n')
-  writeReceipt([...historical, row(extra)])
+  const retired = 'platform/plugin/src/workflows/runtime.ts'
+  write(program, retired, 'export const value = 1; export type Fixture = number\n')
+  writeReceipt([row(retired)])
   assert.deepEqual(inspectAssetBuild(f.data, id, entry).reasons, ['共享运行器已变化'])
   assert.deepEqual(assetBuildReviewEvidence(f.data, id).generated, [])
+  assert.deepEqual(assetBuildReviewEvidence(f.data, id).sources, [])
 
   const output = join(f.candidate, 'dsh-home/profiles/web/harness-bundle/plugins/plugin/blocked.mjs')
-  for (const [legacyWorkflow, source] of [
-    [false, `export {value} from ${JSON.stringify(join(program, extra))}\n`],
-    [true, `export type {Fixture} from ${JSON.stringify(join(program, extra))}; export const name='alpha'; export const inject=[]; export function apply(){}\n`],
-    [false, `/// <reference path=${JSON.stringify(join(program, extra))} />\nexport const value = 1\n`],
+  const retiredPath = JSON.stringify(join(program, retired))
+  for (const source of [
+    `export { value } from ${retiredPath}\n`,
+    `export type { Fixture } from ${retiredPath}\n`,
+    `/// <reference path=${retiredPath} />\nexport const value = 1\n`,
   ]) {
     write(f.root, `${base}/${entry}`, source)
     await assert.rejects(compileManagedAsset({ program, candidate: f.candidate, entry: join(f.candidate, entry), output,
-      legacyWorkflow, standardDependencyIssues: () => [] }), { code: 'invalid_request' })
+      standardDependencyIssues: () => [] }), { code: 'invalid_request' })
     assert.equal(existsSync(output), false)
   }
-})
-test('旧工作流编译模式使用当前 SDK 并保留 DSH 插件导出校验', async t => {
-  const f = fixture(t), originalProgram = process.env.HARNESS_PROGRAM_ROOT, program = join(dirname(f.data), 'program')
-  for (const path of [
-    'packages/tooling/hep-deploy/platform-support/plugin/package.json', 'packages/tooling/hep-deploy/platform-support/plugin/pnpm-lock.yaml',
-    'packages/runtime/hep-business-runtime/adapter/standalone-deps/package.json', 'packages/runtime/hep-business-runtime/adapter/standalone-deps/package-lock.json',
-    'packages/host/hep-engineering/src/workflow-runtime.ts', 'packages/host/hep-engineering/src/workflow-model-roles.ts',
-    'packages/host/hep-mcp/contracts/workflow-sequence.ts', 'packages/host/hep-mcp/contracts/fixed-composition.ts',
-    'packages/host/hep-evaluation/package.json', 'packages/host/hep-evaluation/contracts/model-attempt.ts',
-    'packages/host/hep-evaluation/contracts/model-attempts.ts', 'packages/host/hep-evaluation/contracts/workflow-model-route.ts',
-    'packages/host/hep-context/contracts/dsh-runtime.ts',
-  ]) write(program, path, readFileSync(join(originalProgram, path)))
-  symlinkSync(join(originalProgram, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'), join(program, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'), 'dir')
-  const scope = join(program, 'node_modules/@harness-engineering-platform')
-  mkdirSync(scope, { recursive: true })
-  symlinkSync(join(program, 'packages/host/hep-evaluation'), join(scope, 'hep-evaluation'), 'dir')
-  assert.equal(existsSync(join(program, 'packages/tooling/hep-deploy/platform-support/plugin/src/workflows')), false)
-
-  const source = join(f.candidate, entry)
-  const output = join(f.candidate, 'dsh-home/profiles/web/harness-bundle/plugins/plugin/legacy.mjs')
-  const input = { program, candidate: f.candidate, entry: source, output, legacyWorkflow: true, standardDependencyIssues: () => [] }
-  write(f.root, `${base}/${entry}`, "import {defineWorkflow} from '@harness-platform/workflow-runtime'; export const name='alpha'; export const inject=[]; export function apply(){return typeof defineWorkflow}\n")
-  const result = await compileManagedAsset(input)
-  assert.ok(result.platform_sources.some(item => item.path === 'packages/host/hep-engineering/src/workflow-runtime.ts'))
-  assert.ok(!result.platform_sources.some(item => item.path.startsWith('packages/tooling/hep-deploy/platform-support/plugin/src/workflows/')))
-  writeFileSync(output, result.artifact)
-  const plugin = await import(`file://${output}`)
-  assert.equal(plugin.apply(), 'function')
-  write(f.root, `${base}/${entry}`, 'export function apply(){}\n')
-  await assert.rejects(compileManagedAsset(input), { code: 'build_failed', message: /必须导出 DSH 插件的 name、inject 和 apply/ })
 })
 test('业务Harness生成制品复用原生Cordis、消息工厂与工具输出校验，workflow SDK保留真实执行摘要', async t => {
   const f = fixture(t), handler = createAssetBuildHandler(f.data)
@@ -593,6 +532,8 @@ test('原生业务插件的可选依赖缺失交由插件装载处理，项目�
   write(f.root, plugin, JSON.stringify({ hep: { required: true }, dependencies }))
   assert.match(resolvePreparedAssetDependencies(f.data, id).reasons.join('\n'), /plugins\/plugin.*missing-runtime-module/)
   write(f.root, plugin, JSON.stringify({ hep: { required: false }, dependencies }))
+  write(f.root, `${base}/dsh-home/profiles/web/harness-bundle/plugins/plugin/nested/package.json`, JSON.stringify({ dependencies }))
+  assert.match(resolvePreparedAssetDependencies(f.data, id).reasons.join('\n'), /nested\/package.json.*missing-runtime-module/)
   write(f.root, `${base}/project/package.json`, JSON.stringify({ hep: { required: false }, dependencies }))
   assert.match(resolvePreparedAssetDependencies(f.data, id).reasons.join('\n'), /project\/package.json.*missing-runtime-module/)
 })

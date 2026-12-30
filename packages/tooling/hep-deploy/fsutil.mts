@@ -6,7 +6,15 @@ import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { createWorkspaceOperation, sameDirectoryMount } from '../../host/hep-context/contracts/paths.ts'
 
-const installationChildContext = new AsyncLocalStorage<{ leases?: number[]; jsonOutput?: boolean }>()
+const installationChildContext = new AsyncLocalStorage<{ leases?: number[]; jsonOutput?: boolean; git?: string }>()
+
+export function withInstallationGit<T>(git: string, work: () => T): T {
+  return installationChildContext.run({ ...installationChildContext.getStore(), git }, work)
+}
+
+export function installationGitCommand() {
+  return installationChildContext.getStore()?.git ?? 'git'
+}
 
 export function withInstallationChildLeases<T>(fds: number[], work: () => T) {
   return installationChildContext.run({ ...installationChildContext.getStore(), leases: fds }, work)
@@ -31,7 +39,7 @@ export function installationStdio(stdio: ('inherit' | 'ignore' | 'pipe' | number
 }
 
 export function run(command: string, args: string[], options: { cwd?: string; env?: NodeJS.ProcessEnv; input?: string; timeout?: number } = {}): string {
-  const result = spawnSync(command, args, {
+  const result = spawnSync(command === 'git' ? installationGitCommand() : command, args, {
     cwd: options.cwd,
     env: options.env ?? process.env,
     input: options.input,

@@ -24,19 +24,23 @@ test('生成制品只在能用本次检查的 TypeScript 输入重现时免于�
   const input = Buffer.from('export const name = "quality-fixture"\n')
   writeFileSync(entry, input)
   const compiled = await compileManagedAsset({ program, candidate, entry, output, standardDependencyIssues: (_pkg, name) => [name] })
-  const writeReceipt = (bytes: Uint8Array) => writeFileSync(join(candidate, 'harness.yaml'), JSON.stringify({ asset_builds: {
+  const receiptPath = join(prefix, 'harness.yaml')
+  const receipt = (bytes: Uint8Array) => Buffer.from(JSON.stringify({ schema_version: '3.0',
+    loadable_assets: { home: 'dsh-home', profile: 'web' }, asset_builds: {
     [source]: { schema_version: 1, source_inputs_version: 1, entry_path: source, output_path: target,
       source_sha256: digest(input), build_digest: digest(input), esm_sha256: digest(bytes), source_files: compiled.sources },
   } }))
   const actual = Buffer.from(compiled.artifact)
-  const read = (path: string) => readFileSync(join(root, path))
-  const context: Pick<Context, 'root' | 'read' | 'allFiles'> = { root, read, allFiles: [join(prefix, source)] }
+  const snapshot = new Map([[join(prefix, source), input], [receiptPath, receipt(actual)]])
+  const read = (path: string) => snapshot.get(path)
+  const context: Pick<Context, 'root' | 'read' | 'allFiles'> = { root, read, allFiles: [...snapshot.keys()] }
   const verify = (bytes: Buffer, check = context) => verifiedManagedBuildArtifact(check, join(prefix, target), join(prefix, source), bytes)
-  writeReceipt(actual)
+  // 暂存声明是检查输入，即使工作树随后改用了另一个 Profile。
+  writeFileSync(join(root, receiptPath), JSON.stringify({ schema_version: '3.0', loadable_assets: { home: 'dsh-home', profile: 'sdk' } }))
   assert.equal(await verify(actual), true)
   assert.equal(await verify(actual, { ...context, read: path => path.endsWith('.ts') ? Buffer.from('export const name = "other"\n') : read(path) }), false)
   const changed = Buffer.concat([actual, Buffer.from('\n// 更改后的输出\n')])
-  writeReceipt(changed)
+  snapshot.set(receiptPath, receipt(changed))
   assert.equal(await verify(changed), false)
 })
 

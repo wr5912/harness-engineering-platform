@@ -69,7 +69,8 @@ for (const [path, dependencies] of Object.entries(${JSON.stringify(node)})) {
     const directory = installed.get(name);
     const actual = directory && JSON.parse(readFileSync(directory + '/package.json', 'utf8')).version;
     if (!actual || !satisfies(actual, range, { includePrerelease: true })) {
-      throw new Error(path + ': ' + name + '（要求 ' + range + '，实际 ' + (actual || '缺失') + '）');
+      console.error(path + ': ' + name + '（要求 ' + range + '，实际 ' + (actual || '缺失') + '）');
+      process.exit(1);
     }
   }
 }

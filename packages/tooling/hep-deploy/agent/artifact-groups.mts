@@ -68,7 +68,7 @@ function readArtifactGroup(candidate: string, plugins: string, group: { checksum
 
 export function readBusinessArtifactLocks(candidate: string, metadata?: Map<string, BusinessArtifact>, read?: ArtifactReader): LockedBusinessArtifact[] {
   const locks = metadata ?? new Map<string, BusinessArtifact>()
-  const plugins = businessPluginDirectory(candidate)
+  const plugins = businessPluginDirectory(candidate, read)
   const content = lockedText(candidate, plugins + '/artifacts.json', plugins, locks, read)
   if (content === undefined) return []
   const manifest = JSON.parse(content)

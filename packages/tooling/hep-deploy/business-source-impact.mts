@@ -4,7 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { businessIdentityPath, readBusinessIdentity, type BusinessIdentity } from '../../host/hep-assets/contracts/business-identity.ts'
 import { listInstanceRegistrations } from '../../host/hep-persistence-postgres/contracts/instance-registration.ts'
+import { installedWorkspaceGit } from '../../host/hep-context/contracts/installed-workspace-identity.ts'
 import { bundlePaths } from './bundle-layout.mts'
+import { installationGitCommand, withInstallationGit } from './fsutil.mts'
 import type { InstallationLocation } from './installation-files.mts'
 import type { Manifest } from './manifest.mts'
 import { restoreRepository } from './repository.mts'
@@ -12,7 +14,7 @@ import { restoreRepository } from './repository.mts'
 const commitPattern = /^[a-f0-9]{40}$/
 
 function git(repository: string, ...args: string[]) {
-  const result = spawnSync('git', ['--no-replace-objects', '-C', repository, ...args], {
+  const result = spawnSync(installationGitCommand(), ['--no-replace-objects', '-C', repository, ...args], {
     encoding: 'utf8', timeout: 10_000, maxBuffer: 1024 * 1024,
   })
   if (result.error || result.signal || result.status !== 0 && result.status !== 128) {
@@ -66,7 +68,7 @@ export function compareBusinessSources(current: string, candidate: string, selec
 
 export async function componentBusinessSourceImpact(location: InstallationLocation, business: string, candidate: string) {
   const source = businessSelections(await listInstanceRegistrations(location.prefix, location.dataRoot))
-  return compareBusinessSources(business, candidate, source, true)
+  return withInstallationGit(installedWorkspaceGit(location.prefix), () => compareBusinessSources(business, candidate, source, true))
 }
 
 export async function bundleBusinessSourceImpact(location: InstallationLocation, bundleRoot: string, manifest: Manifest) {
@@ -79,7 +81,9 @@ export async function bundleBusinessSourceImpact(location: InstallationLocation,
   try {
     const candidate = join(temporary, 'business')
     mkdirSync(candidate)
-    restoreRepository(candidate, join(bundleRoot, bundlePaths.repositories, 'business.bundle'), repository.commit, repository.origin, false, repository.branch)
-    return compareBusinessSources(current, candidate, selections)
+    return withInstallationGit(installedWorkspaceGit(location.prefix), () => {
+      restoreRepository(candidate, join(bundleRoot, bundlePaths.repositories, 'business.bundle'), repository.commit, repository.origin, false, repository.branch)
+      return compareBusinessSources(current, candidate, selections)
+    })
   } finally { rmSync(temporary, { recursive: true, force: true }) }
 }

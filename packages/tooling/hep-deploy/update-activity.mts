@@ -10,7 +10,7 @@ import { readInstanceRegistration } from '@harness-engineering-platform/hep-pers
 import { workspaceLocalPath } from '../../host/hep-context/contracts/paths.ts'
 import { workspaceOwnsCwd } from '../../host/hep-context/contracts/workspace.ts'
 import { instanceContainerName, workspaceOwnsInstance } from '../../host/hep-instances/contracts/registration-identity.ts'
-import { legacySdkOperationsRelative, sdkOperationPath } from '../../host/hep-instances/contracts/sdk-operation-paths.ts'
+import { sdkOperationPath } from '../../host/hep-instances/contracts/sdk-operation-paths.ts'
 import { mcpLocalPath } from '../../host/hep-mcp/contracts/local-state-path.ts'
 import { compositionExecutionFileName } from '../../host/hep-mcp/contracts/execution-receipts.ts'
 import { processBirth } from '../../host/hep-context/contracts/platform-entry.ts'
@@ -104,7 +104,6 @@ function sdkWorkerAlive(dataRoot: string, operation: { id: string; worker_pid?: 
   try {
     const argumentsList = readFileSync(`/proc/${operation.worker_pid}/cmdline`, 'utf8').split('\0')
     return argumentsList.includes(sdkOperationPath(dataRoot, operation.id))
-      || argumentsList.includes(join(dataRoot, legacySdkOperationsRelative, operation.id))
   } catch (error) {
     if (['ENOENT', 'ESRCH'].includes((error as NodeJS.ErrnoException).code ?? '')) return false
     throw new Error('未知SDK worker的存活状态无法核对，未应用')
