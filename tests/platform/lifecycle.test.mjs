@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFile, spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
-import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { connect, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -1561,14 +1561,13 @@ test('已应用平台冷启动交给所属服务校验，重启前仍执行只�
   assert.equal(readFileSync(calls, 'utf8'), beforeRestart)
 })
 
-test('管理子进程登记前取消前台启动会结束本次独立进程组', { timeout: 20_000 }, async t => {
-  const f = await lifecycleFixture(t)
+function interruptManagerRegistration(f, action) {
   const hook = join(f.root, 'signal-after-spawn.mjs')
   const receipt = join(f.root, 'spawned-platform.json')
   const identity = pathToFileURL(join(f.repo, 'packages/host/hep-context/contracts/platform-entry.ts')).href
   writeFileSync(hook, `
     import childProcess from 'node:child_process'
-    import { writeFileSync } from 'node:fs'
+    import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
     import { syncBuiltinESMExports } from 'node:module'
     import { processBirth } from ${JSON.stringify(identity)}
     if (process.argv[1]?.endsWith('/apps/cli/platform.mts')) {
@@ -1577,15 +1576,23 @@ test('管理子进程登记前取消前台启动会结束本次独立进程组',
         const child = originalSpawn.call(this, executable, args, options)
         if (options?.detached && args[0]?.endsWith('/apps/cli/manager-start.mts')) {
           writeFileSync(${JSON.stringify(receipt)}, JSON.stringify({ pid: child.pid, birth: processBirth(child.pid) }))
-          process.kill(process.pid, 'SIGTERM')
-          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 120)
+          ${action}
         }
         return child
       }
       syncBuiltinESMExports()
     }
   `)
-  const result = await f.start({ ...f.env, NODE_OPTIONS: `--import=${pathToFileURL(hook).href}` }, ['start', '--foreground'])
+  return { receipt, env: { ...f.env, NODE_OPTIONS: `--import=${pathToFileURL(hook).href}` } }
+}
+
+test('管理子进程登记前取消前台启动会结束本次独立进程组', { timeout: 20_000 }, async t => {
+  const f = await lifecycleFixture(t)
+  const { receipt, env } = interruptManagerRegistration(f, `
+    process.kill(process.pid, 'SIGTERM')
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 120)
+  `)
+  const result = await f.start(env, ['start', '--foreground'])
   const { pid, birth } = JSON.parse(readFileSync(receipt, 'utf8'))
   assert.ok(Number.isSafeInteger(pid) && pid > 1 && birth)
   try {
@@ -1597,6 +1604,56 @@ test('管理子进程登记前取消前台启动会结束本次独立进程组',
     await new Promise(resolve => listener.close(resolve))
   } finally {
     if (processBirth(pid) === birth) process.kill(-pid, 'SIGTERM')
+  }
+})
+
+test('登记路径不可写时结束未登记且忽略 TERM 的管理子进程', { timeout: 20_000 }, async t => {
+  const f = await lifecycleFixture(t)
+  const ready = join(f.root, 'manager-ready')
+  const destination = join(f.data, '.hep/state/platform-service/state.json')
+  const manager = join(f.repo, 'apps/cli/manager-start.mts')
+  const original = readFileSync(manager, 'utf8')
+  writeFileSync(manager, `
+    if (!process.argv.includes('--dry-run')) {
+      process.on('SIGTERM', () => {})
+      writeFileSync(${JSON.stringify(ready)}, '')
+    }
+    ${original}
+  `)
+  const { receipt, env } = interruptManagerRegistration(f, `
+    const deadline = Date.now() + 4000
+    const timer = new Int32Array(new SharedArrayBuffer(4))
+    while (!existsSync(${JSON.stringify(ready)}) && Date.now() < deadline) Atomics.wait(timer, 0, 0, 20)
+    if (!existsSync(${JSON.stringify(ready)})) throw new Error('管理夹具没有安装 TERM 处理')
+    mkdirSync(${JSON.stringify(destination)})
+  `)
+  const launch = spawn(join(f.repo, 'packages/tooling/hep-deploy/platform-support/dsh-platform'), ['start', '--foreground'],
+    { env, stdio: ['ignore', 'ignore', 'pipe'] })
+  const closed = once(launch, 'close')
+  let diagnostic = ''
+  launch.stderr.on('data', chunk => { diagnostic += chunk })
+  try {
+    const [code] = await Promise.race([
+      closed,
+      delay(8000, undefined, { ref: false }).then(() => assert.fail('登记失败后前台启动未及时退出')),
+    ])
+    const { pid, birth } = JSON.parse(readFileSync(receipt, 'utf8'))
+    assert.ok(Number.isSafeInteger(pid) && pid > 1 && birth)
+    assert.ok(existsSync(ready))
+    assert.equal(code, 1, diagnostic)
+    assert.match(diagnostic, /state\.json/)
+    assert.notEqual(processBirth(pid), birth)
+    const listener = createServer()
+    await once(listener.listen(f.port, '127.0.0.1'), 'listening')
+    await new Promise(resolve => listener.close(resolve))
+  } finally {
+    if (existsSync(receipt)) {
+      const { pid, birth } = JSON.parse(readFileSync(receipt, 'utf8'))
+      if (birth && processBirth(pid) === birth) process.kill(-pid, 'SIGKILL')
+    }
+    if (launch.exitCode === null && launch.signalCode === null) launch.kill('SIGKILL')
+    await closed
+    if (existsSync(destination)) rmdirSync(destination)
   }
 })
 

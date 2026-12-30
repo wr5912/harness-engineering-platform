@@ -666,6 +666,7 @@ async function startDirectProcess(input: Launch, launch: { environment: NodeJS.P
   const log = join(service, 'platform.log')
   const logOffset = existsSync(log) ? statSync(log).size : 0
   const foreground = flags.has('--foreground')
+  let child: ReturnType<typeof spawn> | undefined
   let state: State | undefined
   const forward = (signal: NodeJS.Signals) => {
     if (!state || processBirth(state.pid) !== state.birth) return
@@ -676,7 +677,7 @@ async function startDirectProcess(input: Launch, launch: { environment: NodeJS.P
   // 先接管信号，再在同一同步阶段派生和登记独立进程组。
   process.on('SIGINT', sigint); process.on('SIGTERM', sigterm)
   try {
-    const child = spawnPlatformProcess(input, launch.environment, log, foreground)
+    child = spawnPlatformProcess(input, launch.environment, log, foreground)
     const tracked = trackPlatformProcess(child, dataRoot, autostartService, log, logOffset)
     if (!child.pid) throw new Error('无法执行平台 Node.js 启动入口')
     const birth = processBirth(child.pid)
@@ -688,22 +689,25 @@ async function startDirectProcess(input: Launch, launch: { environment: NodeJS.P
     tracked.started(launched)
     try { writePlatformServiceRecord(dataRoot, join(service, 'state.json'), launched) }
     catch (error) {
-      try { await stopPlatformProcess(launched) }
+      // 新进程未完成登记，后续入口无法管理它。只终止本次已核对身份的进程组。
+      try { await stopPlatformProcess(launched, 'SIGKILL') }
       catch (cleanupError) { throw new AggregateError([error, cleanupError], '平台进程未能登记，且无法确认退出', { cause: error }) }
       throw error
     }
-    try {
-      const phase = await waitForDirectHttp(launched, input.readyTimeoutMs, foreground, () => ownsPort(launched.pid, launched.host, launched.port),
-        () => tracked.checkProcess(launched), logOffset, defaultReadyTimeoutMs)
-      const readyState = platformReadyState(launched, phase)
-      recordPlatformReadiness(readyState, phase)
-      printReady(readyState)
-      unlock()
-      if (readyState.phase === 'running') await reportBusinessDiagnostics(readyState.dataRoot, 'entries')
-      if (foreground) return await tracked.exited
-      return 0
-    } finally { child.unref() }
-  } finally { process.off('SIGINT', sigint); process.off('SIGTERM', sigterm) }
+    const phase = await waitForDirectHttp(launched, input.readyTimeoutMs, foreground, () => ownsPort(launched.pid, launched.host, launched.port),
+      () => tracked.checkProcess(launched), logOffset, defaultReadyTimeoutMs)
+    const readyState = platformReadyState(launched, phase)
+    recordPlatformReadiness(readyState, phase)
+    printReady(readyState)
+    unlock()
+    if (readyState.phase === 'running') await reportBusinessDiagnostics(readyState.dataRoot, 'entries')
+    if (foreground) return await tracked.exited
+    return 0
+  } finally {
+    child?.unref()
+    process.off('SIGINT', sigint)
+    process.off('SIGTERM', sigterm)
+  }
 }
 
 async function autostartCommand(dataRoot: string, rest: string[]) {

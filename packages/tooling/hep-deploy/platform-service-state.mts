@@ -64,16 +64,16 @@ export function ownsPort(pid: number, host: string, port: number): boolean {
   return false
 }
 
-function signalPlatformStop({ pid, birth, detached }: PlatformServiceState) {
+function signalPlatformStop({ pid, birth, detached }: PlatformServiceState, signal: 'SIGTERM' | 'SIGKILL') {
   if (processBirth(pid) !== birth) return
-  try { process.kill(detached ? -pid : pid, 'SIGTERM') }
+  try { process.kill(detached ? -pid : pid, signal) }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error }
 }
 
-export async function stopPlatformProcess(state: PlatformServiceState): Promise<void> {
+export async function stopPlatformProcess(state: PlatformServiceState, signal: 'SIGTERM' | 'SIGKILL' = 'SIGTERM'): Promise<void> {
   const { pid, birth, host, port, log } = state
   const owned = ownedListenerSockets(pid, birth, listeningSockets(host, port))
-  signalPlatformStop(state)
+  signalPlatformStop(state, signal)
   const deadline = performance.now() + 30_000
   for (;;) {
     const exited = processBirth(pid) !== birth
@@ -82,7 +82,8 @@ export async function stopPlatformProcess(state: PlatformServiceState): Promise<
     const remaining = remainingReadyTime(deadline, 100)
     if (!remaining) {
       const pending = exited ? `平台 PID ${pid} 的监听 ${host}:${port} 未在 30 秒内释放` : `平台 PID ${pid} 未在 30 秒内退出`
-      throw new Error(`${pending}；请检查日志 ${log}，未强制终止`)
+      const detail = signal === 'SIGTERM' ? '，未强制终止' : ''
+      throw new Error(`${pending}；请检查日志 ${log}${detail}`)
     }
     await delay(remaining)
   }

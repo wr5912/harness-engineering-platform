@@ -121,7 +121,7 @@ const results = scenarios.map(id => {
     const output = captured.length <= 3800 ? captured : `${captured.slice(0, 2600)}\n…\n${captured.slice(-1200)}`
     const execution = `退出码 ${ran.status ?? '无'}，信号 ${ran.signal ?? '无'}`
     const detail = [execution, ran.error?.message, output || '没有执行断言'].filter(Boolean).join('\n')
-    console.error(`hep resilience: ${id} 失败`)
+    console.error(`hep resilience: ${id} 失败\n${detail}`)
     return { id, status: 'failed', passed, detail }
   } finally { if (fixture) rmSync(fixture, { force: true, recursive: true }) }
 })
