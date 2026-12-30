@@ -16,7 +16,7 @@ import { createPostgresRegistry } from '@harness-engineering-platform/hep-instan
 import { activateFreshDatabase } from '../../fresh-database.mts'
 import { readUpdateActivity } from '../../update-activity.mts'
 import { loadBusinessAuthority } from '../store/business-control.mts'
-import { initialPlatformReadyTimeoutMs, offlinePrepareTimeoutMs, postgresResilienceScenarioTimeoutMs, prepareResilienceWorkspace, resilienceControlCommandTimeoutMs, resilienceWorkspacePaths } from '../../../../../tests/support/resilience-program.mts'
+import { cancelPendingResiliencePlatform, initialPlatformReadyTimeoutMs, offlinePrepareTimeoutMs, postgresResilienceScenarioTimeoutMs, prepareResilienceWorkspace, resilienceControlCommandTimeoutMs, resilienceWorkspacePaths } from '../../../../../tests/support/resilience-program.mts'
 
 const source = fileURLToPath(new URL('../../../../../', import.meta.url))
 const { saveInstance } = createPostgresRegistry(source)
@@ -176,7 +176,8 @@ test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理�
   const stopPlatform = async () => {
     if (!platform) return
     const stopped = spawnSync(launcher, ['stop'], { env, encoding: 'utf8', timeout: resilienceControlCommandTimeoutMs })
-    assert.equal(stopped.status, 0, stopped.error?.message ?? stopped.stderr)
+    assert.ifError(stopped.error)
+    assert.equal(stopped.status, 0, stopped.stderr)
     if (platform.exitCode === null && platform.signalCode === null) {
       await once(platform, 'exit', { signal: AbortSignal.timeout(resilienceControlCommandTimeoutMs) })
     }
@@ -184,11 +185,11 @@ test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理�
   }
   t.after(async () => {
     try {
-      try { await stopPlatform() } finally {
-        if (initialized) {
-          purgeCorePostgres(postgres, image)
-          assert.deepEqual(corePostgresResources(postgres), { containers: [], volumes: [] })
-        }
+      if (platform) await cancelPendingResiliencePlatform(platform, program, data)
+      await stopPlatform()
+      if (initialized) {
+        purgeCorePostgres(postgres, image)
+        assert.deepEqual(corePostgresResources(postgres), { containers: [], volumes: [] })
       }
     } finally {
       upstream.closeAllConnections()
@@ -200,14 +201,15 @@ test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理�
   prepareResilienceWorkspace(root, sourceProgram)
   prepareWorkspace(data, home, id, gateway, tcpAddress(upstream))
   const prepare = spawnSync(launcher, ['prepare', '--offline', '--use-prebuilt'], { env, encoding: 'utf8', timeout: offlinePrepareTimeoutMs })
-  assert.equal(prepare.status, 0, [prepare.error?.message, prepare.stderr].filter(Boolean).join('\n'))
+  assert.ifError(prepare.error)
+  assert.equal(prepare.status, 0, prepare.stderr)
   initialized = true
   await seedDatabase(program, data, image)
   const front = (url: string) => fetch(url, { signal: AbortSignal.timeout(2_000) })
   const startPlatform = async () => {
     const launchedAt = performance.now()
     const child = spawn(launcher, ['start', '--foreground', '--host', '127.0.0.1', '--port', String(platformPort), '--public-url', base],
-      { env, stdio: ['ignore', 'pipe', 'pipe'] })
+      { env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
     platform = child
     let runtimeLog = '', healthProbe = '尚未返回响应'
     for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { runtimeLog = (runtimeLog + chunk).slice(-4000) })

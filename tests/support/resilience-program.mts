@@ -1,11 +1,13 @@
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, type ChildProcess } from 'node:child_process'
+import { once } from 'node:events'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { nativeManagementPackages, nativePlugins, platformSupportSources, programToolPackages } from '../../packages/host/hep-context/contracts/plugin-catalog.ts'
 import { contract as directoryContract, workspaceDirectoryLayout } from '../../packages/host/hep-context/contracts/directory-layout.ts'
 import { platformInstallationGeneration } from '../../packages/host/hep-context/contracts/installed-workspace-identity.ts'
 import { foregroundReadyTimeoutMs, platformStartPreflightTimeoutMs } from '../../packages/tooling/hep-deploy/platform-readiness.mts'
+import { managedState, stopPlatformProcess } from '../../packages/tooling/hep-deploy/platform-service-state.mts'
 
 const source = fileURLToPath(new URL('../../', import.meta.url))
 // 离线准备包含 DSH 与 LFX 冷装载，以及最长 120 秒的镜像同步。
@@ -18,6 +20,25 @@ export const nativeRetryScenarioTimeoutMs = offlinePrepareTimeoutMs + initialPla
 export const postgresResilienceScenarioTimeoutMs = offlinePrepareTimeoutMs + 2 * initialPlatformReadyTimeoutMs + 240_000
 export const supervisorResilienceScenarioTimeoutMs = offlinePrepareTimeoutMs + resilienceControlCommandTimeoutMs
   + initialPlatformReadyTimeoutMs + 240_000 + 90_000
+export const resilienceFixtureCleanupTimeoutMs = 6 * resilienceControlCommandTimeoutMs
+export const optionalPluginScenarioTimeoutMs = 1_500_000
+// 两次实例删除、镜像引用核对和独立 PostgreSQL 清理各有自己的操作上限。
+export const optionalPluginCleanupTimeoutMs = 2 * resilienceFixtureCleanupTimeoutMs
+
+export async function cancelPendingResiliencePlatform(child: ChildProcess, program: string, data: string) {
+  const state = managedState(data, program)
+  if (state?.phase === 'running') return
+  if (state) await stopPlatformProcess(state)
+  else if (child.pid && child.exitCode === null && child.signalCode === null) {
+    // 预检尚未发布平台进程登记，只终止夹具创建的独立前台进程组。
+    try { process.kill(-child.pid, 'SIGTERM') }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error }
+  }
+  // 前台入口退出后才释放启动持有的锁，随后由正式 stop 收尾。
+  if (child.exitCode === null && child.signalCode === null) {
+    await once(child, 'exit', { signal: AbortSignal.timeout(resilienceControlCommandTimeoutMs) })
+  }
+}
 
 function projectPackageDependencies(program: string, sourceRoot: string, packages: Set<string>) {
   const privatePackages = new Map([...packages].map(path => [realpathSync(join(sourceRoot, path)), join(program, path)]))

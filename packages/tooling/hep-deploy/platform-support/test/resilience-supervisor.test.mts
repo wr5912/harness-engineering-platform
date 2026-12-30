@@ -47,7 +47,7 @@ test('systemd 在五秒内恢复平台，已运行 DSH 实例保持原进程', a
     return [result.error?.message, result.stderr, result.stdout, result.signal].filter(Boolean).join('\n').slice(-3000)
   }
   function checked(result: ReturnType<typeof command>, label: string) {
-    assert.equal(result.status, 0, `${label}：${commandDetail(result)}`)
+    assert.ok(!result.error && result.status === 0, `${label}：${commandDetail(result)}`)
     return result.stdout.trim()
   }
   function systemctl(...args: string[]) { return command('systemctl', ['--user', ...args], 60_000) }
@@ -80,7 +80,7 @@ test('systemd 在五秒内恢复平台，已运行 DSH 实例保持原进程', a
   t.after(() => {
     const errors: string[] = []
     function cleaned(result: ReturnType<typeof command>, label: string) {
-      if (result.status === 0) return true
+      if (!result.error && result.status === 0) return true
       errors.push(`${label}：${commandDetail(result)}`)
       return false
     }

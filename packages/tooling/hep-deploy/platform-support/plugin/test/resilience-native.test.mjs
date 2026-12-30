@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { initialPlatformReadyTimeoutMs, nativeRetryScenarioTimeoutMs, offlinePrepareTimeoutMs, prepareResilienceWorkspace, resilienceControlCommandTimeoutMs, resilienceWorkspacePaths } from '../../../../../../tests/support/resilience-program.mts'
+import { cancelPendingResiliencePlatform, initialPlatformReadyTimeoutMs, nativeRetryScenarioTimeoutMs, offlinePrepareTimeoutMs, prepareResilienceWorkspace, resilienceControlCommandTimeoutMs, resilienceWorkspacePaths } from '../../../../../../tests/support/resilience-program.mts'
 import { setTimeout as delay } from 'node:timers/promises'
 
 const program = fileURLToPath(new URL('../../../../../../', import.meta.url))
@@ -82,8 +82,10 @@ test('429 后 DSH 原生重试，管理会话显示运行状态并呈现固定�
     bufferedReply.resolve()
     try {
       if (child) {
+        await cancelPendingResiliencePlatform(child, privateProgram, dataRoot)
         const stopped = spawnSync(launcher, ['stop'], { env, timeout: resilienceControlCommandTimeoutMs, encoding: 'utf8' })
-        assert.equal(stopped.status, 0, `停止隔离平台：${stopped.error?.message ?? stopped.stderr}`)
+        assert.ifError(stopped.error)
+        assert.equal(stopped.status, 0, `停止隔离平台：${stopped.stderr}`)
         if (child.exitCode === null && child.signalCode === null) {
           await once(child, 'exit', { signal: AbortSignal.timeout(resilienceControlCommandTimeoutMs) })
         }
@@ -131,9 +133,10 @@ test('429 后 DSH 原生重试，管理会话显示运行状态并呈现固定�
     model: ${model}
 `)
   const prepare = spawnSync(launcher, ['prepare', '--offline', '--use-prebuilt'], { cwd: privateProgram, env, encoding: 'utf8', timeout: offlinePrepareTimeoutMs })
-  assert.equal(prepare.status, 0, prepare.error?.message ?? prepare.stderr)
+  assert.ifError(prepare.error)
+  assert.equal(prepare.status, 0, prepare.stderr)
   child = spawn(launcher, ['start', '--foreground', '--host', '127.0.0.1', '--port', String(platformPort), '--public-url', base],
-    { env, stdio: ['ignore', 'pipe', 'pipe'] })
+    { env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
   let errorLog = ''
   for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { errorLog = (errorLog + chunk).slice(-4000) })
   await observe(async () => {

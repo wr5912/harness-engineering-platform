@@ -15,7 +15,7 @@ import { linkNativeManagementPackagePeers } from '../../profile/native-package-l
 import { corePostgresImage, corePostgresPaths, corePostgresResources, initializeCorePostgres, purgeCorePostgres } from '@harness-engineering-platform/hep-deploy/postgres-core'
 import { activateFreshDatabase } from '../../fresh-database.mts'
 import { readInstanceRegistration } from '../../../../host/hep-persistence-postgres/contracts/instance-registration.ts'
-import { prepareResilienceWorkspace, resilienceControlCommandTimeoutMs, resilienceWorkspacePaths } from '../../../../../tests/support/resilience-program.mts'
+import { optionalPluginCleanupTimeoutMs, optionalPluginScenarioTimeoutMs, prepareResilienceWorkspace, resilienceControlCommandTimeoutMs, resilienceWorkspacePaths } from '../../../../../tests/support/resilience-program.mts'
 import { allocatePublicationScratch } from '../../../../host/hep-context/contracts/migration-file.ts'
 import { pluginArchiveName } from '../../../../host/hep-context/contracts/plugin-release-media.ts'
 import { retainPluginReleaseMedia } from '../../plugin-release-media.mts'
@@ -75,11 +75,14 @@ test('私有业务实例停用缺依赖的可选插件，保留其余插件及�
     HEP_DATA_ROOT: data, HARNESS_MANAGER_DSH_HOME: home, HARNESS_MANAGER_WORKSPACE_ROOT: managerWorkspace, DSH_TELEMETRY_DISABLED: '1' }
   delete env.HEP_DATABASE_URL_FILE
   delete env.HEP_TEST_INSTANCE_REGISTRY
+  let commandDeadline = performance.now() + optionalPluginScenarioTimeoutMs
   function run(executable: string, args: string[], timeout = 20_000) {
-    return spawnSync(executable, args, { env, cwd: program, encoding: 'utf8', timeout })
+    const remaining = Math.ceil(commandDeadline - performance.now())
+    assert.ok(remaining > 0, '隔离插件验证操作超时')
+    return spawnSync(executable, args, { env, cwd: program, encoding: 'utf8', timeout: Math.min(timeout, remaining) })
   }
   function checked(result: ReturnType<typeof run>, label: string) {
-    assert.equal(result.status, 0, `${label}：${[result.error?.message, result.stderr].filter(Boolean).join('\n')}`)
+    assert.ok(!result.error && result.status === 0, `${label}：${[result.error?.message, result.stderr].filter(Boolean).join('\n')}`)
     return result.stdout.trim()
   }
   const instance = (args: string[], timeout = resilienceControlCommandTimeoutMs) => run(entry, ['instance', '--repo', data, ...args], timeout)
@@ -88,6 +91,7 @@ test('私有业务实例停用缺依赖的可选插件，保留其余插件及�
     return checked(docker('ps', '-aq', '--filter', `label=io.hep.workspace=${workspace}`, '--filter', `label=io.hep.instance=${target}`), '查询本次容器')
   }
   t.after(async () => {
+    commandDeadline = performance.now() + optionalPluginCleanupTimeoutMs
     try {
       for (const target of [name, shadow]) {
         const registration = registryReady ? await readInstanceRegistration(program, data, target) : undefined
@@ -276,6 +280,7 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
   const duplicate = retainFixturePlugin(data, agentId, '4.0.0', { entryId: 'fixture-preset' })
   const running = scopedContainers()
   const refused = instance(releaseCommand(duplicate), instanceStartupTimeoutMs)
+  assert.ifError(refused.error)
   assert.notEqual(refused.status, 0)
   assert.match(refused.stderr, /重复登记 Cordis 条目/u)
   assert.equal(scopedContainers(), running)
@@ -284,6 +289,7 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
   writeFileSync(taskFile, '已完成的任务输出\n')
   const failing = retainFixturePlugin(data, agentId, '5.0.0', { failsApply: true })
   const restored = instance(releaseCommand(failing), instanceStartupTimeoutMs)
+  assert.ifError(restored.error)
   assert.notEqual(restored.status, 0)
   assert.match(restored.stderr, /必要发布插件条目未成功启动：fixture-released/u)
   assert.match(restored.stderr, /上一发布批次已恢复并核对/u)
@@ -315,6 +321,7 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
   json(packageFile, { dependencies })
   const missingSource = commit(business)
   const missing = instance(launchAt(missingSource, '--replace'), 60_000)
+  assert.ifError(missing.error)
   assert.notEqual(missing.status, 0)
   assert.match(missing.stderr, /hep-fixture-missing-package/)
   assert.equal(scopedContainers(), before, '必要依赖预检失败时保留旧容器')
@@ -326,6 +333,7 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
   json(applyPackage, { hep: { required: true } })
   const invalidSource = commit(business)
   const failed = instance(launchAt(invalidSource, '--replace'), instanceStartupTimeoutMs)
+  assert.ifError(failed.error)
   assert.notEqual(failed.status, 0)
   assert.match(failed.stderr, /必要插件 .*apply-error.*装载失败/)
   const final = JSON.parse(checked(instance(['ps', '--all']), '查询失败实例'))
