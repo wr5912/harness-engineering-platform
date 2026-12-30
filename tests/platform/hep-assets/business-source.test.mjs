@@ -3,10 +3,11 @@ import { spawnSync } from 'node:child_process'
 import { statSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createRequire } from 'node:module'
 import test from 'node:test'
 import { runtimeModule, runtimeRequire } from '@harness-engineering-platform/hep-context/dsh-runtime'
+import { nativeManagementPackages } from '@harness-engineering-platform/hep-context/plugin-catalog'
 import { candidateDigest } from '@harness-engineering-platform/hep-assets/candidate-files'
 import { resolveHarnessRuntime } from '@harness-engineering-platform/hep-assets/harness-runtime'
 import { createBusinessRepository, isolateBusinessEnvironment, workspaceSnapshot, writeNativeHarnessFixture } from '../../support/business-workspace.mjs'
@@ -310,8 +311,9 @@ test('原生 H02 资产服务保留单一写入、冲突回读与卸载边界', 
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const fixture = createBusinessRepository(root, { id: 'zz-test-assets', tag: 'before' })
   await host.plugin(Loader)
-  await host.loader.create({ id: 'hep-context', name: '@harness-engineering-platform/hep-context' })
-  const entry = await host.loader.create({ id: 'hep-assets', name: '@harness-engineering-platform/hep-assets' })
+  const plugins = new Map(nativeManagementPackages(fileURLToPath(program)).map(item => [item.name, fileURLToPath(new URL(item.source, program))]))
+  await host.loader.create({ id: 'hep-context', name: plugins.get('hep-context') })
+  const entry = await host.loader.create({ id: 'hep-assets', name: plugins.get('hep-assets') })
   await host.loader.await()
   assert.equal(host.loader.resolve(entry).fiber.state, 2)
   const signal = new AbortController().signal

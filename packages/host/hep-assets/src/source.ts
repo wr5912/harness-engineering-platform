@@ -537,7 +537,7 @@ export function businessAsset(root: string, selector: string, path: string) {
     ...(target.source.tag ? { editable: false, reason: 'Git tag 为只读快照；请切换到当前工作树编辑。' } : {}) }
 }
 
-export async function businessEdit(root: string, selector: string, edits: Record<string, any>[], preview = false, signal?: AbortSignal) {
+export async function businessEdit(root: string, selector: string, edits: Record<string, any>[], preview = false, signal?: AbortSignal, resume = false) {
   if (preview) return editBusinessAssets(root, selector, edits, true, signal)
   const source = businessSource(root, selector)
   if (source.tag) throw new AssetOperationError('read_only', 'Git tag 和固定提交为只读快照，请编辑当前工作树')
@@ -545,7 +545,7 @@ export async function businessEdit(root: string, selector: string, edits: Record
   const descriptor = openSync(directory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
   try {
     if (!tryConfigLock(descriptor)) throw new AssetOperationError('conflict', '同一业务资产正在保存，请回读当前内容')
-    return await editBusinessAssets(root, selector, edits, false, signal)
+    return await editBusinessAssets(root, selector, edits, false, signal, resume)
   } finally { closeSync(descriptor) }
 }
 
@@ -575,7 +575,15 @@ function validateBusinessEditContent(original: string, target: string, before: B
   if (!assetText(target, content).editable) throw new AssetOperationError('invalid_request', '凭据请通过运行配置维护')
 }
 
-function planBusinessAssetEdits(root: string, selector: string, edits: Record<string, any>[]) {
+function businessEditAlreadyApplied(edit: Record<string, any>, current: string | null, resume: boolean) {
+  if (!resume) return false
+  if (edit.move_to !== undefined || typeof edit.content !== 'string') {
+    throw new AssetOperationError('invalid_request', '工程续跑只接受已批准的原位文本写入')
+  }
+  return current === sha256(edit.content)
+}
+
+function planBusinessAssetEdits(root: string, selector: string, edits: Record<string, any>[], resume: boolean) {
   if (!Array.isArray(edits) || !edits.length) throw new AssetOperationError('invalid_request', '缺少 edits')
   const paths = new Set<string>()
   return edits.map(edit => {
@@ -589,11 +597,13 @@ function planBusinessAssetEdits(root: string, selector: string, edits: Record<st
     }
     if (existsSync(original.file) && !lstatSync(original.file).isFile()) throw new AssetOperationError('path_rejected', '编辑目标必须是普通文件')
     const before = existsSync(original.file) ? readFileSync(original.file) : null
-    if (edit.expected_sha256 !== (before === null ? null : sha256(before))) throw new AssetOperationError('conflict', '资产已变化，请重新读取后保存')
+    const current = before === null ? null : sha256(before)
+    const applied = businessEditAlreadyApplied(edit, current, resume)
+    if (edit.expected_sha256 !== current && !applied) throw new AssetOperationError('conflict', '资产已变化，请重新读取后保存')
     if (moved && (before === null || existsSync(target.file))) throw new AssetOperationError('conflict', '移动来源不存在或目标已存在，请重新读取')
     const content: unknown = edit.content
     validateBusinessEditContent(original.rel, target.rel, before, content)
-    return { ...target, original, moved, before, mode: before === null ? undefined : lstatSync(original.file).mode & 0o777, content }
+    return { ...target, original, moved, before, applied, mode: before === null ? undefined : lstatSync(original.file).mode & 0o777, content }
   })
 }
 
@@ -683,12 +693,12 @@ function persistBusinessAssetEdits(root: string, rows: PlannedBusinessAssetEdit[
   }
 }
 
-async function editBusinessAssets(root: string, selector: string, edits: Record<string, any>[], preview: boolean, signal?: AbortSignal) {
-  const rows = planBusinessAssetEdits(root, selector, edits)
+async function editBusinessAssets(root: string, selector: string, edits: Record<string, any>[], preview: boolean, signal?: AbortSignal, resume = false) {
+  const rows = planBusinessAssetEdits(root, selector, edits, resume)
   await validateAssetSyntax(rows.map(row => ({ rel: row.path, content: row.content })), signal)
   if (signal?.aborted) throw new AssetOperationError('aborted', '草稿保存已取消')
   for (const row of rows) verifyBusinessEditBeforeWrite(root, selector, row, signal)
-  if (!preview) persistBusinessAssetEdits(root, rows)
+  if (!preview) persistBusinessAssetEdits(root, rows.filter(row => !row.applied))
   return { written: rows.map(row => ({ path: row.path, sha256: row.content === null ? null : sha256(row.content),
       ...(row.moved ? { previous_path: row.original.path } : {}), ...(row.content === null ? { deleted: true } : {}) })),
     edits: rows.map(row => {

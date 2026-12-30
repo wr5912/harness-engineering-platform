@@ -56,6 +56,7 @@ export interface InstallOptions {
   json: boolean
   deferLocator?: boolean
   deferTargetCleanup?: boolean
+  freshWorkspaceId?: string
   privateZipMedia?: string
   preserveFrom?: { prefix: string; dataRoot: string; managerHome?: string }
 }
@@ -326,7 +327,7 @@ function prepareBundledData({ options, manifest, report, managedRuntimeBundles, 
     if (dataCheck.workspaceId && !options.preserveFrom) {
       const workspacePath = join(dataRoot, 'workspace.json')
       const descriptor = JSON.parse(readFileSync(workspacePath, 'utf8'))
-      descriptor.id = dataCheck.workspaceId = `workspace-${randomUUID()}`
+      descriptor.id = dataCheck.workspaceId = options.freshWorkspaceId ?? `workspace-${randomUUID()}`
       descriptor.legacyRoots = []
       const mode = statSync(workspacePath).mode & 0o777
       atomicWrite(dataRoot, workspacePath, JSON.stringify(descriptor, null, 2) + '\n', mode)

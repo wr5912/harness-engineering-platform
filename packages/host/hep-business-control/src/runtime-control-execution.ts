@@ -28,7 +28,13 @@ export class RuntimeControlExecution {
   private confirmationHandler?: (context: BusinessContext, operation: BusinessOperation, signal: AbortSignal, reason?: string) => Promise<void>
   private confirmationSynchronizer?: (signal: AbortSignal) => Promise<void>
 
-  constructor(private readonly control: BusinessControl, private readonly hooks: DecisionHooks) {}
+  private readonly control: BusinessControl
+  private readonly hooks: DecisionHooks
+
+  constructor(control: BusinessControl, hooks: DecisionHooks) {
+    this.control = control
+    this.hooks = hooks
+  }
 
   applyRiskAssessment(fact: RiskFact, contentDigest?: string): void {
     const execution = this.executionAuthorization.getStore(), active = execution?.id ? this.active.get(execution.id) : undefined

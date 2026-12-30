@@ -375,6 +375,17 @@ test('覆盖安装备份支持校验、还原和安装失败自动回退', async
   const fixture = bundle('overwrite-engine'), site = join(root, 'overwrite-site')
 
   write(join(fixture, bundlePaths.data, 'config/site.json'), '新发行夹具')
+  const fixtureProgram = join(fixture, bundlePaths.program)
+  const database = join(fixtureProgram, 'packages/host/hep-persistence-postgres')
+  write(join(database, 'package.json'), JSON.stringify({ type: 'module', exports: {
+    './instance-database': './contracts/instance-database.ts',
+  } }))
+  // 文件事务测试隔离 Docker 和登记读取。实际数据库备份与恢复由 installation-postgres 测试覆盖。
+  write(join(database, 'contracts/instance-database.ts'), 'export const listInstances = async () => []\n')
+  setEnvironment({ root: fixtureProgram, entries: [
+    'HEP_DATABASE_URL_FILE=' + join(root, 'unused-overwrite-fixture.url'),
+    'HEP_INSTANCE_PG_ENABLED=true', 'HEP_BUSINESS_CONTROL_PG_ENABLED=true', 'HEP_EVALUATION_PG_ENABLED=true',
+  ] })
   freezeFixtureMedia(fixture)
   const deploy = splitOptions(fixture, site)
   const { prefix, dataRoot } = deploy
@@ -452,6 +463,43 @@ test('覆盖安装备份支持校验、还原和安装失败自动回退', async
     try { await assert.rejects(installDeployment({ ...opts, noRollback: true }), /操作在 installing 中止/) }
     finally { delete process.env.HEP_TEST_PREPARE_FAILURE }
     assert.equal((await installDeployment({ ...opts, resume: true, dryRun: true })).stage, 'installing')
+    const operation = site + '.installation-operation.json'
+    const interrupted = readFileSync(operation)
+    const partial = site + '.interrupted'
+    await t.test('续跑拒绝无回执目录和已恢复的站点，保留安装事务', async () => {
+      renameSync(site, partial)
+      try {
+        const unknown = join(site, 'unowned.txt')
+        write(unknown, '其他现场字节')
+        const inode = statSync(site).ino
+        for (const dryRun of [true, false]) {
+          await assert.rejects(installDeployment({ ...opts, resume: true, dryRun }), /目标目录已变化/)
+        }
+        assert.equal(statSync(site).ino, inode)
+        assert.equal(readFileSync(unknown, 'utf8'), '其他现场字节')
+        renameSync(site, site + '.unowned')
+        await restoreInstallation(JSON.parse(interrupted.toString()).backup)
+        await assert.rejects(installDeployment({ ...opts, resume: true }), /目标目录已变化/)
+        assert.equal(readFileSync(oldSession, 'utf8'), '原生会话夹具')
+        assert.equal(readFileSync(join(dataRoot, 'workspace.json'), 'utf8'), oldWorkspace)
+        assert.deepEqual(readFileSync(operation), interrupted)
+      } finally {
+        if (existsSync(site)) renameSync(site, site + '.restored')
+        renameSync(partial, site)
+      }
+    })
+    await t.test('同一实体目标的旧代际回执阻止续跑', async () => {
+      const receiptPath = join(prefix, '.hep/state/installation.json')
+      const current = readFileSync(receiptPath)
+      const old = JSON.parse(current.toString())
+      delete old.installationGeneration
+      writeFileSync(receiptPath, JSON.stringify(old))
+      try {
+        await assert.rejects(installDeployment({ ...opts, resume: true }), /无法识别的安装代际/)
+        assert.equal(readFileSync(receiptPath, 'utf8'), JSON.stringify(old))
+        assert.deepEqual(readFileSync(operation), interrupted)
+      } finally { writeFileSync(receiptPath, current) }
+    })
     const resumed = await installDeployment({ ...opts, resume: true })
     assert.equal(resumed.status, 'installed')
     assert.ok(resumed.backup)

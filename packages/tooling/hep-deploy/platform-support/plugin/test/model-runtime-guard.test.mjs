@@ -58,6 +58,8 @@ test('已标记的原生 Loop 从同一异步响应捕获日志回执，辅助�
   const { Context } = await runtimeModule('@deepseek-ai/cordis')
   const { createAssistantMessage, markAgentLoopRequest } = await runtimeModule('@deepseek-ai/dsh-llm')
   const { default: SessionStore } = await runtimeModule('@deepseek-ai/dsh-session-store')
+  const { createLiveSession, MemorySessionDataService } = await runtimeModule('@deepseek-ai/dsh-agent-loop-testkit')
+  const { SessionId } = await runtimeModule('@deepseek-ai/dsh-session')
   const ctx = new Context()
   new MemorySessionDataService(ctx)
   await ctx.plugin(SessionStore)
@@ -79,7 +81,7 @@ test('已标记的原生 Loop 从同一异步响应捕获日志回执，辅助�
   const usage = { inputTokens: 3, outputTokens: 2, totalTokens: 5 }
   const analysisTraces = []
   for (const variant of ['loop', 'analysis-loop-01', 'analysis-loop-02', 'auto-review', 'concurrent-review', 'no-usage', 'zero-usage', 'multiple-acceptances']) {
-    const session = ctx.sessions.create(SessionId(`zz-test-${variant}`))
+    const session = await createLiveSession(ctx, { id: SessionId(`zz-test-${variant}`) })
     const position = { turn: 1, step: 1 }
     session.append('turn/start', { turn: 1 })
     session.append('step/start', position)

@@ -30,7 +30,7 @@ export function createAssetOperations(dataRoot: () => string, signal: AbortSigna
       return { path, before: previous, after: current, changed: previous.kind !== current.kind || previous.sha256 !== current.sha256 }
     },
     previewChanges: (source: string, edits: Record<string, unknown>[]) => businessEdit(root(), source, edits, true, signal),
-    applyChanges: (source: string, edits: Record<string, unknown>[]) => businessEdit(root(), source, edits, false, signal),
+    applyChanges: (source: string, edits: Record<string, unknown>[], resume = false) => businessEdit(root(), source, edits, false, signal, resume),
     documentOperation: (action: string, input: Record<string, unknown>) => documentOperation(root(), action, input),
     describeKnowledge: (topic: unknown) => readResearchReference(root(), topic),
   }

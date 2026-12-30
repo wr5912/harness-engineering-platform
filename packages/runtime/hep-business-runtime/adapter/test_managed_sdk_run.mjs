@@ -30,7 +30,23 @@ function write(path, contents, mode = 0o644) {
   writeFileSync(path, contents, { mode })
 }
 
-function stageCli(program, root) {
+function cliFixtureBranches(pg) {
+  const branches = {
+    packages: ['runtime', 'tooling', ...(pg ? ['host'] : [])],
+    'packages/runtime': ['hep-business-runtime'],
+    'packages/runtime/hep-business-runtime': ['adapter'],
+    'packages/tooling': ['hep-deploy'],
+    'packages/tooling/hep-deploy': ['platform-support'],
+  }
+  if (pg) Object.assign(branches, {
+    'packages/host': ['hep-persistence-postgres'],
+    'packages/host/hep-persistence-postgres': ['contracts', 'package.json'],
+    'packages/host/hep-persistence-postgres/contracts': ['instance-database.ts'],
+  })
+  return branches
+}
+
+function stageCli(program, root, pg) {
   for (const folder of ['apps/cli', 'packages/tooling/hep-deploy/platform-support/store', 'packages/runtime/hep-business-runtime/adapter']) {
     mkdirSync(join(program, folder), { recursive: true })
   }
@@ -38,14 +54,8 @@ function stageCli(program, root) {
     'packages/tooling/hep-deploy/platform-support/hep', 'packages/tooling/hep-deploy/platform-support/tool-env.sh', 'packages/tooling/hep-deploy/platform-support/interpreters.sh', 'packages/tooling/hep-deploy/platform-support/runtime-env.sh']) {
     copyFileSync(join(sourceProgram, path), join(program, path))
   }
-  const copiedBranches = {
-    packages: ['runtime', 'tooling'],
-    'packages/runtime': ['hep-business-runtime'],
-    'packages/runtime/hep-business-runtime': ['adapter'],
-    'packages/tooling': ['hep-deploy'],
-    'packages/tooling/hep-deploy': ['platform-support'],
-  }
-  for (const [directory, children] of Object.entries(copiedBranches)) {
+  for (const [directory, children] of Object.entries(cliFixtureBranches(pg))) {
+    mkdirSync(join(program, directory), { recursive: true })
     for (const name of readdirSync(join(sourceProgram, directory))) {
       if (!children.includes(name)) symlinkSync(join(sourceProgram, directory, name), join(program, directory, name))
     }
@@ -112,6 +122,45 @@ if (args[0] === 'ps') {
   return () => existsSync(calls) ? readFileSync(calls, 'utf8').trim().split('\n').map(JSON.parse) : []
 }
 
+function stagePostgresFixture(root, program, data, database, pgCalls) {
+  const url = join(root, 'database.url')
+  write(url, 'postgresql://fixture@127.0.0.1/fixture\n', 0o600)
+  write(join(program, '.hep/state/config/hep-platform.env'), [
+    'HEP_INSTANCE_PG_ENABLED=true', 'HEP_BUSINESS_CONTROL_PG_ENABLED=true', 'HEP_EVALUATION_PG_ENABLED=true',
+    'HEP_DATABASE_URL_FILE=' + url, '',
+  ].join('\n'))
+  const persistence = 'packages/host/hep-persistence-postgres'
+  write(join(program, persistence, 'package.json'), readFileSync(join(sourceProgram, persistence, 'package.json')))
+  write(join(program, persistence, 'contracts/instance-database.ts'), `import assert from 'node:assert/strict'
+import { existsSync, readFileSync } from 'node:fs'
+export async function listInstances(dataRoot: string, config: string, name?: string) {
+  assert.equal(dataRoot, ${JSON.stringify(data)})
+  assert.equal(config, ${JSON.stringify(url)})
+  const path = ${JSON.stringify(database)}
+  if (!existsSync(path)) return []
+  const payload = JSON.parse(readFileSync(path, 'utf8'))
+  return !name || name === payload.name ? [{ payload }] : []
+}
+`)
+  write(join(program, 'apps/cli/instance-io.mts'), `import assert from 'node:assert/strict'
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
+const [operation, program, data, name, generation] = process.argv.slice(2)
+assert.equal(program, ${JSON.stringify(program)})
+assert.equal(data, ${JSON.stringify(data)})
+const row = ${JSON.stringify(database)}
+if (operation !== 'authority') assert.equal(name, ${JSON.stringify(name)})
+appendFileSync(${JSON.stringify(pgCalls)}, JSON.stringify({ operation, generation }) + '\\n')
+if (operation === 'authority') console.log('{"enabled":true}')
+else if (operation === 'read') console.log(existsSync(row) ? readFileSync(row, 'utf8') : 'null')
+else {
+  assert.ok(['create', 'write'].includes(operation))
+  if (generation) assert.equal(readFileSync(row, 'utf8').includes(generation), true)
+  writeFileSync(row, readFileSync(0), { flag: operation === 'create' ? 'wx' : 'w' })
+  console.log('{}')
+}
+`)
+}
+
 function fixture(t, { sdk = true, pg = false, frozen = false, publishedGroups = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'hep-managed-sdk-run-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
@@ -148,32 +197,13 @@ function fixture(t, { sdk = true, pg = false, frozen = false, publishedGroups = 
   write(join(data, '.hep/state/artifacts/runtime-images/registry.json'), JSON.stringify({
     schemaVersion: 1, selected: { id: imageId, arch, fingerprint },
   }))
-  const hook = stageCli(program, root)
+  const hook = stageCli(program, root, pg)
   const target = join(data, '.hep/state/instances', name)
   const registration = join(target, 'instance.json'), database = join(root, 'database.json')
   const marker = join(root, 'stop-requested')
   const commands = fakeDocker(root, marker, pg ? database : registration)
   const pgCalls = join(root, 'pg.jsonl')
-  if (pg) {
-    write(join(program, '.hep/state/config/hep-platform.env'), 'HEP_INSTANCE_PG_ENABLED=true\n')
-    write(join(program, 'apps/cli/instance-io.mts'), `import assert from 'node:assert/strict'
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
-const [operation, program, data, name, generation] = process.argv.slice(2)
-assert.equal(program, ${JSON.stringify(program)})
-assert.equal(data, ${JSON.stringify(data)})
-const row = ${JSON.stringify(database)}
-if (operation !== 'authority') assert.equal(name, ${JSON.stringify(name)})
-appendFileSync(${JSON.stringify(pgCalls)}, JSON.stringify({ operation, generation }) + '\\n')
-if (operation === 'authority') console.log('{"enabled":true}')
-else if (operation === 'read') console.log(existsSync(row) ? readFileSync(row, 'utf8') : 'null')
-else {
-  assert.equal(operation, 'write')
-  if (generation) assert.equal(readFileSync(row, 'utf8').includes(generation), true)
-  writeFileSync(row, readFileSync(0))
-  console.log('{}')
-}
-`)
-  }
+  if (pg) stagePostgresFixture(root, program, data, database, pgCalls)
   const input = join(root, 'input.json')
   write(input, '{"input":"neutral fixture"}\n')
   const env = { ...process.env, PATH: join(root, 'bin') + ':' + process.env.PATH, HEP_NODE: process.execPath,
@@ -317,7 +347,7 @@ function registerNativeSdkFixture(fx) {
   assert.equal(preview.source_ref, 'git:' + fx.commit)
   assert.deepEqual(preview.native_mcp_group_ids, ['inventory'])
   assert.ok(fx.commands().every(args => args[0] === 'ps'), '预览仅允许核对现有容器')
-  assert.equal(existsSync(fx.registration), false)
+  assert.equal(existsSync(fx.database), false)
   const wrong = register('--registration', JSON.stringify({ ...binding, sourceDigest: 'sha256:' + 'f'.repeat(64) }))
   assert.match(wrong.stderr, /来源摘要已变化/)
   const { accessAuthorization: _policyProvider, ...withoutPolicy } = binding
@@ -334,7 +364,7 @@ function registerNativeSdkFixture(fx) {
   assert.ok(fx.commands().every(args => args[0] === 'ps'), '拒绝的登记没有启动容器')
   const created = register('--registration', JSON.stringify(binding))
   assert.equal(created.status, 0, created.stderr)
-  const prior = readJson(fx.registration)
+  const prior = readJson(fx.database)
   const control = prior.business_control
   const { workspace, presets, managed } = prior.mounts
   assert.equal(prior.status, 'stopped')
@@ -357,19 +387,20 @@ function registerNativeSdkFixture(fx) {
   assert.ok(fx.commands().every(args => args[0] === 'ps'))
   const duplicate = register('--registration', JSON.stringify(binding))
   assert.match(duplicate.stderr, /已有登记/)
-  assert.deepEqual(readJson(fx.registration), prior)
+  assert.deepEqual(readJson(fx.database), prior)
+  assert.equal(existsSync(fx.registration), false)
   return { prior, revision, project, originFile, origin }
 }
 
 test('受控 SDK 从空名登记后使用同一固定来源装配 R02，并阻止未授权终态与输出', async t => {
-  const fx = fixture(t, { frozen: true, publishedGroups: true })
+  const fx = fixture(t, { frozen: true, publishedGroups: true, pg: true })
   const { prior, revision, project, originFile, origin } = registerNativeSdkFixture(fx)
   const control = prior.business_control
   const operation = 'controlled-fixture-operation'
   const opaqueToken = await attachSdkControlFixture(t, fx, operation)
-  write(fx.registration, JSON.stringify({ ...prior, business_control: { ...control, source_digest: 'sha256:' + 'f'.repeat(64) } }))
+  write(fx.database, JSON.stringify({ ...prior, business_control: { ...control, source_digest: 'sha256:' + 'f'.repeat(64) } }))
   assert.match(fx.run([], operation).stderr, /装载资产摘要与已登记来源不一致/)
-  write(fx.registration, JSON.stringify({ ...prior, business_control: control }))
+  write(fx.database, JSON.stringify({ ...prior, business_control: control }))
   const result = fx.run([], operation)
   assert.equal(result.status, 1, result.error?.message ?? result.stderr)
   const events = result.stdout.trim().split('\n').map(JSON.parse)
@@ -379,7 +410,7 @@ test('受控 SDK 从空名登记后使用同一固定来源装配 R02，并阻�
   assert.equal(events[2].status, 'failed')
   assert.equal(events[2].final_response, '')
   assert.doesNotMatch(result.stdout + result.stderr, /fixture-private-output|fixture-response/)
-  const saved = readJson(fx.registration)
+  const saved = readJson(fx.database)
   assert.equal(saved.sdk_registration_pending, undefined)
   assert.equal(saved.instance_id, prior.instance_id)
   assert.equal(saved.business_control.sdk_provider_binding_revision, revision)
@@ -400,7 +431,7 @@ test('受控 SDK 从空名登记后使用同一固定来源装配 R02，并阻�
 })
 
 test('H07 登记 RPC 用预览锁定固定 Harness 发布组，拒绝调用者另选', t => {
-  const fx = fixture(t, { frozen: true, publishedGroups: true })
+  const fx = fixture(t, { frozen: true, publishedGroups: true, pg: true })
   const script = `import assert from 'node:assert/strict';
 import { sdkEnrollmentHandler } from ${JSON.stringify(new URL('../../../host/hep-instances/src/sdk-enrollment.ts', import.meta.url).href)};
 const [root, name, source] = process.argv.slice(1);
@@ -419,7 +450,8 @@ assert.deepEqual(saved.native_mcp_group_ids, ['inventory']);
   const result = spawnSync(process.execPath, ['--experimental-transform-types', '--input-type=module', '-e', script,
     fx.data, name, fx.selectedSource], { cwd: fx.root, env: fx.env, encoding: 'utf8', timeout: 20_000 })
   assert.equal(result.status, 0, result.stderr)
-  assert.deepEqual(readJson(fx.registration).business_control.native_mcp_group_ids, ['inventory'])
+  assert.deepEqual(readJson(fx.database).business_control.native_mcp_group_ids, ['inventory'])
+  assert.equal(existsSync(fx.registration), false)
 })
 
 test('SDK 公开入口在无效 Profile、输入、已有取消时先拒绝，未读取 Docker', t => {

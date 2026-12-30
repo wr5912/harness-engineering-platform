@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process'
 import { parseArgs } from 'node:util'
 import { nativeRetryScenarioTimeoutMs } from '../../../../../tests/support/resilience-program.mts'
 import { inspectImage } from '../../image.mts'
+import { prepareBuildDependencies } from '../../build/build-env.mts'
 
 const program = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../..')
 const modules = 'tests/platform/hep-web/module-isolation.test.mjs'
@@ -55,12 +56,11 @@ if (list.some(item => !Object.hasOwn(cases, item))) {
 const scenarios = list as Scenario[]
 const runtimeImage = options['runtime-image'] ? inspectImage(options['runtime-image']).id : undefined
 if (scenarios.some(id => 'requiresBuild' in cases[id])) {
-  const pnpm = process.env.HEP_PNPM
-  if (!pnpm) {
-    console.error('hep resilience: 缺少统一环境提供的 pnpm，无法准备所选场景的制品')
-    process.exit(2)
-  }
-  const build = spawnSync(pnpm, ['run', 'build'], { cwd: join(program, 'packages/tooling/hep-deploy/platform-support/plugin'), stdio: ['inherit', 2, 2] })
+  const environment = { ...process.env, CI: 'true' }
+  await prepareBuildDependencies(program, environment)
+  const build = spawnSync(environment.HEP_PNPM!, ['run', 'build'], {
+    cwd: join(program, 'packages/tooling/hep-deploy/platform-support/plugin'), env: environment, stdio: ['inherit', 2, 2],
+  })
   if (build.error) throw build.error
   if (build.status !== 0) process.exit(build.status ?? 1)
 }

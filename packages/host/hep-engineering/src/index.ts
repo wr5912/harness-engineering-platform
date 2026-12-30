@@ -125,12 +125,12 @@ function integrationOperations(root: string, assets: () => AssetOperations, file
       try { await assets().previewChanges(target, edits) }
       catch (error) {
         const latest = await read(saved.operation_id)
-        if (latest.state === 'prepared' || !matches()) throw error
+        if (latest.state === 'prepared') throw error
       }
       await store.mark(saved.operation_id, saved.plan_sha256, 'applying')
     }
     if (!matches()) {
-      try { await assets().applyChanges(target, edits) }
+      try { await assets().applyChanges(target, edits, true) }
       catch (error) { if (!matches()) throw error }
     }
   }
