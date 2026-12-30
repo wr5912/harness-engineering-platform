@@ -16,7 +16,7 @@ import { createPostgresRegistry } from '@harness-engineering-platform/hep-instan
 import { activateFreshDatabase } from '../../fresh-database.mts'
 import { readUpdateActivity } from '../../update-activity.mts'
 import { loadBusinessAuthority } from '../store/business-control.mts'
-import { offlinePrepareTimeoutMs, prepareResilienceWorkspace, resilienceWorkspacePaths } from '../../../../../tests/support/resilience-program.mts'
+import { initialPlatformReadyTimeoutMs, offlinePrepareTimeoutMs, postgresResilienceScenarioTimeoutMs, prepareResilienceWorkspace, resilienceWorkspacePaths } from '../../../../../tests/support/resilience-program.mts'
 
 const source = fileURLToPath(new URL('../../../../../', import.meta.url))
 const { saveInstance } = createPostgresRegistry(source)
@@ -138,7 +138,7 @@ async function conversation(rpc: ReturnType<typeof platformRequests>, home: stri
   await observe(async () => existsSync(file) && readFileSync(file, 'utf8').includes(conversationAnswer), 15_000)
 }
 
-test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理写入返回明确错误', { timeout: 380_000 }, async t => {
+test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理写入返回明确错误', { timeout: postgresResilienceScenarioTimeoutMs }, async t => {
   const root = mkdtempSync(join(tmpdir(), 'hep-resilience-postgres-'))
   const sourceProgram = resolve(process.env.HARNESS_PROGRAM_ROOT || source)
   const { program, data, home, business, managerWorkspace } = resilienceWorkspacePaths(root, dirname(sourceProgram))
@@ -216,7 +216,7 @@ test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理�
         healthProbe = String((error as Error).cause ?? error)
         return false
       })
-    }, 90_000).catch(error => {
+    }, initialPlatformReadyTimeoutMs).catch(error => {
       const path = workspaceLocalPath(data, 'platform-service', 'platform.log')
       const serverLog = existsSync(path) ? readFileSync(path, 'utf8').slice(-3000) : ''
       throw new Error(`${error.message}（${Math.round(performance.now() - launchedAt)} ms，${healthProbe}）\n${runtimeLog}\n${serverLog}`, { cause: error })

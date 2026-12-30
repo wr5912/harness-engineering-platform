@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { nativeRetryScenarioTimeoutMs, offlinePrepareTimeoutMs, prepareResilienceWorkspace, resilienceWorkspacePaths } from '../../../../../../tests/support/resilience-program.mts'
+import { initialPlatformReadyTimeoutMs, nativeRetryScenarioTimeoutMs, offlinePrepareTimeoutMs, prepareResilienceWorkspace, resilienceWorkspacePaths } from '../../../../../../tests/support/resilience-program.mts'
 import { setTimeout as delay } from 'node:timers/promises'
 
 const program = fileURLToPath(new URL('../../../../../../', import.meta.url))
@@ -132,7 +132,7 @@ test('429 后 DSH 原生重试，管理会话显示运行状态并呈现固定�
     assert.equal(child.exitCode, null, errorLog)
     try { return (await fetch(base + 'healthz', { signal: AbortSignal.timeout(350) })).ok }
     catch { return false }
-  }, AbortSignal.timeout(35_000), () => `管理平台健康入口超时：${errorLog}`)
+  }, AbortSignal.timeout(initialPlatformReadyTimeoutMs), () => `管理平台健康入口超时：${errorLog}`)
 
   const login = await fetch(base + 'login', { method: 'POST', redirect: 'manual', headers: { origin }, body: new URLSearchParams(account) })
   assert.equal(login.status, 303)

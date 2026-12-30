@@ -1,5 +1,7 @@
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
 import { readFileSync } from 'node:fs'
+import { constants } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { dirname, join, resolve } from 'node:path'
 import { platformBuildVersion } from '../../packages/host/hep-context/contracts/installed-workspace-identity.ts'
@@ -159,6 +161,22 @@ async function lockWorkspaceMutation(command: string) {
   }
 }
 
+async function runInvocation([command, ...args]: string[], cwd: string, env: NodeJS.ProcessEnv) {
+  const child = spawn(command, args, { cwd, env, stdio: 'inherit' })
+  const interrupt = () => child.kill('SIGINT')
+  const terminate = () => child.kill('SIGTERM')
+  process.on('SIGINT', interrupt)
+  process.on('SIGTERM', terminate)
+  try {
+    // 保持工作区锁，直到委托命令完成取消及清理。
+    const [code, signal] = await once(child, 'exit') as [number | null, NodeJS.Signals | null]
+    return code ?? (signal ? 128 + constants.signals[signal] : 1)
+  } finally {
+    process.off('SIGINT', interrupt)
+    process.off('SIGTERM', terminate)
+  }
+}
+
 const argv = process.argv.slice(2)
 const jsonOutput = argv.includes('--json') || argv.some(value => value.startsWith('--json='))
 try {
@@ -210,9 +228,7 @@ try {
     ? process.env : command === 'instance' || invocation[0] === DEPLOY ? nodeEnvironment : effectiveEnvironment
   const unlock = await lockWorkspaceMutation(command)
   try {
-    const result = spawnSync(invocation[0], [...invocation.slice(1), ...args], { cwd, stdio: 'inherit', env })
-    if (result.error) throw result.error
-    process.exitCode = result.status ?? 1
+    process.exitCode = await runInvocation([...invocation, ...args], cwd, env)
   } finally { unlock?.() }
 } catch (error) {
   const code = (error as { code?: string }).code ?? 'command_failed'

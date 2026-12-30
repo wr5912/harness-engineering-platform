@@ -4,7 +4,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { parseArgs } from 'node:util'
-import { nativeRetryScenarioTimeoutMs } from '../../../../../tests/support/resilience-program.mts'
+import { nativeRetryScenarioTimeoutMs, postgresResilienceScenarioTimeoutMs, supervisorResilienceScenarioTimeoutMs } from '../../../../../tests/support/resilience-program.mts'
 import { inspectImage } from '../../image.mts'
 import { prepareBuildDependencies } from '../../build/build-env.mts'
 import { platformBuildEntry } from '../../build/platform-build-entry.mts'
@@ -31,7 +31,7 @@ const cases = {
     timeout: nativeRetryScenarioTimeoutMs + 20_000, env: { HEP_RESILIENCE_NATIVE: '1' },
     requiresBuild: true, requiresDsh: true, requiresLfx: true },
   'supervisor-restart': { command: () => testCommand('packages/tooling/hep-deploy/platform-support/test/resilience-supervisor.test.mts'),
-    timeout: 450_000, requiresBuild: true, requiresDsh: true, requiresLfx: true },
+    timeout: supervisorResilienceScenarioTimeoutMs, requiresBuild: true, requiresDsh: true, requiresLfx: true },
   'evidence-disk': {
     requiresDsh: true,
     command: (fixture: string) => ['unshare', '--user', '--map-root-user', '--mount', '--propagation', 'private',
@@ -40,7 +40,7 @@ const cases = {
       'hep-resilience', fixture, ...testCommand(modules, 'ENOSPC')],
   },
   'postgres-offline': { command: () => testCommand('packages/tooling/hep-deploy/platform-support/test/resilience-postgres.test.mts'),
-    timeout: 420_000, requiresBuild: true, requiresDsh: true, requiresPostgres: true, requiresLfx: true },
+    timeout: postgresResilienceScenarioTimeoutMs + 20_000, requiresBuild: true, requiresDsh: true, requiresPostgres: true, requiresLfx: true },
 } as const
 
 type Scenario = keyof typeof cases

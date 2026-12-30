@@ -24,7 +24,7 @@ import { initializeManagedWorkspace, normalizeHomeOwner } from './instance-works
 import startupPolicy from './instance-startup.json' with { type: 'json' }
 import { prepareManagedMount } from './managed-artifacts.mts'
 import { renderManagedCompose } from './managed-compose.mts'
-import { acquireManagedInstanceLock, withManagedLaunchLocks } from './managed-instance-host-lock.mts'
+import { acquireManagedInstanceMutationLock, withManagedLaunchLocks } from './managed-instance-host-lock.mts'
 import { launchAssetDependencies } from './managed-launch-dependencies.mts'
 import { managedPatchSource, nativeMcpRuntimeMount } from './managed-launch-assembly.mts'
 import { prepareManagedLaunchPresets } from './managed-launch-presets.mts'
@@ -407,6 +407,7 @@ async function start(repo: string, registry: InstanceRegistry, name: string, dir
   const project = evaluationProject(repo, name), progress = flags['startup-progress']
   return withManagedLaunchLocks(repo, { signal: new AbortController().signal, policyWait: 120_000,
     hostWait: flags['evaluation-startup'] ? startupPolicy.evaluationQueueSeconds * 1000 : 120_000,
+    instanceDirectory: directory,
     stage: value => startupStage(progress, value) },
   () => provisionWithAvailablePort(repo, registry, name, directory, project, contract, flags, { analysis, businessFile, progress, instanceId }))
 }
@@ -704,7 +705,8 @@ function ownedCleanupResources(repo: string, name: string, project: string, mani
 }
 
 async function cleanup(repo: string, registry: InstanceRegistry, name: string, directory: string, expected: string | undefined, remove: boolean, queued = false) {
-  const release = await acquireManagedInstanceLock(queued ? startupPolicy.evaluationQueueSeconds * 1000 : 120_000, new AbortController().signal)
+  const release = await acquireManagedInstanceMutationLock(repo, directory,
+    queued ? startupPolicy.evaluationQueueSeconds * 1000 : 120_000, new AbortController().signal)
   try {
     if (queued) startupStage(true, 'prepare')
     const manifest = readManifest(registry, directory)

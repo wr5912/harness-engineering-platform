@@ -25,7 +25,8 @@ const sourceProgram = resolve(process.env.HARNESS_PROGRAM_ROOT || programRoot)
 const sourceWorkspace = dirname(sourceProgram)
 const adapter = join(sourceProgram, 'packages/runtime/hep-business-runtime/adapter')
 const yaml = createRequire(new URL('../plugin/package.json', import.meta.url))('js-yaml')
-const instanceStartupTimeoutMs = 300_000
+// 需等待启动预检、真实 Compose 启动和监听核验。Compose 启动单阶段已有 360 秒预算。
+const instanceStartupTimeoutMs = 600_000
 
 function retainFixturePlugin(data: string, agent: string, version: string, { entryId = 'fixture-released', failsApply = false } = {}) {
   const scratch = allocatePublicationScratch(data)

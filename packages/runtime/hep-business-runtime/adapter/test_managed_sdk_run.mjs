@@ -72,8 +72,9 @@ function stageCli(program, root, pg) {
   const lock = join(root, 'startup.lock')
   const shim = join(root, 'lock.mts')
   const extension = join(root, 'lock-hook.mjs')
-  write(shim, `import { acquireManagedInstanceLock as acquire } from ${JSON.stringify(join(adapter, 'managed-instance-host-lock.mts'))}
-export const acquireManagedInstanceLock = (wait, signal) => acquire(wait, signal, ${JSON.stringify(lock)})
+  write(shim, `import { acquireManagedInstanceMutationLock as acquire } from ${JSON.stringify(join(adapter, 'managed-instance-host-lock.mts'))}
+export const acquireManagedInstanceMutationLock = (dataRoot, directory, wait, signal) =>
+  acquire(dataRoot, directory, wait, signal, ${JSON.stringify(lock)})
 `)
   write(extension, `import { registerHooks } from 'node:module'
 import { pathToFileURL } from 'node:url'

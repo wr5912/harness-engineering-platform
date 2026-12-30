@@ -10,7 +10,7 @@ import { InstanceRegistry, businessSourceIdentity, instanceBelongsToWorkspace, i
 import { composeProcessEnvironment } from '../../../host/hep-context/contracts/docker-process-environment.ts'
 import { verifyRuntimeDshVersion } from './instance-execution.mts'
 import { initializeManagedProject } from './managed-project-projection.mts'
-import { acquireManagedInstanceLock } from './managed-instance-host-lock.mts'
+import { acquireManagedInstanceMutationLock } from './managed-instance-host-lock.mts'
 import { managedProjectName, readManagedLaunchRegistration, scopedManagedProject, verifyManagedDockerRegistration } from './managed-instance-target.mts'
 import { runtimeRoleLabel } from './runtime-role.mts'
 import { imageFingerprintLabel as IMAGE_LABEL_KEY, selectedWorkspaceImage, workspaceRuntimeImageProblem } from './runtime-image-inspection.mts'
@@ -82,7 +82,7 @@ export async function bindManagedSdkTarget(program: string, dataRoot: string, na
   const directory = join(instancesRoot(dataRoot), name)
   const home = join(directory, 'dsh-home')
   const registry = new InstanceRegistry(program, dataRoot)
-  const releaseHost = await acquireManagedInstanceLock(120_000, signal)
+  const releaseTarget = await acquireManagedInstanceMutationLock(dataRoot, directory, 120_000, signal)
   try {
     if (stat(directory) && !stat(directory)?.isDirectory()) throw new Error('SDK 实例目录必须为实体目录')
     const manifest = readManagedLaunchRegistration(registry, directory, name)
@@ -98,7 +98,7 @@ export async function bindManagedSdkTarget(program: string, dataRoot: string, na
     signal.throwIfAborted()
     prepareManagedSdkWorkspace(program, dataRoot, directory, name, source, registry)
     return { directory, home, manifest, workspace: workspace?.id ?? null, project, container, registry, release: lockSdk(directory) }
-  } finally { releaseHost() }
+  } finally { releaseTarget() }
 }
 
 export async function ensureSdkContainerStopped(project: string, signal: AbortSignal) {

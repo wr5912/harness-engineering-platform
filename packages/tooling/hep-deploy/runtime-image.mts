@@ -13,7 +13,7 @@ import { run } from './fsutil.mts'
 import { createHash, randomUUID } from 'node:crypto'
 import type { Arch } from './manifest.mts'
 import { listInstanceRegistrationEntries, listInstanceRegistrations, postgresInstanceRegistry } from '@harness-engineering-platform/hep-persistence-postgres/instance-registration'
-import { acquireManagedInstanceLock, confirmInheritedManagedInstanceLock } from '../../runtime/hep-business-runtime/adapter/managed-instance-host-lock.mts'
+import { acquireManagedInstanceLock, acquireManagedInstanceMutationLock, confirmInheritedManagedInstanceLock } from '../../runtime/hep-business-runtime/adapter/managed-instance-host-lock.mts'
 import { runtimeRoleLabel } from '../../runtime/hep-business-runtime/adapter/runtime-role.mts'
 import type { RuntimeRole } from '../../runtime/hep-business-runtime/adapter/runtime-role.mts'
 import { redactText } from '../../../packages/host/hep-context/contracts/redaction.ts'
@@ -739,9 +739,18 @@ function readSwitchImage(id: string, signal: AbortSignal) {
   return readRuntimeImage(id, AbortSignal.any([signal, AbortSignal.timeout(300_000)]))
 }
 
+async function withRuntimeInstanceLock<T>(dataRoot: string, name: string, action: (instance: string, signal: AbortSignal) => Promise<T>,
+  signal = new AbortController().signal) {
+  const instance = instanceNameOf(name)
+  const directory = join(instanceStateRoot(resolve(dataRoot)), instance)
+  const release = await acquireManagedInstanceMutationLock(dataRoot, directory, 120_000, signal)
+  try { return await action(instance, signal) }
+  finally { release() }
+}
+
 export function applyManagedRuntimeSwitch(program: string, dataRoot: string, name: string, request: SwitchRequest, signal: AbortSignal) {
-  return withRuntimeImageLock(async () => {
-    const target = await loadSwitchTarget(program, dataRoot, instanceNameOf(name), signal)
+  return withRuntimeInstanceLock(dataRoot, name, async (instance, signal) => {
+    const target = await loadSwitchTarget(program, dataRoot, instance, signal)
     if (!imageIdPattern.test(request.id)) throw new Error('Runtime 镜像缺少有效的不可变 Image ID')
     const metadata = await readSwitchImage(request.id, signal)
     const warnings: string[] = []
@@ -775,17 +784,17 @@ async function updateRuntimeInstanceLocked(program: string, dataRoot: string, na
     warning: 'Runtime 镜像切换使用当前实例工作树；若来源 dirty 或登记漂移，仅记录 warning' }
 }
 export function updateRuntimeInstance(program: string, dataRoot: string, name: string, target: RuntimeImageRecord, environment = 'lab', dryRun = false) {
-  return withRuntimeImageLock(() => updateRuntimeInstanceLocked(program, dataRoot, instanceNameOf(name), target, environment, dryRun, new AbortController().signal))
+  return withRuntimeInstanceLock(dataRoot, name, (instance, signal) =>
+    updateRuntimeInstanceLocked(program, dataRoot, instance, target, environment, dryRun, signal))
 }
 export function rollbackRuntimeInstance(program: string, dataRoot: string, name: string, environment = 'lab') {
-  return withRuntimeImageLock(async () => {
-    name = instanceNameOf(name)
-    let previous = readState(dataRoot, environment, false, false).previousByInstance[name]
-    const saved = readSwitchReceipt(join(instanceStateRoot(resolve(dataRoot)), name))
+  return withRuntimeInstanceLock(dataRoot, name, async (instance, signal) => {
+    let previous = readState(dataRoot, environment, false, false).previousByInstance[instance]
+    const saved = readSwitchReceipt(join(instanceStateRoot(resolve(dataRoot)), instance))
     if (saved?.previous?.image_id && (['switching', 'recovering', 'recovery_required', 'updated'].includes(saved.status) || !previous?.id)) {
       previous = recordedPrevious(saved.previous) as RuntimeImageRecord
     }
-    if (!previous?.id) throw new Error(`实例 ${name} 没有可回退的 Runtime 镜像记录`)
-    return updateRuntimeInstanceLocked(program, dataRoot, name, previous, environment, false, new AbortController().signal)
+    if (!previous?.id) throw new Error(`实例 ${instance} 没有可回退的 Runtime 镜像记录`)
+    return updateRuntimeInstanceLocked(program, dataRoot, instance, previous, environment, false, signal)
   })
 }

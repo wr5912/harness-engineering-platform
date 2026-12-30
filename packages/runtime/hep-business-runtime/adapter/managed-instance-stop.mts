@@ -9,8 +9,8 @@ import { composeProcessEnvironment } from '../../../host/hep-context/contracts/d
 import { composeArguments } from './instance-execution.mts'
 import { managedInstanceCommandArgs, runManagedInstanceCli } from './managed-instance-cli.mts'
 import { managedInstanceEnvironment } from './managed-instance-environment.mts'
-import { acquireManagedInstanceLock } from './managed-instance-host-lock.mts'
-import { ownedComposeRows, readManagedInstanceTarget, requireRecoveredBinding, verifyManagedDockerRegistration } from './managed-instance-target.mts'
+import { acquireManagedInstanceMutationLock } from './managed-instance-host-lock.mts'
+import { managedInstanceDirectory, ownedComposeRows, readManagedInstanceTarget, requireRecoveredBinding, verifyManagedDockerRegistration } from './managed-instance-target.mts'
 import { runCancellableProcess } from './scenario-analysis-process.mts'
 import startupPolicy from './instance-startup.json' with { type: 'json' }
 
@@ -126,7 +126,8 @@ async function stopReport(target: Target, signal: AbortSignal): Promise<Report> 
 }
 
 async function stopInstance(dataRoot: string, name: string, evaluation: boolean, expectedSdkOperation: string | undefined, signal: AbortSignal) {
-  const release = await acquireManagedInstanceLock(evaluation ? startupPolicy.evaluationQueueSeconds * 1000 : 120_000, signal)
+  const release = await acquireManagedInstanceMutationLock(dataRoot, managedInstanceDirectory(dataRoot, name),
+    evaluation ? startupPolicy.evaluationQueueSeconds * 1000 : 120_000, signal)
   try {
     const target = readManagedInstanceTarget(program, dataRoot, name, signal)
     requireRecoveredBinding(target.directory, name)

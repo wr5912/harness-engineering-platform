@@ -46,9 +46,13 @@ export async function runManagedInstanceCli<T extends { repo?: string }>({
   process.on('SIGTERM', terminate)
   try {
     const result = await execute(managedInstanceDataRoot(options.repo), options, signal)
-    signal.throwIfAborted()
-    if (typeof result === 'number') process.exitCode = result
-    else console.log(result)
+    if (typeof result === 'number') {
+      signal.throwIfAborted()
+      process.exitCode = result
+    } else {
+      // 委托命令返回回执时，已完成的变更仍需交付给调用者。
+      console.log(result)
+    }
   } catch (error) {
     if (!signal.aborted) printFailure(error, failureReport)
     process.exitCode = signal.reason ?? 1

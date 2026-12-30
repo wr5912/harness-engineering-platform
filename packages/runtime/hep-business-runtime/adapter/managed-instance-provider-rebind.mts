@@ -14,12 +14,12 @@ import { composeProcessEnvironment } from '../../../host/hep-context/contracts/d
 import { execute, verifyRuntimeDshVersion } from './instance-execution.mts'
 import { managedInstanceCommandArgs, runManagedInstanceCli } from './managed-instance-cli.mts'
 import { asciiConfirmationJson, orderedConfirmationJson } from './managed-instance-confirmation-json.mts'
-import { acquireManagedInstanceLock } from './managed-instance-host-lock.mts'
+import { acquireManagedInstanceMutationLock } from './managed-instance-host-lock.mts'
 import { waitForManagedInstanceListener } from './managed-instance-listener.mts'
 import { switchedSource } from './managed-instance-switch-input.mts'
 import { observeSwitchedContainer, sameGeneration, startSwitchedInstance, switchHomeSnapshot, switchSessionActivity,
   type HomeSnapshot, type SwitchTarget } from './managed-instance-switch-runtime.mts'
-import { readManagedInstanceTarget, verifyManagedDockerRegistration } from './managed-instance-target.mts'
+import { managedInstanceDirectory, readManagedInstanceTarget, verifyManagedDockerRegistration } from './managed-instance-target.mts'
 import { readDshSourceLock } from '../../../host/hep-context/contracts/source-lock.ts'
 
 type Json = Record<string, any>
@@ -310,7 +310,8 @@ function operations(programRoot: string, target: SwitchTarget, registry: Instanc
 async function providerRebind(programRoot: string, dataRoot: string, name: string, request: RebindRequest, signal: AbortSignal) {
   const registry = new InstanceRegistry(programRoot, dataRoot)
   const preview = request.kind === 'preview'
-  const release = preview ? undefined : await acquireManagedInstanceLock(120_000, signal)
+  const release = preview ? undefined
+    : await acquireManagedInstanceMutationLock(dataRoot, managedInstanceDirectory(dataRoot, name), 120_000, signal)
   try {
     const lock = openWorkspaceConfigLock(dataRoot, 'business-access.json')
     try {

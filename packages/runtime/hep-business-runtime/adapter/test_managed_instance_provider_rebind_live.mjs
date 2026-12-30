@@ -220,8 +220,9 @@ async function fixture(t) {
   stageAuthority({ program, data, database, storeLog })
   const dockerLog = stageDocker({ root, target, home, port })
   const lock = join(root, 'private-lock.mts'), hook = join(root, 'preload.mjs')
-  write(lock, `import { acquireManagedInstanceLock as actual } from ${JSON.stringify(pathToFileURL(join(repo, adapter, 'managed-instance-host-lock.mts')).href)}
-export const acquireManagedInstanceLock = (timeout, signal) => actual(timeout, signal, ${JSON.stringify(join(root, 'startup.lock'))})
+  write(lock, `import { acquireManagedInstanceMutationLock as actual } from ${JSON.stringify(pathToFileURL(join(repo, adapter, 'managed-instance-host-lock.mts')).href)}
+export const acquireManagedInstanceMutationLock = (dataRoot, directory, timeout, signal) =>
+  actual(dataRoot, directory, timeout, signal, ${JSON.stringify(join(root, 'startup.lock'))})
 `)
   write(hook, `import { registerHooks } from 'node:module'
 registerHooks({ resolve(specifier, context, next) {

@@ -193,6 +193,7 @@ async function launchManagedCandidate(program: string, dataRoot: string, launch:
   transaction?: ReturnType<typeof prepareNativeMcpHomeTransaction>) {
   const { authority, options, contract, name, port, project } = launch
   const { identity, assembly, business, previousDigest, digest } = preflight
+  signal.throwIfAborted()
   transaction?.apply()
   const { directory, contract: materialized } = materializeManagedInstance(program, assembly)
   if (contract.model_policy) assertModelPolicyCurrent(contract.model_policy, dataRoot, contract)

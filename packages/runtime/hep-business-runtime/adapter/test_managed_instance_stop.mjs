@@ -64,10 +64,10 @@ if (args[0] === 'compose') {
   const actualLock = new URL('./managed-instance-host-lock.mts', import.meta.url).href
   const shim = join(root, 'host-lock.mjs')
   writeFileSync(shim, `import { appendFileSync } from 'node:fs'
-import { acquireManagedInstanceLock as acquire } from ${JSON.stringify(actualLock)}
-export function acquireManagedInstanceLock(wait, signal) {
+import { acquireManagedInstanceMutationLock as acquire } from ${JSON.stringify(actualLock)}
+export function acquireManagedInstanceMutationLock(dataRoot, directory, wait, signal) {
   appendFileSync(${JSON.stringify(locking)}, String(wait) + '\\n')
-  return acquire(wait, signal, ${JSON.stringify(join(root, 'fixture.lock'))})
+  return acquire(dataRoot, directory, wait, signal, ${JSON.stringify(join(root, 'fixture.lock'))})
 }
 `)
   writeFileSync(hook, `import { registerHooks } from 'node:module'

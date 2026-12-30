@@ -21,6 +21,47 @@ import { initializeTestWorkspace, prepareResilienceProgram, prepareResilienceWor
 
 const sourceProgram = fileURLToPath(new URL('../../', import.meta.url))
 
+test('终止 hep 时取消实例命令并等待清理结束', { timeout: 15_000 }, async t => {
+  const program = mkdtempSync(join(tmpdir(), 'hep-cli-cancel-'))
+  const adapter = join(program, 'packages/runtime/hep-business-runtime/adapter')
+  const apps = join(program, 'apps/cli')
+  mkdirSync(adapter, { recursive: true })
+  mkdirSync(apps, { recursive: true })
+  mkdirSync(join(program, 'packages/tooling'), { recursive: true })
+  for (const file of ['hep.mts', 'retired-instance.mts']) copyFileSync(join(sourceProgram, 'apps/cli', file), join(apps, file))
+  for (const path of ['packages/host', 'packages/tooling/hep-deploy']) symlinkSync(join(sourceProgram, path), join(program, path))
+  const receipt = join(program, 'cancelled')
+  writeFileSync(join(adapter, 'managed-instance-up.mts'), `
+    import { writeFileSync } from 'node:fs'
+    process.once('SIGTERM', () => setTimeout(() => {
+      writeFileSync(${JSON.stringify(receipt)}, 'cancelled')
+      process.exit(143)
+    }, 30))
+    console.log(process.pid)
+    setInterval(() => {}, 1_000)
+  `)
+  const child = spawn(process.execPath, [join(apps, 'hep.mts'), 'instance', 'up'], {
+    env: { ...process.env, HEP_NODE: process.execPath }, stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  let worker, birth
+  t.after(() => {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+    if (birth && processBirth(worker) === birth) process.kill(worker, 'SIGKILL')
+    rmSync(program, { recursive: true, force: true })
+  })
+  const [ready] = await once(child.stdout, 'data', { signal: AbortSignal.timeout(7_000) })
+  worker = Number(ready.toString().trim())
+  assert.ok(Number.isSafeInteger(worker) && worker > 1)
+  birth = processBirth(worker)
+  assert.ok(birth)
+  const completed = once(child, 'exit', { signal: AbortSignal.timeout(7_000) })
+  assert.equal(child.kill('SIGTERM'), true)
+  const status = await completed
+  assert.equal(readFileSync(receipt, 'utf8'), 'cancelled')
+  assert.deepEqual(status, [143, null])
+  assert.notEqual(processBirth(worker), birth)
+})
+
 test('七仓韧性夹具使用分离数据根并复用已准备的工具', t => {
   const root = mkdtempSync(join(tmpdir(), 'hep-resilience-layout-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
