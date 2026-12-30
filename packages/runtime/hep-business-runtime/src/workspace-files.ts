@@ -1,5 +1,5 @@
 import { createRequire } from 'node:module'
-import { dirname, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import type { FileSystem } from '@deepseek-ai/dsh-fs'
 import { runtimePackageManifest } from '@harness-engineering-platform/hep-context/dsh-runtime'
 
@@ -18,6 +18,16 @@ const toolPathKeys = new Map([
 export const businessWorkspacePathError = '文件路径必须位于当前业务实例的任务工作区内'
 
 type BusinessFileSystem = Pick<FileSystem, 'resolve' | 'processPath' | 'contains' | 'lstat' | 'stat'>
+
+export function loadedSkillReferenceRoot(skillsRoot: string, args: unknown, receipt: unknown): string | undefined {
+  const name = (args as { name?: unknown } | undefined)?.name
+  const skill = receipt as { name?: unknown; resourceBase?: { kind?: unknown; host?: unknown; path?: unknown } } | undefined
+  const base = skill?.resourceBase
+  if (typeof name !== 'string' || skill?.name !== name || base?.kind !== 'directory'
+    || base.host !== undefined || !isAbsolute(skillsRoot)) return
+  const path = resolve(skillsRoot, name)
+  if (base.path === path && dirname(path) === skillsRoot && basename(path) === name) return join(path, 'references')
+}
 
 async function workspaceTarget(fs: BusinessFileSystem, workspace: string, path: string, cwd: string, signal: AbortSignal) {
   const [root, target] = await Promise.all([fs.resolve(workspace, { signal }), fs.resolve(path, { cwd, signal })])
@@ -63,7 +73,7 @@ async function patchPaths(input: string): Promise<string[]> {
 }
 
 export async function assertBusinessWorkspaceTool(fs: BusinessFileSystem, workspace: string, name: string, args: unknown,
-  cwd: () => Promise<string | undefined>, signal: AbortSignal): Promise<void> {
+  cwd: () => Promise<string | undefined>, signal: AbortSignal, skillReferenceRoots?: ReadonlySet<string>): Promise<void> {
   const input = args as Record<string, unknown> | undefined
   const key = toolPathKeys.get(name)
   if (key === undefined && name !== 'apply_patch') return
@@ -71,6 +81,11 @@ export async function assertBusinessWorkspaceTool(fs: BusinessFileSystem, worksp
   const paths = name === 'apply_patch' && typeof value === 'string' ? await patchPaths(value)
     : typeof value === 'string' ? [value] : (name === 'grep' || name === 'glob') && value === undefined ? ['.'] : []
   if (paths.length === 0) return
+  if (name === 'read' && typeof value === 'string' && skillReferenceRoots && resolve(value) === value
+    && [...skillReferenceRoots].some(root => value.startsWith(root + sep))) {
+    const target = await fs.resolve(value, { signal })
+    if (fs.processPath(target) === value && (await fs.stat(target, signal))?.type === 'file') return
+  }
   const actualCwd = await cwd() ?? workspace
   for (const path of paths) await workspaceTarget(fs, workspace, path, actualCwd, signal)
 }

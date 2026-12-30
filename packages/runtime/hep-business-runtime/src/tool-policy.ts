@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { PreToolDecision, ToolExecution, ToolExecutionResult } from '@deepseek-ai/dsh-tools'
 import type { BusinessContext } from '@harness-engineering-platform/hep-business-control/contract'
@@ -9,7 +10,7 @@ import { digest as controlDigest } from '@harness-engineering-platform/hep-busin
 import { installDispatchControl } from '@harness-engineering-platform/hep-business-control-client/dsh-adapter'
 import type { BusinessControlClient } from '@harness-engineering-platform/hep-business-control-client/core'
 import type { BusinessRuntimeConfig, expectedControlBinding } from '../contracts/boot.ts'
-import { assertBusinessWorkspaceTool, businessWorkspacePathError } from './workspace-files.ts'
+import { assertBusinessWorkspaceTool, businessWorkspacePathError, loadedSkillReferenceRoot } from './workspace-files.ts'
 import { intervalScheduleToolName } from './interval-schedule.ts'
 import { assertScheduleOwner, isSavedSchedule, readScheduleStatus, scheduleEditRefusals, scheduleSaveUnknown, scheduleVersion, unconfirmedSchedule,
   writeNativeSchedule, type NativeSchedules, type NativeTask, type ScheduleWriteReceipt } from './native-schedule.ts'
@@ -131,11 +132,16 @@ async function readScheduleToolReceipt(next: () => Promise<ToolExecutionResult>,
 
 export function registerWorkspaceAndScheduleTools(ctx: Context, control: BusinessControl, workspacePath: string,
   schedule: () => NativeSchedules | undefined, connection: BusinessConnection, scheduleAuthority: BusinessConnection['scheduleAdmission']) {
-  const workingDirectory = ctx.get('workingDirectory') as { ensure(agent: NonNullable<ToolExecution['agent']>, signal: AbortSignal): Promise<string> }
+  type Agent = NonNullable<ToolExecution['agent']>
+  const workingDirectory = ctx.get('workingDirectory') as { ensure(agent: Agent, signal: AbortSignal): Promise<string> }
+  const skillReferences = new WeakMap<Agent, Set<string>>()
+  const skillsRoot = join(process.env.DSH_HOME ?? '/var/lib/dsh', 'skills')
   ctx.on('tools/pre-execute', async (exec: ToolExecution, next: () => Promise<PreToolDecision>) => {
     try {
+      const references = exec.agent && exec.host === undefined && exec.definition?.host === 'bound'
+        ? skillReferences.get(exec.agent) : undefined
       await assertBusinessWorkspaceTool(ctx.fs, workspacePath, exec.name, exec.arguments, async () =>
-        exec.agent ? workingDirectory.ensure(exec.agent, exec.signal) : undefined, exec.signal)
+        exec.agent ? workingDirectory.ensure(exec.agent, exec.signal) : undefined, exec.signal, references)
     } catch {
       return exec.signal.aborted ? { kind: 'cancel' } : { kind: 'deny', reason: businessWorkspacePathError }
     }
@@ -150,9 +156,17 @@ export function registerWorkspaceAndScheduleTools(ctx: Context, control: Busines
   }, { prepend: true })
   ctx.on('tools/post-execute', async (exec, result, next) => {
     const decision = await next()
+    if (result.isError || decision.kind !== 'accept' || decision.value !== undefined) return decision
     const value = result.value
-    if (exec.name !== 'schedule_view' || result.isError || decision.kind !== 'accept' || decision.value !== undefined
-      || !value || typeof value !== 'object' || Array.isArray(value) || typeof value.id !== 'string') return decision
+    if (exec.name === 'skill' && exec.agent && exec.definition?.host === 'independent') {
+      const root = loadedSkillReferenceRoot(skillsRoot, exec.arguments, value)
+      if (root) {
+        const references = skillReferences.get(exec.agent) ?? new Set<string>()
+        references.add(root)
+        skillReferences.set(exec.agent, references)
+      }
+    }
+    if (exec.name !== 'schedule_view' || !value || typeof value !== 'object' || Array.isArray(value) || typeof value.id !== 'string') return decision
     const sessionId = exec.agent?.session.id
     const owner = sessionId && control.contextForSession(sessionId)
     const task = await schedule()?.view({ id: value.id })
