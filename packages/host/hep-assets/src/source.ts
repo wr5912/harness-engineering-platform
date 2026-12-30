@@ -5,7 +5,7 @@ import { dirname, join, relative, resolve } from 'node:path'
 import { parseEnv } from 'node:util'
 import { load } from 'js-yaml'
 import { EvaluationContractError, parseEvaluationDocument, validateCaseIds } from '@harness-engineering-platform/hep-assets/evaluation-document'
-import { atomicWrite, dataPath, sha256 } from '@harness-engineering-platform/hep-assets/asset-files'
+import { atomicWrite, dataPath, removeAssetFile, sha256 } from '@harness-engineering-platform/hep-assets/asset-files'
 import { assertAssetPath, candidateDigest, candidateFiles, candidateSnapshotAsync } from '@harness-engineering-platform/hep-assets/candidate-files'
 import { businessAssetRootExclusions, businessGitPathspec, businessIdentity, businessIdentityPath, businessSelector,
   BUSINESS_AGENT_ID as AGENT_ID, BUSINESS_VARIANT_ID, type BusinessIdentity } from '@harness-engineering-platform/hep-assets/business-identity'
@@ -645,26 +645,27 @@ function verifyBusinessEditBeforeWrite(root: string, selector: string, row: Plan
 
 function revertBusinessAssetEdit(root: string, row: PlannedBusinessAssetEdit) {
   if (row.content === null) {
-    if (!existsSync(row.file)) atomicWrite(root, row.file, row.before!, row.mode)
+    if (!existsSync(row.file)) atomicWrite(root, row.file, row.before!, row.mode, null)
     return
   }
-  if (!existsSync(row.file) || sha256(readFileSync(row.file)) !== sha256(row.content)) return
+  const written = Buffer.from(row.content)
+  if (!existsSync(row.file) || !readFileSync(row.file).equals(written)) return
   if (row.moved) {
-    if (!existsSync(row.original.file)) atomicWrite(root, row.original.file, row.before!, row.mode)
-    rmSync(row.file)
-  } else if (row.before === null) rmSync(row.file)
-  else atomicWrite(root, row.file, row.before, row.mode)
+    if (!existsSync(row.original.file)) atomicWrite(root, row.original.file, row.before!, row.mode, null)
+    removeAssetFile(row.file, written)
+  } else if (row.before === null) removeAssetFile(row.file, written)
+  else atomicWrite(root, row.file, row.before, row.mode, written)
 }
 
 function writeBusinessAssetEdit(root: string, row: PlannedBusinessAssetEdit, createdDirectories: Set<string>) {
   if (row.content === null) {
-    rmSync(row.file)
+    removeAssetFile(row.file, row.before!)
     return
   }
   for (let directory = dirname(row.file); !existsSync(directory); directory = dirname(directory)) {
     createdDirectories.add(directory)
   }
-  atomicWrite(root, row.file, row.content, row.mode)
+  atomicWrite(root, row.file, row.content, row.mode, row.moved ? null : row.before)
 }
 
 function verifyPersistedBusinessAssetEdit(row: PlannedBusinessAssetEdit) {
@@ -674,21 +675,30 @@ function verifyPersistedBusinessAssetEdit(row: PlannedBusinessAssetEdit) {
   }
 }
 
+function rollbackBusinessAssetEdits(root: string, written: PlannedBusinessAssetEdit[], createdDirectories: Set<string>) {
+  const unresolved = []
+  for (const row of written.reverse()) {
+    try { revertBusinessAssetEdit(root, row) }
+    catch { unresolved.push(row.path) }
+  }
+  for (const directory of [...createdDirectories].sort((left, right) => right.length - left.length)) {
+    try { rmdirSync(directory) } catch { /* 保留仍包含文件的目录。 */ }
+  }
+  if (unresolved.length) throw new AssetOperationError('conflict', '回退时部分资产已变化，请核对现场', { paths: unresolved })
+}
+
 function persistBusinessAssetEdits(root: string, rows: PlannedBusinessAssetEdit[]) {
   const written: PlannedBusinessAssetEdit[] = []
   const createdDirectories = new Set<string>()
   try {
-    for (const row of rows) {
+    for (const row of rows.filter(item => !item.applied)) {
       writeBusinessAssetEdit(root, row, createdDirectories)
       written.push(row)
-      if (row.moved) rmSync(row.original.file)
+      if (row.moved) removeAssetFile(row.original.file, row.before!)
     }
-    for (const row of written) verifyPersistedBusinessAssetEdit(row)
+    for (const row of rows) verifyPersistedBusinessAssetEdit(row)
   } catch (error) {
-    for (const row of written.reverse()) revertBusinessAssetEdit(root, row)
-    for (const directory of [...createdDirectories].sort((left, right) => right.length - left.length)) {
-      try { rmdirSync(directory) } catch { /* 保留仍包含文件的目录。 */ }
-    }
+    rollbackBusinessAssetEdits(root, written, createdDirectories)
     throw error
   }
 }
@@ -698,7 +708,7 @@ async function editBusinessAssets(root: string, selector: string, edits: Record<
   await validateAssetSyntax(rows.map(row => ({ rel: row.path, content: row.content })), signal)
   if (signal?.aborted) throw new AssetOperationError('aborted', '草稿保存已取消')
   for (const row of rows) verifyBusinessEditBeforeWrite(root, selector, row, signal)
-  if (!preview) persistBusinessAssetEdits(root, rows.filter(row => !row.applied))
+  if (!preview) persistBusinessAssetEdits(root, rows)
   return { written: rows.map(row => ({ path: row.path, sha256: row.content === null ? null : sha256(row.content),
       ...(row.moved ? { previous_path: row.original.path } : {}), ...(row.content === null ? { deleted: true } : {}) })),
     edits: rows.map(row => {

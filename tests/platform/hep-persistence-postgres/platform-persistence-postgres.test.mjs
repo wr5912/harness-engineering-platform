@@ -87,24 +87,28 @@ async function verifyInterruptedFusion(eng, business, program, data) {
   const donorPath = 'dsh-home/AGENTS.md'
   const changes = ['partial-first.md', 'partial-second.md', 'partial-third.md'].map(file => 'dsh-home/' + file)
   const [first, second, third] = changes.map(path => join(business.agent, path))
+  const originalFirst = '等待融合的工作树文件'
   const originalSecond = '用户原有的未提交内容'
-  await writeFile(first, '等待融合的工作树文件')
+  await writeFile(first, originalFirst)
   await writeFile(second, originalSecond)
   const prepared = await eng.prepareFusion({ operation_id: 'fusion-interrupted', target: 'business:alpha',
     donor: 'business:alpha@' + business.commit, files: changes.map(path => ({ donor_path: donorPath, path })) })
   const input = { operation_id: prepared.operation_id, expected_plan_sha256: prepared.plan_sha256 }
-  const result = spawnSync(process.execPath, ['--experimental-transform-types', '--input-type=module', '-e', `
+  const run = mode => spawnSync(process.execPath, ['--input-type=module', '-e', `
 import fs from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { basename, dirname, join } from 'node:path'
 import { registerProgramPluginSources } from './tests/support/program-plugin-sources.mjs'
 registerProgramPluginSources(new URL('./', import.meta.url))
-const [program, data, first, input] = process.argv.slice(1)
+const [program, data, first, second, input, mode] = process.argv.slice(1)
 const rename = fs.renameSync
+let publishedFirst = false
 fs.renameSync = (temporary, target) => {
   rename(temporary, target)
-  if (basename(target) === basename(first) && join(fs.realpathSync(dirname(target)), basename(target)) === first) {
-    process.kill(process.pid, 'SIGKILL')
+  if (!publishedFirst && basename(target) === basename(first) && join(fs.realpathSync(dirname(target)), basename(target)) === first) {
+    publishedFirst = true
+    if (mode === 'crash') process.kill(process.pid, 'SIGKILL')
+    fs.writeFileSync(second, '首份发布后的并发保存')
   }
 }
 syncBuiltinESMExports()
@@ -113,10 +117,23 @@ const { createEngineeringOperations } = await import('@harness-engineering-platf
 const { openEngineeringRepository } = await import('@harness-engineering-platform/hep-persistence-postgres/engineering-operations')
 const signal = new AbortController().signal
 const assets = createAssetOperations(() => data, signal)
-await createEngineeringOperations(data, () => assets, signal, {
-  repository: () => openEngineeringRepository(program, data),
-}).applyFusion(JSON.parse(input))
-`, program, data, first, JSON.stringify(input)], { cwd: fileURLToPath(programRoot), encoding: 'utf8', timeout: 15_000 })
+try {
+  await createEngineeringOperations(data, () => assets, signal, {
+    repository: () => openEngineeringRepository(program, data),
+  }).applyFusion(JSON.parse(input))
+} catch (error) {
+  if (mode !== 'edit' || error.code !== 'conflict') throw error
+  console.log(error.code)
+}
+`, program, data, first, second, JSON.stringify(input), mode], { cwd: fileURLToPath(programRoot), encoding: 'utf8', timeout: 15_000 })
+  const concurrent = run('edit')
+  assert.equal(concurrent.status, 0, concurrent.stderr)
+  assert.equal(concurrent.stdout.trim(), 'conflict')
+  assert.equal(await readFile(first, 'utf8'), originalFirst, '同一批中已发布的文件需要恢复')
+  assert.equal(await readFile(second, 'utf8'), '首份发布后的并发保存')
+  await assert.rejects(stat(third), { code: 'ENOENT' })
+  await writeFile(second, originalSecond)
+  const result = run('crash')
   assert.equal(result.signal, 'SIGKILL', result.stderr)
   assert.equal((await eng.readEngineeringOperation(prepared.operation_id)).state, 'applying')
   const donor = await readFile(join(business.agent, donorPath), 'utf8'), firstInode = (await stat(first)).ino

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline/promises'
@@ -64,6 +64,7 @@ interface Transaction {
   snapshot: Snapshot
   original: DirectoryStamp
   replacement?: { stamp: DirectoryStamp; workspaceId: string }
+  removal?: { id: string; stamp: DirectoryStamp }
   packageSha256?: string
   backup?: string
   installed?: InstallReport
@@ -253,18 +254,12 @@ function retention(directory: string, workspaceId: string, keep: number) {
   for (const path of entries.slice(keep)) rmSync(path, { recursive: true })
 }
 
-async function purge(value: Snapshot, verifyOwnership: () => void) {
+async function purgeResources(value: Snapshot, verifyOwnership: () => void) {
   verifyOwnership()
   purgeDocker(value.docker)
   verifyDockerEmpty(value.installation)
   for (const { provider, entry } of await providerStates(value)) await provider.purge(value.installation, entry.state)
   purgeHost(value.installation, value.host)
-  verifyOwnership()
-  for (const root of value.installation.roots) {
-    if (!existsSync(root.path)) continue
-    if (realpathSync(root.path) !== root.path) throw new Error(`清除目标已变化：${root.path}`)
-    rmSync(root.path, { recursive: true })
-  }
 }
 
 export async function restoreInstallation(directory: string, dryRun = false) {
@@ -305,7 +300,10 @@ function verifyTransactionOwnership(transaction: Transaction, target: 'original'
   if (!current && allowMissing) return 'absent'
   if (!sameDirectory(current, expected.stamp)) throw new Error(`安装事务的目标目录已变化，请保留现场并核对：${root}`)
   if (target === 'replacement' && transaction.phase === 'installing'
-    && !lstatSync(installationRecord(location.prefix), { throwIfNoEntry: false })) return 'partial'
+    && !lstatSync(installationRecord(location.prefix), { throwIfNoEntry: false })) {
+    if (readdirSync(root).length) throw new Error('替换目录已有内容且缺少安装回执，请保留现场并核对')
+    return 'empty'
+  }
   const identity = requireInstalledPlatformGeneration(location.prefix, location.dataRoot)
   if (identity.workspaceId !== expected.workspaceId) throw new Error('安装事务与现场工作区身份不一致')
   return 'installed'
@@ -319,9 +317,10 @@ function verifyPurgedTarget(transaction: Transaction) {
 function verifyMaintenancePhase(transaction: Transaction) {
   switch (transaction.phase) {
     case 'purged': return verifyPurgedTarget(transaction)
+    case 'purging': return verifyOriginalRemoval(transaction)
     case 'installing': return verifyTransactionOwnership(transaction, 'replacement', true)
     case 'installed': return verifyTransactionOwnership(transaction, 'replacement')
-    default: return verifyTransactionOwnership(transaction, 'original', transaction.phase === 'purging')
+    default: return verifyTransactionOwnership(transaction, 'original')
   }
 }
 
@@ -360,13 +359,60 @@ async function removePartialInstallation(transaction: Transaction) {
     const verify = () => { verifyTransactionOwnership(transaction, 'replacement') }
     verify()
     await stop(partial)
-    await purge(partial, verify)
-  } else if (state === 'partial') rmSync(operationsRoot(location), { recursive: true })
+    await purgeResources(partial, verify)
+    verify()
+    rmSync(operationsRoot(location), { recursive: true })
+  } else if (state === 'empty') rmdirSync(operationsRoot(location))
+}
+
+const removalPath = (root: string, id: string) => operationPath(root) + '.purge-' + id
+
+function beginOriginalRemoval(transaction: Transaction, path: string) {
+  if (transaction.phase === 'purging') return
+  const id = randomUUID(), directory = removalPath(operationsRoot(transaction.snapshot.installation), id)
+  mkdirSync(directory, { mode: 0o700 })
+  transaction.removal = { id, stamp: requiredDirectoryStamp(directory) }
+  checkpoint(transaction, path, 'purging')
+}
+
+function verifyRemovalDirectory(transaction: Transaction, allowMissing = false) {
+  const removal = transaction.removal
+  if (!removal || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u.test(removal.id)) {
+    throw new Error('安装事务未登记私有清除目录')
+  }
+  const directory = removalPath(operationsRoot(transaction.snapshot.installation), removal.id)
+  const current = stampDirectory(directory)
+  if (!current && allowMissing) return
+  if (!sameDirectory(current, removal.stamp) || (current!.mode & 0o077) !== 0) {
+    throw new Error(`安装事务的私有清除目录已变化：${directory}`)
+  }
+  return directory
+}
+
+function verifyOriginalRemoval(transaction: Transaction) {
+  const directory = verifyRemovalDirectory(transaction)!
+  const root = operationsRoot(transaction.snapshot.installation), parked = join(directory, 'original')
+  const present = stampDirectory(root), held = stampDirectory(parked)
+  if (held && (present || !sameDirectory(held, transaction.original))) throw new Error('待清除原安装的目录归属已变化')
+  if (present) verifyTransactionOwnership(transaction, 'original')
+  return { root, parked, present }
 }
 
 async function purgeOriginalInstallation(transaction: Transaction) {
-  if (verifyTransactionOwnership(transaction, 'original', transaction.phase === 'purging') === 'absent') return
-  await purge(transaction.snapshot, () => { verifyTransactionOwnership(transaction, 'original') })
+  const { root, parked, present } = verifyOriginalRemoval(transaction)
+  if (present) {
+    await purgeResources(transaction.snapshot, () => { verifyOriginalRemoval(transaction) })
+    verifyOriginalRemoval(transaction)
+    renameSync(root, parked)
+  }
+  verifyOriginalRemoval(transaction)
+  rmSync(parked, { recursive: true, force: true })
+}
+
+function removeEmptyRetirementDirectory(transaction: Transaction) {
+  if (!transaction.removal) return
+  const directory = verifyRemovalDirectory(transaction, true)
+  if (directory) rmdirSync(directory)
 }
 
 async function verifyInstallationPlatform(location: InstallationLocation) {
@@ -416,6 +462,7 @@ async function failedOperation(transaction: Transaction, path: string, error: un
     else if (transaction.phase === 'purging') await purgeOriginalInstallation(transaction)
     verifyPurgedTarget(transaction)
     await restore(transaction.backup, readBackup(transaction.backup))
+    removeEmptyRetirementDirectory(transaction)
     rmSync(path, { force: true })
   } catch (recovery) {
     throw new Error(`安装失败：${error}；自动恢复失败：${recovery}；备份 ${transaction.backup}；事务 ${path}`)
@@ -445,10 +492,11 @@ async function maintain(input: MaintenanceOptions, transaction: Transaction, pat
       installationDiskBudget(value.installation.roots, installation, media, { reclaimExisting: true, action: '覆盖安装' })
     }
     if (transaction.phase === 'backed-up' || transaction.phase === 'purging') {
-      checkpoint(transaction, path, 'purging')
+      beginOriginalRemoval(transaction, path)
       await purgeOriginalInstallation(transaction)
       checkpoint(transaction, path, 'purged')
     }
+    if (transaction.phase === 'purged') removeEmptyRetirementDirectory(transaction)
     if (!installation) {
       rmSync(path)
       return { ...base, status: 'uninstalled' }

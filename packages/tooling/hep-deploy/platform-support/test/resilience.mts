@@ -7,6 +7,7 @@ import { parseArgs } from 'node:util'
 import { nativeRetryScenarioTimeoutMs } from '../../../../../tests/support/resilience-program.mts'
 import { inspectImage } from '../../image.mts'
 import { prepareBuildDependencies } from '../../build/build-env.mts'
+import { platformBuildEntry } from '../../build/platform-build-entry.mts'
 
 const program = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../..')
 const modules = 'tests/platform/hep-web/module-isolation.test.mjs'
@@ -58,8 +59,10 @@ const runtimeImage = options['runtime-image'] ? inspectImage(options['runtime-im
 if (scenarios.some(id => 'requiresBuild' in cases[id])) {
   const environment = { ...process.env, CI: 'true' }
   await prepareBuildDependencies(program, environment)
-  const build = spawnSync(environment.HEP_PNPM!, ['run', 'build'], {
-    cwd: join(program, 'packages/tooling/hep-deploy/platform-support/plugin'), env: environment, stdio: ['inherit', 2, 2],
+  // 韧性验收从当前源码生成装载制品，类型检查由独立工程门禁执行。
+  const { file, cwd } = platformBuildEntry(program)
+  const build = spawnSync(process.execPath, [file], {
+    cwd, env: environment, stdio: ['inherit', 2, 2],
   })
   if (build.error) throw build.error
   if (build.status !== 0) process.exit(build.status ?? 1)

@@ -500,10 +500,47 @@ test('覆盖安装备份支持校验、还原和安装失败自动回退', async
         assert.deepEqual(readFileSync(operation), interrupted)
       } finally { writeFileSync(receiptPath, current) }
     })
+    await t.test('同一实体目录缺回执时保留原位写入的资料', async () => {
+      const receiptPath = join(prefix, '.hep/state/installation.json')
+      const current = readFileSync(receiptPath), inode = statSync(site).ino
+      const restored = join(site, 'restored-draft.md')
+      rmSync(receiptPath)
+      write(restored, '中断后原位保存的草稿')
+      try {
+        await assert.rejects(installDeployment({ ...opts, resume: true }), /已有内容且缺少安装回执/)
+        assert.equal(statSync(site).ino, inode)
+        assert.equal(readFileSync(restored, 'utf8'), '中断后原位保存的草稿')
+        assert.deepEqual(readFileSync(operation), interrupted)
+      } finally {
+        rmSync(restored)
+        writeFileSync(receiptPath, current)
+      }
+    })
     const resumed = await installDeployment({ ...opts, resume: true })
     assert.equal(resumed.status, 'installed')
     assert.ok(resumed.backup)
     assert.equal(existsSync(prefix + '.installation-operation.json'), false)
+    await t.test('私有清除目录已删除部分文件后仍可续跑', async t => {
+      const remove = fs.rmSync
+      const interruption = t.mock.method(fs, 'rmSync', (path, options) => {
+        if (typeof path === 'string' && basename(path) === 'original' && dirname(path).startsWith(operation + '.purge-')) {
+          remove(join(path, bundlePaths.program, '.hep/state/installation.json'))
+          throw new Error('模拟清除私有目录时中断')
+        }
+        return remove(path, options)
+      })
+      syncBuiltinESMExports()
+      try {
+        await assert.rejects(installDeployment({ ...opts, noRollback: true }), /purging.*模拟清除/)
+        assert.equal(existsSync(site), false)
+      } finally {
+        interruption.mock.restore()
+        syncBuiltinESMExports()
+      }
+      assert.equal((await installDeployment({ ...opts, resume: true, dryRun: true })).stage, 'purging')
+      assert.equal((await installDeployment({ ...opts, resume: true })).status, 'installed')
+      assert.equal(existsSync(operation), false)
+    })
   } finally { process.env.PATH = previousPath }
 })
 
