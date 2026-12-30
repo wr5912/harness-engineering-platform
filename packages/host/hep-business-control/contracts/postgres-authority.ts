@@ -1,6 +1,5 @@
-import { lstatSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
-import { loadEnvironment, platformEnvPath } from '@harness-engineering-platform/hep-context/environment'
+import { requireInstalledPostgresConfiguration } from '@harness-engineering-platform/hep-context/environment'
 import { programPackageEntry } from '@harness-engineering-platform/hep-context/program-io'
 import { programRoot } from '@harness-engineering-platform/hep-context/workspace'
 import { invalidateBusinessAuthorityProjection, writeBusinessAuthorityProjection, type BusinessAuthoritySnapshot } from './authority-projection.ts'
@@ -32,7 +31,7 @@ interface NativeScheduleAuthorityStore {
     subjectId: string, restrictionVersion: number, request: ScheduleAdmission): Promise<boolean>
 }
 
-function businessAuthorityUrl(env: ReturnType<typeof loadEnvironment>) {
+function businessAuthorityUrl(env: ReturnType<typeof requireInstalledPostgresConfiguration>) {
   const url = env.HEP_DATABASE_URL_FILE.value
   if (env.HEP_INSTANCE_PG_ENABLED.value !== true || typeof url !== 'string' || !url) {
     throw new Error('使用业务控制 PostgreSQL 权威前须配置实例登记与连接文件')
@@ -72,7 +71,7 @@ export async function loadBusinessAuthorityStore(programRoot: string): Promise<B
 }
 
 export async function businessAuthorityStore() {
-  const root = programRoot(), url = businessAuthorityUrl(loadEnvironment({ root }))
+  const root = programRoot(), url = businessAuthorityUrl(requireInstalledPostgresConfiguration(root))
   return { store: await loadBusinessAuthorityStore(root), url }
 }
 
@@ -89,7 +88,7 @@ function postgresAuthorityEntry(root: string, name: PostgresAuthority) {
 }
 
 export async function businessPermissionAuditStore() {
-  const root = programRoot(), url = businessAuthorityUrl(loadEnvironment({ root }))
+  const root = programRoot(), url = businessAuthorityUrl(requireInstalledPostgresConfiguration(root))
   const { moduleUrl, declared } = postgresAuthorityEntry(root, 'business-permission-audit')
   if (!declared) return { store: await import(moduleUrl) as BusinessPermissionAuditStore, url }
   const { appendPermissionAuditEvents } = await import(moduleUrl) as {
@@ -104,7 +103,7 @@ export async function businessPermissionAuditStore() {
 }
 
 export async function nativeScheduleAuthorityStore() {
-  const root = programRoot(), url = businessAuthorityUrl(loadEnvironment({ root }))
+  const root = programRoot(), url = businessAuthorityUrl(requireInstalledPostgresConfiguration(root))
   const { moduleUrl } = postgresAuthorityEntry(root, 'native-schedule')
   const store = await import(moduleUrl) as NativeScheduleAuthorityStore
   if (typeof store.useNativeScheduleAdmission !== 'function') throw new Error('业务控制 PostgreSQL 缺少原生日程入口')
@@ -116,11 +115,7 @@ export function externalPostgresAuthorityEntry(root: string, name: ExternalAutho
 }
 
 export function externalBusinessAuthorityLocation(root: string) {
-  try { lstatSync(platformEnvPath(root)) } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
-    throw error
-  }
-  const env = loadEnvironment({ root, requirePlatform: true })
+  const env = requireInstalledPostgresConfiguration(root)
   if (env.HEP_BUSINESS_CONTROL_PG_ENABLED.value !== true) return
   return { root, url: businessAuthorityUrl(env) }
 }

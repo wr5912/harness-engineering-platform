@@ -24,7 +24,10 @@ export function programStateSource(prefix: string): StateCopySource | undefined 
 }
 
 const regenerated = ['.hep/state/build-cache', '.hep/state/business-sources', '.hep/state/cache', '.hep/state/tmp', '.hep/state/platform-service', '.hep/state/platform-runtime', '.hep/state/mcp/build-cache', '.hep/state/mcp/cache', '.hep/state/mcp/runtime', 'mcp/manager.json.lock']
-export const deploymentInstanceStatePaths = ['.hep/state/instances', '.hep/state/deployment-firewall.json'] as const
+export const deploymentInstanceStatePaths = [
+  '.hep/state/instances', '.hep/state/instance-operations', '.hep/state/business-control',
+  '.hep/state/external-instances', '.hep/state/deployment-firewall.json',
+] as const
 
 const previousRuntimeImages = '.hep/state/runtime-images'
 const runtimeImages = '.hep/state/artifacts/runtime-images'
@@ -190,39 +193,11 @@ function preserveExternalAgentDeclarations(path: string) {
   writeFileSync(path, JSON.stringify({ ...registry, instances: [], requests: [] }, null, 2) + '\n', { mode: 0o600 })
 }
 
-function controlEntries(value: unknown): Record<string, any> | undefined {
-  if (value && typeof value === 'object' && !Array.isArray(value)) return value
-}
-
-function preservePortableControlState(path: string) {
-  if (!existsSync(path)) return
-  const state = JSON.parse(readFileSync(path, 'utf8'))
-  let changed = false
-  for (const key of ['instances', 'sessions', 'resources']) {
-    const entries = controlEntries(state[key])
-    if (!entries || !Object.keys(entries).length) continue
-    state[key] = {}
-    changed = true
-  }
-  for (const key of ['riskFacts', 'localRiskFacts', 'restrictions']) {
-    const entries = controlEntries(state[key])
-    if (!entries) continue
-    const original = Object.entries(entries)
-    const portable = original.filter(([, value]) => !value?.scope?.instanceId && !value?.scope?.runtimeGeneration && !value?.scope?.sessionId)
-    if (portable.length === original.length) continue
-    state[key] = Object.fromEntries(portable)
-    changed = true
-  }
-  // events 保留历史证据。
-  if (changed) writeFileSync(path, JSON.stringify(state, null, 2) + '\n', { mode: 0o600 })
-}
-
 /** 新部署采用用户配置和资产；目标主机自行建立容器、运行绑定及实例 HOME。 */
 export function initializeDeploymentInstanceState(target: string): void {
   for (const path of deploymentInstanceStatePaths) rmSync(join(target, path), { recursive: true, force: true })
   preserveExternalAgentDeclarations(join(target, 'config/external-instances.json'))
   clearInstanceAccessBindings(join(target, 'config/business-access.json'))
-  preservePortableControlState(workspaceLocalPath(target, 'business-control', 'state.json'))
 }
 
 function inPaths(path: string, roots: readonly string[]) {

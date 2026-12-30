@@ -3,8 +3,8 @@ import { join, resolve } from 'node:path'
 import { programIoEntry } from '../../host/hep-context/contracts/program-io.ts'
 
 export const cliApplicationEntries = ['apps/cli/hep', 'apps/cli/hep.mts', 'apps/cli/package.json', 'apps/cli/retired-instance.mts'] as const
-export const cliDataImport = 'apps/cli/data-import.mts'
-export const retiredDataImports = ['packages/tooling/hep-deploy/platform-support/store/audit-import-cli.mts', 'packages/tooling/hep-deploy/platform-support/store/instance-import-cli.mts'] as const
+const cliDataReconcile = 'apps/cli/data-reconcile.mts'
+const retiredDataImports = ['apps/cli/data-import.mts', 'packages/tooling/hep-deploy/platform-support/store/audit-import-cli.mts', 'packages/tooling/hep-deploy/platform-support/store/instance-import-cli.mts'] as const
 const cliAgentEntries = ['apps/cli/agent.mts', 'apps/cli/agent-management.mts'] as const
 const retiredAgentEntries = ['packages/tooling/hep-deploy/platform-support/plugin/src/agents/cli.ts', 'packages/tooling/hep-deploy/platform-support/plugin/src/agents/index.ts'] as const
 const managerTaskContract = './contracts/manager-task-files.ts'
@@ -237,7 +237,7 @@ export function programCliLayout(program: string): CliApplicationLayout | undefi
     throw new Error('新程序布局缺少可执行 CLI，或仍含旧分派实现')
   }
   const descriptor = JSON.parse(readFileSync(join(program, 'apps/cli/package.json'), 'utf8'))
-  const dataImport = lstatSync(join(program, cliDataImport), { throwIfNoEntry: false })
+  const dataReconcile = lstatSync(join(program, cliDataReconcile), { throwIfNoEntry: false })
   const launcher = readFileSync(join(program, 'apps/cli/hep.mts'), 'utf8')
   checkCliColdHelpers(program, launcher, descriptor.exports)
   if (checkRelocatedCliEntry(program, launcher, 'platform.mts', ['platform/lifecycle.mts'])
@@ -247,8 +247,10 @@ export function programCliLayout(program: string): CliApplicationLayout | undefi
   checkCliTaskFiles(program, launcher)
   checkRelocatedCliEntry(program, launcher, 'mcp.mts', retiredMcpEntries)
   checkRelocatedCliEntry(program, launcher, 'mcp-registry.mts', ['packages/tooling/hep-deploy/platform-support/store/mcp-credentials-cli.mts'])
-  checkRelocatedCliEntry(program, launcher, 'business-import.mts', ['packages/tooling/hep-deploy/platform-support/store/business-import-cli.mts'])
-  checkRelocatedCliEntry(program, launcher, 'evaluation-import.mts', ['packages/tooling/hep-deploy/platform-support/store/evaluation-import-cli.mts'])
+  checkRelocatedCliEntry(program, launcher, 'business-reconcile.mts',
+    ['apps/cli/business-import.mts', 'packages/tooling/hep-deploy/platform-support/store/business-import-cli.mts'])
+  checkRelocatedCliEntry(program, launcher, 'evaluation-maintenance.mts',
+    ['apps/cli/evaluation-import.mts', 'packages/tooling/hep-deploy/platform-support/store/evaluation-import-cli.mts'])
   checkRelocatedCliEntry(program, launcher, 'cutover-check.mts', retiredCutoverEntries)
   checkRelocatedCliEntry(program, launcher, 'gc.mts', retiredGcEntries)
   const backlog = checkRelocatedCliEntry(program, launcher, 'audit-backlog.mts', retiredBacklogEntries)
@@ -261,10 +263,10 @@ export function programCliLayout(program: string): CliApplicationLayout | undefi
     retiredAgentEntries.some(path => lstatSync(join(program, path), { throwIfNoEntry: false })))) {
     throw new Error('CLI 的智能体入口缺件或同时含旧实现')
   }
-  const routesDataImport = launcher.includes('data-import.mts')
-  if (!routesDataImport && !dataImport) return 'apps-cli-v1'
-  if (!routesDataImport || !dataImport?.isFile() || retiredDataImports.some(path => lstatSync(join(program, path), { throwIfNoEntry: false }))) {
-    throw new Error('CLI 的数据迁移入口缺件或同时含旧实现')
+  const routesDataReconcile = launcher.includes('data-reconcile.mts')
+  if (!routesDataReconcile && !dataReconcile) return 'apps-cli-v1'
+  if (!routesDataReconcile || !dataReconcile?.isFile() || retiredDataImports.some(path => lstatSync(join(program, path), { throwIfNoEntry: false }))) {
+    throw new Error('CLI 的数据对账入口缺件或同时含旧实现')
   }
   return 'apps-cli-v2'
 }

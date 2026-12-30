@@ -102,8 +102,11 @@ test('Node 运维入口在无 Python 时核对当前配置并拒绝已退役的�
   const storage = JSON.parse(run('hep', ['doctor', 'storage', '--root', program, '--data-root', data]))
   assert.equal(storage.workspace, 'workspace-zz-test-native-maintenance')
   const dataArgs = ['--root', program, '--data-root', data]
-  const evaluation = JSON.parse(run('hep', ['data', 'migrate-domain', 'evaluation', '--dry-run', ...dataArgs]))
-  assert.equal(evaluation.status, 'planned')
+  assert.match(run('hep', ['data', 'reconcile', 'evaluation', '--help', ...dataArgs]), /hep data reconcile evaluation/)
+  const legacyEvaluation = spawnSync(join(project, 'apps/cli/hep'),
+    ['data', 'migrate-domain', 'evaluation', '--dry-run', ...dataArgs, '--json'], options)
+  assert.equal(legacyEvaluation.status, 2, legacyEvaluation.error?.message)
+  assert.equal(JSON.parse(legacyEvaluation.stdout).error.code, 'unknown_command')
   const tasks = JSON.parse(run('hep', ['data', 'task-files', 'open', '--data-root', data, '--json']))
   assert.equal(tasks.task_root, join(managerWorkspace, '.tmp', tasks.task_id))
   assert.match(run('hep', ['eval', 'export-decision', 'fixture', '--help']), /hep eval export-decision/)
@@ -345,6 +348,9 @@ test('已初始化平台检查锁定 pnpm 后再重启，引导和纯平台构�
   mkdirSync(join(runtime, 'bin'), { recursive: true })
   writeFileSync(join(runtime, 'package.json'), '{"name":"pnpm","version":"11.28.5","bin":"bin/pnpm"}')
   writeFileSync(join(runtime, 'bin/pnpm'), '#!/bin/sh\nprintf "11.28.5\\n"\n', { mode: 0o755 })
+  const installedTools = join(program, '.hep/toolchain/installed/bin')
+  mkdirSync(installedTools, { recursive: true })
+  writeFileSync(join(installedTools, 'hep-env.sh'), '#!/bin/sh\n')
   const missingReceipt = run(['start', '--dry-run'])
   assert.notEqual(missingReceipt.status, 0)
   assert.match(missingReceipt.stderr, /缺少安装回执/)
@@ -361,6 +367,12 @@ test('已初始化平台检查锁定 pnpm 后再重启，引导和纯平台构�
       repositories: [['control', '.'], ['manager-home', contract.repositories.managerHome], ['business', contract.repositories.business]]
         .map(([name, path]) => ({ name, path, commit, origin })) },
   }))
+  const config = join(stateRoot, 'config')
+  mkdirSync(config, { recursive: true })
+  writeFileSync(join(config, 'hep-platform.env'), [
+    'HEP_INSTANCE_PG_ENABLED=true', 'HEP_BUSINESS_CONTROL_PG_ENABLED=true', 'HEP_EVALUATION_PG_ENABLED=true',
+    'HEP_DATABASE_URL_FILE=' + join(config, 'fixture.url'),
+  ].join('\n') + '\n')
   const ready = run(['start', '--dry-run'])
   assert.equal(ready.status, 0, ready.stdout + ready.stderr)
   const prebuilt = run(['prepare', '--offline', '--use-prebuilt'])

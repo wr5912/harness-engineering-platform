@@ -493,7 +493,7 @@ function initializeInstallDatabase({ options, deployDirectory, report, manifest 
         [join(prefix, deployDirectory, 'fresh-database.mts'), prefix, dataRoot, postgresImage], { env }))
       database.authorities = authorities
       if (authorities.status === 'requires-migration') {
-        warnings.push('检测到需要保留的工作区数据；请通过 hep data migrate-domain 核对并完成数据库切换')
+        throw new Error('工作区不满足新装 PostgreSQL 启用条件，请核对数据根与数据库归属')
       }
     }
   } catch (error) {

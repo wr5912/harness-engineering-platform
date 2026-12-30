@@ -1,6 +1,5 @@
 import { closeSync, existsSync, openSync, readFileSync, rmSync } from 'node:fs'
-import type { ExternalAccessBinding, LegacyInvocation } from '@harness-engineering-platform/hep-persistence-postgres/external-access-archive'
-import type { ExternalSessionBinding } from '@harness-engineering-platform/hep-persistence-postgres/external-invocations'
+import type { ExternalAccessBinding, ExternalInvocationRecord, ExternalSessionBinding } from '@harness-engineering-platform/hep-persistence-postgres/external-invocations'
 import { workspaceLocalPath } from '@harness-engineering-platform/hep-context/paths'
 import { ensurePublicationParent, writeMigrationFile } from '@harness-engineering-platform/hep-context/migration-file'
 import { programRoot } from '@harness-engineering-platform/hep-context/workspace'
@@ -11,7 +10,7 @@ type FilesystemState = { kind: 'filesystem'; root: string }
 type PostgresState = { kind: 'postgres'; root: string } & ExternalPostgresAuthority<'external-invocations'>
 export type ExternalAccessState = FilesystemState | PostgresState
 
-type FileData = { schemaVersion: 1; sessions: ExternalSessionBinding[]; requests: LegacyInvocation[] }
+type FileData = { schemaVersion: 1; sessions: ExternalSessionBinding[]; requests: ExternalInvocationRecord[] }
 function statePath(root: string) { return workspaceLocalPath(root, 'external-instances', 'sessions.json') }
 
 export function readExternalFileState(state: FilesystemState): FileData {

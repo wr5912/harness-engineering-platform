@@ -367,6 +367,7 @@ test('管理更新在启停前检查候选 H05 制品的退役引用', async t =
     mkdirSync(join(loader, '..'), { recursive: true })
     writeFileSync(join(f.programRoot, directory, 'package.json'), JSON.stringify({ name: node.package, type: 'module', exports: { '.': './lib/index.js' } }))
     writeFileSync(loader, oldBytes, { mode: 0o640 })
+    chmodSync(loader, 0o640)
     const compatible = mode === '旧兼容出口仍可解析'
     const packagePath = join(f.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/package.json')
     if (compatible) {
@@ -550,6 +551,7 @@ test('仅管理平台更新失败时恢复已存在的独立插件制品并删�
     if (existing) {
       mkdirSync(join(native.target, '..'), { recursive: true })
       writeFileSync(native.target, 'old-branding', { mode: 0o640 })
+      chmodSync(native.target, 0o640)
     }
     await assert.rejects(updatePlatform({ ...f.options, managementOnly: true }, f.services), /旧制品已恢复并核验/)
     assert.equal(existsSync(native.target), existing)
@@ -586,7 +588,10 @@ async function checkDeclaredRetirement(t, id, newOutput, expectedRetired, relate
     const installed = newOutput ? join(f.programRoot, directory, newOutput) : undefined
     const previous = retired.map(path => ({ destination: path, file: join(f.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin', path) }))
     writeFileSync(loader, 'old loader')
-    for (const { destination, file } of previous) writeFileSync(file, destination, { mode: 0o640 })
+    for (const { destination, file } of previous) {
+      writeFileSync(file, destination, { mode: 0o640 })
+      chmodSync(file, 0o640)
+    }
     const lifecycle = f.services.lifecycle
     f.services.lifecycle = async action => {
       await lifecycle(action)
@@ -688,6 +693,8 @@ test('本机完整和管理更新在旧 H11 无法解析退役出口时拒绝构
   const legacyBytes = `import { createAssistant }\n  from ${JSON.stringify(specifier)};\nexport { createAssistant }`
   writeFileSync(loader, legacyBytes, { mode: 0o640 })
   writeFileSync(retired, retiredBytes, { mode: 0o640 })
+  chmodSync(loader, 0o640)
+  chmodSync(retired, 0o640)
   assert.throws(() => createRequire(loader).resolve(specifier), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' })
 
   for (const managementOnly of [false, true]) for (const dryRun of [false, true]) {
@@ -1261,6 +1268,7 @@ test('H09 有在途 SDK 操作时，单独更新独立 Worker 也不能一并退
   writeFileSync(catalogPath, JSON.stringify(catalog))
   const retired = join(f.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/lib/sdk-worker.js')
   writeFileSync(retired, 'old aggregate worker', { mode: 0o640 })
+  chmodSync(retired, 0o640)
   const report = await updatePlatform(f.options, f.services)
   assert.equal(report.status, 'busy')
   assert.equal(report.activation, 'none')

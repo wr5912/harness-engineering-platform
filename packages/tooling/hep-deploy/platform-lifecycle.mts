@@ -8,7 +8,7 @@ import { promisify } from 'node:util'
 import { ownsLocalAddress, platformAddressArgs, platformBasePath, platformEntryProjectionPath, processBirth, publishPlatformEntry, validatePlatformEntryUrl, writePlatformServiceRecord } from '../../host/hep-context/contracts/platform-entry.ts'
 import { appliedPlatform, businessAgentsRoot } from '../../host/hep-context/contracts/workspace.ts'
 import { managerHome } from '../../host/hep-context/contracts/manager-home.ts'
-import { EnvironmentError, loadEnvironment, setEnvironment } from '../../host/hep-context/contracts/environment.ts'
+import { EnvironmentError, loadEnvironment, requireInstalledPostgresConfiguration, setEnvironment } from '../../host/hep-context/contracts/environment.ts'
 import { DEFAULT_HEAP_MB, DEFAULT_PLATFORM_PORT } from '../../host/hep-context/contracts/environment-schema.ts'
 import { nativeModelEnvironment, withoutPlatformInjectedModelCredential } from '../../host/hep-context/contracts/model-credential.ts'
 import { isListenIPv4, routeSourceIPv4 } from '../../host/hep-context/contracts/listen-address.ts'
@@ -736,6 +736,7 @@ function checkInstalledLaunch(command: string, dataRoot: string, recover: boolea
   if (!['start', 'restart', 'prepare'].includes(command)) return
   requireInstalledPlatformGeneration(programRoot, dataRoot)
   if (command === 'start' || command === 'restart') {
+    requireInstalledPostgresConfiguration(programRoot)
     const authorized = command === 'start' ? { systemd: recover && insidePlatformAutostartService(dataRoot), parent: process.ppid } : undefined
     return assertPlatformLaunchReady({ programRoot, dataRoot }, authorized)
   }

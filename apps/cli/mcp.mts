@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { loadProgramInstanceBackend } from '@harness-engineering-platform/hep-persistence-postgres/instance-registration'
 import { defaultAssetRoot, defaultProgramRoot } from '../../packages/host/hep-context/contracts/paths.ts'
-import { loadEnvironment } from '../../packages/host/hep-context/contracts/environment.ts'
+import { loadEnvironment, requireInstalledPostgresConfiguration } from '../../packages/host/hep-context/contracts/environment.ts'
 import { platformMcpConfigurationScope } from '@harness-engineering-platform/hep-mcp/mcp-configuration-scope'
 
 type Options = { dataRoot?: string; id?: string; json: boolean; requestId?: string }
@@ -150,7 +150,7 @@ type DoctorCheck = {
 }
 
 async function dataDoctor(root: string, options: Options, catalog: Record<string, unknown>): Promise<number> {
-  const environment = loadEnvironment({ root: defaultProgramRoot() })
+  const environment = requireInstalledPostgresConfiguration(defaultProgramRoot())
   const database = environment.HEP_DATABASE_URL_FILE.value
   const urlFile = typeof database === 'string' && database ? database : undefined
   const checks: DoctorCheck[] = [

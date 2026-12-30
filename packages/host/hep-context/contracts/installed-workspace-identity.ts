@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import layout from '../resources/directory-layout.json' with { type: 'json' }
@@ -5,6 +6,11 @@ import { workspaceLocalPath } from './paths.ts'
 
 export type RuntimeImageIdentity = { id: string; fingerprint: string }
 export const platformInstallationGeneration = 'seven-repositories-v1'
+
+export function installationDomainDigest(workspace: { id: string; root: string }, host: string, domain: string) {
+  return createHash('sha256').update(
+    JSON.stringify([platformInstallationGeneration, workspace.id, workspace.root, host, domain])).digest('hex')
+}
 export type InstalledWorkspaceIdentity = {
   directoryLayoutVersion?: number
   generation?: string

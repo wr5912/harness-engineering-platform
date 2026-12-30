@@ -10,18 +10,16 @@ import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
-import { setEnvironment } from '../../../../host/hep-context/contracts/environment.ts'
 import { workspaceLocalPath } from '../../../../host/hep-context/contracts/paths.ts'
 import { corePostgresImage, corePostgresPaths, corePostgresResources, initializeCorePostgres, purgeCorePostgres, stopCorePostgres } from '@harness-engineering-platform/hep-deploy/postgres-core'
 import { createPostgresRegistry } from '@harness-engineering-platform/hep-instances/postgres-registry'
-import { importInstances } from '@harness-engineering-platform/hep-persistence-postgres/instance-cutover'
-import { planInstanceImport } from '@harness-engineering-platform/hep-persistence-postgres/instance-import-source'
+import { activateFreshDatabase } from '../../fresh-database.mts'
 import { readUpdateActivity } from '../../update-activity.mts'
-import { activateBusinessControl, importBusinessControl, loadBusinessAuthority, planBusinessControlImport } from '../store/business-control.mts'
+import { loadBusinessAuthority } from '../store/business-control.mts'
 import { offlinePrepareTimeoutMs, prepareResilienceWorkspace, resilienceWorkspacePaths } from '../../../../../tests/support/resilience-program.mts'
 
 const source = fileURLToPath(new URL('../../../../../', import.meta.url))
-const { activateInstanceDatabase, saveInstance } = createPostgresRegistry(source)
+const { saveInstance } = createPostgresRegistry(source)
 const account = { username: 'postgres-fixture', password: 'local-fixture-password' }
 const agent = 'fixture-agent'
 const instance = 'fixture-instance'
@@ -87,16 +85,10 @@ function prepareWorkspace(data: string, home: string, id: string, gateway: strin
   })
 }
 
-async function seedDatabase(program: string, data: string, context: ReturnType<typeof corePostgresPaths>, image: string) {
+async function seedDatabase(program: string, data: string, image: string) {
   const initialized = await initializeCorePostgres(program, data, image)
   assert.equal(initialized.status.state, 'ready')
-  const { source_digest: digest } = planInstanceImport(data)
-  await importInstances(data, context.appUrlFile, digest)
-  await activateInstanceDatabase(data, context.appUrlFile, digest)
-  const business = planBusinessControlImport(data)
-  await importBusinessControl(data, context.appUrlFile, business.source_digest)
-  await activateBusinessControl(data, context.appUrlFile, business.source_digest)
-  setEnvironment({ root: program, entries: ['HEP_INSTANCE_PG_ENABLED=true', 'HEP_BUSINESS_CONTROL_PG_ENABLED=true'] })
+  assert.equal((await activateFreshDatabase(program, data, image)).status, 'activated')
 }
 
 async function observe(check: () => Promise<boolean>, timeoutMs: number) {
@@ -206,7 +198,7 @@ test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理�
   const prepare = spawnSync(launcher, ['prepare', '--offline', '--use-prebuilt'], { env, encoding: 'utf8', timeout: offlinePrepareTimeoutMs })
   assert.equal(prepare.status, 0, [prepare.error?.message, prepare.stderr].filter(Boolean).join('\n'))
   initialized = true
-  await seedDatabase(program, data, postgres, image)
+  await seedDatabase(program, data, image)
   const front = (url: string) => fetch(url, { signal: AbortSignal.timeout(2_000) })
   const startPlatform = async () => {
     const launchedAt = performance.now()

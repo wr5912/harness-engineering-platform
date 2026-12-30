@@ -1,34 +1,32 @@
 import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { closeSync, linkSync, openSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, constants, linkSync, openSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve, sep } from 'node:path'
-import { sha256File } from '@harness-engineering-platform/hep-context/sha256-file'
+import { sha256Descriptor, sha256File } from '@harness-engineering-platform/hep-context/sha256-file'
 import { composeProcessEnvironment } from '../../host/hep-context/contracts/docker-process-environment.ts'
+import { installationDomainDigest } from '../../host/hep-context/contracts/installed-workspace-identity.ts'
 import { recordWorkspaceBackup } from '@harness-engineering-platform/hep-persistence-postgres/audit'
-import { readDatabaseUrl } from '@harness-engineering-platform/hep-persistence-postgres/postgres-store'
+import { expectedStoreRevisions, postgresConnectionParameters, readDatabaseUrl } from '@harness-engineering-platform/hep-persistence-postgres/postgres-store'
 import { defaultProgramRoot, sameDirectoryMount } from '@harness-engineering-platform/hep-context/paths'
 import { allocatePublicationScratch, withPublicationScratch } from '../../host/hep-context/contracts/migration-file.ts'
 import { installationStdio } from './fsutil.mts'
 
 export const postgresImage = 'postgres:17-alpine'
+export const installationDatabaseDomains = ['instances', 'business-control', 'evaluation', 'audit'] as const
+
 
 type DbArchive = { archive: string; sha256: string }
 type BackupScratch = string | { owner: string; operationDirectory: string }
 
 function runClient(connection: string, image: string, command: 'pg_dump' | 'pg_restore' | 'psql', args: string[], data: number,
   scratchOwner = defaultProgramRoot()) {
-  const url = new URL(connection)
-  const host = decodeURIComponent(url.searchParams.get('host') || url.hostname.replace(/^\[|\]$/g, ''))
+  const { host, port, database, user, password, sslMode } = postgresConnectionParameters(connection)
   const pg = {
     PGHOST: host,
-    PGPORT: url.searchParams.get('port') || url.port || '5432',
-    PGUSER: url.searchParams.get('user') || decodeURIComponent(url.username),
-    PGDATABASE: decodeURIComponent(url.pathname.slice(1)),
-    PGSSLMODE: url.searchParams.get('sslmode') || 'prefer',
+    PGPORT: port, PGUSER: user, PGDATABASE: database, PGSSLMODE: sslMode,
     PGCONNECT_TIMEOUT: '5',
     PGPASSFILE: '/run/secrets/hep_pgpass',
   }
-  const password = url.searchParams.get('password') || decodeURIComponent(url.password)
   const escaped = (value: string) => value.replaceAll('\\', '\\\\').replaceAll(':', '\\:')
   const fields = [pg.PGHOST, pg.PGPORT, pg.PGDATABASE, pg.PGUSER, password]
   if (fields.some(value => value.includes('\r') || value.includes('\n') || value.includes('\0')) || !pg.PGUSER) {
@@ -101,23 +99,85 @@ function publishDump(connection: string, archive: string, image: string, tempora
 }
 
 export function restoreDatabase(urlFile: string, input: string, image = postgresImage, beforeRestore?: () => void, replaceSchema = false,
-  scratchOwner = defaultProgramRoot()): DbArchive {
+  scratchOwner = defaultProgramRoot(), approvedDigest?: string): DbArchive {
   const archive = resolve(input)
-  const expected = readFileSync(archive + '.sha256', 'utf8').trim()
-  const sha256 = sha256File(archive)
-  if (sha256 !== expected) throw new Error('PostgreSQL 备份校验和不一致')
-  const descriptor = openSync(archive, 'r')
+  const descriptor = openSync(archive, constants.O_RDONLY | constants.O_NOFOLLOW)
   try {
+    const sha256 = validateArchiveChecksum(archive, descriptor, approvedDigest)
     beforeRestore?.()
     const connection = readDatabaseUrl(urlFile)
     if (replaceSchema) restorePreviousSchema(connection, image, descriptor, scratchOwner)
     else runClient(connection, image, 'pg_restore', [
-      '--single-transaction', '--exit-on-error', '--clean', '--if-exists', '--no-owner', '--no-password', '--dbname', '',
+      '--single-transaction', '--exit-on-error', '--clean', '--if-exists', '--no-owner', '--no-password',
+      ...(approvedDigest ? ['--schema=hep'] : []), '--dbname', '',
     ], descriptor, scratchOwner)
+    return { archive, sha256 }
   } finally {
     closeSync(descriptor)
   }
-  return { archive, sha256 }
+}
+
+function validateArchiveChecksum(archive: string, descriptor: number, approvedDigest?: string) {
+  const sha256 = sha256Descriptor(descriptor)
+  const expected = readFileSync(archive + '.sha256', 'utf8').trim()
+  if (sha256 !== expected || (approvedDigest !== undefined && sha256 !== approvedDigest)) throw new Error('PostgreSQL 备份校验和不一致')
+  return sha256
+}
+
+type ArchiveRow = Record<string, string>
+
+function archiveTable(decoded: string, table: 'workspaces' | 'domain_imports' | 'schema_revisions'): ArchiveRow[] {
+  const pattern = /^COPY hep\.(workspaces|domain_imports|schema_revisions) \(([^\n]+)\) FROM stdin;\r?\n([\s\S]*?)^\\\.\r?$/gm
+  const sections = [...decoded.matchAll(pattern)].filter(section => section[1] === table)
+  if (sections.length !== 1) throw new Error('备份缺少当前 PostgreSQL 安装登记')
+  const [, , header, body] = sections[0]
+  const fields = header.split(', ')
+  return body.split(/\r?\n/u).filter(Boolean).map(line => {
+    const values = line.split('\t')
+    if (values.length !== fields.length) throw new Error('备份的 PostgreSQL 安装登记格式无效')
+    return Object.fromEntries(fields.map((field, index) => [field, values[index]]))
+  })
+}
+
+function archiveText(value: string) {
+  const escapes: Record<string, string> = {
+    '\\': '\\\\', '\t': '\\t', '\n': '\\n', '\r': '\\r', '\b': '\\b', '\f': '\\f', '\v': '\\v',
+  }
+  return value.replace(/[\\\t\n\r\b\f\v]/gu, character => escapes[character])
+}
+
+/** 仅读取归档内的 PostgreSQL 登记，预检不连接目标数据库。 */
+export function verifyWorkspaceArchive(input: string, image: string, workspace: { id: string; root: string }, host: string, mcp: boolean) {
+  const archive = resolve(input)
+  const descriptor = openSync(archive, constants.O_RDONLY | constants.O_NOFOLLOW)
+  try {
+    const sha256 = validateArchiveChecksum(archive, descriptor)
+    const decoded = spawnSync('docker', ['run', '--rm', '--interactive', '--network', 'none', '--pull', 'never', image,
+      'pg_restore', '--data-only', '--schema=hep', '--table=workspaces', '--table=domain_imports', '--table=schema_revisions', '--file=-'], {
+      stdio: installationStdio([descriptor, 'pipe', 'pipe']), encoding: 'utf8', maxBuffer: 512 * 1024, timeout: 60_000,
+    })
+    if (decoded.error || decoded.status !== 0) throw new Error('无法读取 PostgreSQL 备份的安装身份')
+    const owners = archiveTable(decoded.stdout, 'workspaces')
+    if (owners.length !== 1 || owners[0].id !== archiveText(workspace.id)
+      || owners[0].root !== archiveText(workspace.root) || owners[0].host !== archiveText(host)) {
+      throw new Error('PostgreSQL 备份归属与当前工作区、数据根或主机不一致')
+    }
+    const domains = archiveTable(decoded.stdout, 'domain_imports')
+    if (domains.some(row => row.workspace_id !== archiveText(workspace.id))
+      || !installationDatabaseDomains.every(domain => domains.some(row => row.domain === domain && row.activated_at && row.activated_at !== '\\N'
+        && row.source_digest === installationDomainDigest(workspace, host, domain)))) {
+      throw new Error('PostgreSQL 备份缺少当前安装代际的活动域登记')
+    }
+    const mcpActive = domains.some(row => row.domain === 'mcp' && row.activated_at && row.activated_at !== '\\N')
+    if (mcpActive !== mcp) throw new Error('PostgreSQL 备份的 MCP 权威与当前安装配置不一致')
+    const revisions = archiveTable(decoded.stdout, 'schema_revisions')
+    const expected = expectedStoreRevisions()
+    if (revisions.length !== expected.length
+      || !expected.every(revision => revisions.some(row => row.name === revision.name && row.sha256 === revision.sha256))) {
+      throw new Error('PostgreSQL 备份的 schema 修订与当前程序不一致')
+    }
+    return sha256
+  } finally { closeSync(descriptor) }
 }
 
 /** 回退已迁移的本地数据库时，在同一事务内移除新版本新增的 schema 对象并恢复原归档。 */

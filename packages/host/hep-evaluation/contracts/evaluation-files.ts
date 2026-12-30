@@ -3,7 +3,6 @@ import { constants, lstatSync, readFileSync, readdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join, relative } from 'node:path'
 import { readBusinessIdentity } from '@harness-engineering-platform/hep-assets/business-identity'
-import { workspaceIdentity } from '@harness-engineering-platform/hep-context/workspace'
 import type { EvaluationDecisionPayload } from '@harness-engineering-platform/hep-persistence-postgres/evaluation-decisions'
 import { absentEvaluationResultsDigest, evaluationPath, regularDigest, runIdPattern } from '@harness-engineering-platform/hep-persistence-postgres/evaluation-format'
 import type { EvaluationCase, EvaluationJson, EvaluationRun, RunArtifact } from '@harness-engineering-platform/hep-persistence-postgres/evaluation-sealing'
@@ -44,7 +43,7 @@ function read(run: Map<string, RunArtifact>, name: string): string | undefined {
   const entry = run.get(name)
   if (!entry) return
   const bytes = readFileSync(entry.absolute, { flag: constants.O_RDONLY | constants.O_NOFOLLOW })
-  if (createHash('sha256').update(bytes).digest('hex') !== entry.sha256) throw new Error(name + ' 在导入读取时变化')
+  if (createHash('sha256').update(bytes).digest('hex') !== entry.sha256) throw new Error(name + ' 在读取时变化')
   return bytes.toString('utf8')
 }
 
@@ -100,7 +99,7 @@ export function readEvaluationRunFiles(files: RunArtifact[], id: string): Evalua
   const identity = readBusinessIdentity(manifest.source_id)
   if (!identity || identity.id !== agent
     || manifest.experiment_id !== undefined && manifest.experiment_id !== manifest.source_id) throw new Error('Run 业务来源身份无效')
-  if (!finalStatuses.has(status)) throw new Error('仍有未封存 Run，请完成后重新预览')
+  if (!finalStatuses.has(status)) throw new Error('Run 尚未封存')
   for (const [field, name] of Object.entries(summaryFiles)) {
     const expected = manifest[field + '_sha256']
     if (expected === undefined) continue
@@ -123,13 +122,6 @@ export function readEvaluationRunFiles(files: RunArtifact[], id: string): Evalua
     pinned: manifest.pinned === true, manifest, dataset, summary, cases, files }
 }
 
-function directoryEntries(directory: string): string[] {
-  const stat = lstatSync(directory, { throwIfNoEntry: false })
-  if (!stat) return []
-  if (!stat.isDirectory()) throw new Error('评测目录必须是普通目录')
-  return readdirSync(directory).filter(file => file !== '.gitkeep').sort()
-}
-
 export function parseEvaluationDecision(input: unknown, expectedId?: string): Omit<EvaluationDecision, 'sha256'> {
   const value = object(input, 'Decision')
   const id = value.decision_id
@@ -145,41 +137,6 @@ export function parseEvaluationDecision(input: unknown, expectedId?: string): Om
 export function readEvaluationDecisionSource(path: string, expectedId?: string): EvaluationDecision {
   const { sha256 } = regularDigest(path)
   const content = readFileSync(path, { flag: constants.O_RDONLY | constants.O_NOFOLLOW })
-  if (createHash('sha256').update(content).digest('hex') !== sha256) throw new Error('Decision 在导入读取时变化')
+  if (createHash('sha256').update(content).digest('hex') !== sha256) throw new Error('Decision 在读取时变化')
   return { ...parseEvaluationDecision(JSON.parse(content.toString('utf8')), expectedId), sha256 }
-}
-
-export function evaluationSource(dataRoot: string) {
-  const workspace = workspaceIdentity(dataRoot)
-  const legacy = join(workspace.root, 'evolution')
-  const stat = lstatSync(legacy, { throwIfNoEntry: false })
-  if (stat && !stat.isDirectory()) throw new Error('evolution 必须是普通目录')
-  const runEntries = directoryEntries(join(legacy, 'runs'))
-  const decisionEntries = directoryEntries(join(legacy, 'decisions'))
-  const runs: EvaluationRun[] = [], decisions: EvaluationDecision[] = []
-  const issues: { path: string; reason: string }[] = []
-  for (const id of runEntries) {
-    try { runs.push(readEvaluationRun(join(legacy, 'runs', id), id)) }
-    catch (error) { issues.push({ path: 'evolution/runs/' + id, reason: error instanceof SyntaxError ? '运行文件无法解析' : (error as Error).message }) }
-  }
-  for (const file of decisionEntries) {
-    try {
-      if (!file.endsWith('.json')) throw new Error('需要具备 Run 引用和结论的 Decision JSON')
-      const decision = readEvaluationDecisionSource(join(legacy, 'decisions', file), file.slice(0, -5))
-      if (decision.runs.some(id => !runs.some(run => run.id === id))) throw new Error('Decision 引用了无法导入的 Run')
-      decisions.push(decision)
-    } catch (error) { issues.push({ path: 'evolution/decisions/' + file, reason: error instanceof SyntaxError ? 'Decision 无法解析' : (error as Error).message }) }
-  }
-  const hash = createHash('sha256').update(workspace.id + '\n')
-  for (const run of runs) hash.update(JSON.stringify([run.id, run.files.map(({ path, mode, bytes, sha256 }) => [path, mode, bytes, sha256])]) + '\n')
-  for (const decision of decisions) hash.update(JSON.stringify([decision.id, decision.sha256]) + '\n')
-  return { workspace, runs, decisions, issues, digest: hash.digest('hex'), present: runEntries.length + decisionEntries.length > 0 }
-}
-
-export function planEvaluationImport(dataRoot: string) {
-  const { workspace, runs, decisions, issues, digest } = evaluationSource(dataRoot)
-  return { workspace_id: workspace.id, source_digest: digest, issues,
-    runs: runs.map(run => ({ id: run.id, agent: run.agent, status: run.status, cases: run.cases.length, artifacts: run.files.length,
-      bytes: run.files.reduce((total, file) => total + file.bytes, 0) })),
-    decisions: decisions.map(decision => ({ id: decision.id, runs: decision.runs })) }
 }

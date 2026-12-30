@@ -1,9 +1,10 @@
-import { createEvaluationMigration } from '@harness-engineering-platform/hep-persistence-postgres/evaluation-migration'
+import { reconcileEvaluation as reconcilePostgresEvaluation } from '@harness-engineering-platform/hep-persistence-postgres/evaluation-maintenance'
 import { saveSealedEvaluation as storeSealedEvaluation } from '@harness-engineering-platform/hep-persistence-postgres/evaluation-sealing'
-import { evaluationSource, parseEvaluationDecision, readEvaluationRun, readEvaluationRunFiles } from './legacy-evaluation.ts'
+import { parseEvaluationDecision, readEvaluationRun, readEvaluationRunFiles } from './evaluation-files.ts'
 
-export const { importEvaluation, activateEvaluation, reconcileEvaluation } =
-  createEvaluationMigration({ evaluationSource, readEvaluationRunFiles, parseEvaluationDecision })
+export function reconcileEvaluation(dataRoot: string, file: string) {
+  return reconcilePostgresEvaluation({ readEvaluationRunFiles, parseEvaluationDecision }, dataRoot, file)
+}
 
 export function saveSealedEvaluation(dataRoot: string, file: string, directory: string, runId: string) {
   return storeSealedEvaluation(dataRoot, file, directory, runId, readEvaluationRun)

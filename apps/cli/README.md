@@ -12,7 +12,7 @@
 
 `hep paths` 和冷启动共用 `paths.mts`。冷启动从所选程序根的应用清单解析 `./paths`。当前入口缺失、声明失效或指向另一程序根时停止；没有采用该声明的历史根仍执行本根的旧入口。
 
-`hep eval` 以 Node.js 调用评测适配器，`agent cases/*`、`agent eval/*`、`agent runs/*` 和 `agent datasets/*` 各自使用评测侧的现有接口。`hep data migrate-domain` 和 `hep data reconcile` 的审计、实例操作从 CLI 装载存储维护接口，平台停止时也可执行。评测域迁移、对账和 Decision 的登记与导出共用 `evaluation-import.mts`，复用 H06 的维护接口和 H14 的存储合同。
+`hep eval` 以 Node.js 调用评测适配器，`agent cases/*`、`agent eval/*`、`agent runs/*` 和 `agent datasets/*` 各自使用评测侧的现有接口。`hep data reconcile instances` 和 `hep data reconcile audit` 使用当前 PostgreSQL，平台停止时也可执行。评测域维护和 Decision 的登记与导出复用 H06 接口与 H14 存储合同。
 
 业务控制域的迁移和对账由 `business-import.mts` 分派，H04 提供业务控制维护接口，H14 提供事务、写入及切换证据合同。
 

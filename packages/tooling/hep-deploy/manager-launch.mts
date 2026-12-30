@@ -3,6 +3,7 @@ import { closeSync, constants, fchmodSync, fstatSync, lstatSync, openSync, readF
 import { isAbsolute, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { readAppliedPlatform, type AppliedPlatformBinding } from '../../host/hep-context/contracts/applied-platform.ts'
+import { hasPlatformInstallation } from '../../host/hep-context/contracts/installed-workspace-identity.ts'
 import { bootstrapPreflight } from './bootstrap-preflight.mts'
 import { verifyManagerWorkspaceMount } from './manager-workspace-mount.mts'
 import { initializeLocalAccount } from './bootstrap/workspace.ts'
@@ -151,6 +152,10 @@ function protectManagerCredentials(home: string) {
 
 export async function startManager(programRoot: string, options: StartOptions) {
   let dataRoot = defaultAssetRoot()
+  if (hasPlatformInstallation(programRoot)) {
+    const { verifyInstalledDatabaseAuthority } = await import('./fresh-database.mts')
+    await verifyInstalledDatabaseAuthority(programRoot, dataRoot)
+  }
   let home = selectedManagerHome(dataRoot, process.env)
   let binding = readAppliedPlatform(programRoot, dataRoot)
   let initialized = false

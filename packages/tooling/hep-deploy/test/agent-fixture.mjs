@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { copyFileSync, cpSync, existsSync, readFileSync, readdirSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, cpSync, existsSync, readFileSync, readdirSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -14,7 +14,11 @@ import { currentHarnessContractPath } from '../../../host/hep-assets/contracts/b
 import { nativeBusinessRuntimeEntry } from '../../../runtime/hep-business-runtime/contracts/boot.ts'
 
 const hash = value => createHash('sha256').update(value).digest('hex')
-export function write(path, text, mode) { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text, mode ? { mode } : {}) }
+export function write(path, text, mode) {
+  mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(path, text, { mode })
+  if (mode !== undefined) chmodSync(path, mode)
+}
 export function writeRuntimeProjection(program, managerImports = [], runtimeImports = []) {
   const library = join(program, 'packages/tooling/hep-deploy/platform-support/plugin/lib')
   const runtimeArtifact = '../' + nativeBusinessRuntimeEntry

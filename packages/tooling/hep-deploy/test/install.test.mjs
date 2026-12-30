@@ -631,8 +631,7 @@ test('首次安装只初始化新目标实例状态，保留用户配置、凭�
   assert.equal(existsSync(join(dataRoot, '.hep/state/instances')), false)
   assert.equal(readFileSync(join(dataRoot, 'config/mcp-manager.json'), 'utf8'), '{"sharedToken":"same-batch-mcp-token"}')
   assert.equal(readFileSync(join(dataRoot, '.hep/state/credentials/models.llm-api-key'), 'utf8'), 'model-credential')
-  assert.deepEqual(JSON.parse(readFileSync(join(dataRoot, '.hep/state/business-control/state.json'))), { ...control, instances: {}, sessions: {}, resources: {}, riskFacts: { portable: control.riskFacts.portable }, localRiskFacts: {},
-    restrictions: { agent: control.restrictions.agent, subject: control.restrictions.subject } })
+  assert.equal(existsSync(join(dataRoot, '.hep/state/business-control')), false)
   assert.equal(readFileSync(join(dataRoot, '.hep/state/artifacts/research/report.md'), 'utf8'), 'historical-report')
   assert.deepEqual(JSON.parse(readFileSync(join(path, 'manager-workspace/harness-engineering-platform-data/config/business-access.json'))), access)
   assert.deepEqual(JSON.parse(readFileSync(join(path, 'manager-workspace/harness-engineering-platform-data/.hep/state/business-control/state.json'))), control)

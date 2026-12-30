@@ -1,10 +1,18 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { useExternalBusinessAuthority } from './business-authority-scope.ts'
-import { readArchivedExternalInvocation, readArchivedExternalSession,
-  type ExternalAccessBinding, type ExternalInvocationIdentity, type ExternalInvocationLookup, type LegacyInvocation } from './external-access-archive.ts'
 import { sql, type createStore } from './postgres-store.ts'
 
 type Store = ReturnType<typeof createStore>
+export type ExternalInvocationRecord = {
+  id: string; instanceId: string; subjectId: string; digest: string; state: 'dispatching' | 'accepted' | 'responded' | 'unknown'
+  sessionId?: string; upstreamSessionId?: string; bindingDigest?: string; conversationDigest?: string; messageId?: string
+}
+export type ExternalInvocationIdentity = {
+  requestId: string; instanceId: string; subjectId: string; bindingDigest: string; requestDigest: string
+}
+export type ExternalAccessBinding = Pick<ExternalInvocationIdentity, 'instanceId' | 'subjectId' | 'bindingDigest'>
+export type ExternalInvocationLookup = Omit<ExternalInvocationIdentity, 'requestDigest'> & { requestDigest?: string }
+
 type Operation = 'session:create' | 'session:prompt'
 export type ExternalMutationRequest = ExternalInvocationIdentity & {
   operation: Operation; sessionId?: string; input?: string; conversationDigest?: string; messageId?: string
@@ -15,7 +23,7 @@ type DispatchResult = { stage: 'accepted' | 'responded'; upstreamSessionId: stri
 type DispatchContext = { markDispatched: () => void; session?: ExternalSessionBinding; messageId?: string }
 
 type StoredInvocation = ExternalAccessBinding & {
-  id: string; digest: string; operation: Operation; state: LegacyInvocation['state']; createdAt: Date
+  id: string; digest: string; operation: Operation; state: ExternalInvocationRecord['state']; createdAt: Date
   sessionId: string | null; upstreamSessionId: string | null; conversationDigest: string | null; messageId: string | null
 }
 
@@ -31,7 +39,7 @@ function conflict(): never {
   throw Object.assign(new Error('请求标识已用于其他外接实例、主体或请求内容'), { code: 'request_conflict' })
 }
 
-function result(requestId: string, row?: Pick<LegacyInvocation, 'state' | 'sessionId' | 'upstreamSessionId'>): ExternalMutationReceipt {
+function result(requestId: string, row?: Pick<ExternalInvocationRecord, 'state' | 'sessionId' | 'upstreamSessionId'>): ExternalMutationReceipt {
   if (row?.state === 'accepted' || row?.state === 'responded') return { requestId, stage: row.state,
     ...(row.sessionId ? { sessionId: row.sessionId } : {}), ...(row.upstreamSessionId ? { upstreamSessionId: row.upstreamSessionId } : {}) }
   return { requestId, stage: 'unknown', ...(row?.sessionId ? { sessionId: row.sessionId } : {}) }
@@ -59,8 +67,7 @@ function assertReceiptScope(row: StoredInvocation, scope: ExternalInvocationLook
 async function readBinding(db: Store, workspaceId: string, scope: ExternalAccessBinding, sessionId: string) {
   const { rows: [row] } = await sql<StoredInvocation>`select ${columns} from hep.external_invocations
     where workspace_id = ${workspaceId} and operation = 'session:create' and state = 'responded' and session_id = ${sessionId}`.execute(db)
-  if (!row) return readArchivedExternalSession(db, workspaceId, scope, sessionId)
-  if (row.instanceId === scope.instanceId && row.subjectId === scope.subjectId && row.bindingDigest === scope.bindingDigest && row.upstreamSessionId) {
+  if (row?.instanceId === scope.instanceId && row.subjectId === scope.subjectId && row.bindingDigest === scope.bindingDigest && row.upstreamSessionId) {
     return { ...scope, id: sessionId, nativeId: row.upstreamSessionId, createdAt: row.createdAt.toISOString() }
   }
 }
@@ -72,7 +79,7 @@ export function readExternalSessionBinding(dataRoot: string, urlFile: string, sc
 export function readExternalInvocationStatus(dataRoot: string, urlFile: string, scope: ExternalInvocationLookup) {
   return useExternalBusinessAuthority(dataRoot, urlFile, async (db, workspace) => {
     const saved = await readStoredInvocation(db, workspace.id, scope.requestId)
-    if (!saved) return readArchivedExternalInvocation(db, workspace.id, scope)
+    if (!saved) return undefined
     assertReceiptScope(saved, scope)
     return publicInvocation(saved)
   })
@@ -84,12 +91,6 @@ export function externalInvocationDigest({ instanceId, subjectId, operation, ses
   return createHash('sha256').update(JSON.stringify(fields)).digest('hex')
 }
 
-function importedResult(request: ExternalMutationRequest, previous: LegacyInvocation) {
-  if (externalInvocationDigest(request) !== previous.digest || request.operation === 'session:create' && previous.state === 'accepted') conflict()
-  if (request.operation === 'session:create' && previous.state === 'responded' && (!previous.sessionId || !previous.upstreamSessionId)) conflict()
-  return result(request.requestId, previous)
-}
-
 function reserve(dataRoot: string, urlFile: string, request: ExternalMutationRequest, reservationId: string) {
   return useExternalBusinessAuthority(dataRoot, urlFile, (db, workspace) => db.transaction().execute(async transaction => {
     const lock = 'hep:external-create:' + workspace.id + ':' + request.requestId
@@ -99,8 +100,6 @@ function reserve(dataRoot: string, urlFile: string, request: ExternalMutationReq
     if (request.operation === 'session:prompt' && !session) {
       throw Object.assign(new Error('会话不属于本次主体和接入绑定'), { code: 'session_forbidden' })
     }
-    const imported = await readArchivedExternalInvocation(transaction, workspace.id, request)
-    if (imported) return { previous: importedResult(request, imported) }
     const previous = await readStoredInvocation(transaction, workspace.id, request.requestId)
     if (previous) {
       assertReceiptScope(previous, request)

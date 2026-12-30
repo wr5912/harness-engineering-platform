@@ -10,13 +10,10 @@ import { fileURLToPath } from 'node:url'
 import { standardImage } from '../../../../runtime/hep-business-runtime/adapter/image-identity.mts'
 import { nativeStandalonePaths } from '../../../../runtime/hep-business-runtime/adapter/standalone/source.mts'
 import { inspectLayout } from '../../../../host/hep-context/contracts/directory-layout.ts'
-import { setEnvironment } from '../../../../host/hep-context/contracts/environment.ts'
 import { assetContractPath, currentHarnessContractPath } from '../../../../host/hep-assets/contracts/business-asset-contract.ts'
 import { linkNativeManagementPackagePeers } from '../../profile/native-package-links.mts'
 import { corePostgresImage, corePostgresPaths, corePostgresResources, initializeCorePostgres, purgeCorePostgres } from '@harness-engineering-platform/hep-deploy/postgres-core'
-import { createPostgresRegistry } from '@harness-engineering-platform/hep-instances/postgres-registry'
-import { importInstances } from '@harness-engineering-platform/hep-persistence-postgres/instance-cutover'
-import { planInstanceImport } from '@harness-engineering-platform/hep-persistence-postgres/instance-import-source'
+import { activateFreshDatabase } from '../../fresh-database.mts'
 import { readInstanceRegistration } from '../../../../host/hep-persistence-postgres/contracts/instance-registration.ts'
 import { prepareResilienceWorkspace, resilienceWorkspacePaths } from '../../../../../tests/support/resilience-program.mts'
 import { allocatePublicationScratch } from '../../../../host/hep-context/contracts/migration-file.ts'
@@ -26,7 +23,6 @@ import { retainPluginReleaseMedia } from '../../plugin-release-media.mts'
 const programRoot = fileURLToPath(new URL('../../../../../', import.meta.url))
 const sourceProgram = resolve(process.env.HARNESS_PROGRAM_ROOT || programRoot)
 const sourceWorkspace = dirname(sourceProgram)
-const { activateInstanceDatabase } = createPostgresRegistry(programRoot)
 const adapter = join(sourceProgram, 'packages/runtime/hep-business-runtime/adapter')
 const yaml = createRequire(new URL('../plugin/package.json', import.meta.url))('js-yaml')
 const instanceStartupTimeoutMs = 300_000
@@ -189,10 +185,7 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
   const initialized = await initializeCorePostgres(program, data, postgresImage)
   assert.equal(initialized.location, 'local')
   assert.equal(initialized.status.state, 'ready')
-  const { source_digest: digest } = planInstanceImport(data)
-  await importInstances(data, postgres.appUrlFile, digest)
-  await activateInstanceDatabase(data, postgres.appUrlFile, digest)
-  setEnvironment({ root: program, entries: ['HEP_INSTANCE_PG_ENABLED=true'] })
+  assert.equal((await activateFreshDatabase(program, data, postgresImage)).status, 'activated')
   registryReady = true
   assert.equal(await readInstanceRegistration(program, data, name), null)
 

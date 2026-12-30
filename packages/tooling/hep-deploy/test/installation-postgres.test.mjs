@@ -12,8 +12,7 @@ import { corePostgresPaths, corePostgresResources, initializeCorePostgres, purge
 import { createStore, readDatabaseUrl } from '@harness-engineering-platform/hep-persistence-postgres/postgres-store'
 import { listWorkspaceAudit, recordWorkspaceAudit } from '@harness-engineering-platform/hep-persistence-postgres/audit'
 import { createPostgresRegistry } from '@harness-engineering-platform/hep-instances/postgres-registry'
-import { importInstances } from '@harness-engineering-platform/hep-persistence-postgres/instance-cutover'
-import { planInstanceImport } from '@harness-engineering-platform/hep-persistence-postgres/instance-import-source'
+import { activateFreshDatabase } from '../fresh-database.mts'
 import { setEnvironment } from '../../../host/hep-context/contracts/environment.ts'
 import { runtimeImageUsage } from '../runtime-image.mts'
 import { installationReplacement, prepareInstallationReplacement } from '../installation-relocation.mts'
@@ -25,7 +24,7 @@ import { platformInstallationGeneration } from '../../../host/hep-context/contra
 
 const image = process.env.HEP_TEST_POSTGRES_IMAGE
 const dataDirectory = workspaceInstallDataPath(contract.splitWorkspace.version)
-const { activateInstanceDatabase, saveInstance } = createPostgresRegistry(fileURLToPath(new URL('../../../../', import.meta.url)))
+const { saveInstance } = createPostgresRegistry(fileURLToPath(new URL('../../../../', import.meta.url)))
 const { sql } = createRequire(new URL('../platform-support/plugin/package.json', import.meta.url))('kysely')
 
 function stagePostgresProjections(prefix) {
@@ -95,10 +94,7 @@ test('安装引擎实测 PostgreSQL 的备份、清除及恢复', { skip: !image
   assert.equal(initialized.status.state, 'ready')
   stagePostgresProjections(prefix)
   stagePostgresInstanceDatabase(prefix)
-  const { source_digest: digest } = planInstanceImport(data)
-  await importInstances(data, local.appUrlFile, digest)
-  await activateInstanceDatabase(data, local.appUrlFile, digest)
-  setEnvironment({ root: prefix, entries: ['HEP_INSTANCE_PG_ENABLED=true'] })
+  assert.equal((await activateFreshDatabase(prefix, data, image)).status, 'activated')
   const imageId = 'sha256:' + 'a'.repeat(64)
   await saveInstance(data, local.appUrlFile, { name: 'registered-fixture', agent_id: 'fixture', asset_root: data, workspace_id: workspaceId,
     source_id: 'business:fixture', image_id: imageId, status: 'stopped', port: 18291 })
@@ -193,9 +189,7 @@ async function verifyPostgresReplacement(t, { authority = true, hasRegistration 
   stagePostgresProjections(location.prefix)
   stagePostgresInstanceDatabase(location.prefix)
   if (hasRegistration) {
-    const { source_digest: digest } = planInstanceImport(location.dataRoot)
-    await importInstances(location.dataRoot, database.appUrlFile, digest)
-    await activateInstanceDatabase(location.dataRoot, database.appUrlFile, digest)
+    assert.equal((await activateFreshDatabase(location.prefix, location.dataRoot, image)).status, 'activated')
     await saveInstance(location.dataRoot, database.appUrlFile, { name: 'pg-retained', agent_id: 'fixture', asset_root: location.dataRoot,
       workspace_id: workspaceId, source_id: 'business:fixture', status: 'stopped', port: 18292 })
   }

@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
 import { compareCatalog, mcpCatalogPolicy, mcpContract } from '../../../packages/host/hep-mcp/contracts/contract-catalog.ts'
-import { importAudit, planAuditImport, reconcileAudit } from '@harness-engineering-platform/hep-persistence-postgres/audit'
+import { reconcileAudit } from '@harness-engineering-platform/hep-persistence-postgres/audit'
 import { openMcpContractStore } from '../../../packages/host/hep-persistence-postgres/contracts/mcp-contract-store.ts'
 import { createPlatformPersistence } from '../../../packages/host/hep-persistence-postgres/src/persistence.ts'
 import { migrateMcpRegistry, planMcpRegistryImport } from '@harness-engineering-platform/hep-deploy/mcp-registry-maintenance'
@@ -505,10 +505,9 @@ test('数据库审计入口仅列出本工作区同名 MCP 服务的兼容更新
   await writeFile(join(legacy, 'state.json'), JSON.stringify({ events: [
     { id: 'sample-audit', at: '2026-01-01T00:00:00Z', action: 'read', outcome: 'completed' },
   ] }))
-  await importAudit(data, postgresFile, planAuditImport(data).source_digest)
   const reconciled = await reconcileAudit(data, postgresFile)
-  assert.equal(reconciled.active, true)
-  assert.equal(reconciled.database_count, 1)
+  assert.equal(reconciled.active, false)
+  assert.equal(reconciled.database_count, 2)
   assert.deepEqual(reconciled.issues, [])
 })
 
@@ -583,7 +582,8 @@ test('真实 owner MCP 确认复核指定摘要、审计并按工具继续限制
   registerMcpRoutes({
     platformWeb: { assetRoot: data, notify() {}, register(_ctx, channel, handler) { assert.equal(channel, 'mcp'); route = handler } },
     platformMcp: { compositionHandler, acceptContract: (id, digest, signal) => acceptContract(() => id === openapi.id ? openapi : undefined, digest, signal) },
-    connection: { fetch: { register() {} } }, extend() { return this }, on() {},
+    webServer: { register: () => () => {} }, on() {},
+    effect(register) { t.after(register()) },
   })
   const owner = { principal: { kind: 'owner' } }
   const call = (endpoint, payload, peer = owner) => route(endpoint, payload, AbortSignal.timeout(7000), peer)
@@ -781,6 +781,8 @@ test('管理端保存天气服务凭据后自动探测并清除 401 授权失效
       inner.provide('platformWeb', { assetRoot: data, notify(domains) {
         // 保存处理器会发出另一个界面通知。这里只等待真实探测通知。
         if (domains.length === 1 && domains[0] === 'mcp') probes.emit('observed')
+      }, degraded(channel, reason) {
+        probes.emit('error', new Error(channel + ' ' + reason))
       }, register(_ctx, channel, handler) { if (channel === 'mcp') route = handler } })
     } })
     await ctx.plugin(prompt)

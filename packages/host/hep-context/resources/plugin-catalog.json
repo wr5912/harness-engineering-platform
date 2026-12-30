@@ -606,7 +606,6 @@
           "packages/tooling/hep-deploy/platform-support/store/test/external-save-fixture.mjs",
           "packages/tooling/hep-deploy/platform-support/store/test/external-session-create-fixture.mjs",
           "packages/tooling/hep-deploy/platform-support/store/test/external-staged-import-fixture.mjs",
-          "packages/tooling/hep-deploy/platform-support/store/test/instance-cutover-fixture.mjs",
           "packages/tooling/hep-deploy/platform-support/store/test/migration-rule.test.mts",
           "packages/tooling/hep-deploy/platform-support/store/test/runtime-audit-backlog-fixture.mjs",
           "packages/tooling/hep-deploy/platform-support/store/test/store.test.mjs"

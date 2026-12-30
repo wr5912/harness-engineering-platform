@@ -6,7 +6,7 @@ import { basename, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { setEnvironment } from '../../../packages/host/hep-context/contracts/environment.ts'
 import { workspaceLocalPath } from '../../../packages/host/hep-context/contracts/paths.ts'
-import { legacyEventKey } from '@harness-engineering-platform/hep-persistence-postgres/audit'
+import { permissionAuditEventKey } from '@harness-engineering-platform/hep-persistence-postgres/audit'
 import { managerSources } from '../../../packages/tooling/hep-deploy/build/runtime-bundles.mts'
 import { platformPluginTypeSources } from '../../../packages/host/hep-context/contracts/plugin-catalog.ts'
 import { installPostgresContracts } from '../../support/postgres-program-contracts.mjs'
@@ -107,7 +107,7 @@ export async function verifyBusinessPermissionAudit(admin, appFile) {
     assert.equal((await rows()).length, 1)
     await assert.rejects(control.importSignedReplicaState(binding, observation([event, event])), { code: 'replica_event_invalid' })
     const blocked = { ...event, id: 'fixture-unpersisted-weather' }
-    const storedKey = legacyEventKey(workspace, blocked.id)
+    const storedKey = permissionAuditEventKey(workspace, blocked.id)
     await sql.raw(`create function hep.hep_fixture_skip_audit() returns trigger language plpgsql as $$ begin
       if NEW.id = '${storedKey}' then return null; end if; return NEW; end; $$`).execute(admin)
     try {
@@ -123,9 +123,9 @@ export async function verifyBusinessPermissionAudit(admin, appFile) {
     }
     const older = { ...event, id: 'prior-legacy-weather' }
     await sql`insert into hep.audit_events (id, at, actor, action, object_kind, object_id, request_id, outcome, detail)
-      values (${legacyEventKey(workspace, older.id)}, ${time}::timestamptz, ${subject.id}, ${older.action}, 'business-control',
+      values (${permissionAuditEventKey(workspace, older.id)}, ${time}::timestamptz, ${subject.id}, ${older.action}, 'business-control',
         ${older.id}, ${older.requestId}, ${older.outcome}, ${JSON.stringify({ workspaceId: workspace, legacy: older })}::jsonb)`.execute(admin)
-    assert.deepEqual(await control.importSignedReplicaState(binding, observation([older])), [older.id])
+    await assert.rejects(control.importSignedReplicaState(binding, observation([older])), { code: 'replica_audit_conflict' })
     assert.equal((await rows()).length, 2)
     await assert.rejects(control.importSignedReplicaState(binding, observation([{ ...older,
       authorization: { ...older.authorization, decision: 'deny' } }])), { code: 'replica_audit_conflict' })

@@ -17,7 +17,7 @@ graph LR
   Switch[image-switch] --> Wait
   SDK[sdk-run 与管理 Worker] --> PrepareSDK[managed-instance-sdk-run.mts]
   PrepareSDK --> Worker[sdk-instance.mts]
-  Stop[stop / delete / adopt / compose] --> Docker[Docker 与原生 HOME]
+  Stop[stop / delete / compose] --> Docker[Docker 与原生 HOME]
   List[ps / url / logs] --> Observe[实际容器观察]
   Register --> State[apps/cli/instance-io.mts]
   Switch --> State
@@ -29,21 +29,14 @@ graph LR
 
 ## 写入位置与归属
 
-以下为平台提交 `0d0a68c14e9c9e31fdb9193c3615a7a925f6c9d0` 的 `runtime/adapters/dsh-container/dsh-dev`。共核对 67 个文件、目录、锁及原子替换调用点。表中保留原行号，便于用 `git show 0d0a68c14e9c9e31fdb9193c3615a7a925f6c9d0:runtime/adapters/dsh-container/dsh-dev` 回看。调用方对 TypeScript、Docker 和 HOME 的写入在归属列一并记录。
+| 写入内容 | 所有者 |
+| --- | --- |
+| 实例登记、端口、装载代次和操作回执 | PostgreSQL 实例事务 |
+| Compose、Patch、环境投影和预检材料 | 托管装配器 |
+| DSH HOME、原生会话和项目工作副本 | 实例文件系统。工作副本及来源回执随实例一起备份 |
+| 默认 Runtime 镜像和保留依据 | Runtime 工作区登记。实例及回退引用从当前登记读取 |
 
-| 调用方 | 原行号 | 迁移去向 |
-| --- | --- | --- |
-| `_atomic_replace` | 526, 528–531, 533 | 原子文件工具。继续服务于保留的生成文件，登记改走事务 |
-| `prepare_harness_projection` | 1137, 1147, 1163, 1165, 1171, 1173, 1176, 1178, 1179, 1182, 1184 | 运行投影可重建，业务工作副本及来源回执随实例 HOME 备份 |
-| `write_instance` | 1263, 1289, 1296, 1330, 1331, 1333, 1338, 1339, 1342, 1343, 1351, 1419 | 目录和 HOME 仍在文件系统。Compose、Patch 和 env 由装配器生成。1419 的实例登记及端口归实例事务 |
-| `instance_startup_lock`、`model_policy_start_lock` | 1607, 1634, 1638 | 宿主级监听与 Docker 生命周期互斥保留，记录更新使用数据库事务与版本检查 |
-| `record_reload_attempt`、`prepare_load_expectation`、`verify_load_receipt`、`reload_one` | 2091, 2103, 2104, 2143, 2189 | 装载状态和代次由实例事务保存。预期文件和 Mock Patch 是单次装配输入 |
-| `write_runtime_image_registry`、`command_runtime_image_prune` | 2375, 2376, 2378–2380, 2382, 2584 | TypeScript 按同一宿主锁维护本工作区的默认镜像登记、引用和证明。实例及回退引用从当前登记权威读取 |
-| `_command_image_switch` | 2683–2685, 2705 | 公开实例切换、部署工具更新与回退共用 TypeScript 状态机，在同一宿主锁内核对实际前态，保存装载与恢复回执。[镜像切换](../../packages/runtime/hep-business-runtime/adapter/managed-instance-switch.mts) |
-| `_command_sdk_run`、`command_stop` | 2966, 2967, 3006, 3007, 3620 | 宿主准备使用 `managed-instance-sdk-run.mts`，运行使用 `sdk-instance.mts`。停止使用 `managed-instance-stop.mts`。保留 SDK 私有调用目录、锁、文件归属和登记代次 |
-| `command_adopt` | 3677–3679, 3708, 3710, 3712 | Compose 与原生 HOME 迁移备份保留；登记换代和回执写事务 |
-| `delete_instance` | 3777–3780, 3782 | 标记实例删除，清理生成文件，保留原生会话与 HOME，核对容器实际移除 |
-| `preflight_new_instance` | 3889, 3891, 3893 | 临时验证文件保留，预检执行后释放 |
+宿主启动锁保护监听和 Docker 生命周期。运行镜像切换、部署更新和回退复用同一状态机，核对实际前态和恢复后的装载回执。[镜像切换](../../packages/runtime/hep-business-runtime/adapter/managed-instance-switch.mts)
 
 ## 运行恢复
 

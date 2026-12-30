@@ -18,7 +18,7 @@ test.after(() => sources.deregister())
 const { businessCatalogAsync, businessList, businessListAsync, businessDetail, businessDetailAsync, businessRead, businessSource, businessSourceSelector,
   runtimeSource, businessAsset, businessEdit } = await import('@harness-engineering-platform/hep-assets/source')
 const { frozenBusinessRunIdentity } = await import('@harness-engineering-platform/hep-evaluation/run-owner')
-const { readEvaluationRun } = await import('@harness-engineering-platform/hep-evaluation/legacy-evaluation')
+const { readEvaluationRun } = await import('@harness-engineering-platform/hep-evaluation/evaluation-files')
 
 isolateBusinessEnvironment(test)
 

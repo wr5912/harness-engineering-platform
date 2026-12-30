@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import type { ExternalManagementOperation, ExternalSaveGuard } from '@harness-engineering-platform/hep-persistence-postgres/external-management'
-import type { ExternalRuntimeRegistration, ManagementReceipt } from '@harness-engineering-platform/hep-persistence-postgres/external-management-archive'
+import type { ExternalRuntimeRegistration, ManagementReceipt } from '@harness-engineering-platform/hep-persistence-postgres/external-management-records'
 import { programRoot, workspaceConfigPath } from '@harness-engineering-platform/hep-context/workspace'
 import { externalPostgresOperation } from './access-state.ts'
 import { loadExternalPostgresAuthority, type ExternalPostgresAuthority } from './postgres-authority.ts'

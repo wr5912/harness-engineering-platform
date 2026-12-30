@@ -52,7 +52,7 @@ test('源码要求当前包，固定历史可回读，混合和缺件均拒绝',
   assert.throws(() => programDeployLayout(root, true), /独立部署工具包缺件/)
 })
 
-test('CLI 布局可读取历史分派并核对当前数据迁移入口和退役路径', t => {
+test('CLI 布局可读取历史分派并核对当前数据对账入口和退役路径', t => {
   const root = mkdtempSync(join(tmpdir(), 'hep-cli-layout-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const program = fileURLToPath(new URL('../../../../', import.meta.url))
@@ -68,8 +68,8 @@ test('CLI 布局可读取历史分派并核对当前数据迁移入口和退役�
   delete descriptor.exports['./paths']
   writeFileSync(descriptorFile, JSON.stringify(descriptor))
   const launcher = join(root, 'apps/cli/hep.mts')
-  const domainImports = ['business-import', 'evaluation-import']
-  const routeFiles = ['agent.mts', 'data-import.mts', ...domainImports.map(name => name + '.mts')]
+  const domainImports = [['business-reconcile', 'business-import'], ['evaluation-maintenance', 'evaluation-import']]
+  const routeFiles = ['agent.mts', 'data-reconcile.mts', ...domainImports.map(([name]) => name + '.mts')]
   const routes = readFileSync(launcher, 'utf8').split('\n')
     .filter(line => routeFiles.some(file => line.includes(`join(CLI_ROOT, '${file}')`))).join('\n')
   writeFileSync(launcher, routes)
@@ -82,7 +82,7 @@ test('CLI 布局可读取历史分派并核对当前数据迁移入口和退役�
   assert.throws(() => programCliLayout(root), /实例登记 CLI 入口未声明/)
   descriptor.exports['./instance-io'] = './instance-io.mts'
   writeFileSync(descriptorFile, JSON.stringify(descriptor))
-  for (const name of domainImports) {
+  for (const [name, previous] of domainImports) {
     assert.throws(() => programCliLayout(root), { message: `CLI 的 ${name}.mts 入口缺件或同时含旧实现` })
     copy(`apps/cli/${name}.mts`)
   }
@@ -90,17 +90,17 @@ test('CLI 布局可读取历史分派并核对当前数据迁移入口和退役�
   copy('apps/cli/agent.mts')
   assert.throws(() => programCliLayout(root), /智能体入口缺件/)
   copy('apps/cli/agent-management.mts')
-  assert.throws(() => programCliLayout(root), /数据迁移入口缺件/)
-  copy('apps/cli/data-import.mts')
+  assert.throws(() => programCliLayout(root), /数据对账入口缺件/)
+  copy('apps/cli/data-reconcile.mts')
   assert.equal(programCliLayout(root), 'apps-cli-v2')
   let historicalRoutes = routes
-  for (const name of domainImports) {
-    const oldEntry = join(root, `packages/tooling/hep-deploy/platform-support/store/${name}-cli.mts`)
+  for (const [name, previous] of domainImports) {
+    const oldEntry = join(root, `packages/tooling/hep-deploy/platform-support/store/${previous}-cli.mts`)
     mkdirSync(dirname(oldEntry), { recursive: true })
     writeFileSync(oldEntry, 'export {}\n')
     assert.throws(() => programCliLayout(root), { message: `CLI 的 ${name}.mts 入口缺件或同时含旧实现` })
     rmSync(join(root, `apps/cli/${name}.mts`))
-    historicalRoutes = historicalRoutes.replaceAll(`join(CLI_ROOT, '${name}.mts')`, `join(PLATFORM_ROOT, 'store/${name}-cli.mts')`)
+    historicalRoutes = historicalRoutes.replaceAll(`join(CLI_ROOT, '${name}.mts')`, `join(PLATFORM_ROOT, 'store/${previous}-cli.mts')`)
     writeFileSync(launcher, historicalRoutes)
   }
   assert.equal(programCliLayout(root), 'apps-cli-v2')
@@ -111,8 +111,8 @@ test('CLI 布局可读取历史分派并核对当前数据迁移入口和退役�
   writeFileSync(join(root, 'apps/cli/hep.mts'), "import './retired-instance.mts'\n")
   rmSync(join(root, 'apps/cli/agent.mts'))
   rmSync(join(root, 'apps/cli/agent-management.mts'))
-  assert.throws(() => programCliLayout(root), /数据迁移入口缺件/)
-  rmSync(join(root, 'apps/cli/data-import.mts'))
+  assert.throws(() => programCliLayout(root), /数据对账入口缺件/)
+  rmSync(join(root, 'apps/cli/data-reconcile.mts'))
   assert.equal(programCliLayout(root), 'apps-cli-v1')
 })
 

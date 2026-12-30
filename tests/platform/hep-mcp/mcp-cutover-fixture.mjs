@@ -7,6 +7,7 @@ import { setEnvironment } from '../../../packages/host/hep-context/contracts/env
 import { backupWorkspaceDatabase, postgresImage } from '@harness-engineering-platform/hep-deploy/postgres-archive'
 import { createStore, readDatabaseUrl } from '@harness-engineering-platform/hep-persistence-postgres/postgres-store'
 import { workspaceIdentity } from '../../../packages/host/hep-context/contracts/workspace.ts'
+import { installationDomainDigest } from '@harness-engineering-platform/hep-context/installed-workspace-identity'
 
 const { sql } = createRequire(new URL('../../../packages/tooling/hep-deploy/platform-support/plugin/package.json', import.meta.url))('kysely')
 
@@ -19,10 +20,11 @@ export async function seedMcpPredecessors(data, program, urlFile) {
     await db.transaction().execute(async transaction => {
       await sql`insert into hep.workspaces (id, root, host) values (${workspace.id}, ${workspace.root}, ${hostname()})
         on conflict (id) do nothing`.execute(transaction)
-      await sql`insert into hep.domain_imports (workspace_id, domain, source_digest, row_count, activated_at)
-        select ${workspace.id}, item, repeat('a', 64), 0, now() - (4 - sequence) * interval '1 day'
-        from unnest(array['instances', 'business-control', 'evaluation']) with ordinality as domains(item, sequence)
-        on conflict (workspace_id, domain) do nothing`.execute(transaction)
+      for (const domain of ['instances', 'business-control', 'evaluation']) {
+        await sql`insert into hep.domain_imports (workspace_id, domain, source_digest, row_count, activated_at)
+          values (${workspace.id}, ${domain}, ${installationDomainDigest(workspace, hostname(), domain)}, 0, clock_timestamp())
+          on conflict (workspace_id, domain) do nothing`.execute(transaction)
+      }
     })
     setEnvironment({ root: program, entries: ['HEP_INSTANCE_PG_ENABLED=true', 'HEP_BUSINESS_CONTROL_PG_ENABLED=true', 'HEP_EVALUATION_PG_ENABLED=true'] })
   } finally { await db.destroy() }

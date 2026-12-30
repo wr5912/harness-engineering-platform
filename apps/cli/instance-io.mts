@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { loadEnvironment } from '@harness-engineering-platform/hep-context/environment'
+import { requireInstalledPostgresConfiguration } from '@harness-engineering-platform/hep-context/environment'
 import { loadProgramInstanceBackend } from '@harness-engineering-platform/hep-persistence-postgres/instance-registration'
 
 const installedProgram = fileURLToPath(new URL('../..', import.meta.url))
@@ -72,7 +72,7 @@ function reportInstanceIOFailure(error: unknown) {
 export async function runInstanceIO([command, programArg, dataArg, name, generation] = process.argv.slice(2)) {
   try {
     if (!programArg || !dataArg) throw new Error('参数缺少程序根或数据根')
-    const environment = loadEnvironment({ root: resolve(programArg) })
+    const environment = requireInstalledPostgresConfiguration(resolve(programArg))
     const enabled = environment.HEP_INSTANCE_PG_ENABLED.value === true
     const dataRoot = resolve(dataArg)
     let value

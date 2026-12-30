@@ -85,7 +85,7 @@ export function apply(ctx: Context, config: ManagerConfig) {
     },
   })
   registerAssetMcpView(ctx)
-  ctx.inject?.(['platformWeb', 'platformMcp'], child => {
+  ctx.inject?.(['platformWeb', 'platformMcp', 'webServer'], child => {
     try {
       registerMcpRoutes(child)
       if (dataRoot && contracts) child.effect(() => {

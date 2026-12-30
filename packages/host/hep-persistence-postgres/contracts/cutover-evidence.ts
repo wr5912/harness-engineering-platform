@@ -2,6 +2,7 @@ import { readFileSync, statSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { sha256File } from '@harness-engineering-platform/hep-context/sha256-file'
 import { loadEnvironment } from '@harness-engineering-platform/hep-context/environment'
+import { installationDomainDigest } from '@harness-engineering-platform/hep-context/installed-workspace-identity'
 import { workspaceIdentity } from '@harness-engineering-platform/hep-context/workspace'
 import { createStore, inspectStoreSchema, readDatabaseUrl, sql } from './postgres-store.ts'
 
@@ -11,7 +12,7 @@ export function backupActivationKey(row: { domain: string; source_digest: string
   return [row.domain, row.source_digest, row.activated_at].join(' ')
 }
 
-export const domains = ['instances', 'business-control', 'evaluation', 'mcp', 'audit'] as const
+export const domains = ['instances', 'business-control', 'evaluation', 'mcp'] as const
 export type Domain = typeof domains[number]
 type DomainReceipt = { domain: Domain; source_digest: string; activated_at: string | null }
 type Workspace = ReturnType<typeof workspaceIdentity>
@@ -54,7 +55,7 @@ function assertOrder(domain: Domain, receipts: DomainReceipt[], environment: Ret
     if (!at) reject('cutover_predecessor_inactive', `前序域 ${predecessor} 尚未激活`)
     const previous = predecessors.at(-1)?.activated_at
     if (previous && at < previous) reject('cutover_order_invalid', `前序域 ${predecessor} 的激活顺序不符`)
-    if (predecessor !== 'audit' && environment[flags[predecessor]].value !== true) {
+    if (environment[flags[predecessor]].value !== true) {
       reject('cutover_predecessor_filesystem', `前序域 ${predecessor} 的 PostgreSQL 权威开关尚未启用`)
     }
     predecessors.push({ domain: predecessor, source_digest: receipt.source_digest, activated_at: at })
@@ -75,6 +76,9 @@ export async function readCutoverTarget(db: Store, workspace: Workspace, domain:
     to_char(activated_at at time zone 'UTC', ${auditClockFormat}) as activated_at from hep.domain_imports
     where workspace_id = ${workspace.id}`.execute(db)
   const predecessors = assertOrder(domain, receipts, loadEnvironment({ root: program }), options.replay === true)
+  if (domain === 'mcp' && predecessors.some(row => row.source_digest !== installationDomainDigest(workspace, hostname(), row.domain))) {
+    reject('cutover_generation_invalid', 'MCP 登记需要当前代际的前序 PostgreSQL 权威回执')
+  }
   const previous = predecessors.at(-1)?.activated_at
   const { rows: [backup] } = await sql<{ id: string; recorded_at: string; started_at: string | null;
     active_domains: unknown; data_root: string | null; host: string | null }>`select

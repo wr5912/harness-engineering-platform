@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { workspaceLocalPath, writeWorkspaceFile } from '@harness-engineering-platform/hep-context/paths'
 import { workspaceIdentity } from '@harness-engineering-platform/hep-context/workspace'
-import { InstanceOperationError, instanceOperationIdPattern, readLegacyInstanceOperationHistory,
+import { InstanceOperationError, instanceOperationIdPattern,
   unknownOperationMessage, unknownOperationReceipt } from '@harness-engineering-platform/hep-persistence-postgres/instance-operation-history'
 import type { InstanceOperationRecord, InstanceOperationRepository, StoredInstanceOperation } from '@harness-engineering-platform/hep-persistence-postgres/instance-operations'
 import type { InstanceActionReceipt, InstanceActionRequest, InstanceOperation } from '../contracts/actions.ts'
@@ -131,13 +131,12 @@ function unresolved(id: string, target: Pick<InstanceActionRequest, 'operation' 
 }
 
 async function dispatchPostgresOperation(storage: InstanceOperationRepository, record: SavedOperation,
-  verifyLegacy: () => Promise<void>, run: () => Promise<InstanceActionReceipt>,
+  run: () => Promise<InstanceActionReceipt>,
   sanitize: (receipt: InstanceActionReceipt) => InstanceActionReceipt): Promise<InstanceActionReceipt> {
   const { operation_id: id } = record, attempt = randomUUID()
   let claimed = false
   let receiptReceived = false
   try {
-    await verifyLegacy()
     claimed = await storage.claim(id, attempt)
     if (!claimed) return unresolved(id, record)
     const reply = await run()
@@ -154,18 +153,6 @@ async function dispatchPostgresOperation(storage: InstanceOperationRepository, r
   return unresolved(id, record)
 }
 
-async function verifyLegacyOperations(root: string, storage: InstanceOperationRepository,
-  sanitize: (receipt: InstanceActionReceipt) => InstanceActionReceipt) {
-  const history = readLegacyInstanceOperationHistory(root, sanitize)
-  try { await storage.adopt(history) }
-  catch (error) {
-    if ((error as { code?: string }).code === 'operation_cutover_conflict') {
-      throw new InstanceOperationError('operation_cutover_blocked', '旧实例操作回执与 PostgreSQL 不一致，请先对账')
-    }
-    throw unavailable()
-  }
-}
-
 export function createPostgresInstanceOperationStore(root: string, resolveRepository: () => InstanceOperationRepository | undefined,
   sanitize: (receipt: InstanceActionReceipt) => InstanceActionReceipt = value => value) {
   const workspace = workspaceIdentity(root).id
@@ -178,22 +165,15 @@ export function createPostgresInstanceOperationStore(root: string, resolveReposi
   }
   const observed = (record: SavedOperation) => project(record.state === 'running' && !pendingPostgres.has(activeKey(record.operation_id))
     ? unknownOperationReceipt(record) : record)
-  const adopt = (storage: InstanceOperationRepository) => verifyLegacyOperations(root, storage, sanitize)
   async function read(id: unknown, target: { name: string; operation: InstanceOperation }): Promise<InstanceOperationRecord | undefined> {
     const storage = repository(), key = checkedOperationId(id)
-    const lookup = () => storage.read(key).catch(() => { throw unavailable() })
-    let saved = await lookup()
-    if (!saved) {
-      await adopt(storage)
-      saved = await lookup()
-    }
+    const saved = await storage.read(key).catch(() => { throw unavailable() })
     if (!saved) return
     verifyTarget(saved, target)
     return observed(saved)
   }
   async function submit(id: unknown, request: InstanceActionRequest, run: () => Promise<InstanceActionReceipt>) {
     const storage = repository(), operation_id = checkedOperationId(id)
-    await adopt(storage)
     const request_sha256 = requestDigest(request)
     const { accepted, record } = await storage.accept({ operation_id, name: request.name, operation: request.operation, request_sha256 }).catch(() => {
       throw new InstanceOperationError('unknown', `实例操作 ${operation_id} 的 PostgreSQL 受理结果未知，请查询原操作回执`)
@@ -203,7 +183,7 @@ export function createPostgresInstanceOperationStore(root: string, resolveReposi
     }
     const key = activeKey(operation_id)
     if (accepted) {
-      const completion = enqueue(() => dispatchPostgresOperation(storage, record, () => adopt(storage), run, sanitize))
+      const completion = enqueue(() => dispatchPostgresOperation(storage, record, run, sanitize))
         .finally(() => pendingPostgres.delete(key))
       pendingPostgres.set(key, completion)
     }

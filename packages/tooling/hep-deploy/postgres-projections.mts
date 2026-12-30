@@ -32,16 +32,30 @@ export async function refreshPostgresProjections(program: string, data: string, 
 }
 
 /** 恢复后的状态可能早于本地投影。校验包通过后才使投影失效，按恢复结果重建。 */
-export async function restoreAuthoritativePostgres(program: string, data: string, urlFile: string, archive: string, image?: string, replaceSchema = false) {
+export async function restoreAuthoritativePostgres(program: string, data: string, urlFile: string, archive: string, image?: string,
+  replaceSchema = false, approvedDigest?: string) {
   const domains = await projectionDomains(program)
-  const result = restoreDatabase(urlFile, archive, image, () => {
-    if (domains.instances) invalidateGatewayProjection(data)
-    if (domains.business) invalidateBusinessAuthorityProjection(data)
-    if (domains.mcp) {
-      rmSync(mcpAuthorityProjectionPath(data), { force: true })
-      rmSync(mcpRuntimeCatalogPath(data), { force: true })
+  let invalidated = false
+  let result
+  try {
+    result = restoreDatabase(urlFile, archive, image, () => {
+      invalidated = true
+      if (domains.instances) invalidateGatewayProjection(data)
+      if (domains.business) invalidateBusinessAuthorityProjection(data)
+      if (domains.mcp) {
+        rmSync(mcpAuthorityProjectionPath(data), { force: true })
+        rmSync(mcpRuntimeCatalogPath(data), { force: true })
+      }
+    }, replaceSchema, data, approvedDigest)
+  } catch (restoreError) {
+    if (invalidated && approvedDigest !== undefined) {
+      try { await rebuildProjections(program, domains, data, urlFile) }
+      catch (projectionError) {
+        throw new AggregateError([restoreError, projectionError], '数据库恢复失败，保留的数据库运行投影无法重建')
+      }
     }
-  }, replaceSchema, data)
+    throw restoreError
+  }
   try {
     await rebuildProjections(program, domains, data, urlFile)
   } catch (error) {

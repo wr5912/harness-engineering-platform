@@ -1,13 +1,56 @@
 import { hostname } from 'node:os'
+import { resolve } from 'node:path'
+import { DEFAULT_INSTANCE_END, DEFAULT_INSTANCE_START } from '@harness-engineering-platform/hep-context/environment-schema'
 import { workspaceIdentity } from '@harness-engineering-platform/hep-context/workspace'
-import { isInstanceName } from './instance-import-source.ts'
 import { sql, withReadStore, type createStore, type UseReadStore } from './postgres-store.ts'
 
-export { isInstanceName } from './instance-import-source.ts'
 export type InstancePayload = Record<string, unknown>
 export type RegisteredInstance = { id: string; payload: InstancePayload }
 export type InstanceStore = ReturnType<typeof createStore>
 export type InstanceScope = ReturnType<typeof workspaceIdentity>
+
+export function isInstanceName(value: string): boolean {
+  return /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value)
+}
+
+const instanceStatuses = new Set(['creating', 'starting', 'running', 'stopping', 'stopped', 'deleting', 'deleted', 'failed', 'unknown'])
+export type InstanceRegistrationRecord = {
+  name: string
+  agentId: string
+  harnessCommit: string | null
+  imageRef: string | null
+  status: string
+  mode: 'managed' | 'explicit' | 'sdk'
+  port: number | null
+  payload: InstancePayload
+}
+
+function nonempty(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() ? value : null
+}
+
+export function registrationRecord(payload: InstancePayload, name: string, workspace: ReturnType<typeof workspaceIdentity>): InstanceRegistrationRecord {
+  const recordedRoot = nonempty(payload?.asset_root)
+  if (!isInstanceName(name) || payload?.name !== name || (payload.workspace_id && payload.workspace_id !== workspace.id)
+    || (!recordedRoot || resolve(recordedRoot) !== workspace.root)) {
+    throw new Error('实例名称或工作区归属与当前登记不一致')
+  }
+  const agentId = nonempty(payload.agent_id)
+  if (!agentId || !isInstanceName(agentId)) throw new Error('实例缺少有效的 agent_id')
+  const sdk = payload.profile === 'sdk'
+  const port = payload.port ?? null
+  if ((sdk && port !== null) || (!sdk && (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535))) {
+    throw new Error('实例登记的监听端口无效')
+  }
+  const explicit = typeof port === 'number' && (port < DEFAULT_INSTANCE_START || port > DEFAULT_INSTANCE_END)
+  const status = nonempty(payload.status)
+  const commit = nonempty(payload.source_ref)?.match(/^(?:git:|[^@]+@)?([a-f0-9]{40})$/)?.[1] ?? null
+  return {
+    name, agentId, harnessCommit: commit, imageRef: nonempty(payload.image_id) ?? nonempty(payload.image_tag),
+    mode: sdk ? 'sdk' : explicit ? 'explicit' : 'managed', port: port as number | null,
+    status: status && instanceStatuses.has(status) ? status : 'unknown', payload,
+  }
+}
 
 export function lockInstanceRoutes(db: InstanceStore, workspace: Pick<InstanceScope, 'id'>) {
   return sql`select pg_advisory_xact_lock(hashtextextended(${'hep:gateway-projection:' + workspace.id},0))`.execute(db)

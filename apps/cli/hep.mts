@@ -77,7 +77,6 @@ const instanceOperations = {
   stop: '停止实例',
   reload: '预览或重载实例',
   delete: '删除实例及其运行登记',
-  adopt: '接管已存在的实例',
   compose: '按实例执行受控 Compose 操作',
   'runtime-image-audit': '审计实例使用的 Runtime 镜像',
   image: '构建 Runtime 镜像',
@@ -178,20 +177,20 @@ try {
   } else if (command === 'data' && args[0] === 'audit-backlog') {
     spec.command = [effectiveNode, join(CLI_ROOT, 'audit-backlog.mts')]
     args.shift()
-  } else if (command === 'data' && (args[0] === 'migrate-domain' || args[0] === 'reconcile') && (args[1] === 'instances' || args[1] === 'audit')) {
-    spec.command = [effectiveNode, join(CLI_ROOT, 'data-import.mts'), args[1], ...(args[0] === 'reconcile' ? ['--reconcile'] : [])]
+  } else if (command === 'data' && args[0] === 'reconcile' && (args[1] === 'audit' || args[1] === 'instances')) {
+    spec.command = [effectiveNode, join(CLI_ROOT, 'data-reconcile.mts'), args[1]]
     args.splice(0, 2)
-  } else if (command === 'data' && (args[0] === 'migrate-domain' || args[0] === 'reconcile') && args[1] === 'business-control') {
-    spec.command = [effectiveNode, join(CLI_ROOT, 'business-import.mts'), ...(args[0] === 'reconcile' ? ['--reconcile'] : [])]
+  } else if (command === 'data' && args[0] === 'reconcile' && args[1] === 'business-control') {
+    spec.command = [effectiveNode, join(CLI_ROOT, 'business-reconcile.mts')]
     args.splice(0, 2)
   } else if (command === 'data' && (args[0] === 'migrate-domain' || args[0] === 'reconcile') && args[1] === 'mcp') {
     spec.command = [effectiveNode, join(CLI_ROOT, 'mcp-registry.mts'), ...(args[0] === 'reconcile' ? ['--reconcile'] : [])]
     args.splice(0, 2)
-  } else if (command === 'data' && (args[0] === 'migrate-domain' || args[0] === 'reconcile') && args[1] === 'evaluation') {
-    spec.command = [effectiveNode, join(CLI_ROOT, 'evaluation-import.mts'), ...(args[0] === 'reconcile' ? ['--reconcile'] : [])]
+  } else if (command === 'data' && args[0] === 'reconcile' && args[1] === 'evaluation') {
+    spec.command = [effectiveNode, join(CLI_ROOT, 'evaluation-maintenance.mts'), '--reconcile']
     args.splice(0, 2)
   } else if (command === 'data' && args[0] === 'reconcile') {
-    spec.command = [effectiveNode, join(CLI_ROOT, 'data-import.mts'), 'instances', '--reconcile']
+    spec.command = [effectiveNode, join(CLI_ROOT, 'data-reconcile.mts'), 'instances']
     args.shift()
   } else if (command === 'data' && args[0] !== 'doctor') {
     if (args.some(arg => !['--help', '-h', '--json'].includes(arg))) {
@@ -200,7 +199,7 @@ try {
     args.unshift('doctor', '--help')
   }
   if (command === 'eval' && (args[0] === 'record-decision' || args[0] === 'export-decision')) {
-    spec.command = [effectiveNode, join(CLI_ROOT, 'evaluation-import.mts')]
+    spec.command = [effectiveNode, join(CLI_ROOT, 'evaluation-maintenance.mts')]
     args[0] = '--' + args[0]
   }
   const invocation = command === 'instance' ? instanceInvocation(args) : spec.command
