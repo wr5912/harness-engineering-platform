@@ -6,6 +6,7 @@ import { workspaceLocalPath } from './paths.ts'
 
 export type RuntimeImageIdentity = { id: string; fingerprint: string }
 export const platformInstallationGeneration = 'seven-repositories-v1'
+export const installedGitDirectory = '.hep/toolchain/installed/git'
 export const installationOperationPath = (root: string) => root + '.installation-operation.json'
 
 export function workspaceReplacementPending(dataRoot: string) {
@@ -106,6 +107,12 @@ export function hasPlatformInstallation(programRoot: string) {
   return ['installation.json', 'installation-resources.json'].some(name =>
     lstatSync(workspaceLocalPath(programRoot, name), { throwIfNoEntry: false }))
     || Boolean(lstatSync(join(programRoot, '.hep/toolchain/installed/bin/hep-env.sh'), { throwIfNoEntry: false }))
+}
+
+export function installedWorkspaceGit(programRoot: string) {
+  const git = join(programRoot, installedGitDirectory, 'git')
+  if (hasPlatformInstallation(programRoot) && lstatSync(git, { throwIfNoEntry: false })?.isFile() && realpathSync(git) === git) return git
+  return 'git'
 }
 
 export function requireInstalledPlatformGeneration(programRoot: string, dataRoot: string) {

@@ -11,7 +11,7 @@ import { contract, type LayoutContract } from './directory-layout-contract.ts'
 import pluginCatalog from '../resources/plugin-catalog.json' with { type: 'json' }
 import { readMountEntries, sameDirectoryMount, type MountEntry } from './paths.ts'
 import { businessPluginRepositoryPath, declaredBusinessPluginSource } from './business-plugin-source.ts'
-import { readInstallationIdentity, type InstalledWorkspaceIdentity } from './installed-workspace-identity.ts'
+import { installedWorkspaceGit, readInstallationIdentity, type InstalledWorkspaceIdentity } from './installed-workspace-identity.ts'
 import { DirectoryLayoutError, failLayout as fail, type LayoutIssue } from './directory-layout-error.ts'
 
 export { contract } from './directory-layout-contract.ts'
@@ -269,14 +269,16 @@ export const managerControlGitKey = 'HEP_MANAGER_CONTROL_GIT_DIRECTORY'
 
 function verifyGitRoots(base: string, maskedControl?: string, pending?: ReadonlySet<string>) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')))
+  const { repositories } = workspaceDirectoryLayout(base)
+  const gitTool = installedWorkspaceGit(join(base, repositories.program))
   const identities = new Set(maskedControl ? [maskedControl] : [])
   let control = maskedControl
-  for (const [name, path] of Object.entries(workspaceDirectoryLayout(base).repositories)) {
+  for (const [name, path] of Object.entries(repositories)) {
     if ((name === 'control' && maskedControl) || pending?.has(name)) continue
     const directory = join(base, path)
     const git = stat(join(directory, '.git'))
     if (!git?.isDirectory() && !git?.isFile()) fail('repository_identity', path, '缺少 Git 工作树身份')
-    const result = spawnSync('git', [
+    const result = spawnSync(gitTool, [
       '-C', directory, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir',
     ], { env, encoding: 'utf8', timeout: 10_000 })
     const [root, common] = (result.stdout ?? '').trimEnd().split('\n')

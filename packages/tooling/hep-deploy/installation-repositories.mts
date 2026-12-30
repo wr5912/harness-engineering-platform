@@ -4,8 +4,9 @@ import { requireDeclaredBusinessRepository, businessRepositoryLocation } from '.
 import { developerBranchSuffix, developerRepositoryIds, platformDeveloper } from '../../host/hep-context/contracts/platform-account-store.ts'
 import { workspaceLocalPath } from '../../host/hep-context/contracts/paths.ts'
 import { sameRepositorySource } from '../../host/hep-context/contracts/repository-remotes.ts'
+import { installedWorkspaceGit } from '../../host/hep-context/contracts/installed-workspace-identity.ts'
 import { dataRepositoryUrl } from './bootstrap/repository-draft.ts'
-import { bundlePaths, installedGitDirectory } from './bundle-layout.mts'
+import { bundlePaths } from './bundle-layout.mts'
 import { copyTree, run } from './fsutil.mts'
 import { readManifest, type Manifest } from './manifest.mts'
 import { inspectFrozenBundleRevision, readRepositorySnapshot, repositorySnapshotPolicy, restoreRepository } from './repository.mts'
@@ -13,11 +14,6 @@ import { assertFullOfflineManifest } from './workspace.mts'
 
 type Repository = { name: string; path: string; origin: string; commit?: string; branch?: string | null }
 type Targets = { prefix: string; dataRoot: string; workspaceRoot?: string }
-
-function siteGit(program: string) {
-  const bundled = join(program, installedGitDirectory, 'git')
-  return lstatSync(bundled, { throwIfNoEntry: false })?.isFile() ? bundled : 'git'
-}
 
 function bundlePath(bundleRoot: string, name: string) {
   return join(bundleRoot, bundlePaths.repositories, name + '.bundle')
@@ -74,7 +70,7 @@ export function restoreInstallationRepository(bundleRoot: string, repo: Reposito
 export function preserveInstallationDataOrigin(previous: { prefix: string; dataRoot: string }, dataRoot: string) {
   const { source } = readManifest(workspaceLocalPath(previous.prefix, 'installation.json'))
   if (!lstatSync(join(previous.dataRoot, '.git'), { throwIfNoEntry: false })) return
-  const origin = run(siteGit(previous.prefix), ['-C', previous.dataRoot, 'remote', 'get-url', '--all', 'origin']).trim()
+  const origin = run(installedWorkspaceGit(previous.prefix), ['-C', previous.dataRoot, 'remote', 'get-url', '--all', 'origin']).trim()
   if (!origin || /[\r\n]/u.test(origin)) throw new Error('数据仓须使用唯一的 Git origin')
   if (!source.dataOrigin || !sameRepositorySource(source.dataOrigin, origin)) {
     run('git', ['-C', dataRoot, 'remote', 'set-url', '--', 'origin', dataRepositoryUrl(origin)])
@@ -95,7 +91,7 @@ export function inspectPersonalWorktrees(data: string) {
       || lstatSync(join(gitDirectory, 'objects/info/alternates'), { throwIfNoEntry: false })) {
       throw new Error(`${id} 的 Git 状态须完全保存在可回退的本机工作树中`)
     }
-    const git = (...args: string[]) => run(siteGit(join(owner, bundlePaths.program)), ['--no-optional-locks', '-C', path, ...args]).trim()
+    const git = (...args: string[]) => run(installedWorkspaceGit(join(owner, bundlePaths.program)), ['--no-optional-locks', '-C', path, ...args]).trim()
     if (git('branch', '--show-current') !== developer.branch
       || git('rev-parse', '--abbrev-ref', '@{upstream}') !== 'origin/' + developer.branch) {
       throw new Error(`${id} 当前分支或上游偏离个人绑定，先保全开发现场`)
@@ -109,7 +105,7 @@ export function assertNoUnboundPersonalWorktrees(data: string) {
   for (const id of developerRepositoryIds) {
     const { owner, target } = businessRepositoryLocation(data, id)
     if (!lstatSync(join(target, '.git'), { throwIfNoEntry: false })) continue
-    const refs = run(siteGit(join(owner, bundlePaths.program)), ['-C', target, 'for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/hep/installation'])
+    const refs = run(installedWorkspaceGit(join(owner, bundlePaths.program)), ['-C', target, 'for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/hep/installation'])
     const personal = refs.split('\n').some(ref => ref.startsWith('refs/hep/installation/') ||
       /^refs\/heads\/[^/]+$/.test(ref) && ref.endsWith(developerBranchSuffix))
     if (personal) {
