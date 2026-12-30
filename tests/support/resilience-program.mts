@@ -1,6 +1,6 @@
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
-import { basename, dirname, join, relative, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { nativeManagementPackages, nativePlugins, platformSupportSources, programToolPackages } from '../../packages/host/hep-context/contracts/plugin-catalog.ts'
 import { contract as directoryContract, workspaceDirectoryLayout } from '../../packages/host/hep-context/contracts/directory-layout.ts'
@@ -14,7 +14,7 @@ export const nativeRetryScenarioTimeoutMs = 360_000 + offlinePrepareTimeoutMs + 
 
 function projectPackageDependencies(program: string, sourceRoot: string, packages: Set<string>) {
   const privatePackages = new Map([...packages].map(path => [realpathSync(join(sourceRoot, path)), join(program, path)]))
-  for (const directory of ['', 'apps/cli', ...packages]) {
+  for (const directory of new Set(['', 'apps/cli', ...packages])) {
     const input = join(sourceRoot, directory, 'node_modules')
     if (!existsSync(input)) continue
     for (const entry of readdirSync(input)) {
@@ -25,8 +25,10 @@ function projectPackageDependencies(program: string, sourceRoot: string, package
         if (!existsSync(installed)) continue
         const resolved = realpathSync(installed)
         const target = join(program, directory, 'node_modules', name)
+        const relativePackage = relative(sourceRoot, resolved)
+        const copiedPackage = !isAbsolute(relativePackage) && !relativePackage.startsWith('..') && join(program, relativePackage)
         mkdirSync(dirname(target), { recursive: true })
-        symlinkSync(privatePackages.get(resolved) ?? resolved, target)
+        symlinkSync(privatePackages.get(resolved) ?? (copiedPackage && existsSync(copiedPackage) ? copiedPackage : resolved), target)
       }
     }
   }
@@ -198,14 +200,20 @@ export function prepareResilienceWorkspace(root: string, sourceRoot = source) {
     mkdirSync(dirname(join(root, file)), { recursive: true })
     copyFileSync(join(control, file), join(root, file))
   }
-  const copy = (relative: string) => {
-    const input = join(sourceRoot, relative), output = join(paths.program, relative)
+  const packageOwners = new Set<string>()
+  const copy = (relativePath: string) => {
+    const input = join(sourceRoot, relativePath), output = join(paths.program, relativePath)
     if (!existsSync(input)) return
     mkdirSync(dirname(output), { recursive: true })
-    execFileSync('/bin/cp', ['-a', '--reflink=auto', '--', input, output])
+    cpSync(input, output, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true, filter(path) {
+      if (basename(path) !== 'node_modules') return true
+      packageOwners.add(relative(sourceRoot, dirname(path)))
+      return false
+    } })
   }
   for (const entry of readdirSync(sourceRoot)) {
     if (!['.git', '.hep', '.tmp', '.env', '.local'].includes(entry)) copy(entry)
   }
+  projectPackageDependencies(paths.program, sourceRoot, packageOwners)
   linkPreparedRuntimeTools(paths.program, sourceRoot)
 }

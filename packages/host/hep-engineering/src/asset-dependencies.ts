@@ -31,16 +31,17 @@ export function resolvePreparedAssetDependencies(assetRoot: string, experimentId
     const selection = readAssetDependencyDeclarations(source.candidate, source.rootExclusions)
     if (!selection) return { status: 'ready', reasons: [], mounts: [], environment: {} }
     const { entries: declared, receipt } = selection
+    const required = declared.filter(item => !item.optionalPlugin)
     const root = programRoot()
     if (expected.image_id) {
-      const node = Object.fromEntries(declared.filter(item => item.manifest).map(({ path, manifest }) =>
+      const node = Object.fromEntries(required.filter(item => item.manifest).map(({ path, manifest }) =>
         [path, Object.fromEntries(runtimeNodeDependencyNames(manifest).filter(name => !Object.hasOwn(manifest.optionalDependencies ?? {}, name))
           .map(name => [name, manifest.dependencies?.[name] ?? manifest.peerDependencies?.[name]]))]))
-      const python = [...new Set(declared.flatMap(item => item.requirements))]
+      const python = [...new Set(required.flatMap(item => item.requirements))]
       checkImageDependencies(root, assetRoot, expected.image_id, node, python)
     }
     const standard = expected.runtime ? undefined : standardDependencies(root)
-    const missing = standard ? declared.flatMap(item => (item.manifest
+    const missing = standard ? required.flatMap(item => (item.manifest
       ? standard.node(item.manifest, runtimeNodeDependencyNames(item.manifest))
       : standard.python(item.requirements)).map(name => `${item.path}: ${name}`)) : []
     return { status: missing.length ? 'pending' : 'ready',

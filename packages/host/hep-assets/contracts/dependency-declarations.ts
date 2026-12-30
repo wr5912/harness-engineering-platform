@@ -3,7 +3,8 @@ import { existsSync, readFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { dataPath } from './asset-files.ts'
 import { candidateFiles } from './candidate-files.ts'
-import { parseHarnessRuntime, readHarnessDeclaration, runtimeDependencyRoots } from './harness-runtime-config.ts'
+import { nativeHarnessBundle, parseHarnessRuntime, readHarnessDeclaration, requiredBusinessPlugin,
+  runtimeDependencyRoots } from './harness-runtime-config.ts'
 
 export type DependencyTarget = { image: string; image_id: string; python_version: string; python_abi: string; os: string; libc: string; architecture: string }
 export type DependencyMount = { source: string; target: string; read_only: true }
@@ -43,7 +44,7 @@ export function runtimeNodeDependencyNames(pkg: Record<string, any>) {
   return [...new Set([...dependencies, ...peers])]
 }
 
-function declarations(candidate: string, rootExclusions: string[]): Declaration[] {
+function declarations(candidate: string, rootExclusions: string[]) {
   const text = readFileSync(dataPath(candidate, 'harness.yaml'), 'utf8')
   const harness = readHarnessDeclaration(text)
   const runtime = parseHarnessRuntime(text)
@@ -57,7 +58,7 @@ function declarations(candidate: string, rootExclusions: string[]): Declaration[
     nodeDeclaration(candidate, directory, names),
     pythonDeclaration(candidate, directory, names),
   ].filter(item => item !== undefined))
-  return result.sort((a, b) => a.path.localeCompare(b.path))
+  return { items: result.sort((a, b) => a.path.localeCompare(b.path)), plugins: nativeHarnessBundle(harness.loadable_assets?.profile) + '/plugins' }
 }
 
 function lockDeclaration(candidate: string, kind: Declaration['kind'], directory: string, path: string, lock?: string): Declaration {
@@ -98,14 +99,26 @@ function pythonRequirements(candidate: string, item: Declaration) {
   return lines.join('\n') + '\n'
 }
 
+function pluginManifestForDeclaration(candidate: string, plugins: string, path: string) {
+  if (!path.startsWith(plugins + '/')) return
+  const [plugin, child] = path.slice(plugins.length + 1).split('/')
+  if (!child) return
+  const file = dataPath(candidate, `${plugins}/${plugin}/package.json`)
+  return existsSync(file) ? { file, manifest: readNodeManifest(file) } : undefined
+}
+
 export function readAssetDependencyDeclarations(candidate: string, rootExclusions: string[]) {
-  const declarationsFound = declarations(candidate, rootExclusions)
+  const { items: declarationsFound, plugins } = declarations(candidate, rootExclusions)
   if (!declarationsFound.length) return undefined
-  const entries = declarationsFound.map(item => ({
-    path: item.path,
-    manifest: item.kind === 'node' ? readNodeManifest(dataPath(candidate, item.path)) : undefined,
-    requirements: item.kind === 'python' ? pythonRequirements(candidate, item).trim().split('\n').filter(Boolean) : [],
-  }))
+  const entries = declarationsFound.map(item => {
+    const plugin = pluginManifestForDeclaration(candidate, plugins, item.path)
+    return {
+      path: item.path,
+      manifest: item.kind === 'node' ? readNodeManifest(dataPath(candidate, item.path)) : undefined,
+      requirements: item.kind === 'python' ? pythonRequirements(candidate, item).trim().split('\n').filter(Boolean) : [],
+      optionalPlugin: Boolean(plugin && !requiredBusinessPlugin(plugin.manifest, plugin.file)),
+    }
+  })
   return { entries, receipt: { declarations_sha256: declarationHash(declarationsFound) } }
 }
 

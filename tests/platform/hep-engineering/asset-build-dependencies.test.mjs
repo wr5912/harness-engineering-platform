@@ -584,6 +584,18 @@ test('标准Runtime未包含或版本不兼容的Node依赖保持pending，不�
   }
   assert.deepEqual(calls, [])
 })
+test('原生业务插件的可选依赖缺失交由插件装载处理，项目依赖仍是前置条件', t => {
+  const f = fixture(t)
+  const plugin = `${base}/dsh-home/profiles/web/harness-bundle/plugins/plugin/package.json`
+  const dependencies = { 'missing-runtime-module': '1.0.0' }
+  write(f.root, plugin, JSON.stringify({ hep: { required: false }, dependencies }))
+  assert.equal(resolvePreparedAssetDependencies(f.data, id).status, 'ready')
+  write(f.root, plugin, JSON.stringify({ hep: { required: true }, dependencies }))
+  assert.match(resolvePreparedAssetDependencies(f.data, id).reasons.join('\n'), /plugins\/plugin.*missing-runtime-module/)
+  write(f.root, plugin, JSON.stringify({ hep: { required: false }, dependencies }))
+  write(f.root, `${base}/project/package.json`, JSON.stringify({ hep: { required: false }, dependencies }))
+  assert.match(resolvePreparedAssetDependencies(f.data, id).reasons.join('\n'), /project\/package.json.*missing-runtime-module/)
+})
 test('Managed和Workspace声明共用标准Runtime依赖锁，各自缺口明确定位', async t => {
   const f = fixture(t)
   write(f.root, `${base}/dsh-home/profiles/web/harness-bundle/plugins/package.json`, JSON.stringify({ dependencies: { zod: runtimeDependencies.zod } }))

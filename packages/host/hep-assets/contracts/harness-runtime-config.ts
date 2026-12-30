@@ -60,6 +60,15 @@ export function businessPluginDirectory(candidate: string): string {
   return `${nativeHarnessBundle(harness.loadable_assets.profile, harness.loadable_assets.home)}/plugins`
 }
 
+export function requiredBusinessPlugin(manifest: Record<string, unknown>, file: string) {
+  if (!Object.hasOwn(manifest, 'hep')) return true
+  const options = manifest.hep
+  if (!options || typeof options !== 'object' || Array.isArray(options)) throw new Error(`插件 ${file} 的 hep 配置须为对象`)
+  const required = Object.hasOwn(options, 'required') ? (options as Record<string, unknown>).required : true
+  if (typeof required !== 'boolean') throw new Error(`插件 ${file} 的 hep.required 须为布尔值`)
+  return required
+}
+
 function readHarnessModelBindings(input: unknown, main: string) {
   const bindings = object(input)
   if (Object.keys(bindings).some(key => !['main', 'presets'].includes(key))) throw new Error('model_bindings 只支持 main 与 presets')

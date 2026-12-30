@@ -2,6 +2,7 @@ import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { composeProcessEnvironment } from '../../../host/hep-context/contracts/docker-process-environment.ts'
+import { requiredBusinessPlugin } from '../../../host/hep-assets/contracts/harness-runtime-config.ts'
 import { execute } from './instance-execution.mts'
 import { managedMcpDeclarations } from './managed-mcp-seed.mts'
 import { nativePatchSchema, webProfileSeedPath } from './native-mcp-seed.mts'
@@ -101,8 +102,7 @@ export function managedPluginDependencies(contract: Json, image: string, { exter
     const file = join(managed, id, 'package.json')
     if (!lstatSync(file, { throwIfNoEntry: false })?.isFile()) return []
     const pkg = strictJson(file)
-    const required = pkg.hep && Object.hasOwn(pkg.hep, 'required') ? pkg.hep.required : true
-    if (typeof required !== 'boolean' || Object.hasOwn(pkg, 'hep') && (!pkg.hep || typeof pkg.hep !== 'object' || Array.isArray(pkg.hep))) throw new Error(`插件 ${file} 的 hep.required 必须为布尔值`)
+    const required = requiredBusinessPlugin(pkg, file)
     if ([join(managed, id, 'node_modules'), join(managed, 'node_modules')].some(path => lstatSync(path, { throwIfNoEntry: false }))) {
       throw new Error(`插件 ${id} 含宿主 node_modules；请移除该目录，依赖统一由标准 Runtime 镜像提供`)
     }
