@@ -7,7 +7,7 @@ import test from 'node:test'
 import { activatePlatformDeveloper, assertDeveloperEnrollmentComplete, developerBranch, issuePlatformAccountCode, newPlatformAccountFile,
   platformAccountCodePurpose, platformDeveloper, redeemPlatformAccountCode, recoverPlatformAdministrator,
   withPlatformAccountChangesPaused } from '../../../packages/host/hep-context/contracts/platform-account-store.ts'
-import { provisionDeveloperRepositories } from '../../../packages/host/hep-assets/contracts/developer-repositories.ts'
+import { developerRepositoryCommand, provisionDeveloperRepositories } from '../../../packages/host/hep-assets/contracts/developer-repositories.ts'
 import { installationOperationPath, platformInstallationGeneration } from '../../../packages/host/hep-context/contracts/installed-workspace-identity.ts'
 
 const binding = { githubUserId: 912, repositoryIds: { 'business-agents': 2003, 'dsh-business-plugins': 3004 } }
@@ -200,6 +200,21 @@ if (args.includes('ls-remote') && checkout) {
   assert.equal(platformDeveloper(data), undefined)
   assert.equal(git('-C', checkouts[0].repo, 'branch', '--show-current'), 'main')
   assert.equal(git('-C', checkouts[0].repo, 'rev-parse', 'refs/heads/test-dev'), checkouts[0].head)
+  git('-C', checkouts[0].repo, 'switch', '-q', 'test-dev')
+  await activatePlatformDeveloper(data, 'test', secret, 'developer-fixture-password', async (_, reserve) => {
+    reserve(binding, Object.fromEntries(checkouts.map(({ id, head }) => [id, { base: head, existing: head }])))
+    return binding
+  })
+  writeFileSync(installationOperationPath(workspace), '{}')
+  writeFileSync(join(checkouts[0].repo, 'local-draft.txt'), '独立更新阶段的本地草稿')
+  const command = (action, input = {}) => developerRepositoryCommand(data, 'platform-account:test', 'business-agents', action, input, AbortSignal.timeout(30_000))
+  process.env.PATH = bin + ':' + path
+  try {
+    assert.equal((await command('status')).commit, checkouts[0].head)
+    await assert.rejects(command('commit', { message: '写入即将切换的站点', paths: ['local-draft.txt'] }), /平台正在替换安装/)
+  } finally { process.env.PATH = path }
+  assert.equal(git('-C', checkouts[0].repo, 'status', '--porcelain'), '?? local-draft.txt')
+  assert.equal(git('-C', checkouts[0].repo, 'rev-parse', 'HEAD'), checkouts[0].head)
 })
 
 test('两仓绑定成功才激活账户，连接中断后复用同一 GitHub 用户和仓库', async t => {

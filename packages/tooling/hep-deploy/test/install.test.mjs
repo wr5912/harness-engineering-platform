@@ -3,6 +3,7 @@ import { platformInstallationGeneration } from '../../../host/hep-context/contra
 import { runtimeArchiveFixture } from './base-image-fixture.mjs'
 import { readPlatformAccountFile } from '../../../host/hep-context/contracts/platform-account-store.ts'
 import { inspectPersonalWorktrees } from '../installation-repositories.mts'
+import { activateFreshDatabase } from '../fresh-database.mts'
 import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto'
 import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
@@ -848,7 +849,7 @@ function fixtureAssistantScope() {
     } }
 }
 
-function replacementMedia(name, { failAttach = false, account, businessHarness } = {}) {
+function replacementMedia(name, { failAttach = false, account, businessHarness, postgres = false } = {}) {
   const media = bundle(name), adapter = join(media, bundlePaths.program, 'packages/runtime/hep-business-runtime/adapter')
   if (account) writeCanonicalInstallCli(media, account)
   write(join(adapter, 'managed-instance-compose.mts'), `
@@ -867,6 +868,15 @@ if (args[0] === 'up' && process.env.HEP_TEST_BUNDLE_ATTACH_GATE) {
 if (args[0] === 'up' && ${failAttach}) process.exit(27)
 `)
   write(join(media, bundlePaths.data, 'config/assistant-workspace.json'), JSON.stringify(fixtureAssistantScope()))
+  if (postgres) {
+    const program = join(media, bundlePaths.program), tooling = join(program, deployToolDirectory)
+    installRegistryPackages(program)
+    const descriptor = join(tooling, 'package.json')
+    const config = existsSync(descriptor) ? JSON.parse(readFileSync(descriptor, 'utf8')) : { name: '@harness-engineering-platform/hep-deploy' }
+    config.exports = { ...config.exports, './postgres-projections': './postgres-projections.mts' }
+    write(descriptor, JSON.stringify(config))
+    write(join(tooling, 'postgres-projections.mts'), `export * from ${JSON.stringify(new URL('../postgres-projections.mts', import.meta.url).href)}\n`)
+  }
   freezeFixtureMedia(media, { businessHarness })
   return media
 }
@@ -1268,24 +1278,34 @@ test('离线新装与全量更新保留 Git 配置和各介质冻结来源', () 
   assert.equal(readManifest(workspaceLocalPath(updated.prefix, 'installation.json')).source.dataOrigin, nextManifest.source.dataOrigin)
 })
 
-test('无系统 Git 的当前代际更新使用随包 Git 并保留原生会话及订阅授权', async () => {
-  const initial = replacementMedia('git-offline-initial', { businessHarness: 'before' })
-  const site = join(root, 'offline update with spaces')
+test('无系统 Git 的当前代际更新使用随包 Git 并保留原生会话及订阅授权', { timeout: 150_000 }, async t => {
+  const image = process.env.HEP_TEST_POSTGRES_IMAGE ?? 'postgres:17-alpine'
+  if (spawnSync('docker', ['image', 'inspect', image], { stdio: 'ignore' }).status !== 0) return t.skip('缺少隔离用 PostgreSQL 镜像')
+  const initial = replacementMedia('git-offline-initial', { businessHarness: 'before', postgres: true })
+  const site = join(root, 'offline-git-update-site')
   const installed = splitOptions(initial, site)
   await installDeployment({ ...installed, skipImage: true })
+  const local = corePostgresPaths(installed.dataRoot)
+  t.after(() => purgeCorePostgres(local, image))
+  setEnvironment({ root: installed.prefix, entries: ['HEP_DATABASE_URL_FILE=' + local.appUrlFile] })
+  await initializeCorePostgres(installed.prefix, installed.dataRoot, image)
+  assert.equal((await activateFreshDatabase(installed.prefix, installed.dataRoot, image)).status, 'activated')
   const home = join(site, bundlePaths.managerHome), session = join(home, 'sessions/saved.json')
   const authorization = join(home, 'plugins/subscriptions/auth.json')
   write(session, '{"saved":true}')
   write(authorization, '{"fixture":true}')
   chmodSync(authorization, 0o600)
   const workspaceId = workspaceIdentity(installed.dataRoot).id
-  const media = replacementMedia('git-offline-current', { businessHarness: 'after' })
+  const media = replacementMedia('git-offline-current', { businessHarness: 'after', postgres: true })
   const candidate = readManifest(join(media, bundlePaths.manifest))
   const git = run('which', ['git']).trim()
   const bin = join(root, 'offline-no-system-git'), previousPath = process.env.PATH
   mkdirSync(bin)
-  for (const command of ['dirname', 'sh', 'flock']) symlinkSync(run('which', [command]).trim(), join(bin, command))
-  write(join(bin, 'docker'), '#!/bin/sh\ncase "$1 $2" in "ps -aq" | "ps -a" | "volume ls" | "network ls") exit 0;; esac\nexit 19\n', true)
+  for (const command of readdirSync('/usr/bin')) {
+    if (command !== 'git' && !command.startsWith('git-') && existsSync(join('/usr/bin', command))) {
+      symlinkSync(join('/usr/bin', command), join(bin, command))
+    }
+  }
   process.env.PATH = bin
   try {
     assert.equal(spawnSync('git', ['--version']).error?.code, 'ENOENT')

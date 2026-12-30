@@ -140,10 +140,10 @@ function currentManagedAccounts(root: string): ManagedAccounts {
   return parseManagedAccounts(state)
 }
 
-function lockAccounts(root: string, replacingInstallation = false) {
+function lockAccounts(root: string, { replacingInstallation = false, shared = false } = {}) {
   const fd = openSync(dirname(accountFile(root)), constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
   try {
-    if (!tryConfigLock(fd)) throw new Error('平台账号正在更新，请重试')
+    if (!tryConfigLock(fd, shared)) throw new Error('平台账号正在更新或开发工作树正在修改，请重试')
     if (!replacingInstallation && workspaceReplacementPending(root)) throw new Error('平台正在替换安装，请在事务结束后重试账号操作')
     return () => closeSync(fd)
   } catch (error) {
@@ -365,9 +365,14 @@ export function assertDeveloperEnrollmentComplete(root: string) {
 
 export async function withPlatformAccountChangesPaused<T>(root: string, replace: () => Promise<T>): Promise<T> {
   if (!lstatSync(dirname(accountFile(root)), { throwIfNoEntry: false })) return replace()
-  const unlock = lockAccounts(root, true)
+  const unlock = lockAccounts(root, { replacingInstallation: true })
   try {
     assertDeveloperEnrollmentComplete(root)
     return await replace()
   } finally { unlock() }
+}
+
+export async function withDeveloperWorkspaceWrite<T>(root: string, write: () => Promise<T>): Promise<T> {
+  const unlock = lockAccounts(root, { shared: true })
+  try { return await write() } finally { unlock() }
 }

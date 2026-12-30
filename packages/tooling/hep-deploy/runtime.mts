@@ -2,7 +2,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSyn
 import { dirname, join } from 'node:path'
 import { bundledGlibcWarnings, copyTree, run } from './fsutil.mts'
 import { managerHome } from '../../host/hep-context/contracts/manager-home.ts'
-import { bundlePaths, installedDshCli, installedDshRoot, installedToolBin } from './bundle-layout.mts'
+import { bundlePaths, installedDshCli, installedDshRoot, installedGitDirectory, installedToolBin } from './bundle-layout.mts'
 
 export interface InstalledRuntime {
   node: string
@@ -70,7 +70,7 @@ function writeInstalledRuntimeWrappers(bin: string, prefix: string, dataRoot: st
     'fi',
     'export LD_LIBRARY_PATH="$HARNESS_PROGRAM_ROOT/.hep/toolchain/installed/python/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"',
     'fi',
-    'export PATH="$(dirname -- "$HEP_NODE")${HEP_PYTHON:+:$(dirname -- "$HEP_PYTHON")}:$(dirname -- "$HEP_PNPM"):$HARNESS_PROGRAM_ROOT/.hep/toolchain/installed/git:$HARNESS_PROGRAM_ROOT/.hep/toolchain/installed/bin:$PATH"',
+    'export PATH="$(dirname -- "$HEP_NODE")${HEP_PYTHON:+:$(dirname -- "$HEP_PYTHON")}:$(dirname -- "$HEP_PNPM"):$HARNESS_PROGRAM_ROOT/' + installedGitDirectory + ':$HARNESS_PROGRAM_ROOT/' + installedToolBin + ':$PATH"',
     'hash -r 2>/dev/null || :',
     '. "$HARNESS_PROGRAM_ROOT/packages/tooling/hep-deploy/platform-support/runtime-env.sh" "${hep_installed_tool_scope:-all}" || return 2',
     'if [ -n "${BASH_VERSION:-}" ]; then hep_env_proxy "$@" || return 2; else hep_env_proxy --inherit || return 2; fi',
@@ -165,8 +165,9 @@ export function installRuntime(bundle: string, prefix: string, dataRoot: string)
 
   let git: string | undefined
   if (existsSync(join(offline, 'git'))) {
-    copyTree(join(offline, 'git'), join(runtime, 'git'))
-    git = join(runtime, 'git', 'git')
+    const directory = join(prefix, installedGitDirectory)
+    copyTree(join(offline, 'git'), directory)
+    git = join(directory, 'git')
     if (existsSync(git)) chmodSync(git, 0o755)
   }
   if (!git) throw new Error('安装包缺少可执行的 Git 客户端')

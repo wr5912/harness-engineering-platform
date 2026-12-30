@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process'
 import { existsSync, readdirSync, rmdirSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { developerBranch, developerRepositoryIds, platformDeveloper,
+import { developerBranch, developerRepositoryIds, platformDeveloper, withDeveloperWorkspaceWrite,
   type DeveloperBinding, type DeveloperBranchPlan, type DeveloperRepositoryId, type ReserveDeveloperBranches } from '../../hep-context/contracts/platform-account-store.ts'
 import { ensurePublicationParent } from '../../hep-context/contracts/migration-file.ts'
 import { resolveWorkspaceLocation, userHome } from '../../hep-context/contracts/paths.ts'
@@ -277,8 +277,16 @@ async function createPersonalBranch(repo: Remote, branch: string, commit: string
   confirm(repo.id, commit)
 }
 
-export async function developerRepositoryCommand(root: string, subject: string, id: DeveloperRepositoryId, action: string,
-  input: { message?: string; paths?: string[] }, signal: AbortSignal) {
+type DeveloperRepositoryInput = { message?: string; paths?: string[] }
+
+export function developerRepositoryCommand(root: string, subject: string, id: DeveloperRepositoryId, action: string,
+  input: DeveloperRepositoryInput, signal: AbortSignal) {
+  const execute = () => executeDeveloperRepositoryCommand(root, subject, id, action, input, signal)
+  return action === 'status' ? execute() : withDeveloperWorkspaceWrite(root, execute)
+}
+
+async function executeDeveloperRepositoryCommand(root: string, subject: string, id: DeveloperRepositoryId, action: string,
+  input: DeveloperRepositoryInput, signal: AbortSignal) {
   const account = platformDeveloper(root, subject)
   if (!account) throw new Error('该操作需要已绑定个人分支的开发者')
   const repo = location(root, id)
@@ -291,7 +299,7 @@ export async function developerRepositoryCommand(root: string, subject: string, 
   const identity = ['-c', 'user.name=' + author(user).name, '-c', 'user.email=' + author(user).email]
   switch (action) {
     case 'status':
-      return { branch, commit: await inRepo(['rev-parse', 'HEAD']), summary: await inRepo(['status', '--short']), project: repo.slug }
+      return { branch, commit: await inRepo(['rev-parse', 'HEAD']), summary: await inRepo(['--no-optional-locks', 'status', '--short']), project: repo.slug }
     case 'pull':
       await clean(repo, signal)
       await fetchBranch(repo, branch, signal)
