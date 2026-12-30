@@ -237,9 +237,16 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
   const list = JSON.parse(checked(instance(['ps', '--all']), '读取实例详情'))
   const row = list.instances.find((item: { name: string }) => item.name === name)
   assert.deepEqual(row.asset_status.loaded.unavailable_plugins, pluginRows)
+  // 发布预览与应用共用资产解析、插件组合校验和启动预检。
+  const previewRelease = (args: string[], label: string) => {
+    const started = performance.now()
+    const result = checked(instance([...args, '--dry-run'], instanceStartupTimeoutMs), label)
+    t.diagnostic(`${label}耗时 ${Math.round(performance.now() - started)} ms`)
+    return JSON.parse(result)
+  }
   const releaseCommand = (release: string) => {
     const args = ['reload', name, '--plugin-release', release]
-    const preview = JSON.parse(checked(instance([...args, '--dry-run']), '预览托管发布插件'))
+    const preview = previewRelease(args, '预览托管发布插件')
     return [...args, '--expected-asset-digest', preview.current_asset_digest,
       '--expected-generation-digest', preview.generation_digest, '--expected-plugin-profile', preview.plugin_profile.expected]
   }
@@ -267,7 +274,7 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
   assert.match(originalRelease, /^[a-f0-9]{64}$/u)
   assertPackageVersion('1.0.0')
   const shadowCommand = launchFor(shadow, initialSource, '--plugin-release', second)
-  const shadowPreview = JSON.parse(checked(instance([...shadowCommand, '--dry-run']), '预览未选实例的初始发布批次'))
+  const shadowPreview = previewRelease(shadowCommand, '预览未选实例的初始发布批次')
   const shadowLaunch = JSON.parse(checked(instance([...shadowCommand, '--expected-plugin-profile', shadowPreview.plugin_profile.expected],
     instanceStartupTimeoutMs), '启动使用同一插件不同版本的第二个实例'))
   const shadowBase = new URL(shadowLaunch.base_url), shadowContainer = scopedContainers(shadow)
