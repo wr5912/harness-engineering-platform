@@ -541,6 +541,55 @@ test('覆盖安装备份支持校验、还原和安装失败自动回退', async
       assert.equal((await installDeployment({ ...opts, resume: true })).status, 'installed')
       assert.equal(existsSync(operation), false)
     })
+    await t.test('首次复制未到回执阶段即失败时保留故障文件并恢复备份', async t => {
+      const current = readFileSync(join(dataRoot, 'workspace.json'), 'utf8')
+      const copy = fs.cpSync
+      const failure = t.mock.method(fs, 'cpSync', (source, destination, options) => {
+        if (source === fixture && destination === site) {
+          write(join(site, 'early-copy.txt'), '首轮复制的可追溯证据')
+          throw new Error('模拟安装回执生成前的复制故障')
+        }
+        return copy(source, destination, options)
+      })
+      syncBuiltinESMExports()
+      try {
+        await assert.rejects(installDeployment(opts), /已恢复原安装.*复制故障.*已保留/)
+        assert.equal(readFileSync(join(dataRoot, 'workspace.json'), 'utf8'), current)
+        const held = readdirSync(dirname(site))
+          .filter(name => name.startsWith(basename(operation) + '.purge-'))
+          .map(name => join(dirname(site), name, 'original/early-copy.txt')).find(existsSync)
+        assert.ok(held)
+        assert.equal(readFileSync(held, 'utf8'), '首轮复制的可追溯证据')
+        assert.equal(existsSync(operation), false)
+      } finally {
+        failure.mock.restore()
+        syncBuiltinESMExports()
+      }
+    })
+    await t.test('已登记的替换目录在私有清理中断后仍可续跑', async t => {
+      process.env.HEP_TEST_PREPARE_FAILURE = '3'
+      try { await assert.rejects(installDeployment({ ...opts, noRollback: true }), /操作在 installing 中止/) }
+      finally { delete process.env.HEP_TEST_PREPARE_FAILURE }
+      const remove = fs.rmSync
+      const interruption = t.mock.method(fs, 'rmSync', (path, options) => {
+        if (typeof path === 'string' && basename(path) === 'original' && dirname(path).startsWith(operation + '.purge-')) {
+          remove(join(path, bundlePaths.program, '.hep/state/installation.json'))
+          throw new Error('模拟替换目录清理中断')
+        }
+        return remove(path, options)
+      })
+      syncBuiltinESMExports()
+      try {
+        await assert.rejects(installDeployment({ ...opts, resume: true, noRollback: true }), /installing.*替换目录清理中断/)
+        assert.equal(existsSync(site), false)
+      } finally {
+        interruption.mock.restore()
+        syncBuiltinESMExports()
+      }
+      assert.equal((await installDeployment({ ...opts, resume: true, dryRun: true })).stage, 'installing')
+      assert.equal((await installDeployment({ ...opts, resume: true })).status, 'installed')
+      assert.equal(existsSync(operation), false)
+    })
   } finally { process.env.PATH = previousPath }
 })
 
