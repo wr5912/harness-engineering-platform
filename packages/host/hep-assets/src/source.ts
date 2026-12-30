@@ -549,18 +549,40 @@ export async function businessEdit(root: string, selector: string, edits: Record
   } finally { closeSync(descriptor) }
 }
 
-async function editBusinessAssets(root: string, selector: string, edits: Record<string, any>[], preview: boolean, signal?: AbortSignal) {
+function businessAssetEditDestination(root: string, selector: string, original: ReturnType<typeof assetLocation>, edit: Record<string, any>) {
+  if (edit.move_to === undefined) return original
+  if (typeof edit.move_to !== 'string' || !edit.move_to || edit.content === null || original.rel === 'harness.yaml') {
+    throw new AssetOperationError('invalid_request', '移动需要目标路径和完整正文，不能移动 Harness 声明或同时删除')
+  }
+  const target = assetLocation(root, selector, edit.move_to)
+  if (target.path === original.path) throw new AssetOperationError('invalid_request', '移动目标不能与原路径相同')
+  return target
+}
+
+function validateBusinessEditContent(original: string, target: string, before: Buffer | null, content: unknown): asserts content is string | null {
+  if (content === null) {
+    if (before === null) throw new AssetOperationError('invalid_request', '只能按原摘要删除已有文件')
+    if (target === 'harness.yaml') throw new AssetOperationError('invalid_request', '不能删除 Harness 声明')
+    return
+  }
+  if (typeof content !== 'string') throw new AssetOperationError('invalid_request', 'content 必须为文本或 null')
+  if (before !== null) {
+    const beforeContent = assetContent(before)
+    if (beforeContent === null || !assetText(original, beforeContent).editable) {
+      throw new AssetOperationError('read_only', '二进制、大文件或含凭据的只读预览不能覆盖源码')
+    }
+  }
+  if (!assetText(target, content).editable) throw new AssetOperationError('invalid_request', '凭据请通过运行配置维护')
+}
+
+function planBusinessAssetEdits(root: string, selector: string, edits: Record<string, any>[]) {
   if (!Array.isArray(edits) || !edits.length) throw new AssetOperationError('invalid_request', '缺少 edits')
   const paths = new Set<string>()
-  const rows = edits.map(edit => {
+  return edits.map(edit => {
     const original = assetLocation(root, selector, edit.path)
     if (original.source.tag) throw new AssetOperationError('read_only', 'Git tag 为只读快照，请编辑当前工作树')
+    const target = businessAssetEditDestination(root, selector, original, edit)
     const moved = edit.move_to !== undefined
-    if (moved && (typeof edit.move_to !== 'string' || !edit.move_to || edit.content === null || original.rel === 'harness.yaml')) {
-      throw new AssetOperationError('invalid_request', '移动需要目标路径和完整正文，不能移动 Harness 声明或同时删除')
-    }
-    const target = moved ? assetLocation(root, selector, edit.move_to) : original
-    if (moved && target.path === original.path) throw new AssetOperationError('invalid_request', '移动目标不能与原路径相同')
     for (const path of moved ? [original.path, target.path] : [original.path]) {
       if (paths.has(path)) throw new AssetOperationError('invalid_request', '同一次写入不能包含重复或交叉路径')
       paths.add(path)
@@ -569,81 +591,104 @@ async function editBusinessAssets(root: string, selector: string, edits: Record<
     const before = existsSync(original.file) ? readFileSync(original.file) : null
     if (edit.expected_sha256 !== (before === null ? null : sha256(before))) throw new AssetOperationError('conflict', '资产已变化，请重新读取后保存')
     if (moved && (before === null || existsSync(target.file))) throw new AssetOperationError('conflict', '移动来源不存在或目标已存在，请重新读取')
-    if (edit.content === null && before === null) throw new AssetOperationError('invalid_request', '只能按原摘要删除已有文件')
-    if (edit.content !== null && typeof edit.content !== 'string') throw new AssetOperationError('invalid_request', 'content 必须为文本或 null')
-    const beforeContent = before === null ? null : assetContent(before)
-    if (before !== null && edit.content !== null && (beforeContent === null || !assetText(original.rel, beforeContent).editable)) {
-      throw new AssetOperationError('read_only', '二进制、大文件或含凭据的只读预览不能覆盖源码')
-    }
-    if (edit.content !== null) {
-      if (!assetText(target.rel, edit.content).editable) throw new AssetOperationError('invalid_request', '凭据请通过运行配置维护')
-    } else if (target.rel === 'harness.yaml') throw new AssetOperationError('invalid_request', '不能删除 Harness 声明')
-    return { ...target, original, moved, before, mode: before === null ? undefined : lstatSync(original.file).mode & 0o777, content: edit.content as string | null }
+    const content: unknown = edit.content
+    validateBusinessEditContent(original.rel, target.rel, before, content)
+    return { ...target, original, moved, before, mode: before === null ? undefined : lstatSync(original.file).mode & 0o777, content }
   })
+}
+
+type PlannedBusinessAssetEdit = ReturnType<typeof planBusinessAssetEdits>[number]
+
+function validateEditedEvaluation(row: PlannedBusinessAssetEdit, signal?: AbortSignal) {
+  if (row.rel !== 'evaluation.md' || row.content === null) return
+  const before = row.original.rel === 'evaluation.md' ? row.before : null
+  try {
+    const parsed = parseEvaluationDocument(row.content, signal)
+    const existing = before ? parseEvaluationDocument(before.toString('utf8'), signal).catalog : []
+    validateCaseIds(existing, parsed.catalog)
+  } catch (error) {
+    throw new AssetOperationError(error instanceof EvaluationContractError ? error.code : 'invalid_request', (error as Error).message)
+  }
+}
+
+function validateEditedHarness(row: PlannedBusinessAssetEdit) {
+  if (row.rel !== 'harness.yaml') return
+  let harness: Record<string, any>
+  try { harness = load(row.content!) as Record<string, any> }
+  catch { throw new AssetOperationError('invalid_request', '草稿格式无效', { path: row.path, checker: 'js-yaml', reason: 'Harness YAML 语法无效；未执行源码' }) }
+  if (harness?.agent?.id !== row.source.agent_id) throw new AssetOperationError('invalid_request', 'Harness 的智能体 ID 不能改变')
+  try { validateAuthoredBusinessHarness(row.source.business_repository, harness, row.path) }
+  catch (error) { throw new AssetOperationError('invalid_request', (error as Error).message) }
+}
+
+function verifyBusinessEditBeforeWrite(root: string, selector: string, row: PlannedBusinessAssetEdit, signal?: AbortSignal) {
+  assetLocation(root, selector, row.original.path)
+  assetLocation(root, selector, row.path)
+  validateEditedEvaluation(row, signal)
+  validateEditedHarness(row)
+  const current = existsSync(row.original.file) ? readFileSync(row.original.file) : null
+  if ((current === null ? null : sha256(current)) !== (row.before === null ? null : sha256(row.before))) {
+    throw new AssetOperationError('conflict', '资产已变化，请重新读取后保存')
+  }
+  if (row.moved && existsSync(row.file)) throw new AssetOperationError('conflict', '移动目标已变化，请重新读取后保存')
+}
+
+function revertBusinessAssetEdit(root: string, row: PlannedBusinessAssetEdit) {
+  if (row.content === null) {
+    if (!existsSync(row.file)) atomicWrite(root, row.file, row.before!, row.mode)
+    return
+  }
+  if (!existsSync(row.file) || sha256(readFileSync(row.file)) !== sha256(row.content)) return
+  if (row.moved) {
+    if (!existsSync(row.original.file)) atomicWrite(root, row.original.file, row.before!, row.mode)
+    rmSync(row.file)
+  } else if (row.before === null) rmSync(row.file)
+  else atomicWrite(root, row.file, row.before, row.mode)
+}
+
+function writeBusinessAssetEdit(root: string, row: PlannedBusinessAssetEdit, createdDirectories: Set<string>) {
+  if (row.content === null) {
+    rmSync(row.file)
+    return
+  }
+  for (let directory = dirname(row.file); !existsSync(directory); directory = dirname(directory)) {
+    createdDirectories.add(directory)
+  }
+  atomicWrite(root, row.file, row.content, row.mode)
+}
+
+function verifyPersistedBusinessAssetEdit(row: PlannedBusinessAssetEdit) {
+  const current = existsSync(row.file) ? sha256(readFileSync(row.file)) : null
+  if (current !== (row.content === null ? null : sha256(row.content)) || row.moved && existsSync(row.original.file)) {
+    throw new AssetOperationError('conflict', '保存后回读发现变化，请核对业务仓中的实际内容')
+  }
+}
+
+function persistBusinessAssetEdits(root: string, rows: PlannedBusinessAssetEdit[]) {
+  const written: PlannedBusinessAssetEdit[] = []
+  const createdDirectories = new Set<string>()
+  try {
+    for (const row of rows) {
+      writeBusinessAssetEdit(root, row, createdDirectories)
+      written.push(row)
+      if (row.moved) rmSync(row.original.file)
+    }
+    for (const row of written) verifyPersistedBusinessAssetEdit(row)
+  } catch (error) {
+    for (const row of written.reverse()) revertBusinessAssetEdit(root, row)
+    for (const directory of [...createdDirectories].sort((left, right) => right.length - left.length)) {
+      try { rmdirSync(directory) } catch { /* 保留仍包含文件的目录。 */ }
+    }
+    throw error
+  }
+}
+
+async function editBusinessAssets(root: string, selector: string, edits: Record<string, any>[], preview: boolean, signal?: AbortSignal) {
+  const rows = planBusinessAssetEdits(root, selector, edits)
   await validateAssetSyntax(rows.map(row => ({ rel: row.path, content: row.content })), signal)
   if (signal?.aborted) throw new AssetOperationError('aborted', '草稿保存已取消')
-  for (const row of rows) {
-    assetLocation(root, selector, row.original.path)
-    assetLocation(root, selector, row.path)
-    if (row.rel === 'evaluation.md' && row.content !== null) {
-      const before = row.original.rel === 'evaluation.md' ? row.before : null
-      try {
-        const parsed = parseEvaluationDocument(row.content, signal)
-        const existing = before ? parseEvaluationDocument(before.toString('utf8'), signal).catalog : []
-        validateCaseIds(existing, parsed.catalog)
-      } catch (error) {
-        throw new AssetOperationError(error instanceof EvaluationContractError ? error.code : 'invalid_request', (error as Error).message)
-      }
-    }
-    if (row.rel === 'harness.yaml') {
-      let harness: Record<string, any>
-      try { harness = load(row.content!) as Record<string, any> }
-      catch { throw new AssetOperationError('invalid_request', '草稿格式无效', { path: row.path, checker: 'js-yaml', reason: 'Harness YAML 语法无效；未执行源码' }) }
-      if (harness?.agent?.id !== row.source.agent_id) throw new AssetOperationError('invalid_request', 'Harness 的智能体 ID 不能改变')
-      try { validateAuthoredBusinessHarness(row.source.business_repository, harness, row.path) }
-      catch (error) { throw new AssetOperationError('invalid_request', (error as Error).message) }
-    }
-    const current = existsSync(row.original.file) ? readFileSync(row.original.file) : null
-    if ((current === null ? null : sha256(current)) !== (row.before === null ? null : sha256(row.before))) {
-      throw new AssetOperationError('conflict', '资产已变化，请重新读取后保存')
-    }
-    if (row.moved && existsSync(row.file)) throw new AssetOperationError('conflict', '移动目标已变化，请重新读取后保存')
-  }
-  if (!preview) {
-    const written: typeof rows = []
-    const createdDirectories = new Set<string>()
-    try {
-      for (const row of rows) {
-        if (row.content === null) rmSync(row.file)
-        else {
-          for (let directory = dirname(row.file); !existsSync(directory); directory = dirname(directory)) createdDirectories.add(directory)
-          atomicWrite(root, row.file, row.content, row.mode)
-        }
-        written.push(row)
-        if (row.moved) rmSync(row.original.file)
-      }
-      for (const row of written) {
-        const current = existsSync(row.file) ? sha256(readFileSync(row.file)) : null
-        if (current !== (row.content === null ? null : sha256(row.content)) || row.moved && existsSync(row.original.file)) {
-          throw new AssetOperationError('conflict', '保存后回读发现变化，请核对业务仓中的实际内容')
-        }
-      }
-    } catch (error) {
-      for (const row of written.reverse()) {
-        if (row.content === null) { if (!existsSync(row.file)) atomicWrite(root, row.file, row.before!, row.mode); continue }
-        if (!existsSync(row.file) || sha256(readFileSync(row.file)) !== sha256(row.content)) continue
-        if (row.moved) {
-          if (!existsSync(row.original.file)) atomicWrite(root, row.original.file, row.before!, row.mode)
-          rmSync(row.file)
-        } else if (row.before === null) rmSync(row.file)
-        else atomicWrite(root, row.file, row.before, row.mode)
-      }
-      for (const directory of [...createdDirectories].sort((left, right) => right.length - left.length)) {
-        try { rmdirSync(directory) } catch {   }
-      }
-      throw error
-    }
-  }
+  for (const row of rows) verifyBusinessEditBeforeWrite(root, selector, row, signal)
+  if (!preview) persistBusinessAssetEdits(root, rows)
   return { written: rows.map(row => ({ path: row.path, sha256: row.content === null ? null : sha256(row.content),
       ...(row.moved ? { previous_path: row.original.path } : {}), ...(row.content === null ? { deleted: true } : {}) })),
     edits: rows.map(row => {

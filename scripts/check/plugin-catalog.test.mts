@@ -89,26 +89,30 @@ test('评测存储和工作区路径使用已声明的冷 CLI 入口', () => {
 
 test('评测域维护命令只从产品 CLI 加载', () => {
   const old = 'packages/tooling/hep-deploy/platform-support/store/evaluation-import-cli.mts'
-  const current = 'apps/cli/evaluation-import.mts'
+  const current = 'apps/cli/evaluation-maintenance.mts'
   const launcher = 'apps/cli/hep.mts'
   const inspect = (files: Map<string, Buffer | undefined>) =>
     checkProductCli(path => files.has(path) ? files.get(path) : readOptional(path))
   assert.ok(inspect(new Map([[old, Buffer.from('export {}')]])).some(issue => issue.path === old))
+  assert.ok(inspect(new Map([['apps/cli/evaluation-import.mts', Buffer.from('export {}')]]))
+    .some(issue => issue.path === 'apps/cli/evaluation-import.mts'))
   assert.ok(inspect(new Map([[current, undefined]])).some(issue => issue.path === current))
-  const reverted = read(launcher).toString().replace("join(CLI_ROOT, 'evaluation-import.mts')",
+  const reverted = read(launcher).toString().replace("join(CLI_ROOT, 'evaluation-maintenance.mts')",
     "join(PLATFORM_ROOT, 'store/evaluation-import-cli.mts')")
   assert.ok(inspect(new Map([[launcher, Buffer.from(reverted)]])).some(issue => issue.path === launcher))
 })
 
 test('业务控制域维护命令只从产品 CLI 加载', () => {
   const old = 'packages/tooling/hep-deploy/platform-support/store/business-import-cli.mts'
-  const current = 'apps/cli/business-import.mts'
+  const current = 'apps/cli/business-reconcile.mts'
   const launcher = 'apps/cli/hep.mts'
   const inspect = (files: Map<string, Buffer | undefined>) =>
     checkProductCli(path => files.has(path) ? files.get(path) : readOptional(path))
   assert.ok(inspect(new Map([[old, Buffer.from('export {}')]])).some(issue => issue.path === old))
+  assert.ok(inspect(new Map([['apps/cli/business-import.mts', Buffer.from('export {}')]]))
+    .some(issue => issue.path === 'apps/cli/business-import.mts'))
   assert.ok(inspect(new Map([[current, undefined]])).some(issue => issue.path === current))
-  const reverted = read(launcher).toString().replace("join(CLI_ROOT, 'business-import.mts')",
+  const reverted = read(launcher).toString().replace("join(CLI_ROOT, 'business-reconcile.mts')",
     "join(PLATFORM_ROOT, 'store/business-import-cli.mts')")
   assert.ok(inspect(new Map([[launcher, Buffer.from(reverted)]])).some(issue => issue.path === launcher))
 })

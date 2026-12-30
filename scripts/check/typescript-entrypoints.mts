@@ -446,17 +446,34 @@ function checkSharedTestSupport(read: Context['read'], allFiles: readonly string
 function checkMaintenanceEntrypoints(read: Context['read']): Finding[] {
   const prepare = 'packages/tooling/hep-deploy/mcp-store-prepare.mts'
   const registry = 'apps/cli/mcp-registry.mts'
-  const imports = ['evaluation', 'business']
-  const required = [prepare, registry, ...imports.map(name => `apps/cli/${name}-import.mts`)]
-    .flatMap(path => read(path) ? [] : [{ path, message: '缺少维护入口' }])
-  const retired = imports.map(name => `packages/tooling/hep-deploy/platform-support/store/${name}-import-cli.mts`)
-    .filter(path => read(path)).map(path => ({ path, message: '数据导入维护入口由产品 CLI 提供' }))
+  const launcher = 'apps/cli/hep.mts'
+  const source = read(launcher)?.toString('utf8') ?? ''
+  const findings: Finding[] = []
+  for (const path of [prepare, registry]) {
+    if (!read(path)) findings.push({ path, message: '缺少维护入口' })
+  }
+  for (const { domain, file, routes } of [
+    { domain: 'evaluation', file: 'evaluation-maintenance.mts', routes: 2 },
+    { domain: 'business', file: 'business-reconcile.mts', routes: 1 },
+  ]) {
+    const path = `apps/cli/${file}`
+    if (!read(path)) findings.push({ path, message: '缺少维护入口' })
+    const oldApplication = `${domain}-import.mts`
+    const oldStore = `store/${domain}-import-cli.mts`
+    for (const retired of [`apps/cli/${oldApplication}`, `platform/${oldStore}`,
+      `packages/tooling/hep-deploy/platform-support/${oldStore}`]) {
+      if (read(retired)) findings.push({ path: retired, message: '数据导入入口已退役' })
+    }
+    if (source.includes(oldApplication) || source.includes(oldStore)
+      || source.split(`join(CLI_ROOT, '${file}')`).length !== routes + 1) {
+      findings.push({ path: launcher, message: `维护命令须调用当前入口 ${path}` })
+    }
+  }
   const callers = [
     ['packages/tooling/hep-deploy/profile/prepare.mts', prepare, "'platform/mcp-store-prepare.mts'"],
-    ['apps/cli/hep.mts', "join(CLI_ROOT, 'mcp-registry.mts')", 'store/mcp-credentials-cli.mts'],
-    ...imports.map(name => ['apps/cli/hep.mts', `join(CLI_ROOT, '${name}-import.mts')`, `store/${name}-import-cli.mts`]),
+    [launcher, "join(CLI_ROOT, 'mcp-registry.mts')", 'store/mcp-credentials-cli.mts'],
   ]
-  return [...required, ...retired, ...callers.flatMap(([path, target, retired]) => {
+  return [...findings, ...callers.flatMap(([path, target, retired]) => {
     const source = read(path)?.toString('utf8') ?? ''
     return source.includes(target) && !source.includes(retired) ? [] : [{ path, message: `维护命令须调用当前入口 ${target}` }]
   })]
@@ -549,7 +566,7 @@ function checkHostPostgresEntrypoints(read: Context['read']): Finding[] {
   return findings
 }
 
-export function checkProductCli(read: Context['read'], allFiles: readonly string[] = []): Finding[] {
+function checkCoreCliEntrypoints(read: Context['read'], launcher: string): Finding[] {
   const findings: Finding[] = []
   const base = [
     '#!/usr/bin/env bash',
@@ -562,7 +579,6 @@ export function checkProductCli(read: Context['read'], allFiles: readonly string
   }
   if (read('platform/hep.mts')) findings.push({ path: 'platform/hep.mts', message: '旧 CLI 分派实现已迁移到 apps/cli' })
   const config = 'apps/cli/config.mts', retiredConfig = 'platform/env/cli.mts', configDispatcher = 'apps/cli/hep.mts'
-  const launcher = read(configDispatcher)?.toString('utf8') ?? ''
   if (!launcher.includes("join(CLI_ROOT, 'paths.mts')") || launcher.includes('paths-cli.mts')) {
     findings.push({ path: configDispatcher, message: '产品 paths 命令须分派到应用的 TypeScript 入口' })
   }
@@ -571,6 +587,12 @@ export function checkProductCli(read: Context['read'], allFiles: readonly string
   if (!launcher.includes("join(CLI_ROOT, 'config.mts')")) {
     findings.push({ path: configDispatcher, message: `配置命令须使用 ${config}` })
   }
+  return findings
+}
+
+export function checkProductCli(read: Context['read'], allFiles: readonly string[] = []): Finding[] {
+  const launcher = read('apps/cli/hep.mts')?.toString('utf8') ?? ''
+  const findings = checkCoreCliEntrypoints(read, launcher)
   findings.push(...checkEngineeringScripts(read, launcher))
   findings.push(...checkSharedTestSupport(read, allFiles))
   findings.push(...checkMaintenanceEntrypoints(read))
@@ -597,15 +619,6 @@ export function checkProductCli(read: Context['read'], allFiles: readonly string
   findings.push(...checkNativeManagerArtifacts(read))
   findings.push(...checkPlatformLifecycleEntrypoint(read, launcher))
   findings.push(...checkCliWorkspaceDeclaration(read))
-  for (const [name, domain, routes] of [['evaluation', '评测域', 2], ['business', '业务控制域', 1]] as const) {
-    const current = `apps/cli/${name}-import.mts`
-    const retired = `store/${name}-import-cli.mts`
-    if (read(`platform/${retired}`)) findings.push({ path: `platform/${retired}`, message: `${domain}维护入口已迁移到 apps/cli` })
-    if (!read(current)) findings.push({ path: current, message: `缺少${domain}维护的 TypeScript 入口` })
-    if (launcher.includes(retired) || launcher.split(`join(CLI_ROOT, '${name}-import.mts')`).length !== routes + 1) {
-      findings.push({ path: configDispatcher, message: `${domain}维护命令须共用产品 CLI 入口` })
-    }
-  }
   const retiredModelCli = 'packages/runtime/hep-business-runtime/adapter/managed-launch-model-policy.mts'
   if (read(retiredModelCli)) findings.push({ path: retiredModelCli, message: '模型策略使用生产读取合同，测试专用命令已退役' })
   for (const entry of ['apps/cli/agent.mts', 'apps/cli/agent-management.mts']) {

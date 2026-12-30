@@ -215,25 +215,36 @@ async function launchManagedCandidate(program: string, dataRoot: string, launch:
   return report
 }
 
+type ReloadPreflight = Awaited<ReturnType<typeof preflightUp>>
+
+function verifyMcpReloadSource(launch: Up, mcpSync: ReloadPreflight['mcpSync']) {
+  if (!mcpSync) return
+  const current = syncRegisteredSourceMcp(launch.options.reload_manifest!, launch.directory, launch.contract)
+  if (current.before_digest !== mcpSync.before_digest || current.after_digest !== mcpSync.after_digest) {
+    throw new Error('MCP 运行或来源配置已变化，请重新预览重载')
+  }
+}
+
+async function retainReloadBackup(launch: Up, dataRoot: string, mcpSync: ReloadPreflight['mcpSync'], signal: AbortSignal) {
+  const { options, authority, contract, name } = launch
+  if (!launch.current || !options.replace) return
+  if (options.plugin_release === undefined && !mcpSync?.changed) return
+  return retainManagedPluginLaunch(authority, dataRoot, name, contract.harness_schema_version, mcpSync, signal)
+}
+
 async function startManagedUp(program: string, dataRoot: string, launch: Up, descriptor: number, signal: AbortSignal) {
-  const { authority, options, contract, name } = launch
+  const { authority, options, contract } = launch
   const preflight = await preflightUp(program, dataRoot, launch, signal)
   const edit = options.native_mcp_home_edit
   const transaction = edit ? prepareNativeMcpHomeTransaction(authority, edit.request, edit.receipt.digest, AbortSignal.timeout(1_500_000)) : undefined
-  const backup = launch.current && options.replace && (options.plugin_release !== undefined || preflight.mcpSync?.changed)
-    ? await retainManagedPluginLaunch(authority, dataRoot, name, contract.harness_schema_version, preflight.mcpSync, signal) : undefined
+  const backup = await retainReloadBackup(launch, dataRoot, preflight.mcpSync, signal)
   if (preflight.mcpSync?.changed && !backup) throw new Error('无法核验原装载与 MCP 回退依据，未执行重载')
   let replaced: Awaited<ReturnType<typeof replaceContainer>>
   let stopRequested = false
   let mcpWritten = false
   try {
     const { mcpSync } = preflight
-    if (mcpSync) {
-      const current = syncRegisteredSourceMcp(options.reload_manifest!, launch.directory, contract)
-      if (current.before_digest !== mcpSync.before_digest || current.after_digest !== mcpSync.after_digest) {
-        throw new Error('MCP 运行或来源配置已变化，请重新预览重载')
-      }
-    }
+    verifyMcpReloadSource(launch, mcpSync)
     if (preflight.digest !== undefined) noteReload(launch, 'running', '正在重载；连接中断后请核对实际回执，不自动重试')
     replaced = await replaceContainer(dataRoot, launch, signal, () => { stopRequested = true })
     await assertPortReady(dataRoot, launch, signal)
@@ -285,6 +296,20 @@ async function maintainImageReferences(program: string, dataRoot: string, descri
   }
 }
 
+function reportPluginRecoveryFailure(launch: Up, error: ManagedPluginRecoveryError): never {
+  if (error.restored) throw error
+  const previous = launch.options.reload_manifest
+  if (previous) {
+    try {
+      const current = launch.registry.read(launch.directory)
+      if (isDeepStrictEqual(managedInstanceRegistrationIdentity(current), managedInstanceRegistrationIdentity(previous))) {
+        noteReload(launch, 'unknown', '停止或恢复结果尚未核实，已保留原启动依据')
+      }
+    } catch { /* 备份已保留。登记不可达时继续报告恢复状态未知。 */ }
+  }
+  throw new UncertainManagedReplacement(error.message, { cause: error })
+}
+
 export async function executeManagedUp(program: string, dataRoot: string, launch: Up, descriptor: number, signal: AbortSignal, stage: Stage) {
   const attempted: number[] = []
   let maintain = true
@@ -293,19 +318,7 @@ export async function executeManagedUp(program: string, dataRoot: string, launch
   } catch (error) {
     if (error instanceof UnconfirmedManagedUnload) console.error(redactInstanceText(JSON.stringify(error.report)))
     maintain = !(error instanceof LaunchConfirmationError && !attempted.length)
-    if (error instanceof ManagedPluginRecoveryError) {
-      if (error.restored) throw error
-      if (launch.options.reload_manifest) {
-        try {
-          const current = launch.registry.read(launch.directory)
-          if (isDeepStrictEqual(managedInstanceRegistrationIdentity(current),
-            managedInstanceRegistrationIdentity(launch.options.reload_manifest))) {
-            noteReload(launch, 'unknown', '停止或恢复结果尚未核实，已保留原启动依据')
-          }
-        } catch { /* 备份已保留。登记不可达时继续报告恢复状态未知。 */ }
-      }
-      throw new UncertainManagedReplacement(error.message, { cause: error })
-    }
+    if (error instanceof ManagedPluginRecoveryError) reportPluginRecoveryFailure(launch, error)
     if (maintain) await recoverFailedUp(dataRoot, launch, error)
     throw error
   } finally {

@@ -37,109 +37,7 @@ function shellQuote(value: string): string {
   return "'" + value.replaceAll("'", "'\"'\"'") + "'"
 }
 
-export function installRuntime(bundle: string, prefix: string, dataRoot: string): InstalledRuntime {
-  const offline = join(bundle, bundlePaths.offline)
-  const runtime = join(prefix, '.hep/toolchain/installed')
-  const bin = join(prefix, installedToolBin)
-  mkdirSync(runtime, { recursive: true })
-  mkdirSync(bin, { recursive: true })
-  const warnings: string[] = []
-
-  const nodeDirectory = join(runtime, 'node')
-  const nodeArchive = firstFile(join(offline, 'node'), '.tar.xz')
-  if (nodeArchive) {
-    mkdirSync(nodeDirectory, { recursive: true })
-    run('tar', ['-xJf', nodeArchive, '-C', nodeDirectory, '--strip-components=1'], { timeout: 0 })
-  } else if (existsSync(join(offline, 'node', 'bin', 'node'))) {
-    copyTree(join(offline, 'node'), nodeDirectory)
-  } else {
-    throw new Error('安装包缺少 Node.js ^24.22.3 || >=26.13.1 运行时')
-  }
-  const node = join(nodeDirectory, 'bin', 'node')
-  if (!existsSync(node)) throw new Error('包内 Node 运行时缺少 bin/node')
-
-  let pnpm: string | undefined
-  if (existsSync(join(offline, 'pnpm'))) {
-    copyTree(join(offline, 'pnpm'), join(runtime, 'pnpm'))
-    pnpm = join(runtime, 'pnpm', 'bin', 'pnpm')
-    // npm 全局前缀中的 bin 可能被资源收集器解引用；从包声明重建可迁移入口。
-    const packageRoot = join(runtime, 'pnpm/lib/node_modules/pnpm')
-    const packageJson = join(packageRoot, 'package.json')
-    if (existsSync(packageJson)) {
-      const pkg = JSON.parse(readFileSync(packageJson, 'utf8'))
-      const entry = typeof pkg.bin === 'string' ? pkg.bin : pkg.bin?.pnpm
-      if (!entry || !existsSync(join(packageRoot, entry))) throw Error('离线 pnpm 包缺少 package.json 声明的运行入口')
-      mkdirSync(dirname(pnpm), { recursive: true })
-      writeFileSync(pnpm, `#!/bin/sh\nBASE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\nexec "$BASE/../../node/bin/node" "$BASE/../lib/node_modules/pnpm/${entry}" "$@"\n`, { mode: 0o755 })
-    }
-    if (existsSync(pnpm)) chmodSync(pnpm, 0o755)
-  }
-  if (!pnpm || !existsSync(pnpm)) {
-    throw new Error('安装包缺少可用的 pnpm')
-  }
-
-  let git: string | undefined
-  if (existsSync(join(offline, 'git'))) {
-    copyTree(join(offline, 'git'), join(runtime, 'git'))
-    git = join(runtime, 'git', 'git')
-    if (existsSync(git)) chmodSync(git, 0o755)
-  }
-  if (!git) throw new Error('安装包缺少可执行的 Git 客户端')
-  const gitVersion = toolVersion(git, ['--version'], undefined, warnings)
-
-  let dsh: string | undefined
-  if (existsSync(join(offline, 'dsh'))) {
-    const destination = join(prefix, installedDshRoot)
-    copyTree(join(offline, 'dsh'), destination)
-    ensureDshScopeLink(destination)
-    const candidate = join(prefix, installedDshCli)
-    if (existsSync(candidate)) dsh = candidate
-  }
-  if (!dsh) throw new Error('安装包缺少已构建的 DSH CLI')
-  if (existsSync(join(offline, 'standard-node'))) copyTree(join(offline, 'standard-node'), join(runtime, 'standard-node'))
-
-  let python = ''
-  const portable = join(offline, 'python')
-  const pythonTar = firstFile(portable, '.tar.gz')
-  if (pythonTar) {
-    mkdirSync(join(runtime, 'python'), { recursive: true })
-    run('tar', ['-xzf', pythonTar, '-C', join(runtime, 'python'), '--strip-components=1'], { timeout: 0 })
-    python = join(runtime, 'python', 'bin', 'python3')
-  } else if (existsSync(join(portable, 'bin', 'python3'))) {
-    copyTree(portable, join(runtime, 'python'))
-    python = join(runtime, 'python', 'bin', 'python3')
-  }
-  if (!python || !existsSync(python)) throw new Error('安装包缺少可移植 Python 3.10+')
-  warnings.push(...bundledGlibcWarnings(join(runtime, 'python')))
-
-  const pathParts: string[] = [join(nodeDirectory, 'bin')]
-  if (pnpm) pathParts.push(dirname(pnpm))
-  pathParts.push(dirname(git))
-  pathParts.push(dirname(python))
-  pathParts.push(bin)
-  const pythonSite = existsSync(join(portable, 'site')) ? join(portable, 'site') : join(runtime, 'python/site')
-  const pythonPath = join(runtime, 'python-site')
-  if (existsSync(pythonSite)) copyTree(pythonSite, pythonPath)
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    HARNESS_PROGRAM_ROOT: prefix,
-    HARNESS_ASSET_ROOT: dataRoot,
-    HARNESS_MANAGER_DSH_HOME: managerHome(dataRoot, { ...process.env, HARNESS_MANAGER_DSH_HOME: undefined }),
-    HARNESS_PYTHON: python,
-    HEP_NODE: node,
-    HARNESS_NODE: node,
-    HEP_PYTHON: python,
-    HEP_LFX_PYTHON: python,
-    HEP_PNPM: pnpm,
-    HEP_ENV_ACTIVE: '1',
-    HEP_ENV_VERSION: '1',
-    HEP_OFFLINE: '1',
-    PYTHONHOME: join(runtime, 'python'),
-    LD_LIBRARY_PATH: [join(runtime, 'python', 'lib'), process.env.LD_LIBRARY_PATH].filter(Boolean).join(':'),
-    PATH: [...pathParts, process.env.PATH || ''].join(':'),
-  }
-  if (dsh) env.HEP_DSH = dsh
-  if (pythonPath) env.PYTHONPATH = [pythonPath, process.env.PYTHONPATH].filter(Boolean).join(':')
+function writeInstalledRuntimeWrappers(bin: string, prefix: string, dataRoot: string, assistantHome: string) {
   const envFile = join(bin, 'hep-env.sh')
   const lines = [
     '# 由安装器生成；路径随程序目录移动，启动地址由数据工作区维护。',
@@ -147,7 +45,7 @@ export function installRuntime(bundle: string, prefix: string, dataRoot: string)
     'export HEP_ROOT',
     `export HARNESS_PROGRAM_ROOT=\${HEP_ROOT:-${shellQuote(prefix)}}`,
     `export HARNESS_ASSET_ROOT=\${HARNESS_ASSET_ROOT:-${shellQuote(dataRoot)}}`,
-    `export HARNESS_MANAGER_DSH_HOME=${shellQuote(env.HARNESS_MANAGER_DSH_HOME!)}`,
+    `export HARNESS_MANAGER_DSH_HOME=${shellQuote(assistantHome)}`,
     'export HEP_NODE=${HEP_NODE:-${HARNESS_NODE:-"$HARNESS_PROGRAM_ROOT/.hep/toolchain/installed/node/bin/node"}}',
     'case "$HEP_NODE" in /*) ;; *) HEP_NODE="$PWD/$HEP_NODE" ;; esac',
     'export HARNESS_NODE="$HEP_NODE"',
@@ -179,7 +77,6 @@ export function installRuntime(bundle: string, prefix: string, dataRoot: string)
   ]
   writeFileSync(envFile, lines.join('\n') + '\n', { mode: 0o644 })
 
-
   const dshPath = join(bin, 'dsh')
   const dshWrapper = `#!/bin/sh
 BASE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -194,6 +91,123 @@ exec "$BASE/../../../../packages/tooling/hep-deploy/platform-support/dsh-platfor
 `
   writeFileSync(join(bin, 'hep-start'), startWrapper, { mode: 0o755 })
   chmodSync(dshPath, 0o755)
+}
+
+function installOfflineNode(offline: string, runtime: string) {
+  const nodeDirectory = join(runtime, 'node')
+  const nodeArchive = firstFile(join(offline, 'node'), '.tar.xz')
+  if (nodeArchive) {
+    mkdirSync(nodeDirectory, { recursive: true })
+    run('tar', ['-xJf', nodeArchive, '-C', nodeDirectory, '--strip-components=1'], { timeout: 0 })
+  } else if (existsSync(join(offline, 'node', 'bin', 'node'))) {
+    copyTree(join(offline, 'node'), nodeDirectory)
+  } else {
+    throw new Error('安装包缺少 Node.js ^24.22.3 || >=26.13.1 运行时')
+  }
+  const node = join(nodeDirectory, 'bin', 'node')
+  if (!existsSync(node)) throw new Error('包内 Node 运行时缺少 bin/node')
+  return node
+}
+
+function installOfflinePnpm(offline: string, runtime: string) {
+  let pnpm: string | undefined
+  if (existsSync(join(offline, 'pnpm'))) {
+    copyTree(join(offline, 'pnpm'), join(runtime, 'pnpm'))
+    pnpm = join(runtime, 'pnpm', 'bin', 'pnpm')
+    // npm 全局前缀中的 bin 可能被资源收集器解引用；从包声明重建可迁移入口。
+    const packageRoot = join(runtime, 'pnpm/lib/node_modules/pnpm')
+    const packageJson = join(packageRoot, 'package.json')
+    if (existsSync(packageJson)) {
+      const pkg = JSON.parse(readFileSync(packageJson, 'utf8'))
+      const entry = typeof pkg.bin === 'string' ? pkg.bin : pkg.bin?.pnpm
+      if (!entry || !existsSync(join(packageRoot, entry))) throw Error('离线 pnpm 包缺少 package.json 声明的运行入口')
+      mkdirSync(dirname(pnpm), { recursive: true })
+      writeFileSync(pnpm, `#!/bin/sh\nBASE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\nexec "$BASE/../../node/bin/node" "$BASE/../lib/node_modules/pnpm/${entry}" "$@"\n`, { mode: 0o755 })
+    }
+    if (existsSync(pnpm)) chmodSync(pnpm, 0o755)
+  }
+  if (!pnpm || !existsSync(pnpm)) {
+    throw new Error('安装包缺少可用的 pnpm')
+  }
+  return pnpm
+}
+
+function installOfflinePython(offline: string, runtime: string) {
+  let python = ''
+  const portable = join(offline, 'python')
+  const pythonTar = firstFile(portable, '.tar.gz')
+  if (pythonTar) {
+    mkdirSync(join(runtime, 'python'), { recursive: true })
+    run('tar', ['-xzf', pythonTar, '-C', join(runtime, 'python'), '--strip-components=1'], { timeout: 0 })
+    python = join(runtime, 'python', 'bin', 'python3')
+  } else if (existsSync(join(portable, 'bin', 'python3'))) {
+    copyTree(portable, join(runtime, 'python'))
+    python = join(runtime, 'python', 'bin', 'python3')
+  }
+  if (!python || !existsSync(python)) throw new Error('安装包缺少可移植 Python 3.10+')
+  const warnings = bundledGlibcWarnings(join(runtime, 'python'))
+  const pythonSite = existsSync(join(portable, 'site')) ? join(portable, 'site') : join(runtime, 'python/site')
+  const pythonPath = join(runtime, 'python-site')
+  if (existsSync(pythonSite)) copyTree(pythonSite, pythonPath)
+  return { python, pythonPath, warnings }
+}
+
+export function installRuntime(bundle: string, prefix: string, dataRoot: string): InstalledRuntime {
+  const offline = join(bundle, bundlePaths.offline)
+  const runtime = join(prefix, '.hep/toolchain/installed')
+  const bin = join(prefix, installedToolBin)
+  mkdirSync(runtime, { recursive: true })
+  mkdirSync(bin, { recursive: true })
+  const warnings: string[] = []
+
+  const node = installOfflineNode(offline, runtime)
+  const pnpm = installOfflinePnpm(offline, runtime)
+
+  let git: string | undefined
+  if (existsSync(join(offline, 'git'))) {
+    copyTree(join(offline, 'git'), join(runtime, 'git'))
+    git = join(runtime, 'git', 'git')
+    if (existsSync(git)) chmodSync(git, 0o755)
+  }
+  if (!git) throw new Error('安装包缺少可执行的 Git 客户端')
+  const gitVersion = toolVersion(git, ['--version'], undefined, warnings)
+
+  let dsh: string | undefined
+  if (existsSync(join(offline, 'dsh'))) {
+    const destination = join(prefix, installedDshRoot)
+    copyTree(join(offline, 'dsh'), destination)
+    ensureDshScopeLink(destination)
+    const candidate = join(prefix, installedDshCli)
+    if (existsSync(candidate)) dsh = candidate
+  }
+  if (!dsh) throw new Error('安装包缺少已构建的 DSH CLI')
+  if (existsSync(join(offline, 'standard-node'))) copyTree(join(offline, 'standard-node'), join(runtime, 'standard-node'))
+
+  const { python, pythonPath, warnings: pythonWarnings } = installOfflinePython(offline, runtime)
+  warnings.push(...pythonWarnings)
+
+  const pathParts = [dirname(node), dirname(pnpm), dirname(git), dirname(python), bin]
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    HARNESS_PROGRAM_ROOT: prefix,
+    HARNESS_ASSET_ROOT: dataRoot,
+    HARNESS_MANAGER_DSH_HOME: managerHome(dataRoot, { ...process.env, HARNESS_MANAGER_DSH_HOME: undefined }),
+    HARNESS_PYTHON: python,
+    HEP_NODE: node,
+    HARNESS_NODE: node,
+    HEP_PYTHON: python,
+    HEP_LFX_PYTHON: python,
+    HEP_PNPM: pnpm,
+    HEP_ENV_ACTIVE: '1',
+    HEP_ENV_VERSION: '1',
+    HEP_OFFLINE: '1',
+    PYTHONHOME: join(runtime, 'python'),
+    LD_LIBRARY_PATH: [join(runtime, 'python', 'lib'), process.env.LD_LIBRARY_PATH].filter(Boolean).join(':'),
+    PATH: [...pathParts, process.env.PATH || ''].join(':'),
+  }
+  if (dsh) env.HEP_DSH = dsh
+  if (pythonPath) env.PYTHONPATH = [pythonPath, process.env.PYTHONPATH].filter(Boolean).join(':')
+  writeInstalledRuntimeWrappers(bin, prefix, dataRoot, env.HARNESS_MANAGER_DSH_HOME!)
 
   const versions: Record<string, string> = {
     node: toolVersion(node, ['--version'], undefined, warnings),

@@ -263,25 +263,32 @@ export async function prepareSelectedBusinessBuilds(dataRoot: string, selector: 
   for (const build of builds) await prepareBuild(dataRoot, build, commit, hooks, offline)
 }
 
+async function prepareWorkspaceBusinessBuilds(repository: string, dataRoot: string, commit: string,
+  hooks: AgentPackageHooks, options: BusinessPreparationOptions) {
+  const candidates = workspaceCandidates(repository).map(relative => dataPath(repository, relative))
+  if (!options.verifyOnly) {
+    const offline = options.offline ?? process.env.HEP_OFFLINE === '1'
+    for (const candidate of candidates) {
+      for (const build of businessBuilds(candidate)) {
+        await prepareBuild(dataRoot, build, commit, hooks, offline, options.snapshot?.artifactRoot)
+      }
+    }
+  }
+  // 开发和介质验证都核对 Runtime 实际装载的输入，包含未提交的改动。
+  for (const candidate of candidates) preparedBusinessOutputs(candidate, dataRoot, commit, true)
+}
+
 export async function preparePlatformBusinessBuilds(dataRoot: string, hooks: AgentPackageHooks = {},
   options: BusinessPreparationOptions = {}): Promise<void> {
   const repository = options.snapshot?.checkout ?? businessAgentsRoot(dataRoot)
   if (!existsSync(join(repository, '.git'))) return
   const commit = businessGitHead(repository)
   if (options.verifyOnly || options.workingTree || options.snapshot) {
-    const candidates = workspaceCandidates(repository).map(relative => dataPath(repository, relative))
-    if (!options.verifyOnly) {
-      const offline = options.offline ?? process.env.HEP_OFFLINE === '1'
-      for (const candidate of candidates) {
-        for (const build of businessBuilds(candidate)) await prepareBuild(dataRoot, build, commit, hooks, offline, options.snapshot?.artifactRoot)
-      }
-    }
-    // 开发和介质验证都核对 Runtime 实际装载的输入，包含未提交的改动。
-    for (const candidate of candidates) preparedBusinessOutputs(candidate, dataRoot, commit, true)
+    await prepareWorkspaceBusinessBuilds(repository, dataRoot, commit, hooks, options)
   } else {
     const tree = run('git', ['-C', repository, 'ls-tree', '-r', '--name-only', commit, '--', 'agents']).split('\n')
     const harnesses = new Set(tree.filter(path => /^agents\/[a-z0-9-]+\/harness\.yaml$/.test(path)).map(path => path.split('/')[1]))
-    const manifests = tree.filter(path => /^agents\/[a-z0-9-]+\/(?:dsh\/managed|dsh(?:-home)?\/profiles\/(?:web|sdk)\/harness-bundle\/plugins)\/[^/]+\/package\.json$/.test(path)
+    const manifests = tree.filter(path => /^agents\/[a-z0-9-]+\/dsh-home\/profiles\/(?:web|sdk)\/harness-bundle\/plugins\/[^/]+\/package\.json$/.test(path)
       && harnesses.has(path.split('/')[1]))
     const selected = new Set(manifests.filter(path => JSON.parse(run('git', ['-C', repository, 'show', `${commit}:${path}`])).hep?.build !== undefined)
       .map(path => path.split('/')[1]))

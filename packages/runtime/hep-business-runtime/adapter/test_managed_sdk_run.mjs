@@ -302,8 +302,7 @@ function assertNativeSdkProfile(patch) {
   assert.equal(patch.flatMap(row => row.insert ?? []).find(row => row.id === 'hep-sdk-control')?.config.nativeTools, true)
 }
 
-test('受控 SDK 从空名登记后使用同一固定来源装配 R02，并阻止未授权终态与输出', async t => {
-  const fx = fixture(t, { frozen: true, publishedGroups: true })
+function registerNativeSdkFixture(fx) {
   const register = (...args) => spawnSync(process.execPath,
     [join(fx.program, 'packages/runtime/hep-business-runtime/adapter/managed-instance-sdk-register.mts'), '--repo', fx.data,
       'sdk-register', '--instance', name, '--source', fx.selectedSource, ...args],
@@ -336,7 +335,8 @@ test('受控 SDK 从空名登记后使用同一固定来源装配 R02，并阻�
   const created = register('--registration', JSON.stringify(binding))
   assert.equal(created.status, 0, created.stderr)
   const prior = readJson(fx.registration)
-  const control = prior.business_control, { workspace, presets, managed } = prior.mounts
+  const control = prior.business_control
+  const { workspace, presets, managed } = prior.mounts
   assert.equal(prior.status, 'stopped')
   assert.equal(prior.sdk_registration_pending, true)
   assert.equal(prior.sdk_operation_id, undefined)
@@ -358,6 +358,13 @@ test('受控 SDK 从空名登记后使用同一固定来源装配 R02，并阻�
   const duplicate = register('--registration', JSON.stringify(binding))
   assert.match(duplicate.stderr, /已有登记/)
   assert.deepEqual(readJson(fx.registration), prior)
+  return { prior, revision, project, originFile, origin }
+}
+
+test('受控 SDK 从空名登记后使用同一固定来源装配 R02，并阻止未授权终态与输出', async t => {
+  const fx = fixture(t, { frozen: true, publishedGroups: true })
+  const { prior, revision, project, originFile, origin } = registerNativeSdkFixture(fx)
+  const control = prior.business_control
   const operation = 'controlled-fixture-operation'
   const opaqueToken = await attachSdkControlFixture(t, fx, operation)
   write(fx.registration, JSON.stringify({ ...prior, business_control: { ...control, source_digest: 'sha256:' + 'f'.repeat(64) } }))

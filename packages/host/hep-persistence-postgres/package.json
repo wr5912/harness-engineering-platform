@@ -28,6 +28,7 @@
     "./feedback-record": "./contracts/feedback-record.ts",
     "./feedback-store": "./contracts/feedback-store.ts",
     "./gc-receipt": "./contracts/gc-receipt.ts",
+    "./installation-authority": "./contracts/installation-authority.ts",
     "./instance-reconciliation": "./contracts/instance-reconciliation.ts",
     "./instance-database": "./contracts/instance-database.ts",
     "./instance-mutations": "./contracts/instance-mutations.ts",

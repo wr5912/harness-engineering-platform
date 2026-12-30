@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { execFile, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { hostname, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 import { createFeedbackHandler } from '../../../../packages/host/hep-feedback/src/feedback.ts'
 import { activateFreshDatabase, verifyInstalledDatabaseAuthority } from '../fresh-database.mts'
 import { backupDatabase, backupWorkspaceDatabase } from '../postgres-archive.mts'
@@ -33,6 +35,7 @@ const { sql } = createRequire(new URL('../platform-support/plugin/package.json',
 const image = process.env.HEP_TEST_POSTGRES_IMAGE ?? 'postgres:17-alpine'
 const imageAvailable = spawnSync('docker', ['image', 'inspect', image], { stdio: 'ignore' }).status === 0
 const hash = content => createHash('sha256').update(content).digest('hex')
+const execFileAsync = promisify(execFile)
 
 test('离线首次安装按权威顺序激活空数据库，评测反馈可以读写', { skip: !imageAvailable, timeout: 90_000 }, async t => {
   const root = mkdtempSync(join(tmpdir(), 'hep-fresh-pg-'))
@@ -270,10 +273,12 @@ test('离线首次安装按权威顺序激活空数据库，评测反馈可以�
     const good = await backupWorkspaceDatabase(data, local.adminUrlFile, join(archives, 'current.dump'), selectedImage)
     const after = { actor: 'local-fixture', action: 'verify', objectKind: 'postgres-fixture', objectId: 'after-backup', outcome: 'succeeded' }
     await recordWorkspaceAudit(data, database, after)
-    const runRestore = (path, connection = local.adminUrlFile) => spawnSync(process.execPath, [
+    const restoreArguments = (path, connection = local.adminUrlFile) => [
       fileURLToPath(new URL('../../../../apps/cli/hep.mts', import.meta.url)),
-      'db', 'restore', '--root', prefix, '--data-root', data, '--file', path, '--url-file', connection, '--postgres-image', selectedImage, '--json'],
-    { encoding: 'utf8', timeout: 30_000 })
+      'db', 'restore', '--root', prefix, '--data-root', data, '--file', path, '--url-file', connection, '--postgres-image', selectedImage, '--json',
+    ]
+    const runRestore = (path, connection) => spawnSync(process.execPath, restoreArguments(path, connection),
+      { encoding: 'utf8', timeout: 30_000 })
     const projected = gatewayProjectionPath(data)
     const before = readFileSync(projected)
     const legacy = runRestore(join(archives, backupDirectories[0], 'initial.dump'))
@@ -338,6 +343,49 @@ test('离线首次安装按权威顺序激活空数据库，评测反馈可以�
       assert.match(unconfigured.stderr, /目标 PostgreSQL 与当前平台连接配置不一致/)
       assert.deepEqual(readFileSync(projected), snapshot)
       setEnvironment({ root: prefix, entries: ['HEP_DATABASE_URL_FILE=' + appUrl] })
+      const target = createStore(readDatabaseUrl(ownerUrl))
+      const claimingWorkspace = 'workspace-' + crypto.randomUUID()
+      const acquired = Promise.withResolvers(), release = Promise.withResolvers()
+      const claim = target.transaction().execute(async transaction => {
+        await sql`select pg_advisory_xact_lock(hashtextextended('hep:initialize-native-workspace', 0))`.execute(transaction)
+        acquired.resolve()
+        await release.promise
+        await sql`insert into hep.workspaces (id, root, host)
+          values (${claimingWorkspace}, ${secondRoot}, ${hostname()})`.execute(transaction)
+      })
+      let concurrentRestore
+      let observed = false
+      try {
+        await Promise.race([acquired.promise, claim])
+        concurrentRestore = execFileAsync(process.execPath, restoreArguments(good.archive, ownerUrl),
+          { encoding: 'utf8', timeout: 30_000 }).then(() => undefined, error => error)
+        const deadline = Date.now() + 10_000
+        while (Date.now() < deadline) {
+          const { rows: [worker] } = await sql`select exists (
+            select 1 from pg_locks where locktype = 'advisory' and not granted
+              and database = (select oid from pg_database where datname = current_database())
+          ) as waiting`.execute(target)
+          if (worker.waiting) {
+            observed = true
+            break
+          }
+          await delay(40)
+        }
+      } finally {
+        release.resolve()
+        try { await claim } finally { await target.destroy() }
+      }
+      const refusal = await concurrentRestore
+      assert.ok(observed, '公开恢复应等待目标库的登记锁')
+      assert.equal(refusal?.code, 1)
+      assert.match(refusal.stderr, /目标 PostgreSQL 归属/)
+      assert.deepEqual(readFileSync(projected), snapshot)
+      const claimed = createStore(readDatabaseUrl(ownerUrl))
+      try {
+        const { rows } = await sql`select id from hep.workspaces`.execute(claimed)
+        assert.deepEqual(rows, [{ id: claimingWorkspace }])
+        await sql`delete from hep.workspaces where id = ${claimingWorkspace}`.execute(claimed)
+      } finally { await claimed.destroy() }
       const recovered = runRestore(good.archive, ownerUrl)
       assert.equal(recovered.status, 0, recovered.stderr)
       assert.equal((await reconcileAudit(data, appUrl)).active, true)

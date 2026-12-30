@@ -5,6 +5,7 @@ import { dirname, join, resolve, sep } from 'node:path'
 import { sha256Descriptor, sha256File } from '@harness-engineering-platform/hep-context/sha256-file'
 import { composeProcessEnvironment } from '../../host/hep-context/contracts/docker-process-environment.ts'
 import { installationDomainDigest } from '../../host/hep-context/contracts/installed-workspace-identity.ts'
+import { installationDatabaseDomains } from '@harness-engineering-platform/hep-persistence-postgres/installation-authority'
 import { recordWorkspaceBackup } from '@harness-engineering-platform/hep-persistence-postgres/audit'
 import { expectedStoreRevisions, postgresConnectionParameters, readDatabaseUrl } from '@harness-engineering-platform/hep-persistence-postgres/postgres-store'
 import { defaultProgramRoot, sameDirectoryMount } from '@harness-engineering-platform/hep-context/paths'
@@ -12,8 +13,6 @@ import { allocatePublicationScratch, withPublicationScratch } from '../../host/h
 import { installationStdio } from './fsutil.mts'
 
 export const postgresImage = 'postgres:17-alpine'
-export const installationDatabaseDomains = ['instances', 'business-control', 'evaluation', 'audit'] as const
-
 
 type DbArchive = { archive: string; sha256: string }
 type BackupScratch = string | { owner: string; operationDirectory: string }

@@ -87,6 +87,15 @@ export function readEvaluationRun(directory: string, id: string): EvaluationRun 
   return readEvaluationRunFiles(artifactTree(directory), id)
 }
 
+function verifyEvaluationDigests(paths: Map<string, RunArtifact>, manifest: EvaluationJson, status: string) {
+  for (const [field, name] of Object.entries(summaryFiles)) {
+    const expected = manifest[field + '_sha256']
+    if (expected === undefined) continue
+    const actual = paths.get(name)?.sha256 ?? (field === 'results' ? absentEvaluationResultsDigest(status) : undefined)
+    if (expected !== actual) throw new Error(name + ' 与清单 SHA256 不符')
+  }
+}
+
 export function readEvaluationRunFiles(files: RunArtifact[], id: string): EvaluationRun {
   if (!runIdPattern.test(id)) throw new Error('Run ID 无效')
   const paths = new Map(files.map(file => [file.path, file]))
@@ -100,12 +109,7 @@ export function readEvaluationRunFiles(files: RunArtifact[], id: string): Evalua
   if (!identity || identity.id !== agent
     || manifest.experiment_id !== undefined && manifest.experiment_id !== manifest.source_id) throw new Error('Run 业务来源身份无效')
   if (!finalStatuses.has(status)) throw new Error('Run 尚未封存')
-  for (const [field, name] of Object.entries(summaryFiles)) {
-    const expected = manifest[field + '_sha256']
-    if (expected === undefined) continue
-    const actual = paths.get(name)?.sha256 ?? (field === 'results' ? absentEvaluationResultsDigest(status) : undefined)
-    if (expected !== actual) throw new Error(name + ' 与清单 SHA256 不符')
-  }
+  verifyEvaluationDigests(paths, manifest, status)
   const summary = json(paths, 'summary.json')
   const dataset = json(paths, 'inputs.lock.json')
   if (summary.run_id !== id || dataset.run_id !== id || dataset.source_id !== manifest.source_id) throw new Error('Run 摘要或冻结输入身份不一致')

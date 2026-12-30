@@ -60,6 +60,17 @@ export function businessPluginDirectory(candidate: string): string {
   return `${nativeHarnessBundle(harness.loadable_assets.profile, harness.loadable_assets.home)}/plugins`
 }
 
+function readHarnessModelBindings(input: unknown, main: string) {
+  const bindings = object(input)
+  if (Object.keys(bindings).some(key => !['main', 'presets'].includes(key))) throw new Error('model_bindings 只支持 main 与 presets')
+  const presets: Record<string, HarnessModelSelection> = {}
+  for (const [id, value] of Object.entries(bindings.presets === undefined ? {} : object(bindings.presets))) {
+    if (!ID.test(id) || id === main) throw new Error('子 Preset 绑定 ID 无效，主模型只在 main 维护')
+    presets[id] = model(value)
+  }
+  return { main: model(bindings.main), presets }
+}
+
 export function parseHarnessRuntime(text: string): HarnessRuntime | undefined {
   const harness = readHarnessDeclaration(text)
   if (harness.model_bindings === undefined && harness.project_workspace === undefined && harness.role_instructions === undefined) return undefined
@@ -69,15 +80,10 @@ export function parseHarnessRuntime(text: string): HarnessRuntime | undefined {
   const runtime: HarnessRuntime = { harness_sha256: sha256(text), main_preset: main,
     preset_files: { [main]: path(`${presetsRoot}/${assets.preset_file ?? `${main}/agent.cordis.yml`}`) }, role_instructions: {} }
   if (harness.model_bindings !== undefined) {
-    const bindings = object(harness.model_bindings)
-    if (Object.keys(bindings).some(key => !['main', 'presets'].includes(key))) throw new Error('model_bindings 只支持 main 与 presets')
-    const presets: Record<string, HarnessModelSelection> = {}
-    for (const [id, value] of Object.entries(bindings.presets === undefined ? {} : object(bindings.presets))) {
-      if (!ID.test(id) || id === main) throw new Error('子 Preset 绑定 ID 无效，主模型只在 main 维护')
-      presets[id] = model(value)
+    runtime.model_bindings = readHarnessModelBindings(harness.model_bindings, main)
+    for (const id of Object.keys(runtime.model_bindings.presets)) {
       runtime.preset_files[id] = `${presetsRoot}/${id}/agent.cordis.yml`
     }
-    runtime.model_bindings = { main: model(bindings.main), presets }
   }
   if (harness.project_workspace !== undefined) {
     const workspace = object(harness.project_workspace)

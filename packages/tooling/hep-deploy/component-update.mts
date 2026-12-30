@@ -161,18 +161,28 @@ function materializeComponentPair(component: Component, source: string, peerSour
   restore(files.peerRoot, files.peerBundle, peerCommit, repositoryOrigin(peerSource))
 }
 
+function componentArchiveOutput(output: string) {
+  const out = resolve(output)
+  if (!out.endsWith('.zip') || existsSync(out) || existsSync(out + '.sha256')) throw new Error('组件输出须为新建的 ZIP 文件')
+  return out
+}
+
+function verifyComponentSource(source: string, commit: string) {
+  assertRepository(source)
+  if (git(source, 'rev-parse', '--verify', `${commit}^{commit}`).trim() !== commit) throw new Error('指定的 Git 提交不存在')
+  const origin = repositoryOrigin(source)
+  verifyOrigin(origin)
+  return origin
+}
+
 export async function packComponent(options: PackOptions) {
   const { component, commit, environment } = options
   if (!isComponent(component) || !commitOf(commit)) throw new Error('更新包须指定组件及完整 Git 提交')
   const data = realpathSync(options.dataRoot), program = realpathSync(options.programRoot)
   const business = realpathSync(splitWorkspaceForData(data)?.business ?? join(dirname(data), 'business-agents'))
   const source = component === businessComponent ? business : data
-  const out = resolve(options.out)
-  if (!out.endsWith('.zip') || existsSync(out) || existsSync(out + '.sha256')) throw new Error('组件输出须为新建的 ZIP 文件')
-  assertRepository(source)
-  if (git(source, 'rev-parse', '--verify', `${commit}^{commit}`).trim() !== commit) throw new Error('指定的 Git 提交不存在')
-  const origin = repositoryOrigin(source)
-  verifyOrigin(origin)
+  const out = componentArchiveOutput(options.out)
+  const origin = verifyComponentSource(source, commit)
   const programCommit = head(program)
   mkdirSync(dirname(out), { recursive: true, mode: 0o700 })
   const temporary = componentScratch(program, 'pack')
@@ -202,14 +212,7 @@ export async function packComponent(options: PackOptions) {
     if (component === businessComponent) {
       for (const path of materialized) unlinkSync(path)
       packWorkspaceBusinessArtifacts(staging, data, candidate)
-    } else {
-      materializeFrozenCompositionSources(candidate, data)
-      manifest.extensions = makeComponentExtensions(staging, program, candidate, peerRoot)
-      const frozen = publishFrozenCompositions(staging)
-      if (frozen.length) manifest.frozenCompositions = frozen
-      rmSync(workspaceLocalPath(candidate), { recursive: true, force: true })
-      rmSync(workspaceLocalPath(candidate, 'mcp'), { recursive: true, force: true })
-    }
+    } else Object.assign(manifest, packageComponentData(staging, program, candidate, peerRoot, data))
     // 介质只提供目标仓。对仓用于打包端闭包核对，始终留在临时目录。
     rmSync(peerRoot, { recursive: true, force: true })
     rmSync(join(candidate, '.git'), { recursive: true, force: true })
@@ -221,6 +224,15 @@ export async function packComponent(options: PackOptions) {
     const sha256 = publishComponentArchive(staging, temporary, out)
     return { component, commit, environment, arch, archive: out, sha256, generation: sha256Text(receipt) }
   } finally { rmSync(temporary, { recursive: true, force: true }) }
+}
+
+function packageComponentData(staging: string, program: string, candidate: string, business: string, originalData: string) {
+  materializeFrozenCompositionSources(candidate, originalData)
+  const extensions = makeComponentExtensions(staging, program, candidate, business)
+  const frozen = publishFrozenCompositions(staging)
+  rmSync(workspaceLocalPath(candidate), { recursive: true, force: true })
+  rmSync(workspaceLocalPath(candidate, 'mcp'), { recursive: true, force: true })
+  return { extensions, ...(frozen.length ? { frozenCompositions: frozen } : {}) }
 }
 
 function verifyPayload(root: string, bundle: Bundle, businessPath: string) {

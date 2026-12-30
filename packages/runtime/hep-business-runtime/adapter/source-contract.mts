@@ -99,6 +99,20 @@ function sourceRoots(item: JsonMap, assetRoot: string, requireAssets: boolean) {
   return { agent, variant, path, root, repository, candidate, dsh, native }
 }
 
+function nativeHomeLayout(candidate: string, native: ReturnType<typeof nativeStandalonePaths>) {
+  const relativeHome = (file: string) => '/var/lib/dsh/' + file.slice(native.home.length + 1)
+  const mounted = [`${native.home}/AGENTS.md`, native.bundle]
+  for (const name of ['skills', 'references']) {
+    const file = `${native.home}/${name}`, directory = join(candidate, file)
+    const info = lstatSync(directory, { throwIfNoEntry: false })
+    if (info && (!info.isDirectory() || realpathSync(directory) !== directory)) throw new Error(`unsafe native HOME directory: ${file}`)
+    if (info) mounted.push(file)
+  }
+  return { bundle: relativeHome(native.bundle), patch_host: join(candidate, native.bundlePatch),
+    profile_seed: join(candidate, native.profilePatch),
+    mounts: mounted.map(file => ({ source: join(candidate, file), target: relativeHome(file) })) }
+}
+
 function businessContract(item: JsonMap, repo: string, lockPath: string, requireAssets: boolean, evaluationSource: 'source' | 'current'): JsonMap {
   const { agent, variant, path, root, repository, candidate, dsh, native } = sourceRoots(item, repo, requireAssets)
   const { required, optional } = environmentNames(item)
@@ -107,15 +121,7 @@ function businessContract(item: JsonMap, repo: string, lockPath: string, require
   const relative = safeRelativePath(item.profile_manifest)
   if (relative !== `${root}/${native.profileManifest}` || !realFileBelow(repository, relative)) throw new Error('invalid business profile manifest')
   const profile = join(repository, relative)
-  const relativeHome = (file: string) => '/var/lib/dsh/' + file.slice(native.home.length + 1)
-  const nativeBundle = relativeHome(native.bundle)
-  const mounted = [`${native.home}/AGENTS.md`, native.bundle]
-  for (const name of ['skills', 'references']) {
-    const file = `${native.home}/${name}`, directory = join(candidate, file)
-    const info = lstatSync(directory, { throwIfNoEntry: false })
-    if (info && (!info.isDirectory() || realpathSync(directory) !== directory)) throw new Error(`unsafe native HOME directory: ${file}`)
-    if (info) mounted.push(file)
-  }
+  const nativeHome = nativeHomeLayout(candidate, native), nativeBundle = nativeHome.bundle
   const currentEvaluation = `agents/${agent}/evaluation.md`
   return {
     schema_version: '2.1', source_kind: 'business', source_id: item.source_id, experiment_id: agent, agent_id: agent,
@@ -125,9 +131,7 @@ function businessContract(item: JsonMap, repo: string, lockPath: string, require
     workspace: join(candidate, 'project'),
     presets: join(candidate, native.presets),
     managed: join(candidate, native.plugins),
-    harness_schema_version: item.harness_schema_version, native_home: { bundle: nativeBundle,
-      patch_host: join(candidate, native.bundlePatch), profile_seed: join(candidate, native.profilePatch),
-      mounts: mounted.map(file => ({ source: join(candidate, file), target: relativeHome(file) })) },
+    harness_schema_version: item.harness_schema_version, native_home: nativeHome,
     profile: item.profile, profile_manifest: profile, runtime_lock: lockPath, program_root: PROGRAM_ROOT, asset_root: repo,
     workspace_id: workspaceId(repo), evaluation_patch: '/opt/dsh-adapter/evaluation-registry.patch.yml',
     patch: `${nativeBundle}/${item.patch}`,
