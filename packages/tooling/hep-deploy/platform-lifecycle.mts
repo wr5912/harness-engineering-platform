@@ -639,7 +639,8 @@ function trackPlatformProcess(child: ReturnType<typeof spawn>, dataRoot: string,
   const exited = new Promise<number>(resolveExit => child.on('exit', (code, signal) => {
     const exit = { at: new Date().toISOString(), pid: child.pid, code, signal, owner: insideService(autostartService) ? 'systemd' : 'direct' }
     const owner = (launched && sourceBootstrapHandoff(launched, false)?.dataRoot) ?? dataRoot
-    writePlatformServiceRecord(owner, workspaceLocalPath(owner, 'platform-service', 'last-exit.json'), exit)
+    try { writePlatformServiceRecord(owner, workspaceLocalPath(owner, 'platform-service', 'last-exit.json'), exit) }
+    catch (error) { console.error(`无法记录平台子进程退出：${(error as Error).message}`) }
     console.error(`平台子进程退出：${JSON.stringify(exit)}`)
     resolveExit(code ?? (signal === 'SIGTERM' ? 143 : signal === 'SIGINT' ? 130 : 1))
   }))
@@ -665,33 +666,43 @@ async function startDirectProcess(input: Launch, launch: { environment: NodeJS.P
   const log = join(service, 'platform.log')
   const logOffset = existsSync(log) ? statSync(log).size : 0
   const foreground = flags.has('--foreground')
-  const child = spawnPlatformProcess(input, launch.environment, log, foreground)
-  const tracked = trackPlatformProcess(child, dataRoot, autostartService, log, logOffset)
-  if (!child.pid) throw new Error('无法执行平台 Node.js 启动入口')
-  const birth = processBirth(child.pid)
-  if (!birth) return await tracked.failStart()
-  const bootstrapTarget = dataRoot === sourceBootstrapServicePath(programRoot) ? sourceDataRoot(programRoot) : undefined
-  const state: State = { pid: child.pid, birth, programRoot, dataRoot, ...address!, publicUrlExplicit: explicitPublicUrl, log,
-    phase: bootstrapTarget ? 'initializing' : 'starting', detached: true, nodeHeapMb, bootstrapTarget, startRequestId: input.startRequestId }
-  tracked.started(state)
-  writePlatformServiceRecord(dataRoot, join(service, 'state.json'), state)
-  const forward = (signal: NodeJS.Signals) => { if (processBirth(state.pid) === state.birth) process.kill(-state.pid, signal) }
+  let state: State | undefined
+  const forward = (signal: NodeJS.Signals) => {
+    if (!state || processBirth(state.pid) !== state.birth) return
+    try { process.kill(-state.pid, signal) }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error }
+  }
   const sigint = () => forward('SIGINT'), sigterm = () => forward('SIGTERM')
+  // 先接管信号，再在同一同步阶段派生和登记独立进程组。
   process.on('SIGINT', sigint); process.on('SIGTERM', sigterm)
   try {
-    const phase = await waitForDirectHttp(state, input.readyTimeoutMs, foreground, () => ownsPort(state.pid, state.host, state.port),
-      () => tracked.checkProcess(state), logOffset, defaultReadyTimeoutMs)
-    const readyState = platformReadyState(state, phase)
-    recordPlatformReadiness(readyState, phase)
-    printReady(readyState)
-    unlock()
-    if (readyState.phase === 'running') await reportBusinessDiagnostics(readyState.dataRoot, 'entries')
-    if (foreground) return await tracked.exited
-    child.unref()
-    return 0
-  } catch (error) {
-    child.unref()
-    throw error
+    const child = spawnPlatformProcess(input, launch.environment, log, foreground)
+    const tracked = trackPlatformProcess(child, dataRoot, autostartService, log, logOffset)
+    if (!child.pid) throw new Error('无法执行平台 Node.js 启动入口')
+    const birth = processBirth(child.pid)
+    if (!birth) return await tracked.failStart()
+    const bootstrapTarget = dataRoot === sourceBootstrapServicePath(programRoot) ? sourceDataRoot(programRoot) : undefined
+    const launched: State = { pid: child.pid, birth, programRoot, dataRoot, ...address!, publicUrlExplicit: explicitPublicUrl, log,
+      phase: bootstrapTarget ? 'initializing' : 'starting', detached: true, nodeHeapMb, bootstrapTarget, startRequestId: input.startRequestId }
+    state = launched
+    tracked.started(launched)
+    try { writePlatformServiceRecord(dataRoot, join(service, 'state.json'), launched) }
+    catch (error) {
+      try { await stopPlatformProcess(launched) }
+      catch (cleanupError) { throw new AggregateError([error, cleanupError], '平台进程未能登记，且无法确认退出', { cause: error }) }
+      throw error
+    }
+    try {
+      const phase = await waitForDirectHttp(launched, input.readyTimeoutMs, foreground, () => ownsPort(launched.pid, launched.host, launched.port),
+        () => tracked.checkProcess(launched), logOffset, defaultReadyTimeoutMs)
+      const readyState = platformReadyState(launched, phase)
+      recordPlatformReadiness(readyState, phase)
+      printReady(readyState)
+      unlock()
+      if (readyState.phase === 'running') await reportBusinessDiagnostics(readyState.dataRoot, 'entries')
+      if (foreground) return await tracked.exited
+      return 0
+    } finally { child.unref() }
   } finally { process.off('SIGINT', sigint); process.off('SIGTERM', sigterm) }
 }
 
