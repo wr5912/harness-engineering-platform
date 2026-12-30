@@ -100,9 +100,18 @@ async function observe(check: () => Promise<boolean>, timeoutMs: number) {
   assert.fail('等待隔离测试 HTTP 入口超时')
 }
 
+async function fixtureRequest(url: string, options: RequestInit) {
+  const started = performance.now()
+  try { return await fetch(url, options) }
+  catch (error) {
+    const elapsed = Math.round(performance.now() - started)
+    throw new Error(`${options.method ?? 'GET'} ${new URL(url).pathname} 等待 ${elapsed} ms：${(error as Error).message}`, { cause: error })
+  }
+}
+
 function platformRequests(base: string, cookie: string) {
   const origin = new URL(base).origin
-  return (path: string, method: string, payload: unknown, timeout = 10_000) => fetch(base + path, { method: 'POST',
+  return (path: string, method: string, payload: unknown, timeout = 10_000) => fixtureRequest(base + path, { method: 'POST',
     headers: { origin, cookie, 'content-type': 'application/json' }, signal: AbortSignal.timeout(timeout),
     body: JSON.stringify({ type: 'client-request', rpcId: randomUUID(), method, payload }) })
 }
@@ -124,7 +133,6 @@ function modelReply(response: ServerResponse) {
 async function conversation(rpc: ReturnType<typeof platformRequests>, home: string) {
   const native = async (method: string, request: object, timeout?: number) => {
     const response = await rpc(`api/${method}`, method, { args: { request } }, timeout)
-      .catch(error => { throw new Error(`原生 ${method} 调用失败：${(error as Error).message}`, { cause: error }) })
     assert.equal(response.status, 200)
     const result = (await response.json()).result
     assert.equal(result?.ok, true, JSON.stringify(result?.error))
@@ -206,7 +214,7 @@ test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理�
   assert.equal(prepare.status, 0, prepare.stderr)
   initialized = true
   await seedDatabase(program, data, image)
-  const front = (url: string) => fetch(url, { signal: AbortSignal.timeout(2_000) })
+  const front = (url: string) => fixtureRequest(url, { signal: AbortSignal.timeout(2_000) })
   const startPlatform = async () => {
     const launchedAt = performance.now()
     const child = spawn(launcher, ['start', '--foreground', '--host', '127.0.0.1', '--port', String(platformPort), '--public-url', base],
@@ -232,7 +240,7 @@ test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理�
     return child
   }
   const authenticate = async () => {
-    const login = await fetch(base + 'login', { method: 'POST', headers: { origin }, redirect: 'manual',
+    const login = await fixtureRequest(base + 'login', { method: 'POST', headers: { origin }, redirect: 'manual',
       body: new URLSearchParams(account), signal: AbortSignal.timeout(5_000) })
     assert.equal(login.status, 303)
     const cookie = login.headers.getSetCookie().map(value => value.split(';')[0]).join('; ')
@@ -285,6 +293,7 @@ test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理�
 
   stopCorePostgres(postgres, image)
   assert.ok(corePostgresResources(postgres).containers.some(row => row.endsWith(' exited')))
+  t.diagnostic('已确认本次隔离 PostgreSQL 容器停止')
   assert.equal((await front(base + 'healthz')).status, 200)
   const route = await front(gateway + businessPath)
   assert.equal(route.status, 200)

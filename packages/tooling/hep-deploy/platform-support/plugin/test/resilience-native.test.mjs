@@ -169,8 +169,14 @@ test('429 后 DSH 原生重试，管理会话显示运行状态并呈现固定�
   } } })
   assert.equal(accepted.accepted, true)
   const session = async () => (await native('session/list', { args: { _request: {} } })).items.find(item => item.sessionId === sessionId)
-  await observe(async () => observedRequests.includes(200) && (await session())?.running, AbortSignal.timeout(20_000),
-    () => `原生重试或运行状态等待超时，模拟上游收到响应序列 ${JSON.stringify(observedRequests)}`)
+  try {
+    await observe(async () => observedRequests.includes(200) && (await session())?.running, AbortSignal.timeout(20_000),
+      () => `原生重试或运行状态等待超时，模拟上游收到响应序列 ${JSON.stringify(observedRequests)}`)
+  } catch (error) {
+    const running = await session().then(item => item?.running, () => undefined)
+    t.diagnostic(`原生会话运行状态 ${running ?? '无法读回'}\n隔离平台日志尾部\n${errorLog.slice(-1400)}`)
+    throw error
+  }
   assert.equal(observedRequests[0], 429)
   bufferedReply.resolve()
   const view = join(home, 'storages/session_projcache/sessions', sessionId + '.json')
