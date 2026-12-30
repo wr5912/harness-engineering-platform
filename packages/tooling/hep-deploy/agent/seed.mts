@@ -1,6 +1,7 @@
 import { withoutPlatformInjectedModelCredential } from '../../../host/hep-context/contracts/model-credential.ts'
 import { bindPlatformGroupConnection, isPlatformGroupReference } from '../../../host/hep-mcp/contracts/connections.ts'
 import { mcpConnectionsFromPatches, harnessProfileRowsFromFiles, harnessProfileSchema } from '@harness-engineering-platform/hep-mcp/harness-connections'
+import { unshadowedStandaloneMcpServers } from '@harness-engineering-platform/hep-mcp/standalone-connections'
 import { standalonePathsForSource, standaloneSourcePatches } from '../../../runtime/hep-business-runtime/adapter/standalone/source.mts'
 import { isDeepStrictEqual } from 'node:util'
 import { assertStandaloneVersionSupported, codeOnlyPatch } from './standalone-source.mts'
@@ -58,9 +59,10 @@ export function agentSeed(snapshot: AgentSourceSnapshot, supplied: AgentSeed = {
   const modelPatch = projectSeedModel(patches, supplied, code)
   if (code) client.defaultModel = code
   const explicit = supplied.mcp?.servers
-  const nativeServers = explicit ? connections.servers.filter(server => isPlatformGroupReference(server) && !explicit.some(current => current.id === server.id)) : connections.servers
-  // --seed-file 的地址属于调用方；只从 Harness 补齐尚未指定的分组引用。
-  const servers = [...(explicit ?? []), ...nativeServers].map(server => {
+  const nativeServers = unshadowedStandaloneMcpServers(connections.servers, supplied.mcp?.groups ?? [])
+  const supplemental = explicit ? nativeServers.filter(server =>
+    isPlatformGroupReference(server) && !explicit.some(current => current.id === server.id)) : nativeServers
+  const servers = [...(explicit ?? []), ...supplemental].map(server => {
     if (!isPlatformGroupReference(server)) return server
     if (!groupUrl) throw new Error(`MCP 分组 ${server.id} 尚未绑定平台入口`)
     return bindPlatformGroupConnection(server, groupUrl)

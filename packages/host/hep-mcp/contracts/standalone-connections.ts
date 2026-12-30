@@ -11,6 +11,10 @@ type StandaloneConnectionInput = {
   fixedBindings?: unknown
 }
 
+export function unshadowedStandaloneMcpServers<T extends StandaloneServer>(servers: T[], groups: StandaloneGroup[]) {
+  return servers.filter(server => !isPlatformGroupReference(server) || !groups.some(group => group.id === server.id))
+}
+
 export function missingStandaloneMcpServers(declared: StandaloneServer[], current: StandaloneServer[], readPackaged: () => StandaloneServer[]) {
   const missing = declared.filter(server => !current.some(existing => existing.id === server.id))
   const packaged = missing.some(isPlatformGroupReference) ? readPackaged() : []

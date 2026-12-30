@@ -8,9 +8,8 @@ import { Writable } from 'node:stream'
 import { dump, load, DEFAULT_SCHEMA, Type } from 'js-yaml'
 import platformCatalog from '@harness-engineering-platform/hep-context/plugin-catalog-data' with { type: 'json' }
 import { configPath, configuredServers, readEnvironment, readStandaloneConfig, runtimeRoot, validateStandaloneConfig, writeStandaloneConfig, type StandaloneConfig } from './config.mts'
-import { migrateStandaloneConnections, missingStandaloneMcpServers } from '@harness-engineering-platform/hep-mcp/standalone-connections'
+import { migrateStandaloneConnections, missingStandaloneMcpServers, unshadowedStandaloneMcpServers } from '@harness-engineering-platform/hep-mcp/standalone-connections'
 import { mcpConnectionsFromPatches } from '@harness-engineering-platform/hep-mcp/harness-connections'
-import { isPlatformGroupReference } from '../../../../host/hep-context/contracts/mcp-group-reference.ts'
 import { projectStandaloneBoundary } from '@harness-engineering-platform/hep-deploy/standalone-projection'
 import { parseHarnessRuntime } from '../../../../host/hep-assets/contracts/harness-runtime-config.ts'
 import { projectHarnessPresets } from '../../../../host/hep-assets/contracts/harness-preset-projection.ts'
@@ -199,8 +198,7 @@ export function initializeStandalone({ root = runtimeRoot(), home = process.env.
   const modelFile = modelPatchPath(home)
   seed.modelPatch = existsSync(modelFile) ? load(readFileSync(modelFile, 'utf8'), { schema: patchSchema }) as unknown[] : initial.modelPatch
   const connections = mcpConnectionsFromPatches(sourcePatches)
-  const nativeServers = connections.servers.filter(server =>
-    !isPlatformGroupReference(server) || !seed.mcp.groups.some(group => group.id === server.id))
+  const nativeServers = unshadowedStandaloneMcpServers(connections.servers, seed.mcp.groups)
   seed.mcp.servers.push(...missingStandaloneMcpServers(nativeServers, seed.mcp.servers, () => initial.mcp.servers))
   prepareRuntimePackages(home, installAnchor, runtimeDirectory(root), seed.profile === 'sdk')
   const saved = writeStandaloneConfig(seed, home)

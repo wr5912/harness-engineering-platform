@@ -131,8 +131,9 @@ test('缺项使用独立包投影，装载后保留既有 HOME 的 MCP 地址及
   writeFileSync(source, readFileSync(source, 'utf8').replace('http://platform.test/mcp/groups/group-one/v2', '/mcp/groups/group-one/v2'))
   const group = { id: 'group-one', url: 'https://published.invalid/current/mcp/groups/group-one/v2', headers: [{ name: 'Authorization', value: 'Bearer seeded-fixture' }] }
   const seed = join(f.root, 'config/seed/standalone.json')
-  writeFileSync(seed, JSON.stringify({ ...f.seed, mcp: { ...f.seed.mcp, servers: [group] } }))
-  writeStandaloneConfig({ ...f.seed, mcp: { ...f.seed.mcp, sharedToken: 'user-token' } }, f.home)
+  const mcp = { ...f.seed.mcp, groups: [] }
+  writeFileSync(seed, JSON.stringify({ ...f.seed, mcp: { ...mcp, servers: [group] } }))
+  writeStandaloneConfig({ ...f.seed, mcp: { ...mcp, sharedToken: 'user-token' } }, f.home)
   initializeStandalone(f)
   const first = readStandaloneConfig(f.home)
   assert.equal(first.mcp.servers[0].url, group.url)
