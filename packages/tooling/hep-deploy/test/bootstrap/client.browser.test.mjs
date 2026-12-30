@@ -13,7 +13,7 @@ const program = fileURLToPath(new URL('../../../../../', import.meta.url))
 const evidence = process.env.HARNESS_BOOTSTRAP_EVIDENCE
 const browserTest = (name, run) => test(name, { skip: !modulePath && '设置 HARNESS_BROWSER_MODULE 后执行隔离浏览器验收', timeout: 45_000 }, run)
 
-async function fixture(t, { delay = 150, failPrepareOnce = false, existingWorkspace = false } = {}) {
+async function fixture(t, { delay = 150, failPrepareOnce = false, existingWorkspace = false, installationRepositories = false } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'harness-bootstrap-ui-'))
   const home = join(directory, 'home'), root = join(directory, 'data'), result = join(directory, 'result.json')
   await mkdir(home)
@@ -32,9 +32,9 @@ import { createBootstrapServer } from ${JSON.stringify(new URL('../../bootstrap/
 import { createServer } from 'node:http'
 import { readFile, writeFile } from 'node:fs/promises'
 let prepareCount=0
-const instance = await createBootstrapServer({root:${JSON.stringify(root)},host:'127.0.0.1',port:0,token:'fixture-onboarding',resultFile:${JSON.stringify(result)},programRoot:${JSON.stringify(program)},prepare:async root=>{await writeFile(${JSON.stringify(join(directory, 'prepare-started'))},root);await new Promise(resolve=>setTimeout(resolve,${delay}));if(${failPrepareOnce}&&++prepareCount===1)throw new Error('fixture prepare 失败，请重试');}})
+const instance = await createBootstrapServer({root:${JSON.stringify(root)},host:'127.0.0.1',port:0,token:'fixture-onboarding',resultFile:${JSON.stringify(result)},programRoot:${JSON.stringify(program)},installationRepositories:${installationRepositories},prepare:async root=>{await writeFile(${JSON.stringify(join(directory, 'prepare-started'))},root);await new Promise(resolve=>setTimeout(resolve,${delay}));if(${failPrepareOnce}&&++prepareCount===1)throw new Error('fixture prepare 失败，请重试');}})
 const port = Number(new URL(instance.url).port)
-instance.server.on('close',async()=>{const selected=JSON.parse(await readFile(${JSON.stringify(result)},'utf8')).root;const base=JSON.parse(await readFile(selected+'/config/sites.json','utf8')).platform;createServer((req,res)=>{res.setHeader('content-type','text/html; charset=utf-8');if(req.url===base+'login')res.end('<form><input id="login-account"></form>');else if(req.url===base)res.end('<h1>平台已就绪</h1>');else{res.statusCode=404;res.end('没有此入口')}}).listen(port,'127.0.0.1')})
+if (!${installationRepositories}) instance.server.on('close',async()=>{const selected=JSON.parse(await readFile(${JSON.stringify(result)},'utf8')).root;const base=JSON.parse(await readFile(selected+'/config/sites.json','utf8')).platform;createServer((req,res)=>{res.setHeader('content-type','text/html; charset=utf-8');if(req.url===base+'login')res.end('<form><input id="login-account"></form>');else if(req.url===base)res.end('<h1>平台已就绪</h1>');else{res.statusCode=404;res.end('没有此入口')}}).listen(port,'127.0.0.1')})
 console.log(JSON.stringify({url:instance.url}))
 `)
   const child = spawn(process.execPath, [launcher], { env: { ...process.env, HOME: home, XDG_CONFIG_HOME: join(home, '.config') }, stdio: ['ignore', 'pipe', 'pipe'] })
@@ -70,6 +70,31 @@ async function entered(page) {
   try { await page.getByRole('heading', { name: '平台已就绪' }).waitFor({ timeout: 10_000 }) }
   catch { throw new Error(`平台尚未接续：${await page.locator('body').innerText()}`) }
 }
+
+browserTest('离线安装配置页刷新同一草稿的文件修改后才接受变更', async t => {
+  const fx = await fixture(t, { installationRepositories: true })
+  const { page } = fx
+  const apply = page.getByRole('button', { name: '确认并继续安装' })
+  await page.getByRole('heading', { name: '设置离线安装的 Git 仓库' }).waitFor()
+  await page.getByLabel('接入业务智能体仓库').check()
+  await page.getByLabel('业务 Git 地址').fill('https://example.invalid/agents.git')
+  assert.equal(await apply.isEnabled(), false)
+  await page.getByRole('button', { name: '保存 Git 仓库配置' }).click()
+  await page.getByText('Git 仓库配置已保存，可以继续安装。').waitFor()
+  const config = join(fx.directory, 'home/.config/harness-engineering-platform/bootstrap.repositories.json')
+  const saved = JSON.parse(await readFile(config, 'utf8'))
+  saved.businessRepository.url = 'https://example.invalid/site/agents.git'
+  await writeFile(config, JSON.stringify(saved))
+  await apply.click()
+  await page.getByRole('alert').getByText(/Git 仓库配置已变化/).waitFor()
+  await page.getByRole('button', { name: '重新读取状态' }).click()
+  await page.waitForFunction(() => document.querySelector('#business-url').value.endsWith('/site/agents.git'))
+  await apply.click()
+  await page.getByText(/Git 仓库配置已确认/).waitFor()
+  assert.equal(JSON.parse(await readFile(fx.result, 'utf8')).root, fx.root)
+  await assert.rejects(stat(fx.root), { code: 'ENOENT' })
+  assert.deepEqual(fx.errors, [])
+})
 
 browserTest('首次向导分别预览并接入业务仓和可选业务插件仓', async t => {
   const business = await businessGitFixture(t), fx = await fixture(t)

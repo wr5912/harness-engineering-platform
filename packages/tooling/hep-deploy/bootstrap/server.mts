@@ -8,7 +8,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { extensionDigest, initializeWorkspace, inspectWorkspace, previewWorkspace, rememberWorkspace, type SetupRequest } from './workspace.ts'
-import { readBootstrapRepositoryDraft, retireBootstrapRepositoryDraft, saveBootstrapRepositoryDraft } from './repository-draft.ts'
+import { readBootstrapRepositoryDraft, readInstallationRepositoryDraft, retireBootstrapRepositoryDraft, saveBootstrapRepositoryDraft } from './repository-draft.ts'
 import { managedState } from '../platform-lifecycle.mts'
 import { installedToolBin } from '../bundle-layout.mts'
 import { lockSourceWorkspaceLayout, sourceWorkspaceRoot } from '../workspace-layout-lock.mts'
@@ -16,7 +16,8 @@ import { sourceBootstrapServicePath, sourceDataRoot } from './source-layout.mts'
 
 const execute = promisify(execFile)
 const base = '/hep/'
-export type BootstrapOptions = { root: string; host: string; port: number; token: string; resultFile: string; programRoot: string; prepare?: (root: string) => Promise<void> }
+export type BootstrapOptions = { root: string; host: string; port: number; token: string; resultFile: string; programRoot: string;
+  prepare?: (root: string) => Promise<void>; installationRepositories?: boolean }
 
 export function handoffService(from: string, to: string, programRoot: string) {
   if (resolve(from) === resolve(to)) return
@@ -95,7 +96,7 @@ async function serveBootstrapPage(context: BootstrapContext, method: string | un
   if (method !== 'GET') return false
   const { bootstrapHtml } = await import('./client.ts')
   res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'x-content-type-options': 'nosniff' })
-  res.end(bootstrapHtml())
+  res.end(bootstrapHtml(context.options.installationRepositories))
   return true
 }
 
@@ -128,6 +129,18 @@ function respondAndHandoff(server: Server, res: ServerResponse, result: unknown)
 
 function lockBootstrapLayout(context: BootstrapContext) {
   if (context.sourceWorkspace) return lockSourceWorkspaceLayout(context.sourceWorkspace, 'use')
+}
+
+function finishInstallationRepositories(context: BootstrapContext, path: string, body: unknown, server: Server, res: ServerResponse) {
+  if (path !== base + 'bootstrap/apply') return reply(res, 404, { error: '首次安装仅配置 Git 地址' })
+  if (context.phase !== 'idle') return reply(res, 409, { error: '已提交安装配置' })
+  const expected = (body as { repositoryDraftRevision?: unknown } | null)?.repositoryDraftRevision
+  const { revision } = readInstallationRepositoryDraft()
+  if (revision !== expected) return reply(res, 409, { error: 'Git 仓库配置已变化，请重新读取状态后确认' })
+  writeFileSync(context.options.resultFile, JSON.stringify({ root: context.root, repositoryDraftRevision: revision }) + '\n',
+    { mode: 0o600, flag: 'wx' })
+  context.phase = 'ready'
+  respondAndHandoff(server, res, { ok: true })
 }
 
 async function serveApply(context: BootstrapContext, input: SetupRequest, server: Server, res: ServerResponse) {
@@ -172,7 +185,7 @@ async function serveBootstrapApi(context: BootstrapContext, path: string, req: I
     return reply(res, 401, { error: '请使用启动器提供的一次性初始化链接' })
   }
   if (path === base + 'bootstrap/status' && req.method === 'GET') {
-    const current = await inspectWorkspace(context.root)
+    const current = context.options.installationRepositories ? { root: context.root } : await inspectWorkspace(context.root)
     const draft = readBootstrapRepositoryDraft()
     return reply(res, 200, { ...current, ...draft.repositories, repositoryDraftRevision: draft.revision, phase: context.phase, error: context.error })
   }
@@ -185,6 +198,7 @@ async function serveBootstrapApi(context: BootstrapContext, path: string, req: I
     if (context.phase !== 'idle') return reply(res, 409, { error: '请等待当前初始化完成' })
     return reply(res, 200, { repositoryDraftRevision: saveBootstrapRepositoryDraft(body).revision })
   }
+  if (context.options.installationRepositories) return finishInstallationRepositories(context, path, body, server, res)
   const input = body as SetupRequest
   if (path === base + 'bootstrap/preview') {
     const unlock = lockBootstrapLayout(context)
@@ -196,7 +210,8 @@ async function serveBootstrapApi(context: BootstrapContext, path: string, req: I
 }
 
 export async function createBootstrapServer(options: BootstrapOptions) {
-  const sourceRoot = options.root === sourceBootstrapServicePath(options.programRoot) ? sourceDataRoot(options.programRoot) : undefined
+  const sourceRoot = !options.installationRepositories && options.root === sourceBootstrapServicePath(options.programRoot)
+    ? sourceDataRoot(options.programRoot) : undefined
   const sourceProgram = sourceRoot ? options.programRoot : undefined
   const context: BootstrapContext = {
     options, sourceProgram, sourceWorkspace: sourceProgram ? sourceWorkspaceRoot(sourceProgram) : undefined,

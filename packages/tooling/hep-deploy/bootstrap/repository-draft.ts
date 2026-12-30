@@ -71,6 +71,15 @@ export function readBootstrapRepositoryDraft() {
   return { repositories: repositories(input), revision: revision(content) }
 }
 
+export function readInstallationRepositoryDraft() {
+  const draft = readBootstrapRepositoryDraft()
+  const { businessRepository, businessPluginRepository } = draft.repositories
+  if ([businessRepository, businessPluginRepository].some(repository => repository && repository.baseBranch !== 'main')) {
+    throw new Error('离线新装的业务仓须以 main 作为协作基线')
+  }
+  return draft
+}
+
 export function saveBootstrapRepositoryDraft(input: unknown) {
   const { repositories: submitted, revision: expected } = record(input, ['repositories', 'revision'])
   if (expected !== null && (typeof expected !== 'string' || !/^[a-f0-9]{64}$/u.test(expected))) {

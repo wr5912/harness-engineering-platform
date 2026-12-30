@@ -166,6 +166,34 @@ test('克隆预览支持 HTTP GitLab 地址并沿用已有 Git 认证', async t 
   await assert.rejects(() => previewWorkspace({ action: 'clone', root: f.root, repositoryUrl: 'http://user:private-value@gitlab.example.invalid/data.git' }), error => /仓库地址/.test(error.message) && !error.message.includes('private-value'))
 })
 
+test('离线新装的 Git 配置由同一草稿确认，外部改动要求重新读取', async t => {
+  const f = fixture(t), resultFile = join(f.directory, 'offline-repositories.json')
+  const app = await createBootstrapServer({ root: f.root, host: '127.0.0.1', port: 0, token: 'fixture-install',
+    resultFile, programRoot: '/unused', installationRepositories: true })
+  t.after(() => app.close())
+  const authorized = await fetch(app.url + '?bootstrap=fixture-install', { redirect: 'manual' })
+  assert.equal(authorized.status, 303)
+  const cookie = authorized.headers.get('set-cookie').split(';')[0]
+  const headers = { cookie, 'content-type': 'application/json', origin: new URL(app.url).origin }
+  const post = (path, input) => fetch(app.url + 'bootstrap/' + path, { method: 'POST', headers, body: JSON.stringify(input) })
+  const state = () => fetch(app.url + 'bootstrap/status', { headers: { cookie } }).then(response => response.json())
+  const browserDraft = { businessRepository: { url: 'https://example.invalid/agents.git', baseBranch: 'main' } }
+  assert.equal((await post('repositories', { repositories: browserDraft, revision: null })).status, 200)
+  const browserRevision = (await state()).repositoryDraftRevision
+  const draftPath = join(process.env.XDG_CONFIG_HOME, 'harness-engineering-platform/bootstrap.repositories.json')
+  const fileDraft = { ...browserDraft, businessPluginRepository: { url: 'https://example.invalid/plugins.git', baseBranch: 'main' } }
+  writeFileSync(draftPath, JSON.stringify(fileDraft))
+  assert.equal((await post('apply', { repositoryDraftRevision: browserRevision })).status, 409)
+  assert.equal(existsSync(resultFile), false)
+  assert.equal(existsSync(f.root), false)
+  const observed = await state()
+  assert.deepEqual(observed.businessPluginRepository, fileDraft.businessPluginRepository)
+  assert.equal((await post('apply', { repositoryDraftRevision: observed.repositoryDraftRevision })).status, 200)
+  assert.deepEqual(JSON.parse(readFileSync(resultFile, 'utf8')), { root: f.root, repositoryDraftRevision: observed.repositoryDraftRevision })
+  assert.deepEqual(JSON.parse(readFileSync(draftPath, 'utf8')), fileDraft)
+  assert.equal(existsSync(f.root), false)
+})
+
 test('初始化HTTP要求一次性入口和同源写，prepare失败可重试且成功交接实际根', async t => {
   const f = fixture(t), home = join(f.directory, 'home'), oldHome = process.env.HOME
   process.env.HOME = home

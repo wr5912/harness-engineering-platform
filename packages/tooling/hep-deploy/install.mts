@@ -13,7 +13,8 @@ import { installRuntime } from './runtime.mts'
 import { dockerAvailable, installImageArchive } from './image.mts'
 import { retainBundledPlatformArchive } from './runtime-image-archive.mts'
 import { inspectDataRoot } from './data.mts'
-import { inspectInstallationRepositories, inspectPersonalWorktrees, restoreInstallationRepository, restorePersonalWorktrees } from './installation-repositories.mts'
+import { inspectInstallationRepositories, inspectPersonalWorktrees, preserveInstallationDataOrigin,
+  restoreInstallationRepository, restorePersonalWorktrees } from './installation-repositories.mts'
 import { deploymentFirewallPath, prepareDeploymentFirewall } from './firewall.mts'
 import { validatePlatformEntryUrl } from '../../host/hep-context/contracts/platform-entry.ts'
 import { initializeBusinessAccess } from '../../host/hep-business-control/contracts/configuration.ts'
@@ -26,6 +27,7 @@ import { ensurePlatformEnvironment, loadEnvironment, platformEnvPath, readEnv, s
 import { readBusinessDefault } from '../../host/hep-context/contracts/business-default.ts'
 import { bundlePaths, deployToolDirectory, legacyDeployToolDirectory, platformKnowledgeDirectory, programCliLayout, programDatabaseEntry, programDeployLayout } from './bundle-layout.mts'
 import { initializeLocalAccount } from './bootstrap/workspace.ts'
+import type { BootstrapRepositories } from './bootstrap/repository-draft.ts'
 import { installBrowserTools } from './browser-image.mts'
 import { inspectFrozenCompositions, restoreFrozenCompositions, retainFrozenCompositionSources } from './frozen-compositions.mts'
 import { inspectManagedRuntimeLinks, restoreManagedRuntimeLinks } from '../../runtime/hep-business-runtime/adapter/runtime-bundle.mts'
@@ -57,6 +59,7 @@ export interface InstallOptions {
   deferLocator?: boolean
   deferTargetCleanup?: boolean
   freshWorkspaceId?: string
+  initialRepositories?: BootstrapRepositories
   privateZipMedia?: string
   preserveFrom?: { prefix: string; dataRoot: string; managerHome?: string }
 }
@@ -445,6 +448,7 @@ function restoreInstallationRepositories({ options, bundleRoot, manifest, report
     if (repo.name === 'control') assertManagerWorkspaceHistory(repo.path)
     return restored
   })
+  if (workspace && options.preserveFrom) preserveInstallationDataOrigin(options.preserveFrom, dataRoot)
   if (personal && options.preserveFrom) {
     report.repositories.push(...(restorePersonalWorktrees(options.preserveFrom.dataRoot, dataRoot) ?? []))
     return
@@ -453,7 +457,7 @@ function restoreInstallationRepositories({ options, bundleRoot, manifest, report
   const actual = business ? { ...manifest, workspace: { ...manifest.workspace!,
     repositories: manifest.workspace!.repositories.map(repository => repository.name === 'business' ? { ...repository, commit: business.actual } : repository),
   } } : manifest
-  alignBusinessRepository(actual, prefix, dataRoot)
+  alignBusinessRepository(actual, prefix, dataRoot, options.initialRepositories)
   if (workspace) restoreWorkspaceBusinessArtifacts(workspace.business, dataRoot, businessArtifacts)
   if (business) {
     restoreWorkspaceBusinessOutputs(dataRoot, business.actual, businessOutputs, workspace!.business)

@@ -6,6 +6,7 @@ import test from 'node:test'
 import { activatePlatformDeveloper, developerBranch, issuePlatformAccountCode, newPlatformAccountFile, platformAccountCodePurpose,
   platformDeveloper, redeemPlatformAccountCode, recoverPlatformAdministrator } from '../../../packages/host/hep-context/contracts/platform-account-store.ts'
 import { provisionDeveloperRepositories } from '../../../packages/host/hep-assets/contracts/developer-repositories.ts'
+import { platformInstallationGeneration } from '../../../packages/host/hep-context/contracts/installed-workspace-identity.ts'
 
 const binding = { githubUserId: 912, repositoryIds: { 'business-agents': 2003, 'dsh-business-plugins': 3004 } }
 const initial = {
@@ -26,13 +27,15 @@ function site(t) {
   return root
 }
 
-test('个人分支绑定读取可见的实际 PR 规则并拒绝已知直接推送例外', async t => {
+test('个人分支绑定在远端写入前核对 PR 规则、本机提交与随包身份', async t => {
   const cases = [
     { administrator: false, approvals: 1, allowed: true },
     { administrator: true, approvals: 1, bypass: [], allowed: true },
     { administrator: true, approvals: 1, allowed: false },
     { administrator: false, approvals: 1, bypass: [{ bypass_mode: 'always' }], allowed: false },
     { administrator: false, approvals: 0, allowed: false },
+    { administrator: false, approvals: 1, allowed: true, checkout: 'bundled' },
+    { administrator: false, approvals: 1, allowed: false, checkout: 'unpublished' },
   ]
   for (const scenario of cases) {
     const root = site(t)
@@ -60,7 +63,33 @@ const result = endpoint === 'user' ? { id: 912, login: 'test-octocat' }
   : { id, full_name: endpoint.slice('repos/'.length), default_branch: 'main', permissions: { push: true, admin: input.administrator } }
 console.log(JSON.stringify(result))
 `, { mode: 0o755 })
-    writeFileSync(join(bin, 'git'), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+    if (scenario.checkout) {
+      const workspaceId = 'workspace-developer-installation-fixture'
+      const business = join(root, 'manager-workspace', 'business-agents')
+      const program = join(root, 'harness-engineering-platform')
+      const commit = 'a'.repeat(40), origin = 'https://github.com/fixture/shipped.git'
+      mkdirSync(join(business, '.git'), { recursive: true })
+      mkdirSync(join(program, '.hep/state'), { recursive: true })
+      writeFileSync(join(data, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspaceId }))
+      writeFileSync(join(program, '.hep/state/installation.json'), JSON.stringify({
+        schemaVersion: 1, installationGeneration: platformInstallationGeneration, package: { commit }, data: { workspaceId },
+        source: { programOrigin: origin, dataOrigin: origin },
+        workspace: { directoryLayoutVersion: 3, repositories: [
+          { name: 'control', path: '.', commit, origin }, { name: 'manager-home', path: 'platform-manager-dsh-home', commit, origin },
+          { name: 'business', path: 'manager-workspace/business-agents', commit, origin },
+        ] },
+      }))
+      writeFileSync(join(bin, 'git'), `#!${process.execPath}
+const args = process.argv.slice(2)
+if (args.includes('--show-toplevel')) console.log(process.cwd())
+else if (args.includes('get-url')) console.log('https://github.com/fixture/business-agents.git')
+else if (args.includes('--show-current')) console.log('bundled')
+else if (args.includes('--git-path')) console.log(process.cwd() + '/.git/' + args.at(-1))
+else if (args.includes('rev-list') || args.includes('rev-parse') && args.at(-1) === 'HEAD') {
+  console.log(${JSON.stringify((scenario.checkout === 'bundled' ? 'a' : 'c').repeat(40))})
+}
+`, { mode: 0o755 })
+    } else writeFileSync(join(bin, 'git'), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
     const path = process.env.PATH
     process.env.PATH = bin + ':' + path
     const reserved = new Error('完成绑定前的保护校验')
@@ -68,10 +97,11 @@ console.log(JSON.stringify(result))
       const result = provisionDeveloperRepositories(data, 'test', { githubLogin: 'test-octocat' }, (identity, plans) => {
         assert.deepEqual(identity, binding)
         assert.equal(Object.keys(plans).length, 2)
-        if (!scenario.allowed) assert.fail('无效规则不应进入分支创建')
+        if (!scenario.allowed) assert.fail('预检未通过时不能创建分支')
         throw reserved
       }, new AbortController().signal)
-      await assert.rejects(result, scenario.allowed ? error => error === reserved : /Pull Request/)
+      if (scenario.allowed) await assert.rejects(result, error => error === reserved)
+      else await assert.rejects(result, scenario.checkout ? /当前分支包含远端/ : /Pull Request/)
     } finally { process.env.PATH = path }
   }
 })

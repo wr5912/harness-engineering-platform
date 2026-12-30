@@ -137,7 +137,17 @@ test('安装引擎实测 PostgreSQL 的备份、清除及恢复', { skip: !image
   assert.deepEqual((await dbCall(sql`select id from hep.audit_events where id='install-engine'`)).rows, [{ id: 'install-engine' }])
   assert.equal((await uninstallInstallation(options)).status, 'uninstalled')
   assert.deepEqual(corePostgresResources(local), { containers: [], volumes: [] })
+  const backupRecord = join(backup.backup, 'backup-manifest.json')
+  const originalBackup = readFileSync(backupRecord)
+  const wrong = JSON.parse(originalBackup)
+  wrong.installation.dataRoot = join(installed, bundlePaths.data)
+  writeFileSync(backupRecord, JSON.stringify(wrong))
+  await assert.rejects(restoreInstallation(backup.backup), /备份文件根与安装归属不一致/)
+  assert.equal(existsSync(installed), false)
+  writeFileSync(backupRecord, originalBackup)
+  assert.equal((await restoreInstallation(backup.backup, true)).installation.dataRoot, data)
   assert.equal((await restoreInstallation(backup.backup)).status, 'restored')
+  assert.equal(existsSync(join(installed, bundlePaths.data)), false)
   for (const file of [local.adminUrlFile, local.appUrlFile, local.imageReference]) {
     assert.equal(statSync(file).mode & 0o777, 0o600)
   }

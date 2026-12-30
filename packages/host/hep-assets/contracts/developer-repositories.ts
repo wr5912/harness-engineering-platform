@@ -1,10 +1,14 @@
 import { execFile } from 'node:child_process'
 import { existsSync, readdirSync, rmdirSync, renameSync } from 'node:fs'
+import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { developerBranch, developerRepositoryIds, platformDeveloper,
   type DeveloperBinding, type DeveloperBranchPlan, type DeveloperRepositoryId, type ReserveDeveloperBranches } from '../../hep-context/contracts/platform-account-store.ts'
 import { ensurePublicationParent } from '../../hep-context/contracts/migration-file.ts'
 import { resolveWorkspaceLocation, userHome } from '../../hep-context/contracts/paths.ts'
+import { workspaceDirectoryLayout } from '../../hep-context/contracts/directory-layout.ts'
+import { hasPlatformInstallation, requireInstalledPlatformGeneration } from '../../hep-context/contracts/installed-workspace-identity.ts'
+import { sameRepositorySource } from '../../hep-context/contracts/repository-remotes.ts'
 import { requireDeclaredBusinessRepository, verifyBusinessPluginRevision, withBusinessCheckoutScratch } from './business-repository.ts'
 
 const execute = promisify(execFile)
@@ -154,7 +158,29 @@ async function confirmPublishedCheckout(repo: Remote, branch: string, signal: Ab
   if (await unpublished('main')) throw new Error(`${repo.id} 当前分支包含远端 main 和个人分支都没有的提交，请先保全本地成果`)
 }
 
-async function enrollCheckout(dataRoot: string, repo: Remote, branch: string, user: GitHubIdentity, signal: AbortSignal) {
+function preservedInstallationCommit(dataRoot: string, repo: Remote, head: string) {
+  if (repo.id !== 'business-agents') return
+  const program = join(repo.owner, workspaceDirectoryLayout(repo.owner).repositories.program)
+  if (!hasPlatformInstallation(program)) return
+  const snapshot = requireInstalledPlatformGeneration(program, dataRoot).businessSource
+  if (snapshot?.commit === head && !sameRepositorySource(snapshot.origin, repo.url)) return snapshot.commit
+}
+
+async function verifyEnrollmentCheckout(dataRoot: string, repo: Remote, branch: string, remoteBase: string, signal: AbortSignal) {
+  if (!existsSync(repo.target) || !readdirSync(repo.target).length) return
+  await configuredOrigin(repo, signal)
+  if (await git(['branch', '--show-current'], signal, repo.target) === branch) return
+  await clean(repo, signal)
+  const head = await git(['rev-parse', 'HEAD'], signal, repo.target)
+  const installationCommit = preservedInstallationCommit(dataRoot, repo, head)
+  if (installationCommit) return installationCommit
+  const shallow = await git(['rev-parse', '--is-shallow-repository'], signal, repo.target)
+  await fetchBranch(repo, remoteBase, signal, shallow === 'true')
+  await confirmPublishedCheckout(repo, remoteBase, signal)
+}
+
+async function enrollCheckout(dataRoot: string, repo: Remote, branch: string, user: GitHubIdentity, signal: AbortSignal,
+  installationCommit?: string) {
   if (resolveWorkspaceLocation(repo.target) !== repo.target) throw new Error('业务工作树须使用实体路径')
   if (!existsSync(repo.target) || !readdirSync(repo.target).length) {
     await withBusinessCheckoutScratch(dataRoot, repo.target, async staged => {
@@ -171,8 +197,11 @@ async function enrollCheckout(dataRoot: string, repo: Remote, branch: string, us
     if (current !== branch) {
       await clean(repo, signal)
       const shallow = await git(['rev-parse', '--is-shallow-repository'], signal, repo.target)
-      await fetchBranch(repo, branch, signal, shallow === 'true')
-      await confirmPublishedCheckout(repo, branch, signal)
+      await fetchBranch(repo, branch, signal, !installationCommit && shallow === 'true')
+      const head = await git(['rev-parse', 'HEAD'], signal, repo.target)
+      if (installationCommit && head === installationCommit) {
+        await git(['update-ref', 'refs/hep/installation/' + installationCommit, installationCommit], signal, repo.target)
+      } else await confirmPublishedCheckout(repo, branch, signal)
       const local = await git(['for-each-ref', '--format=%(refname)', personalRef(branch)], signal, repo.target)
       await git(['switch', '--no-overwrite-ignore', ...(local ? [branch] : ['--track', 'origin/' + branch])], signal, repo.target)
       if (local) await git(['branch', '--set-upstream-to=origin/' + branch, branch], signal, repo.target)
@@ -199,20 +228,16 @@ export async function provisionDeveloperRepositories(root: string, username: str
       remoteCommit(repo, branch, signal)])
     await requireMainPullRequest(repo, project.administrator, signal)
     if (!commitPattern.test(base.commit.sha)) throw new Error(`${id} 的 main 未返回有效提交`)
-    if (existsSync(repo.target) && readdirSync(repo.target).length) {
-      await configuredOrigin(repo, signal)
-      const current = await git(['branch', '--show-current'], signal, repo.target)
-      if (current !== branch) await clean(repo, signal)
-    }
-    return { repo, project: project.id, base: base.commit.sha, existing }
+    const installationCommit = await verifyEnrollmentCheckout(root, repo, branch, existing ? branch : 'main', signal)
+    return { repo, project: project.id, base: base.commit.sha, existing, installationCommit }
   }))
   const binding: DeveloperBinding = { githubUserId: user.id,
     repositoryIds: Object.fromEntries(plans.map(({ repo, project }) => [repo.id, project])) as DeveloperBinding['repositoryIds'] }
   const { heads, confirm } = reserve(binding, Object.fromEntries(plans.map(({ repo, base, existing }) =>
     [repo.id, { base, existing }])) as DeveloperBranchPlan)
-  for (const { repo, existing } of plans) {
+  for (const { repo, existing, installationCommit } of plans) {
     if (!existing) await createPersonalBranch(repo, branch, heads[repo.id], confirm, signal)
-    await enrollCheckout(root, repo, branch, user, signal)
+    await enrollCheckout(root, repo, branch, user, signal, installationCommit)
   }
   for (const { repo } of plans) {
     await requireTracking(repo, branch, signal)

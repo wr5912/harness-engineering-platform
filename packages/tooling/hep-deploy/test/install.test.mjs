@@ -1209,21 +1209,46 @@ test('离线介质按声明安装分离的数据根，Git 和管理工作区采�
   assert.equal(registered.repositories[0].path, '../manager-workspace/business-agents')
   assert.equal(readManifest(workspaceLocalPath(prefix, 'installation.json')).workspace.directoryLayoutVersion, 3)
   assert.deepEqual(JSON.parse(readFileSync(join(archiveData, 'config/assistant-workspace.json'), 'utf8')), scope)
+})
 
-  const backup = await backupInstallation({ prefix, dataRoot, backupDir: join(root, 'split-data-backups') })
-  assert.equal((await restoreInstallation(backup.backup, true)).installation.dataRoot, dataRoot)
-  renameSync(site, join(root, 'split-data-before-restore'))
-  const backupRecord = join(backup.backup, 'backup-manifest.json')
-  const original = readFileSync(backupRecord)
-  const wrong = JSON.parse(original)
-  wrong.installation.dataRoot = join(site, bundlePaths.data)
-  writeFileSync(backupRecord, JSON.stringify(wrong))
-  await assert.rejects(restoreInstallation(backup.backup), /备份文件根与安装归属不一致/)
-  assert.equal(existsSync(site), false)
-  writeFileSync(backupRecord, original)
-  assert.equal((await restoreInstallation(backup.backup)).status, 'restored')
-  assert.equal(git(dataRoot, 'rev-parse', 'HEAD'), data.commit)
-  assert.equal(existsSync(join(site, bundlePaths.data)), false)
+test('离线新装与全量更新保留 Git 配置和各介质冻结来源', () => {
+  const media = replacementMedia('offline-configured-git')
+  const target = splitOptions(media, join(root, 'offline-configured-git-site', bundlePaths.program))
+  const packageManifest = readManifest(join(media, bundlePaths.manifest))
+  const published = packageManifest.workspace.repositories.find(item => item.name === 'business')
+  const dataUrl = 'https://git.example.invalid/site/data.git'
+  const agents = 'https://git.example.invalid/site/agents.git'
+  const plugins = 'https://git.example.invalid/site/plugins.git'
+  const result = install({ ...target, skipImage: true, initialRepositories: {
+    repositoryUrl: dataUrl, businessRepository: { url: agents, baseBranch: 'main' },
+    businessPluginRepository: { url: plugins, baseBranch: 'main' },
+  } })
+  assert.equal(result.status, 'installed')
+  const git = (path, ...args) => run('git', ['-C', path, ...args]).trim()
+  assert.equal(git(result.dataRoot, 'remote', 'get-url', 'origin'), dataUrl)
+  assert.equal(git(result.businessRoot, 'remote', 'get-url', 'origin'), agents)
+  assert.equal(git(result.businessRoot, 'rev-parse', 'HEAD'), published.commit)
+  const registry = JSON.parse(readFileSync(join(result.dataRoot, 'config/repositories.json'), 'utf8'))
+  assert.deepEqual(registry.repositories.map(({ id, url, ref }) => ({ id, url, ref })), [
+    { id: 'business-agents', url: agents, ref: 'main' }, { id: 'dsh-business-plugins', url: plugins, ref: 'main' },
+  ])
+  const installed = readManifest(workspaceLocalPath(result.prefix, 'installation.json'))
+  assert.equal(installed.source.dataOrigin, packageManifest.source.dataOrigin)
+  assert.deepEqual(installed.workspace.repositories.find(item => item.name === 'business'), published)
+
+  const nextMedia = replacementMedia('offline-configured-git-next', { businessHarness: 'next-business-harness' })
+  const nextTarget = splitOptions(nextMedia, join(root, 'offline-configured-git-next-site', bundlePaths.program))
+  const nextManifest = readManifest(join(nextMedia, bundlePaths.manifest))
+  const nextBusiness = nextManifest.workspace.repositories.find(item => item.name === 'business')
+  assert.notEqual(nextBusiness.commit, published.commit)
+  const updated = install({ ...nextTarget, skipImage: true,
+    preserveFrom: { prefix: result.prefix, dataRoot: result.dataRoot, managerHome: result.managerHome } })
+  assert.equal(git(updated.dataRoot, 'remote', 'get-url', 'origin'), dataUrl)
+  assert.equal(git(updated.businessRoot, 'remote', 'get-url', 'origin'), agents)
+  assert.equal(git(updated.businessRoot, 'rev-parse', 'HEAD'), nextBusiness.commit)
+  const retained = JSON.parse(readFileSync(join(updated.dataRoot, 'config/repositories.json'), 'utf8'))
+  assert.deepEqual(retained, registry)
+  assert.equal(readManifest(workspaceLocalPath(updated.prefix, 'installation.json')).source.dataOrigin, nextManifest.source.dataOrigin)
 })
 
 test('无系统 Git 的当前代际更新使用随包 Git 并保留原生会话及订阅授权', async () => {

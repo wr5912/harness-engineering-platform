@@ -18,6 +18,8 @@ import type { StateCopySource } from './state.mts'
 import { validateAuthoredBusinessHarness } from '../../host/hep-assets/contracts/business-asset-contract.ts'
 import { readHarnessDeclaration } from '../../host/hep-assets/contracts/harness-runtime-config.ts'
 import { assertCandidatePath } from '../../host/hep-assets/contracts/candidate-path.ts'
+import type { BootstrapRepositories } from './bootstrap/repository-draft.ts'
+import { businessRepositoryUrl, type BusinessRepositoryRequest } from '../../host/hep-assets/contracts/business-repository.ts'
 
 export function workspaceInstallDataPath(layoutVersion?: number) {
   if (layoutVersion === undefined || layoutVersion === contract.schemaVersion) return bundlePaths.data
@@ -176,8 +178,15 @@ export function splitAssistantWorkspaceConfig(scope: Record<string, unknown>) {
   }
 }
 
-/** 保留现场配置，并对齐随包恢复的业务仓路径与本地分支。 */
-export function alignBusinessRepository(manifest: Manifest, prefix: string, dataRoot: string): void {
+function selectInitialRepository(entry: Record<string, unknown>, request: BusinessRepositoryRequest) {
+  Object.assign(entry, { url: request.url, ref: request.baseBranch, base_ref: request.baseBranch })
+  delete entry.base_commit
+  if (request.credentialRef) entry.credential_ref = request.credentialRef
+  else delete entry.credential_ref
+}
+
+/** 在完整新装中应用首次选择的 Git 服务，版本来源仍以安装快照为准。 */
+export function alignBusinessRepository(manifest: Manifest, prefix: string, dataRoot: string, initial?: BootstrapRepositories): void {
   const workspace = workspaceTargets(manifest, prefix, dataRoot)
   const business = manifest.workspace?.repositories.find(repository => repository.name === 'business')
   if (!workspace || !business) return
@@ -189,8 +198,16 @@ export function alignBusinessRepository(manifest: Manifest, prefix: string, data
   const snapshotRef = business.branch === null ? business.commit : business.branch ?? 'main'
   Object.assign(entry, { path: relative(dataRoot, workspace.business), ref: entry.ref ?? snapshotRef })
   delete entry.commit
-  const plugins = config.repositories.find((item: { id: string }) => item.id === businessPluginRepositoryId)
-  if (plugins) plugins.path = relative(dataRoot, businessPluginRepositoryPath(workspace.root))
+  let plugins = config.repositories.find((item: { id: string }) => item.id === businessPluginRepositoryId)
+  const pluginRepository = businessPluginRepositoryPath(workspace.root)
+  if (!plugins && initial?.businessPluginRepository) config.repositories.push(plugins = { id: businessPluginRepositoryId })
+  if (plugins) plugins.path = relative(dataRoot, pluginRepository)
+  if (initial?.businessRepository) selectInitialRepository(entry, initial.businessRepository)
+  if (initial?.businessPluginRepository) selectInitialRepository(plugins, initial.businessPluginRepository)
+  if (entry.url && entry.url !== business.origin) {
+    run('git', ['-C', workspace.business, 'remote', 'set-url', '--', 'origin', businessRepositoryUrl(entry.url)])
+  }
+  if (initial?.repositoryUrl) run('git', ['-C', dataRoot, 'remote', 'set-url', '--', 'origin', initial.repositoryUrl])
   mkdirSync(dirname(file), { recursive: true })
   writeFileSync(file, JSON.stringify(config, null, 2) + '\n')
   if (manifest.workspace?.directoryLayoutVersion === contract.splitWorkspace.version) {

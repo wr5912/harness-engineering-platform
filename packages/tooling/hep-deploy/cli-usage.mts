@@ -141,6 +141,7 @@ export const usage = `用法：
     --port <端口>                平台端口，默认 ${DEFAULT_PLATFORM_PORT}
     --gateway-port <端口>        业务网关端口；并行部署时指定空闲端口
     --dry-run                    只校验和展示计划，不写入
+    --configure-git               新装时先在页面确认 Git 地址，再安装
     --skip-image                 不导入镜像
     --skip-prepare               不执行 prepare（仅用于诊断/分步安装）
     --start                      安装后启动并启用自启动（新安装默认执行）

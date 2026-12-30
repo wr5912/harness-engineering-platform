@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline/promises'
+import { Readable } from 'node:stream'
 import { inspectBundle, install, type InstallOptions, type InstallReport } from './install.mts'
 import { updateBundle } from './bundle-update.mts'
 import { platformDeveloper } from '../../host/hep-context/contracts/platform-account-store.ts'
@@ -24,6 +25,8 @@ import { createWorkspaceOperation, workspaceLocalPath, writeWorkspaceFile } from
 import { installationDiskBudget, verifyInstallationManagerMount, verifyRequestedPorts } from './installation-preflight.mts'
 import { assertPluginReleaseHistory } from './plugin-release-media.mts'
 import { loadEnvironment } from '../../host/hep-context/contracts/environment.ts'
+import { readInstallationRepositoryDraft, retireBootstrapRepositoryDraft } from './bootstrap/repository-draft.ts'
+import { DEFAULT_PLATFORM_PORT } from '../../host/hep-context/contracts/environment-schema.ts'
 
 export class InstallUsageError extends Error { readonly exitCode = 2 }
 interface MaintenanceOptions {
@@ -39,6 +42,7 @@ interface MaintenanceOptions {
 export interface EngineOptions extends InstallOptions, Omit<MaintenanceOptions, 'prefix' | 'dataRoot' | 'dryRun'> {
   update?: boolean
   canonical?: boolean
+  configureGit?: boolean
   overwrite?: 'ask' | 'backup' | 'purge'
   noRollback?: boolean
 }
@@ -688,14 +692,64 @@ function privateZipMedia(bundleRoot: string, temporary = process.env.TMPDIR) {
   if (owned) return bundleRoot
 }
 
-function freshInstallation(options: EngineOptions, root: string) {
+async function selectFreshInstallationRepositories(options: EngineOptions) {
+  if (!options.canonical) return
+  if (!options.configureGit) return readInstallationRepositoryDraft()
+  const program = join(resolve(options.bundleRoot), bundlePaths.program)
+  const target = resolve(options.dataRoot)
+  const host = options.host ?? '127.0.0.1'
+  const port = String(options.port ?? DEFAULT_PLATFORM_PORT)
+  const setup = spawn(process.execPath,
+    [join(program, 'apps/cli/manager-initialize.mts'), 'configure-repositories', target, host, port, program, '3'],
+    { cwd: program, stdio: ['pipe', 2, 2, 'pipe'] })
+  const completed = new Promise<number | null>((done, failed) => {
+    setup.once('error', failed)
+    setup.once('close', done)
+  })
+  const channel = setup.stdio[3]
+  if (!(channel instanceof Readable)) throw new Error('无法接收安装 Git 配置回执')
+  const receiptText = async () => {
+    channel.setEncoding('utf8')
+    let result = ''
+    for await (const part of channel) result += part
+    return result
+  }
+  const [status, output] = await Promise.all([completed, receiptText()])
+  if (status !== 0) throw new Error('Git 仓库配置未完成，请重新执行安装')
+  const receipt = JSON.parse(output)
+  const draft = readInstallationRepositoryDraft()
+  if (receipt.root !== target || receipt.repositoryDraftRevision !== draft.revision) {
+    throw new Error('确认后的 Git 仓库配置已变化，请重新执行安装')
+  }
+  return draft
+}
+
+async function freshInstallation(options: EngineOptions, root: string) {
   const path = operationPath(root)
   if (existsSync(path)) throw new Error(`存在未完成覆盖安装事务：${path}；使用 --resume`)
-  if (options.dryRun) return install(options)
+  if (options.dryRun) {
+    if (options.canonical) readInstallationRepositoryDraft()
+    return install(options)
+  }
   const { manifest } = inspectBundle(options)
   verifyInstallationManagerMount(options, manifest)
+  const manifestPath = join(options.bundleRoot, bundlePaths.manifest)
+  const frozen = sha256File(manifestPath)
+  const draft = await selectFreshInstallationRepositories(options)
   mkdirSync(dirname(root), { recursive: true })
-  return lock(root, false, async () => install({ ...options, privateZipMedia: privateZipMedia(resolve(options.bundleRoot)) }))
+  return lock(root, false, async () => {
+    if (existsSync(path) || existsSync(installationRecord(options.prefix)) || sha256File(manifestPath) !== frozen
+      || draft && readInstallationRepositoryDraft().revision !== draft.revision) {
+      throw new Error('新装目标、介质或 Git 仓库配置已变化，请重新执行安装')
+    }
+    const report = install({ ...options, initialRepositories: draft?.repositories,
+      privateZipMedia: privateZipMedia(resolve(options.bundleRoot)) })
+    if (draft?.revision) {
+      try { retireBootstrapRepositoryDraft(draft.revision) }
+      catch { console.warn('安装已完成，Git 仓库配置草稿无法清理，请检查文件权限。') }
+    }
+    return report
+  })
 }
 
 export async function installDeployment(options: EngineOptions) {
@@ -705,12 +759,14 @@ export async function installDeployment(options: EngineOptions) {
     resolveFullInstallationTargets({ ...options, directoryLayoutVersion: incoming.workspace?.directoryLayoutVersion })
     assertFullOfflineManifest(incoming)
   }
+  const root = workspaceTargets(incoming, options.prefix, options.dataRoot)?.root ?? options.prefix
+  const fresh = !options.update && !options.resume && !existsSync(installationRecord(options.prefix))
+  if (options.configureGit && (!options.canonical || !fresh)) throw new InstallUsageError('--configure-git 适用于离线介质全新安装')
   if (options.update) {
     if (options.overwrite) throw new InstallUsageError('--update 与 --overwrite 分开使用')
     return updateBundle(options)
   }
-  const root = workspaceTargets(incoming, options.prefix, options.dataRoot)?.root ?? options.prefix
-  if (!options.resume && !existsSync(installationRecord(options.prefix))) return freshInstallation(options, root)
+  if (fresh) return freshInstallation(options, root)
   const prompt = process.stdin.isTTY && process.stdout.isTTY
   const confirmed = options.overwrite && options.overwrite !== 'ask' && options.yes
   if (!options.resume && !options.dryRun && !prompt && !confirmed) throw new InstallUsageError('已有安装；非交互环境须指定 --overwrite backup|purge --yes')

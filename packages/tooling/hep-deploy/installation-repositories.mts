@@ -2,9 +2,12 @@ import { lstatSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { requireDeclaredBusinessRepository, businessRepositoryLocation } from '../../host/hep-assets/contracts/business-repository.ts'
 import { developerRepositoryIds, platformDeveloper } from '../../host/hep-context/contracts/platform-account-store.ts'
+import { workspaceLocalPath } from '../../host/hep-context/contracts/paths.ts'
+import { sameRepositorySource } from '../../host/hep-context/contracts/repository-remotes.ts'
+import { dataRepositoryUrl } from './bootstrap/repository-draft.ts'
 import { bundlePaths } from './bundle-layout.mts'
 import { copyTree, run } from './fsutil.mts'
-import type { Manifest } from './manifest.mts'
+import { readManifest, type Manifest } from './manifest.mts'
 import { inspectFrozenBundleRevision, readRepositorySnapshot, repositorySnapshotPolicy, restoreRepository } from './repository.mts'
 import { assertFullOfflineManifest } from './workspace.mts'
 
@@ -60,6 +63,17 @@ export function restoreInstallationRepository(bundleRoot: string, repo: Reposito
   const restored = run('git', ['-C', repo.path, 'rev-parse', 'HEAD']).trim()
   if (restored !== actual) throw new Error('恢复后的 Git HEAD 与随包快照不一致：' + repo.name)
   return { path: repo.path, declared: repo.commit, actual: restored }
+}
+
+/** 数据仓以 Git 自身登记站点远端，完整更新时沿用现场选择。 */
+export function preserveInstallationDataOrigin(previous: { prefix: string; dataRoot: string }, dataRoot: string) {
+  const { source } = readManifest(workspaceLocalPath(previous.prefix, 'installation.json'))
+  if (!lstatSync(join(previous.dataRoot, '.git'), { throwIfNoEntry: false })) return
+  const origin = run('git', ['-C', previous.dataRoot, 'remote', 'get-url', '--all', 'origin']).trim()
+  if (!origin || /[\r\n]/u.test(origin)) throw new Error('数据仓须使用唯一的 Git origin')
+  if (!source.dataOrigin || !sameRepositorySource(source.dataOrigin, origin)) {
+    run('git', ['-C', dataRoot, 'remote', 'set-url', '--', 'origin', dataRepositoryUrl(origin)])
+  }
 }
 
 /** 全量升级已把原安装整体搬到回退目录。个人工作树和索引从该原件恢复。 */

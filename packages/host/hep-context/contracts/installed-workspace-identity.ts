@@ -16,6 +16,7 @@ export type InstalledWorkspaceIdentity = {
   generation?: string
   workspaceId?: string
   validSources: boolean
+  businessSource?: { commit: string; origin: string }
   runtime?: RuntimeImageIdentity
 }
 type InstallationManifest = {
@@ -67,11 +68,14 @@ export function readInstallationIdentity(path: string): InstalledWorkspaceIdenti
   if (cached?.revision === revision) return cached.identity
   const manifest: InstallationManifest | null = JSON.parse(readFileSync(path, 'utf8'))
   const runtime = runtimeImageIdentity(manifest?.image)
+  const validSources = hasWorkspaceSources(manifest)
+  const business = validSources ? manifest?.workspace?.repositories?.find(repository => repository.name === 'business') : undefined
   const identity = {
     directoryLayoutVersion: manifest?.workspace?.directoryLayoutVersion,
     generation: manifest?.installationGeneration,
     workspaceId: manifest?.data?.workspaceId,
-    validSources: hasWorkspaceSources(manifest),
+    validSources,
+    ...(business && { businessSource: { commit: business.commit, origin: business.origin } }),
     ...(runtime && { runtime }) }
   if (revision !== revisionOf(path)) throw new Error('安装清单在核对期间变化，请重试')
   if (!cached && identities.size >= 16) identities.delete(identities.keys().next().value!)
