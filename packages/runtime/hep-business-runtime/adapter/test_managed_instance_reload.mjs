@@ -40,6 +40,13 @@ const row = (target, name) => ({ ID: target.id, ConfigFiles: target.directory + 
 if (args[0] === 'ps') {
   const project = args.find(value => value.startsWith('label=com.docker.compose.project='))
   const [name, target] = Object.entries(targets).find(([, value]) => project === 'label=com.docker.compose.project=' + value.project) ?? []
+  if (target?.removed && target.failStopReadback) {
+    if (target.failStopReadback === 'once') {
+      delete target.failStopReadback
+      writeFileSync(state, JSON.stringify(targets))
+    }
+    process.exit(1)
+  }
   if (!target || target.removed || !target.running && !args.includes('-a')) process.exit(0)
   console.log(format === '{{.ID}}' ? target.id : JSON.stringify(row(target, name)))
 } else if (args[0] === 'inspect') {
@@ -264,8 +271,8 @@ test('重载预览保留 SDK 实例缺少 Web 装载闭包的原生拒绝理由'
   assert.deepEqual(f.received(), [])
 })
 
-test('重载停止实例后，MCP 回退恢复原投影并保留未被本次写入的并发设置', async t => {
-  for (const concurrent of [false, true]) await t.test(concurrent ? '保留并发编辑' : '撤销本次写入', t => {
+test('重载停止实例后，MCP 回退恢复原投影并保留并发设置', async t => {
+  for (const [title, edit] of [['撤销本次写入', 'none'], ['写入前的并发编辑', 'before'], ['写入后的并发编辑', 'after']]) await t.test(title, t => {
     const f = fixture(t)
     const target = f.targets['reload-a']
     const { directory } = target
@@ -293,7 +300,7 @@ import { syncSourceMcp } from ${JSON.stringify(new URL('./business.ts', import.m
 import { retainManagedPluginLaunch, recoverManagedPluginLaunch, ManagedPluginRecoveryError } from ${JSON.stringify(new URL('./managed-plugin-recovery.mts', import.meta.url).href)}
 import { unloadRegisteredManagedInstance, managedUnloadTiming } from ${JSON.stringify(new URL('./managed-instance-unload.mts', import.meta.url).href)}
 import { switchedSource } from ${JSON.stringify(new URL('./managed-instance-switch-input.mts', import.meta.url).href)}
-const { program, data, record, settings, concurrent, edited } = JSON.parse(readFileSync(0, 'utf8'))
+const { program, data, record, settings, edit, edited } = JSON.parse(readFileSync(0, 'utf8'))
 const signal = AbortSignal.timeout(35_000)
 const manifest = JSON.parse(readFileSync(record, 'utf8'))
 const source = switchedSource(data, manifest)
@@ -302,26 +309,58 @@ const backup = await retainManagedPluginLaunch(program, data, manifest.name, '3.
 assert.ok(backup, '必须从真实装载回执建立回退副本')
 try {
   await unloadRegisteredManagedInstance(program, backup.target, managedUnloadTiming, signal)
-  if (concurrent) {
+  if (edit === 'before') {
     writeFileSync(settings, edited)
     assert.throws(() => syncSourceMcp(source, settings, mcp), /MCP 运行设置已变化/)
   } else {
     assert.equal(syncSourceMcp(source, settings, mcp).changed, true)
     assert.match(readFileSync(settings, 'utf8'), /candidate/)
+    if (edit === 'after') writeFileSync(settings, edited)
   }
-  await assert.rejects(recoverManagedPluginLaunch(program, backup, source, new Error('fixture-reload-failure'), !concurrent),
+  await assert.rejects(recoverManagedPluginLaunch(program, backup, source, new Error('fixture-reload-failure'), edit !== 'before'),
     error => error instanceof ManagedPluginRecoveryError && error.restored === true)
 } finally { backup.close() }
 `
     const result = spawnSync(process.execPath, ['--input-type=module', '-e', code], { env: f.environment, encoding: 'utf8',
-      timeout: 45_000, input: JSON.stringify({ program: f.program, data: f.root, record, settings, concurrent, edited }) })
+      timeout: 45_000, input: JSON.stringify({ program: f.program, data: f.root, record, settings, edit, edited }) })
     assert.equal(result.status, 0, result.error?.message ?? result.stderr)
     const after = JSON.parse(readFileSync(record, 'utf8'))
     assert.equal(after.asset_load.files_digest, before.asset_load.files_digest)
     assert.notEqual(after.asset_load.container_id, before.asset_load.container_id)
     assert.equal(after.asset_reload_attempt.recovery, 'verified')
-    assert.equal(readFileSync(settings, 'utf8'), concurrent ? edited : previous)
+    assert.equal(readFileSync(settings, 'utf8'), edit === 'none' ? previous : edited)
     assert.equal(readFileSync(session, 'utf8'), '保留原会话')
+  })
+})
+
+test('停止后的 Docker 回读失败时独立核对，确认已停止则恢复，仍未知则保留回退副本', async t => {
+  for (const failStopReadback of ['once', 'always']) await t.test(failStopReadback, t => {
+    const f = fixture(t)
+    const name = 'reload-a'
+    const baseline = assertPreview(f.call([name, '--dry-run']))
+    const initial = f.call([name, ...expected(baseline)])
+    assert.equal(initial.status, 0, initial.stderr)
+    const key = { HEP_INSTANCE_PREVIEW_KEY: '9'.repeat(64) }
+    const change = ['--plugin-release', 'none']
+    const plan = assertPreview(f.call([name, '--dry-run', ...change], key))
+    f.refresh()
+    Object.assign(f.targets[name], { failStopReadback, newContainerOnStart: true })
+    f.update()
+    const call = f.call([name, ...change, ...expected(plan), '--expected-launch-digest', plan.launch_digest,
+      '--expected-plugin-profile', plan.plugin_profile.expected], key)
+    assert.equal(call.status, 1, call.stderr)
+    const record = JSON.parse(readFileSync(join(f.targets[name].directory, 'instance.json'), 'utf8'))
+    f.refresh()
+    assert.equal(f.targets[name].running, failStopReadback === 'once')
+    if (failStopReadback === 'once') {
+      assert.match(call.stderr, /上一发布批次已恢复并核对/)
+      assert.equal(record.asset_reload_attempt.recovery, 'verified')
+      assert.notEqual(record.asset_load.container_id, initial.receipt.asset_status.loaded.container_id)
+    } else {
+      assert.match(call.stderr, /原实例停止状态未核实，已保留启动备份/)
+      assert.equal(record.asset_load.container_id, initial.receipt.asset_status.loaded.container_id)
+      assert.equal(record.asset_reload_attempt.status, 'unknown')
+    }
   })
 })
 

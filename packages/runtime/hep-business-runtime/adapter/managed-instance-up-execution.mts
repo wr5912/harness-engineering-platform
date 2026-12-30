@@ -8,7 +8,7 @@ import { redactInstanceText } from '../../../host/hep-context/contracts/redactio
 import { prepareRuntimeConfiguration, registerStartedBusinessInstance } from './business.ts'
 import { readStrictJson } from '../../../host/hep-context/contracts/strict-json.ts'
 import { managedPluginDependencies, verifyFixedBusinessRuntimeImage, verifySelectedLegacyMcp } from './evaluation-execution-plugins.mts'
-import { InstancePortConflict, sitesConfig, workspaceId } from './evaluation-workspace.mts'
+import { InstancePortConflict, sitesConfig } from './evaluation-workspace.mts'
 import { inspectAssets } from './instance-assets.mts'
 import { confirmManagedInstanceLaunch, LaunchConfirmationError } from './managed-instance-launch-confirmation.mts'
 import { validateLaunchRuntimeImage } from './managed-instance-launch-image.mts'
@@ -18,14 +18,14 @@ import { reloadSnapshot, syncRegisteredSourceMcp } from './managed-instance-relo
 import { startRegisteredManagedInstance } from './managed-instance-start.mts'
 import { switchedSource } from './managed-instance-switch-input.mts'
 import { writeSwitchedRegistration } from './managed-instance-switch-runtime.mts'
-import { managedInstanceRegistrationIdentity, readManagedInstanceTarget, scopedManagedProject, verifyManagedDockerRegistration,
+import { managedInstanceRegistrationIdentity, readManagedInstanceTarget, verifyManagedDockerRegistration,
   verifyUnusedManagedDockerName } from './managed-instance-target.mts'
 import { managedUnloadTiming, UnconfirmedManagedUnload, unloadRegisteredManagedInstance } from './managed-instance-unload.mts'
 import type { PreparedManagedUp, UpOptions } from './managed-instance-up.mts'
 import { materializeManagedInstance, preflightManagedInstance, type ManagedLaunchAssemblyInput } from './managed-launch-assembly.mts'
 import { launchAssetDependencies } from './managed-launch-dependencies.mts'
 import { retireManagedLaunchTemporary } from './managed-launch-workspace.mts'
-import { ManagedPluginRecoveryError, recoverManagedPluginLaunch, retainManagedPluginLaunch } from './managed-plugin-recovery.mts'
+import { ManagedPluginRecoveryError, recoverAfterUnconfirmedStop, recoverManagedPluginLaunch, retainManagedPluginLaunch } from './managed-plugin-recovery.mts'
 import { prepareNativeMcpHomeTransaction } from './native-mcp-home.mts'
 import type { JsonMap } from './run-record-files.mts'
 import { assertModelPolicyCurrent } from './run-record-policy.mts'
@@ -103,12 +103,9 @@ async function verifyLaunchOwner(dataRoot: string, launch: Up, signal: AbortSign
     return
   }
   await verifyManagedDockerRegistration(readManagedInstanceTarget(launch.authority, dataRoot, launch.name, signal), signal)
-  if (launch.project !== scopedManagedProject(launch.name, workspaceId(dataRoot) ?? undefined)) {
-    console.error(`dsh-dev: 实例 ${launch.name} 使用旧 Compose 项目；停止后用 hep instance adopt ${launch.name} 预览迁移。`)
-  }
 }
 
-async function replaceContainer(dataRoot: string, launch: Up, signal: AbortSignal) {
+async function replaceContainer(dataRoot: string, launch: Up, signal: AbortSignal, onStopRequest: () => void) {
   if (!launch.current || !launch.options.replace) return
   const { schema_version } = launch.current.manifest
   console.error(JSON.stringify({ replacing: launch.name, previous_state_schema: schema_version ?? null }))
@@ -119,7 +116,7 @@ async function replaceContainer(dataRoot: string, launch: Up, signal: AbortSigna
     || planned.generation !== actual.generation) {
     throw new Error('实例登记已变化，保留当前容器与 HOME')
   }
-  const stop = await unloadRegisteredManagedInstance(launch.authority, target, managedUnloadTiming, signal)
+  const stop = await unloadRegisteredManagedInstance(launch.authority, target, managedUnloadTiming, signal, onStopRequest)
   return { previous_state_schema: schema_version ?? null, stop }
 }
 
@@ -227,6 +224,7 @@ async function startManagedUp(program: string, dataRoot: string, launch: Up, des
     ? await retainManagedPluginLaunch(authority, dataRoot, name, contract.harness_schema_version, preflight.mcpSync, signal) : undefined
   if (preflight.mcpSync?.changed && !backup) throw new Error('无法核验原装载与 MCP 回退依据，未执行重载')
   let replaced: Awaited<ReturnType<typeof replaceContainer>>
+  let stopRequested = false
   let mcpWritten = false
   try {
     const { mcpSync } = preflight
@@ -237,7 +235,7 @@ async function startManagedUp(program: string, dataRoot: string, launch: Up, des
       }
     }
     if (preflight.digest !== undefined) noteReload(launch, 'running', '正在重载；连接中断后请核对实际回执，不自动重试')
-    replaced = await replaceContainer(dataRoot, launch, signal)
+    replaced = await replaceContainer(dataRoot, launch, signal, () => { stopRequested = true })
     await assertPortReady(dataRoot, launch, signal)
     signal.throwIfAborted()
     if (mcpSync) mcpWritten = syncRegisteredSourceMcp(options.reload_manifest!, launch.directory, contract, mcpSync).changed
@@ -245,6 +243,7 @@ async function startManagedUp(program: string, dataRoot: string, launch: Up, des
   } catch (error) {
     if (await transaction?.rollback()) console.error('dsh-dev: 原生 MCP 切换未完成，已恢复原有 HOME 配置与启动登记。')
     if (replaced && backup) return await recoverManagedPluginLaunch(authority, backup, contract, error, mcpWritten)
+    if (stopRequested && backup) return await recoverAfterUnconfirmedStop(authority, backup, contract, error)
     throw error
   } finally { backup?.close() }
 }
@@ -296,6 +295,15 @@ export async function executeManagedUp(program: string, dataRoot: string, launch
     maintain = !(error instanceof LaunchConfirmationError && !attempted.length)
     if (error instanceof ManagedPluginRecoveryError) {
       if (error.restored) throw error
+      if (launch.options.reload_manifest) {
+        try {
+          const current = launch.registry.read(launch.directory)
+          if (isDeepStrictEqual(managedInstanceRegistrationIdentity(current),
+            managedInstanceRegistrationIdentity(launch.options.reload_manifest))) {
+            noteReload(launch, 'unknown', '停止或恢复结果尚未核实，已保留原启动依据')
+          }
+        } catch { /* 备份已保留。登记不可达时继续报告恢复状态未知。 */ }
+      }
       throw new UncertainManagedReplacement(error.message, { cause: error })
     }
     if (maintain) await recoverFailedUp(dataRoot, launch, error)

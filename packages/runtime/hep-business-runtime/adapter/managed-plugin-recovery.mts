@@ -149,11 +149,9 @@ async function restorePreviousLaunch(program: string, backup: Backup, candidate:
         throw new Error('原生 MCP 启动配置在切换期间已被编辑，保留当前文件')
       }
       const current = fileDigest(settings)
-      if (mcpWritten && ![mcp?.before_digest, mcp?.after_digest].includes(current)) {
-        throw new Error('原生 MCP 启动配置在本次写入后已被编辑，保留当前文件')
-      }
-      keptMcpEdit = !mcpWritten && current !== mcp?.before_digest
-      restoreProjections(keptMcpEdit ? files.filter(file => file.path !== settings) : files, backup.scratch.path)
+      const restoreSettings = mcpWritten && current === mcp?.after_digest
+      keptMcpEdit = !restoreSettings && current !== mcp?.before_digest
+      restoreProjections(restoreSettings ? files : files.filter(file => file.path !== settings), backup.scratch.path)
     })
   } else restoreProjections(files, backup.scratch.path)
   const contract = assertPriorClosure(target, manifest)
@@ -194,4 +192,16 @@ export async function recoverManagedPluginLaunch(program: string, backup: Backup
       + '；原启动备份：' + backup.scratch.path, false, failure)
   }
   throw new ManagedPluginRecoveryError(reason + '；' + recovered, true, failure)
+}
+
+export async function recoverAfterUnconfirmedStop(program: string, backup: Backup, candidate: JsonMap, failure: unknown): Promise<never> {
+  let stopped = false
+  try {
+    const observed = await observeSwitchedContainer(backup.target, AbortSignal.timeout(30_000), true)
+    stopped = !observed || (!observed.running && observed.id === backup.previous.id)
+  } catch { /* 查询独立失败时，保留备份和当前状态。 */ }
+  if (stopped) return recoverManagedPluginLaunch(program, backup, candidate, failure, false)
+  backup.preserve()
+  throw new ManagedPluginRecoveryError(redactInstanceText((failure as Error).message || '停止步骤未完成')
+    + '；原实例停止状态未核实，已保留启动备份：' + backup.scratch.path, false, failure)
 }
