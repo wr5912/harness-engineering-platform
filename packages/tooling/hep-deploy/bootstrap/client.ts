@@ -170,20 +170,8 @@ function bootstrapLifecycle(view: ReturnType<typeof bootstrapView>, state: Boots
   return { acceptNormalUrl, enterPlatform, refresh, stopPolling }
 }
 
-/** 首次启动页面独立于平台构建依赖；后端负责工作区与写入检查。 */
-function bootstrapClient(view: ReturnType<typeof bootstrapView>, request: typeof bootstrapRequest, lifecycle: typeof bootstrapLifecycle) {
-  const state: BootstrapState = { plan: null, planRequest: '', checking: false, applying: false, entering: false, needsAccount: false, normalUrl: '/hep/' }
-  function invalidate() {
-    state.plan = null
-    state.planRequest = ''
-    view.get<HTMLElement>('plan').hidden = true
-    view.message()
-    view.controls(state)
-  }
-  const { acceptNormalUrl, enterPlatform, refresh, stopPolling } = lifecycle(view, state, request, invalidate)
-  view.form.addEventListener('change', invalidate)
-  view.form.addEventListener('input', invalidate)
-  view.saveRepositories.addEventListener('click', async () => {
+function bootstrapRepositoryActions(view: ReturnType<typeof bootstrapView>, state: BootstrapState, request: typeof bootstrapRequest, invalidate: () => void) {
+  async function saveRepositories() {
     if (view.saveRepositories.disabled) return
     const input = { repositories: view.repositories(), revision: state.repositoryDraftRevision }
     state.savingRepositories = true
@@ -195,7 +183,37 @@ function bootstrapClient(view: ReturnType<typeof bootstrapView>, request: typeof
       view.status.textContent = view.installation ? 'Git 仓库配置已保存，可以继续安装。' : 'Git 仓库配置已保存，可以继续检查并预览。'
     } catch (error) { view.message(error instanceof Error ? error.message : String(error)) }
     finally { state.savingRepositories = false; view.controls(state) }
-  })
+  }
+  async function confirmInstallation() {
+    state.applying = true
+    view.controls(state)
+    view.message()
+    try {
+      await request('apply', { repositoryDraftRevision: state.repositoryDraftRevision })
+      state.entering = true
+      view.status.textContent = 'Git 仓库配置已确认。请查看终端中的安装进度。'
+    } catch (error) { view.message(error instanceof Error ? error.message : String(error)) }
+    finally { state.applying = false; view.controls(state) }
+  }
+  return { saveRepositories, confirmInstallation }
+}
+
+/** 首次启动页面独立于平台构建依赖；后端负责工作区与写入检查。 */
+function bootstrapClient(view: ReturnType<typeof bootstrapView>, request: typeof bootstrapRequest, lifecycle: typeof bootstrapLifecycle,
+  repositoryActions: typeof bootstrapRepositoryActions) {
+  const state: BootstrapState = { plan: null, planRequest: '', checking: false, applying: false, entering: false, needsAccount: false, normalUrl: '/hep/' }
+  function invalidate() {
+    state.plan = null
+    state.planRequest = ''
+    view.get<HTMLElement>('plan').hidden = true
+    view.message()
+    view.controls(state)
+  }
+  const { acceptNormalUrl, enterPlatform, refresh, stopPolling } = lifecycle(view, state, request, invalidate)
+  const { saveRepositories, confirmInstallation } = repositoryActions(view, state, request, invalidate)
+  view.form.addEventListener('change', invalidate)
+  view.form.addEventListener('input', invalidate)
+  view.saveRepositories.addEventListener('click', saveRepositories)
   view.form.addEventListener('submit', async event => {
     event.preventDefault()
     if (view.installation || state.checking || state.applying || state.entering || state.savingRepositories) return
@@ -218,13 +236,7 @@ function bootstrapClient(view: ReturnType<typeof bootstrapView>, request: typeof
   view.apply.addEventListener('click', async () => {
     if (view.apply.disabled) return
     if (view.installation) {
-      state.applying = true; view.controls(state); view.message()
-      try {
-        await request('apply', { repositoryDraftRevision: state.repositoryDraftRevision })
-        state.entering = true
-        view.status.textContent = 'Git 仓库配置已确认。请查看终端中的安装进度。'
-      } catch (error) { view.message(error instanceof Error ? error.message : String(error)) }
-      finally { state.applying = false; view.controls(state) }
+      await confirmInstallation()
       return
     }
     if (!state.plan?.canApply) return
@@ -290,6 +302,6 @@ ${repositoryFields('business-plugin', '接入业务插件源码仓库', '业务�
 <div class="actions"><button id="apply" type="button" class="primary" disabled>${installation ? '确认并继续安装' : '确认初始化并进入平台'}</button><span id="status" class="hint" role="status" aria-live="polite">正在读取状态…</span></div></form>
 <p class="footer">${installation ? '注册开发者时需要连接所配置的 Git 服务。' : '数据工作区独立保存，平台程序可单独更新。初始化完成后自动进入平台登录页面。'}</p>
 </main><script>
-(${bootstrapClient.toString()})((${bootstrapView.toString()})(), ${bootstrapRequest.toString()}, ${bootstrapLifecycle.toString()});
+(${bootstrapClient.toString()})((${bootstrapView.toString()})(), ${bootstrapRequest.toString()}, ${bootstrapLifecycle.toString()}, ${bootstrapRepositoryActions.toString()});
 </script></body></html>`
 }

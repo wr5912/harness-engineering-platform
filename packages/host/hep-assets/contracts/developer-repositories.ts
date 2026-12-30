@@ -179,6 +179,23 @@ async function verifyEnrollmentCheckout(dataRoot: string, repo: Remote, branch: 
   await confirmPublishedCheckout(repo, remoteBase, signal)
 }
 
+async function switchEnrollmentCheckout(repo: Remote, branch: string, signal: AbortSignal, installationCommit?: string) {
+  await clean(repo, signal)
+  const unshallow = !installationCommit && await git(['rev-parse', '--is-shallow-repository'], signal, repo.target) === 'true'
+  await fetchBranch(repo, branch, signal, unshallow)
+  const head = await git(['rev-parse', 'HEAD'], signal, repo.target)
+  if (installationCommit && head === installationCommit) {
+    await git(['update-ref', 'refs/hep/installation/' + installationCommit, installationCommit], signal, repo.target)
+  } else await confirmPublishedCheckout(repo, branch, signal)
+  const local = await git(['for-each-ref', '--format=%(refname)', personalRef(branch)], signal, repo.target)
+  if (!local) {
+    await git(['switch', '--no-overwrite-ignore', '--track', 'origin/' + branch], signal, repo.target)
+    return
+  }
+  await git(['switch', '--no-overwrite-ignore', branch], signal, repo.target)
+  await git(['branch', '--set-upstream-to=origin/' + branch, branch], signal, repo.target)
+}
+
 async function enrollCheckout(dataRoot: string, repo: Remote, branch: string, user: GitHubIdentity, signal: AbortSignal,
   installationCommit?: string) {
   if (resolveWorkspaceLocation(repo.target) !== repo.target) throw new Error('业务工作树须使用实体路径')
@@ -194,18 +211,7 @@ async function enrollCheckout(dataRoot: string, repo: Remote, branch: string, us
   } else {
     await configuredOrigin(repo, signal)
     const current = await git(['branch', '--show-current'], signal, repo.target)
-    if (current !== branch) {
-      await clean(repo, signal)
-      const shallow = await git(['rev-parse', '--is-shallow-repository'], signal, repo.target)
-      await fetchBranch(repo, branch, signal, !installationCommit && shallow === 'true')
-      const head = await git(['rev-parse', 'HEAD'], signal, repo.target)
-      if (installationCommit && head === installationCommit) {
-        await git(['update-ref', 'refs/hep/installation/' + installationCommit, installationCommit], signal, repo.target)
-      } else await confirmPublishedCheckout(repo, branch, signal)
-      const local = await git(['for-each-ref', '--format=%(refname)', personalRef(branch)], signal, repo.target)
-      await git(['switch', '--no-overwrite-ignore', ...(local ? [branch] : ['--track', 'origin/' + branch])], signal, repo.target)
-      if (local) await git(['branch', '--set-upstream-to=origin/' + branch, branch], signal, repo.target)
-    }
+    if (current !== branch) await switchEnrollmentCheckout(repo, branch, signal, installationCommit)
   }
   await requireTracking(repo, branch, signal)
   const identity = author(user)
