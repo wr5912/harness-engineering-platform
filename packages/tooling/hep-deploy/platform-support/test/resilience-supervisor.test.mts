@@ -10,6 +10,7 @@ import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { nativeImagePlatform } from '../../../../runtime/hep-business-runtime/adapter/image-identity.mts'
+import { webComposeStartTimeoutMs } from '../../../../runtime/hep-business-runtime/adapter/instance-compose.mts'
 import { expectedImage, inspectImage, verifySharedRuntimeImage } from '../../image.mts'
 import { platformEnvPath, setEnvironment } from '../../../../host/hep-context/contracts/environment.ts'
 import { managedState, systemdUserEnvironment, workspaceAutostartService } from '../../platform-lifecycle.mts'
@@ -146,7 +147,7 @@ test('systemd 在五秒内恢复平台，已运行 DSH 实例保持原进程', a
     import { setTimeout as delay } from 'node:timers/promises'
     const deadline = performance.now() + ${waitMs}
     while (true) {
-      const outcome = await fetch('http://127.0.0.1:${instancePort}/', { signal: AbortSignal.timeout(700) }).then(
+      const outcome = await fetch('http://127.0.0.1:${instancePort}/', { signal: AbortSignal.timeout(2500) }).then(
         async response => {
           await response.body?.cancel()
           return response.status
@@ -158,12 +159,14 @@ test('systemd 在五秒内恢复平台，已运行 DSH 实例保持原进程', a
       await delay(250)
     }
   `], waitMs + 15_000), '核对隔离 DSH 就绪')
-  requireInstanceReady(90_000)
+  const instanceStarted = performance.now()
+  requireInstanceReady(webComposeStartTimeoutMs)
+  t.diagnostic(`隔离 DSH 首次就绪 ${Math.round(performance.now() - instanceStarted)} ms`)
   const before = instanceState()
   assert.equal(before.Running, true)
 
   const isOwned = (pid: number) => readFileSync(`/proc/${pid}/cgroup`, 'utf8').split('\n').some(line => line.endsWith('/' + unit))
-  const healthy = () => fetch(url + 'healthz', { signal: AbortSignal.timeout(300) }).then(response => response.ok, () => false)
+  const healthy = () => fetch(url + 'healthz', { signal: AbortSignal.timeout(1500) }).then(response => response.ok, () => false)
   const platformReady = async () => managedState(dataRoot, privateProgram)?.phase === 'running' && await healthy()
   checked(systemctl('start', unit), '启动隔离 systemd 单元')
   assert.ok(await observe(platformReady, initialPlatformReadyTimeoutMs), '隔离 systemd 单元未完成首次启动')

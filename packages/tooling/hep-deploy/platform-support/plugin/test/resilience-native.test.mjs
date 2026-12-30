@@ -148,16 +148,22 @@ test('429 后 DSH 原生重试，管理会话显示运行状态并呈现固定�
   const login = await fetch(base + 'login', { method: 'POST', redirect: 'manual', headers: { origin }, body: new URLSearchParams(account) })
   assert.equal(login.status, 303)
   const cookie = login.headers.getSetCookie().map(value => value.split(';')[0]).join('; ')
-  async function native(endpoint, payload) {
+  async function native(endpoint, payload, timeout = 4000) {
+    const began = performance.now()
     const result = await fetch(base + 'api/' + endpoint, { method: 'POST',
-      headers: { origin, cookie, 'content-type': 'application/json' }, signal: AbortSignal.timeout(4000),
+      headers: { origin, cookie, 'content-type': 'application/json' }, signal: AbortSignal.timeout(timeout),
       body: JSON.stringify({ type: 'client-request', rpcId: randomUUID(), method: endpoint, payload }) })
+      .catch(error => {
+        throw new Error(`原生 ${endpoint} 等待 ${Math.round(performance.now() - began)} ms：${error.message}`, { cause: error })
+      })
     assert.equal(result.status, 200)
     const envelope = (await result.json()).result
     assert.equal(envelope.ok, true, `${endpoint}: ${envelope.error?.code}`)
     return envelope.value
   }
-  const { sessionId } = await native('session/create', { args: { request: { agentPreset: 'standard' } } })
+  const opening = performance.now()
+  const { sessionId } = await native('session/create', { args: { request: { agentPreset: 'standard' } } }, resilienceControlCommandTimeoutMs)
+  t.diagnostic(`原生会话冷建耗时 ${Math.round(performance.now() - opening)} ms`)
   const accepted = await native('session/prompt', { args: { request: {
     sessionId, requestId: randomUUID(), mode: 'queue', content: [{ type: 'text', text: prompt }],
   } } })

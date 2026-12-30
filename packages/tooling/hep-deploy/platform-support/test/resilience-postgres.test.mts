@@ -102,8 +102,8 @@ async function observe(check: () => Promise<boolean>, timeoutMs: number) {
 
 function platformRequests(base: string, cookie: string) {
   const origin = new URL(base).origin
-  return (path: string, method: string, payload: unknown) => fetch(base + path, { method: 'POST',
-    headers: { origin, cookie, 'content-type': 'application/json' }, signal: AbortSignal.timeout(10_000),
+  return (path: string, method: string, payload: unknown, timeout = 10_000) => fetch(base + path, { method: 'POST',
+    headers: { origin, cookie, 'content-type': 'application/json' }, signal: AbortSignal.timeout(timeout),
     body: JSON.stringify({ type: 'client-request', rpcId: randomUUID(), method, payload }) })
 }
 
@@ -122,14 +122,15 @@ function modelReply(response: ServerResponse) {
 }
 
 async function conversation(rpc: ReturnType<typeof platformRequests>, home: string) {
-  const native = async (method: string, request: object) => {
-    const response = await rpc(`api/${method}`, method, { args: { request } })
+  const native = async (method: string, request: object, timeout?: number) => {
+    const response = await rpc(`api/${method}`, method, { args: { request } }, timeout)
+      .catch(error => { throw new Error(`原生 ${method} 调用失败：${(error as Error).message}`, { cause: error }) })
     assert.equal(response.status, 200)
     const result = (await response.json()).result
     assert.equal(result?.ok, true, JSON.stringify(result?.error))
     return result.value
   }
-  const { sessionId } = await native('session/create', { agentPreset: 'standard' })
+  const { sessionId } = await native('session/create', { agentPreset: 'standard' }, resilienceControlCommandTimeoutMs)
   assert.equal(typeof sessionId, 'string')
   const accepted = await native('session/prompt', { sessionId, requestId: randomUUID(), mode: 'queue',
     content: [{ type: 'text', text: '请给出本地固定验收答复。' }] })

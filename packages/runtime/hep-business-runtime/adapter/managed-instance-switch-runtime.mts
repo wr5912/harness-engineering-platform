@@ -12,7 +12,7 @@ import { InstanceRegistry, instanceFileText } from './evaluation-workspace.mts'
 import { inspectAssets } from './instance-assets.mts'
 import type { appliedFiles, sourceAssets } from './instance-assets.ts'
 import { composeProcessEnvironment } from '../../../host/hep-context/contracts/docker-process-environment.ts'
-import { fallbackOriginField, fallbackVolumeReference, legacyComposeFallbackOrigin, webComposeArgs } from './instance-compose.mts'
+import { fallbackOriginField, fallbackVolumeReference, legacyComposeFallbackOrigin, webComposeArgs, webComposeStartTimeoutMs } from './instance-compose.mts'
 import { captureCompose } from './instance-execution.mts'
 import { managedInstanceEnvironment } from './managed-instance-environment.mts'
 import { ownedComposeRows, readManagedInstanceTarget } from './managed-instance-target.mts'
@@ -241,7 +241,7 @@ export async function startSwitchedInstance(program: string, target: SwitchTarge
   const compose = { directory, file, project, environment }
   try {
     await captureCompose(compose, ['config', '--quiet'], { timeout: 120_000, signal })
-    await captureCompose(compose, webComposeArgs({ replace: true, recreateDependencies: false }), { timeout: 360_000, signal })
+    await captureCompose(compose, webComposeArgs({ replace: true, recreateDependencies: false }), { timeout: webComposeStartTimeoutMs, signal })
   }
   catch (error) {
     signal.throwIfAborted()

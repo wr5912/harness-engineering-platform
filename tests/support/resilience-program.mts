@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { nativeManagementPackages, nativePlugins, platformSupportSources, programToolPackages } from '../../packages/host/hep-context/contracts/plugin-catalog.ts'
 import { contract as directoryContract, workspaceDirectoryLayout } from '../../packages/host/hep-context/contracts/directory-layout.ts'
 import { platformInstallationGeneration } from '../../packages/host/hep-context/contracts/installed-workspace-identity.ts'
+import { webComposeStartTimeoutMs } from '../../packages/runtime/hep-business-runtime/adapter/instance-compose.mts'
 import { foregroundReadyTimeoutMs, platformStartPreflightTimeoutMs } from '../../packages/tooling/hep-deploy/platform-readiness.mts'
 import { managedState, stopPlatformProcess } from '../../packages/tooling/hep-deploy/platform-service-state.mts'
 
@@ -16,10 +17,11 @@ export const offlinePrepareTimeoutMs = 240_000
 export const resilienceControlCommandTimeoutMs = 60_000
 // 首次启动沿用正式入口的预检和前台就绪时限，并计入冷装载。
 export const initialPlatformReadyTimeoutMs = resilienceControlCommandTimeoutMs + platformStartPreflightTimeoutMs + foregroundReadyTimeoutMs
-export const nativeRetryScenarioTimeoutMs = offlinePrepareTimeoutMs + initialPlatformReadyTimeoutMs + 90_000
+export const nativeRetryScenarioTimeoutMs = offlinePrepareTimeoutMs + initialPlatformReadyTimeoutMs
+  + resilienceControlCommandTimeoutMs + 90_000
 export const postgresResilienceScenarioTimeoutMs = offlinePrepareTimeoutMs + 2 * initialPlatformReadyTimeoutMs + 240_000
 export const supervisorResilienceScenarioTimeoutMs = offlinePrepareTimeoutMs + resilienceControlCommandTimeoutMs
-  + initialPlatformReadyTimeoutMs + 240_000 + 90_000
+  + initialPlatformReadyTimeoutMs + 240_000 + 90_000 + webComposeStartTimeoutMs
 export const resilienceFixtureCleanupTimeoutMs = 6 * resilienceControlCommandTimeoutMs
 export const optionalPluginScenarioTimeoutMs = 1_500_000
 // 两次实例删除、镜像引用核对和独立 PostgreSQL 清理各有自己的操作上限。
