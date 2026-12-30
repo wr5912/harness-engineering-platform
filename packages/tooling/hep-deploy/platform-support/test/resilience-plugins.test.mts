@@ -237,7 +237,7 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
   const list = JSON.parse(checked(instance(['ps', '--all']), '读取实例详情'))
   const row = list.instances.find((item: { name: string }) => item.name === name)
   assert.deepEqual(row.asset_status.loaded.unavailable_plugins, pluginRows)
-  // 发布预览与应用共用资产解析、插件组合校验和启动预检。
+  // 发布预览与应用共用来源解析、资产校验与插件组合准备。
   const previewRelease = (args: string[], label: string) => {
     const started = performance.now()
     const result = checked(instance([...args, '--dry-run'], instanceStartupTimeoutMs), label)
