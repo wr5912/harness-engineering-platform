@@ -8,12 +8,13 @@ import { dirname, join, relative } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { appliedPlatformPath, readAppliedPlatform } from '../../../../host/hep-context/contracts/applied-platform.ts'
+import { contract as directoryContract } from '../../../../host/hep-context/contracts/directory-layout.ts'
 import { readProgramPluginCatalog } from '../../../../host/hep-context/contracts/plugin-catalog.ts'
 import { workspaceScratchDirectory } from '../../../../host/hep-context/contracts/paths.ts'
 import { publishAppliedBinding, writeAppliedPlatform } from '../../profile/applied-platform-prepare.mts'
 import { overlayName, profileSourcesName } from '../../profile/management-projection.mts'
 import { installPathsCliFixture } from '../../../../../apps/cli/tests/fixtures/paths.mts'
-import { initializeTestWorkspace, useInstallationFixtureIdentity } from '../../../../../tests/support/resilience-program.mts'
+import { initializeTestWorkspace, useInstallationFixtureIdentity, writeFixtureDshExecutionPackages } from '../../../../../tests/support/resilience-program.mts'
 import mcpMigrationLayout from '../../mcp-migration-layout.json' with { type: 'json' }
 
 const programSource = fileURLToPath(new URL('../../../../../', import.meta.url))
@@ -26,7 +27,7 @@ const legacyHostDirectory = 'packages/tooling/hep-deploy/platform-support/plugin
 function fixture(t) {
   const root = mkdtempSync(join(workspaceScratchDirectory(programSource, 'work'), 'test-applied-platform-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const { program, data, home, managerWorkspace: managerRoot, business: businessRoot } = initializeTestWorkspace(root)
+  const { program, data, home, managerWorkspace: managerRoot, business: businessRoot } = initializeTestWorkspace(root, { split: true })
   const auxiliary = join(root, '.tmp/work/test-launcher-inputs')
   mkdirSync(auxiliary, { recursive: true })
   const path = appliedPlatformPath(program)
@@ -35,7 +36,7 @@ function fixture(t) {
   const write = (file, value) => writeFileSync(join(data, file), JSON.stringify(value))
   write('workspace.json', { schemaVersion: 1, id: 'workspace-test', legacyRoots: ['/original-data'] })
   write('config/sites.json', { platform: '/hep/', assistant: '/assistant/' })
-  const scope = { workspaceRoot: '..', defaultRepositoryId: 'manager-workspace', label: '保留范围' }
+  const scope = { workspaceRoot: '../manager-workspace', defaultRepositoryId: 'manager-workspace', label: '保留范围' }
   write('config/assistant-workspace.json', scope)
   const extension = { id: 'fixture-extension', output: join(data, '.hep/state/build-cache/fixture') }
   const binding = { managerRoot, businessRoot, extensions: [extension], generation: 'Frozen-release-01' }
@@ -48,7 +49,8 @@ test('离线准备生成可读取的已应用启动记录，并保留扩展世�
   const binding = writeAppliedPlatform(f.program, f.data, f.binding)
   const original = readFileSync(f.path)
   assert.deepEqual(binding, {
-    schemaVersion: 1, dataRoot: f.data, managerWorkspaceRoot: f.binding.managerRoot, businessRoot: f.binding.businessRoot,
+    schemaVersion: 1, directoryLayoutVersion: directoryContract.splitWorkspace.version,
+    dataRoot: f.data, managerWorkspaceRoot: f.binding.managerRoot, businessRoot: f.binding.businessRoot,
     platform: '/hep/', assistant: '/assistant/',
     workspace: { schemaVersion: 1, id: 'workspace-test', legacyRoots: ['/original-data'] },
     assistantWorkspace: f.scope,
@@ -105,7 +107,6 @@ test('并行创建、替换和链接冲突保留现有记录并回收暂存文�
 
 function launcherFixture(t) {
   const f = fixture(t)
-  useInstallationFixtureIdentity(f.root)
   const bin = join(f.auxiliary, 'bin'), cwd = join(f.auxiliary, '任意工作目录')
   const lock = join(f.program, sourceLock), manifest = join(f.program, 'packages/tooling/hep-deploy/platform-support/plugin/package.json')
   const locked = readFileSync(join(programSource, sourceLock))
@@ -294,6 +295,7 @@ test('已应用预检读取原生包绑定并跳过启动器，绑定失效时�
 function prepareLauncherFixture(t) {
   const f = launcherFixture(t)
   f.probe(f.dsh, f.version)
+  writeFixtureDshExecutionPackages(dirname(f.dsh), f.version)
   f.env.HEP_OFFLINE = '0'
   for (const file of [
     'packages/tooling/hep-deploy/profile/native-store.mts', 'packages/tooling/hep-deploy/mcp-store-prepare.mts',
@@ -322,7 +324,15 @@ function prepareLauncherFixture(t) {
   const web = join(f.program, 'apps/web/dsh-adapter/lib/platform-webserver.mjs')
   mkdirSync(dirname(web), { recursive: true })
   writeFileSync(web, 'export {}\n')
+  const profile = join(f.home, 'profiles/harness-platform')
+  mkdirSync(profile, { recursive: true })
+  copyFileSync(join(f.program, 'packages/tooling/hep-deploy/platform-support/profile/package.json'), join(profile, 'package.json'))
+  f.env.FIXTURE_PROFILE = profile
   writeFileSync(f.pnpm, `#!/bin/sh
+if [ "$PWD" = "$FIXTURE_PROFILE" ]; then
+  printf '%s\\n' "$*" >> "$FIXTURE_PNPM_PROBE.profile"
+  exit 0
+fi
 printf '%s\\n' "$*" >> "$FIXTURE_PNPM_PROBE"
 if [ "$*" = 'install --no-frozen-lockfile' ] || [ "$*" = 'install --frozen-lockfile' ]; then
   [ "$FIXTURE_PNPM_FAILURE" != install ]
@@ -339,7 +349,6 @@ else
   exit 92
 fi
 `, { mode: 0o700 })
-  const profile = join(f.home, 'profiles/harness-platform')
   return { ...f, web, profile, overlay: join(profile, 'harness-platform.patch.yml'), sources: join(profile, 'harness-platform.sources.json'),
     buildEnv: f.pnpmTrace + '.build-env' }
 }
@@ -348,6 +357,7 @@ function preparedLauncher(t) {
   const f = prepareLauncherFixture(t)
   const result = f.prepare()
   assert.equal(result.status, 0, result.stderr || result.stdout)
+  assert.equal(readFileSync(f.pnpmTrace + '.profile', 'utf8'), 'install --no-frozen-lockfile\n')
   assert.equal(readFileSync(f.pnpmTrace, 'utf8'), 'install --no-frozen-lockfile\nrun build\n')
   rmSync(f.pnpmTrace)
   rmSync(f.dshTrace)
@@ -376,11 +386,12 @@ async function freeLaunchPort() {
   return String(port)
 }
 
-test('安装后实际启动使用冻结的管理工作区、站点和扩展绑定', async t => {
+test('实际启动读取已应用的管理工作区、站点和扩展绑定', async t => {
   const f = prepareLauncherFixture(t)
   const { managerRoot, businessRoot } = f.binding
   const prepared = f.prepare()
   assert.equal(prepared.status, 0, prepared.stderr || prepared.stdout)
+  writeAppliedPlatform(f.program, f.data, { managerRoot, businessRoot, extensions: [] })
   const original = readFileSync(f.path), snapshot = JSON.parse(original)
   assert.equal(snapshot.managerWorkspaceRoot, managerRoot)
   assert.equal(snapshot.platform, '/hep/')
@@ -400,7 +411,7 @@ test('安装后实际启动使用冻结的管理工作区、站点和扩展绑�
   renameSync(businessRoot, withheld)
   const missing = f.start(...flags, '--dry-run')
   assert.equal(missing.status, 78, missing.stderr || missing.stdout)
-  assert.match(missing.stderr, /缺少仓库根/)
+  assert.match(missing.stderr, /无法读取已准备的平台启动记录/)
   renameSync(withheld, businessRoot)
   const preview = f.start(...flags, '--dry-run')
   assert.equal(preview.status, 0, preview.stderr || preview.stdout)
@@ -411,11 +422,20 @@ test('安装后实际启动使用冻结的管理工作区、站点和扩展绑�
   const selectSkillRoots = defaults => writeFileSync(skillPatch, `- insert:\n    - id: skill-filesystem\n      config: { includeDefaultRoots: ${defaults}, customSkillDirs: [] }\n`)
   selectSkillRoots(false)
   const rejected = f.start(...flags)
-  assert.equal(rejected.status, 1, rejected.stderr || rejected.stdout)
+  assert.equal(rejected.status, 78, rejected.stderr || rejected.stdout)
   assert.match(rejected.stderr, /管理 Skill 发现根被覆盖/)
   assert.equal(existsSync(f.dshTrace), false)
 
   selectSkillRoots(true)
+  const execFailure = join(f.auxiliary, 'fail-exec.mjs')
+  writeFileSync(execFailure, "process.execve = () => { throw Object.assign(new Error('临时执行失败'), { code: 'EAGAIN' }) }\n")
+  f.env.NODE_OPTIONS = `--import=${pathToFileURL(execFailure).href}`
+  const retryable = f.start(...flags)
+  assert.equal(retryable.status, 126, retryable.stderr || retryable.stdout)
+  assert.match(retryable.stderr, /EAGAIN/u)
+  assert.equal(existsSync(f.dshTrace), false)
+  delete f.env.NODE_OPTIONS
+
   f.env.HARNESS_DATA_EXTENSION_GENERATION = 'stale'
   f.env.HEP_PYTHON = process.execPath
   const launched = f.start(...flags)
@@ -497,6 +517,7 @@ test('准备把旧 Bundle 选择换成独立 Host Bundle，保持插件和原样
   assert.equal(preview.status, 0, preview.stderr || preview.stdout)
   assert.equal(readFileSync(path, 'utf8'), original)
 
+  useInstallationFixtureIdentity(f.root)
   const prepared = f.prepare()
   assert.equal(prepared.status, 0, prepared.stderr || prepared.stdout)
   const text = readFileSync(path, 'utf8'), restored = JSON.parse(text)
@@ -515,11 +536,15 @@ for (const [label, bytes] of [
   const f = preparedLauncher(t), path = join(f.profile, 'package.json')
   writeFileSync(path, bytes)
   const original = [path, f.overlay, f.sources].map(file => [file, readFileSync(file)])
+  const profileInstall = f.pnpmTrace + '.profile'
+  const installCommands = readFileSync(profileInstall)
 
   const prepared = f.prepare()
   assert.equal(prepared.status, 78, prepared.stderr || prepared.stdout)
-  assert.match(prepared.stderr, /保留原配置/u)
+  assert.match(prepared.stderr, /管理 Profile.*(?:格式无效|Host Bundle|字符串列表)/u)
   assert.doesNotMatch(prepared.stderr, /Traceback/u)
+  assert.deepEqual(readFileSync(profileInstall), installCommands)
+  assert.equal(existsSync(f.pnpmTrace), false)
   for (const [file, saved] of original) assert.deepEqual(readFileSync(file), saved, file)
 
   const preview = f.preview()
@@ -694,7 +719,6 @@ test('离线预制准备拒绝缺少 C01，保留原 Profile 且不触发重建'
 
 test('没有 Python 也可执行引导预检和 MCP 配置准备', t => {
   const f = launcherFixture(t)
-  initializeTestWorkspace(f.root)
   f.probe(f.dsh, f.version)
   f.env.PATH += ':/usr/bin:/bin'
   f.env.HEP_PYTHON = join(f.root, 'missing-python')
@@ -754,7 +778,8 @@ for (const [step, diagnostic, commands] of [
 ]) test(`源码 ${step} 失败保留旧 Profile 与来源回执，重试可应用已修复版本`, t => {
   const f = preparedLauncher(t)
   const overlay = readFileSync(f.overlay), sources = readFileSync(f.sources)
-  writeFileSync(join(f.program, 'packages/tooling/hep-deploy/platform-support/profile/cordis.patch.yml'), '[]\n')
+  const repairedPatch = '- id: fixture-repaired-patch\n  disabled: true\n'
+  writeFileSync(join(f.program, 'packages/tooling/hep-deploy/platform-support/profile/cordis.patch.yml'), repairedPatch)
   f.env.FIXTURE_PNPM_FAILURE = step
   const failed = f.prepare()
   assert.equal(failed.status, 78, failed.stderr || failed.stdout)
@@ -769,7 +794,9 @@ for (const [step, diagnostic, commands] of [
   rmSync(f.pnpmTrace)
   const recovered = f.prepare()
   assert.equal(recovered.status, 0, recovered.stderr || recovered.stdout)
-  assert.equal(readFileSync(f.overlay, 'utf8'), '[]\n')
+  const updated = readFileSync(f.overlay, 'utf8')
+  assert.ok(updated.startsWith(repairedPatch))
+  assert.match(updated, /id: exec-host-policy/u)
   assert.notDeepEqual(readFileSync(f.sources), sources)
   assert.equal(readFileSync(f.pnpmTrace, 'utf8'), 'install --no-frozen-lockfile\nrun build\n')
 })
@@ -941,6 +968,7 @@ for (const [label, content, diagnostic] of [
   ['非字符串密钥', '{"DEEPSEEK_API_KEY":123}', '本地模型凭据字段 DEEPSEEK_API_KEY 必须是非空字符串。'],
 ]) test(`准备拒绝模型凭据中的${label}，保留原件且跳过 DSH 和 pnpm`, t => {
   const f = modelCredentialFixture(t, content)
+  rmSync(f.profile, { recursive: true })
   const result = f.prepare('--offline')
   assert.equal(result.status, 78, result.stderr || result.stdout)
   assert.ok(result.stderr.includes(diagnostic), result.stderr)

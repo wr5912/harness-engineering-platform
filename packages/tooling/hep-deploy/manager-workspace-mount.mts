@@ -48,19 +48,30 @@ export function managerWorkspaceMount(cwd: string, environment = process.env) {
   }
 }
 
+export class ManagerExecutionError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause })
+  }
+}
+
 export function launchManager(command: string[], environment = process.env): never {
-  const [executable, ...args] = command
-  if (!executable) throw new Error('缺少管理助手的原生启动命令')
+  if (!command[0]) throw new Error('缺少管理助手的原生启动命令')
   if (environment.DSH_HOME) checkManagerSkillProfile(environment.DSH_HOME)
   const cwd = process.cwd()
   const mount = managerWorkspaceMount(cwd, environment)
+  let target = command
   if (mount) {
     const control = mount.enclosing.find(root => join(root, 'manager-workspace') === cwd
       && join(root, contract.repositories.program) === environment.HARNESS_PROGRAM_ROOT)
     const checkout = control ? ['--setenv', managerControlGitKey, verifyManagerControlGit(control)] : []
-    return execRuntimeCommand(mount.executable, [...mount.args, ...checkout, '--', ...command], environment)
+    target = [mount.executable, ...mount.args, ...checkout, '--', ...command]
   }
-  return execRuntimeCommand(executable, args, environment)
+  const [executable, ...args] = target
+  try {
+    return execRuntimeCommand(executable, args, environment)
+  } catch (error) {
+    throw new ManagerExecutionError(error)
+  }
 }
 
 /** 安装前目标尚未生成时只探测宿主能力，启动时使用真实工作区的挂载参数。 */

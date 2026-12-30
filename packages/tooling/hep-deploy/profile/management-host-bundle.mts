@@ -11,7 +11,10 @@ const legacyPatchName = 'management-host.patch.yml'
 export const legacyManagementHostPatch = `${legacyManagementHostBundle.directory}/${legacyPatchName}`
 
 function bundleList(manifest: string) {
-  const bundles: unknown = JSON.parse(manifest)?.dsh?.profile?.bundles
+  let data
+  try { data = JSON.parse(manifest) }
+  catch { throw new Error('管理 Profile 的 package.json 格式无效。') }
+  const bundles: unknown = data?.dsh?.profile?.bundles
   if (bundles === undefined) return []
   if (!Array.isArray(bundles) || bundles.some(bundle => typeof bundle !== 'string')) {
     throw new Error('管理 Profile 的 dsh.profile.bundles 必须为字符串列表。')

@@ -17,7 +17,7 @@ import { applyCodexRetirement, CodexYamlUnavailable, planCodexRetirement } from 
 import { authoredManagerRoots, dshExecutable, inspectManagementArtifacts, managerWorkspaceDescriptor,
   profileName, selectedManagerHome, type WorkspaceDescriptor } from './manager-context.mts'
 import { overlayName, preparedHostPluginPins, profileSourcesName } from './management-projection.mts'
-import { managementHostBundleInputs } from './management-host-bundle.mts'
+import { managementHostBundleInputs, managementHostLink } from './management-host-bundle.mts'
 import { linkProfile, linkProgramAsset } from './program-links.mts'
 import { installedDshCli, installedDshRoot, platformKnowledgeDirectory } from '../bundle-layout.mts'
 import { isSubpath } from '../fsutil.mts'
@@ -245,6 +245,11 @@ export function preparePlatform(context: PrepareContext, options: PrepareOptions
   managementHostBundleInputs(programRoot)
   const workspace = managerWorkspaceDescriptor(dataRoot)
   const { executable, version } = nativeVersion(context)
+  const versioned = existsSync(join(home, '.git'))
+  if (versioned) {
+    const manifest = join(profile, 'package.json')
+    managementHostLink(programRoot, isFile(manifest) ? readFileSync(manifest, 'utf8') : undefined, false)
+  }
   const migrated = migrateStore(context, executable, options)
   let compiled: BuiltExtension[] | undefined
   try { applyCodexRetirement(planCodexRetirement(home), dataRoot) }
@@ -254,7 +259,6 @@ export function preparePlatform(context: PrepareContext, options: PrepareOptions
     applyCodexRetirement(planCodexRetirement(home), dataRoot)
   }
   prepareLfx(context, options.offline)
-  const versioned = existsSync(join(home, '.git'))
   const preserveManifest = versioned || migrated
   workspaceExtensionPaths(programRoot, dataRoot, extensionDeclaration(workspace))
   const files = rendered(programRoot, dataRoot, [], preserveManifest ? undefined : join(profile, 'package.json'), programRoot, context.env)

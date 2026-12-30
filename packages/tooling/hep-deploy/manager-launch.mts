@@ -5,7 +5,7 @@ import { Readable } from 'node:stream'
 import { readAppliedPlatform, type AppliedPlatformBinding } from '../../host/hep-context/contracts/applied-platform.ts'
 import { hasPlatformInstallation } from '../../host/hep-context/contracts/installed-workspace-identity.ts'
 import { bootstrapPreflight } from './bootstrap-preflight.mts'
-import { launchManager, verifyManagerWorkspaceMount } from './manager-workspace-mount.mts'
+import { launchManager, ManagerExecutionError, verifyManagerWorkspaceMount } from './manager-workspace-mount.mts'
 import { initializeLocalAccount } from './bootstrap/workspace.ts'
 import { workspaceExtensionPaths } from './extensions/entries.mts'
 import { allocateCommandTemporaryDirectory } from './layout/temporary-gc.mts'
@@ -138,8 +138,12 @@ function launchRuntime(request: RuntimeRequest, plan: ReturnType<typeof startPla
     const root = requirePlatformLayout(programRoot, dataRoot, request.home)
     const temporary = allocateCommandTemporaryDirectory(root, dataRoot, process.pid)
     Object.assign(environment, { TMPDIR: temporary, TMP: temporary, TEMP: temporary })
-    return launchManager(plan.command, environment)
   } catch (error) { throw new LauncherExit(126, error instanceof Error ? error.message : String(error)) }
+  try { return launchManager(plan.command, environment) }
+  catch (error) {
+    if (error instanceof ManagerExecutionError) throw new LauncherExit(126, error.message)
+    throw error
+  }
 }
 
 function protectManagerCredentials(home: string) {
