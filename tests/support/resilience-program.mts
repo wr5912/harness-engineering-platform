@@ -18,7 +18,7 @@ export const resilienceControlCommandTimeoutMs = 60_000
 // 首次启动沿用正式入口的预检和前台就绪时限，并计入冷装载。
 export const initialPlatformReadyTimeoutMs = resilienceControlCommandTimeoutMs + platformStartPreflightTimeoutMs + foregroundReadyTimeoutMs
 export const nativeRetryScenarioTimeoutMs = offlinePrepareTimeoutMs + initialPlatformReadyTimeoutMs
-  + resilienceControlCommandTimeoutMs + 90_000
+  + 2 * resilienceControlCommandTimeoutMs + 90_000
 export const postgresResilienceScenarioTimeoutMs = offlinePrepareTimeoutMs + 2 * initialPlatformReadyTimeoutMs + 240_000
 export const supervisorResilienceScenarioTimeoutMs = offlinePrepareTimeoutMs + resilienceControlCommandTimeoutMs
   + initialPlatformReadyTimeoutMs + 240_000 + 90_000 + webComposeStartTimeoutMs

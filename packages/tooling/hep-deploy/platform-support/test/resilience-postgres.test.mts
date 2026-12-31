@@ -18,6 +18,7 @@ import { activateFreshDatabase } from '../../fresh-database.mts'
 import { readUpdateActivity } from '../../update-activity.mts'
 import { loadBusinessAuthority } from '../store/business-control.mts'
 import { cancelPendingResiliencePlatform, initialPlatformReadyTimeoutMs, offlinePrepareTimeoutMs, postgresResilienceScenarioTimeoutMs, prepareResilienceWorkspace, resilienceControlCommandTimeoutMs, resilienceWorkspacePaths } from '../../../../../tests/support/resilience-program.mts'
+import { remainingReadyTime } from '../../platform-readiness.mts'
 
 const source = fileURLToPath(new URL('../../../../../', import.meta.url))
 const { saveInstance } = createPostgresRegistry(source)
@@ -92,12 +93,13 @@ async function seedDatabase(program: string, data: string, image: string) {
   assert.equal((await activateFreshDatabase(program, data, image)).status, 'activated')
 }
 
-async function observe(check: () => Promise<boolean>, timeoutMs: number, signal: AbortSignal) {
-  const finish = AbortSignal.timeout(timeoutMs)
-  while (!finish.aborted) {
+async function observe(check: (remainingMs: number) => Promise<boolean>, timeoutMs: number, signal: AbortSignal) {
+  const deadline = performance.now() + timeoutMs
+  let remaining: number
+  while ((remaining = remainingReadyTime(deadline, timeoutMs)) > 0) {
     signal.throwIfAborted()
-    if (await check()) return
-    await delay(150, undefined, { signal })
+    if (await check(remaining)) return
+    await delay(remainingReadyTime(deadline, 150), undefined, { signal })
   }
   signal.throwIfAborted()
   assert.fail('等待隔离测试 HTTP 入口超时')
@@ -268,8 +270,10 @@ test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理�
   const rpc = await authenticate()
   const management = (action: string, payload: unknown = {}) => rpc(`harness-platform/instances/${action}`, `instances/${action}`, payload)
   const control = (action: string, payload: unknown = {}) => rpc(`harness-platform/mcp/control/${action}`, `mcp/control/${action}`, payload)
-  await observe(async () => {
-    const online = await management('list')
+  mark('instance-list-before-outage')
+  const listingStarted = performance.now()
+  await observe(async remaining => {
+    const online = await rpc('harness-platform/instances/list', 'instances/list', {}, remaining)
     assert.equal(online.status, 200)
     const { result } = await online.json()
     if (result?.error?.code === 'unavailable') return false
@@ -277,6 +281,7 @@ test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理�
     assert.ok(result.value.instances.some((row: { name: string }) => row.name === instance))
     return true
   }, 20_000, signal)
+  mark('instance-list-ready', Math.round(performance.now() - listingStarted))
   const activity = () => readUpdateActivity({ programRoot: program, dataRoot: data }, { url: base }, id)
   assert.deepEqual(await activity(), [])
   await observe(() => front(gateway + businessPath).then(response => response.ok, () => false), 20_000, signal)

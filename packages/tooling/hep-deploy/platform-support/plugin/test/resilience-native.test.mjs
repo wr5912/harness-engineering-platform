@@ -18,6 +18,7 @@ const model = 'local-fixture', provider = 'hep-fixture'
 const prompt = '请给出固定模拟答复。'
 const answer = '验收用固定答复'
 const account = { username: 'resilience-fixture', password: 'local-test-account' }
+const retryTimeoutMs = 20_000
 
 async function port() {
   const listener = socketListener().listen(0, '127.0.0.1')
@@ -58,20 +59,20 @@ test('429 后 DSH 原生重试，管理会话显示运行状态并呈现固定�
     if (request.method !== 'POST' || request.url !== '/v1/chat/completions') { response.writeHead(404).end(); return }
     request.resume()
     if (observedRequests.length === 0) {
-      trace('upstream-429')
-      observedRequests.push(429)
       response.writeHead(429, { 'content-type': 'application/json', 'retry-after': '0' })
+      observedRequests.push({ status: 429, at: performance.now() })
+      trace('upstream-429')
       response.end(JSON.stringify({ error: { message: '模拟速率限制', code: 'rate_limit_exceeded' } }))
       return
     }
-    trace('upstream-retry')
-    observedRequests.push(200)
+    const received = performance.now()
+    observedRequests.push({ status: 200, at: received })
+    trace('upstream-retry', Math.round(received - observedRequests[0].at))
     // 控制第二次响应直到原生会话 RPC 确认仍处于运行中。
-    bufferedReply.promise.then(() => {
-      if (response.destroyed) return
-      trace('upstream-200')
+    bufferedReply.promise.then(approved => {
+      if (!approved || response.destroyed) return response.destroy()
       response.writeHead(200, { 'content-type': 'text/event-stream' })
-      response.end(`data: ${chunk({ role: 'assistant', content: answer }, null)}\n\ndata: ${chunk({}, 'stop')}\n\ndata: [DONE]\n\n`)
+      response.end(`data: ${chunk({ role: 'assistant', content: answer }, null)}\n\ndata: ${chunk({}, 'stop')}\n\ndata: [DONE]\n\n`, () => trace('upstream-200'))
     }).catch(() => response.destroy())
   }).listen(0, '127.0.0.1')
   const root = mkdtempSync(join(tmpdir(), 'hep-resilience-native-'))
@@ -83,7 +84,7 @@ test('429 后 DSH 原生重试，管理会话显示运行状态并呈现固定�
     HARNESS_MANAGER_DSH_HOME: home, HEP_RESILIENCE_MODEL_KEY: 'fixture-local-only' }
   let child
   registerCleanup(async () => {
-    bufferedReply.resolve()
+    bufferedReply.resolve(false)
     try {
       if (child) {
         await cancelPendingResiliencePlatform(child, privateProgram, dataRoot)
@@ -184,15 +185,22 @@ test('429 后 DSH 原生重试，管理会话显示运行状态并呈现固定�
   mark('queue-accepted')
   const session = async () => (await native('session/list', { args: { _request: {} } })).items.find(item => item.sessionId === sessionId)
   try {
-    await observe(async () => observedRequests.includes(200) && (await session())?.running, AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
-      () => `原生重试或运行状态等待超时，模拟上游收到响应序列 ${JSON.stringify(observedRequests)}`)
+    const limited = await observe(() => observedRequests[0], AbortSignal.any([signal, AbortSignal.timeout(resilienceControlCommandTimeoutMs)]),
+      () => '原生队列接收提示后，首次模型请求未到达模拟上游')
+    assert.equal(limited.status, 429)
+    const remaining = Math.max(0, Math.ceil(limited.at + retryTimeoutMs - performance.now()))
+    const retried = observedRequests[1] ?? await observe(() => observedRequests[1], AbortSignal.any([signal, AbortSignal.timeout(remaining)]),
+      () => '模拟上游返回 429 后，原生重试未在验收时限内到达')
+    assert.equal(retried.status, 200)
+    assert.ok(retried.at - limited.at <= retryTimeoutMs, '429 后原生重试超过验收时限')
+    await observe(async () => (await session())?.running, AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
+      () => '原生重试已到达，管理会话未在响应释放前显示运行中')
   } catch (error) {
     const running = await session().then(item => item?.running, () => undefined)
     t.diagnostic(`原生会话运行状态 ${running ?? '无法读回'}\n隔离平台日志尾部\n${errorLog.slice(-1400)}`)
     throw error
   }
-  assert.equal(observedRequests[0], 429)
-  bufferedReply.resolve()
+  bufferedReply.resolve(true)
   mark('session-projection')
   const view = join(home, 'storages/session_projcache/sessions', sessionId + '.json')
   await observe(async () => {
