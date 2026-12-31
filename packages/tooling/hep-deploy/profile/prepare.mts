@@ -127,7 +127,7 @@ function rendered(programRoot: string, dataRoot: string, extensions: ProfileExte
 
 export function renderPreparedProfile(programRoot: string, dataRoot: string, environment: NodeJS.ProcessEnv) {
   const context = prepareContext(programRoot, dataRoot, environment)
-  const { version } = nativeVersion(context)
+  const { version } = verifyNativeProfileInputs(context)
   const extensions = resolvedExtensions(context, managerWorkspaceDescriptor(dataRoot))
   return { home: context.home, overlay: rendered(programRoot, dataRoot, extensions, undefined, programRoot, environment)[overlayName], extensions, version }
 }
