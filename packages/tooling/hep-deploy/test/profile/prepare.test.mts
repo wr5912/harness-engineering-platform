@@ -313,6 +313,21 @@ test('预构建按安装登记读取扩展，移除安装登记后可以从当�
   assert.equal(f.calls().length, 2)
 })
 
+test('只读回放拒绝 Git 管理 Profile 的双 Host Bundle，并保留现场文件', t => {
+  const f = fixture(t), { programRoot, dataRoot, profile } = f.context
+  preparePlatform(f.context, prebuilt)
+  const manifest = join(profile, 'package.json')
+  const declaration = JSON.parse(readFileSync(manifest, 'utf8'))
+  declaration.dsh.profile.bundles.push(legacyManagementHostBundle.package)
+  write(manifest, JSON.stringify(declaration))
+  const protectedFiles = [manifest, f.sources, join(profile, 'harness-platform.patch.yml')]
+  const before = protectedFiles.map(path => readFileSync(path))
+
+  assert.throws(() => renderPreparedProfile(programRoot, dataRoot, f.context.env), /须且只能选择一个管理 Host Bundle/)
+  assert.deepEqual(protectedFiles.map(path => readFileSync(path)), before)
+  f.assertKept()
+})
+
 test('已安装 Profile 从目标程序根调用部署工具校验已应用的扩展', t => {
   const f = fixture(t), { programRoot, dataRoot, profile } = f.context
   const { install, record, plugin } = declareExtension(f)
