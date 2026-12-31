@@ -8,10 +8,11 @@ import { harnessRelativePath } from '../../../host/hep-assets/contracts/candidat
 
 export interface LockedBusinessArtifact {
   path: string
-  checksums: string
   sha256: string
   inline: string
 }
+
+type GroupedBusinessArtifact = LockedBusinessArtifact & { checksums: string }
 
 function managedPath(candidate: string, path: string, directory: string, read?: ArtifactReader): string {
   if (typeof path !== 'string' || !path.startsWith(directory + '/')) throw new Error(`业务制品必须位于 ${directory}`)
@@ -44,7 +45,7 @@ function readArtifactGroup(candidate: string, plugins: string, group: { checksum
   const directory = group.directory === undefined ? posix.dirname(group.checksums) : group.directory
   if (typeof directory !== 'string') throw new Error('业务制品组目录必须是插件目录内的相对路径')
   const records = checksums.trimEnd().split(/\r?\n/).map(line => /^([a-f0-9]{64}) [ *]([^\r\n]+)$/.exec(line))
-  return group.files.map((file: unknown): LockedBusinessArtifact => {
+  return group.files.map((file: unknown): GroupedBusinessArtifact => {
     if (typeof file !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(file)) throw new Error('业务制品组只允许填写文件名')
     const relative = `${directory}/${file}`
     const matches = records.filter(record => record?.[2] === file)
@@ -53,14 +54,14 @@ function readArtifactGroup(candidate: string, plugins: string, group: { checksum
   })
 }
 
-export function readBusinessArtifactLocks(candidate: string, metadata?: Map<string, BusinessArtifact>, read?: ArtifactReader): LockedBusinessArtifact[] {
+export function readBusinessArtifactLocks(candidate: string, metadata?: Map<string, BusinessArtifact>, read?: ArtifactReader): GroupedBusinessArtifact[] {
   const locks = metadata ?? new Map<string, BusinessArtifact>()
   const plugins = businessPluginDirectory(candidate, read)
   const content = lockedText(candidate, plugins + '/artifacts.json', plugins, locks, read)
   if (content === undefined) return []
   const manifest = JSON.parse(content)
   if (manifest?.schemaVersion !== 1 || !Array.isArray(manifest.groups) || !manifest.groups.length) throw new Error('业务制品组声明无效')
-  const artifacts = new Map<string, LockedBusinessArtifact>()
+  const artifacts = new Map<string, GroupedBusinessArtifact>()
   for (const artifact of manifest.groups.flatMap((group: Parameters<typeof readArtifactGroup>[2]) => readArtifactGroup(candidate, plugins, group, locks, read))) {
     if (artifacts.has(artifact.path)) throw new Error(`业务制品需要唯一的内容摘要：${artifact.path}`)
     artifacts.set(artifact.path, artifact)
