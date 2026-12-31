@@ -50,7 +50,7 @@ function stageCli(program, root, pg) {
   for (const folder of ['apps/cli', 'packages/tooling/hep-deploy/platform-support/store', 'packages/runtime/hep-business-runtime/adapter']) {
     mkdirSync(join(program, folder), { recursive: true })
   }
-  for (const path of ['apps/cli/hep', 'apps/cli/hep.mts', 'apps/cli/package.json', 'apps/cli/retired-instance.mts',
+  for (const path of ['apps/cli/hep', 'apps/cli/hep.mts', 'apps/cli/package.json', 'apps/cli/instance-io.mts', 'apps/cli/retired-instance.mts',
     'packages/tooling/hep-deploy/platform-support/hep', 'packages/tooling/hep-deploy/platform-support/tool-env.sh', 'packages/tooling/hep-deploy/platform-support/interpreters.sh', 'packages/tooling/hep-deploy/platform-support/runtime-env.sh']) {
     copyFileSync(join(sourceProgram, path), join(program, path))
   }
@@ -165,7 +165,7 @@ else {
 function fixture(t, { sdk = true, pg = false, frozen = false, publishedGroups = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'hep-managed-sdk-run-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const { data, program, business, home: managerHome } = createSdkWorkspaceLayout(root)
+  const { data, program, business, home: managerHome } = createSdkWorkspaceLayout(root, { installed: pg })
   const profile = sdk ? 'sdk' : 'web'
   const { agent, git } = createBusinessRepository(data, { id: name, profile, business, managerHome })
   const harness = join(agent, 'harness.yaml')
@@ -511,7 +511,7 @@ test('SDK 准备取消保留原实例，缺 HOME 和 Docker 同名归属也会�
 })
 
 test('H09 包的管理 Worker 通过默认 SDK Node 入口运行并记录终态', t => {
-  const fx = fixture(t)
+  const fx = fixture(t, { pg: true })
   const worker = fileURLToPath(new URL('./worker.js', import.meta.resolve('@harness-engineering-platform/hep-sdk/operations')))
   const operation = sdkOperationPath(fx.data, 'fixture-worker-operation')
   const scratch = allocateCommandScratch(fx.root, fx.data)
@@ -524,7 +524,7 @@ test('H09 包的管理 Worker 通过默认 SDK Node 入口运行并记录终态'
   const receipt = readJson(join(operation, 'operation.json'))
   assert.equal(receipt.status, 'completed', JSON.stringify(receipt))
   assert.equal(receipt.final_response, 'fixture-response')
-  assert.equal(readJson(fx.registration).sdk_operation_id, 'fixture-worker-operation')
+  assert.equal(readJson(fx.database).sdk_operation_id, 'fixture-worker-operation')
   assert.equal(existsSync(join(scratch.path, 'input.json')), false)
   assert.equal(existsSync(join(operation, 'worker.json')), false)
 })

@@ -42,13 +42,14 @@ export function isolateBusinessEnvironment(test, { workspaceDependencies = false
   })
 }
 
-export function writeNativeHarnessFixture(business, agent, id, { name = '固定测试身份', profile = 'web' } = {}) {
+export function writeNativeHarnessFixture(business, agent, id, { name = '固定测试身份', profile = 'web', credentialEnvironmentKeys } = {}) {
   const contract = 'contract/asset-contract.v3.schema.json'
   write(join(business, contract), readFileSync(join(contractProvider, contract)))
   const home = 'dsh-home'
   const directory = join(agent, home, 'profiles', profile)
   const bundle = `fixture-${id}-harness`
-  write(join(agent, 'harness.yaml'), `schema_version: '3.0'\nagent: {id: ${id}, name: ${name}}\nloadable_assets: {home: ${home}, profile: ${profile}, preset_id: ${id}}\n`)
+  const credentials = credentialEnvironmentKeys === undefined ? '' : `credential_environment_keys: ${JSON.stringify(credentialEnvironmentKeys)}\n`
+  write(join(agent, 'harness.yaml'), `schema_version: '3.0'\nagent: {id: ${id}, name: ${name}}\nloadable_assets: {home: ${home}, profile: ${profile}, preset_id: ${id}}\n${credentials}`)
   write(join(agent, home, 'AGENTS.md'), '# 固定测试角色\n')
   write(join(directory, 'package.json'), JSON.stringify({ name: `fixture-${id}-profile`, private: true,
     dependencies: { [bundle]: 'link:./harness-bundle' }, dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', `@deepseek-ai/dsh-${profile}-app`, bundle] } } }))
@@ -71,11 +72,11 @@ function writeLegacyHarnessFixture(agent, id) {
 
 /** 数据根和业务 Git 仓分别创建，当前资产与冻结 Run 身份均可追溯。 */
 export function createBusinessRepository(root, { id = 'alpha', tag, dirty = false, nativeVersion = '3.0',
-  profile = 'web', business = join(root, 'business-agents'), managerHome = join(root, 'platform-manager-dsh-home') } = {}) {
+  profile = 'web', credentialEnvironmentKeys, business = join(root, 'business-agents'), managerHome = join(root, 'platform-manager-dsh-home') } = {}) {
   const agent = join(business, 'agents', id)
   write(join(business, 'manifest.yaml'), `schema_version: 1\nagents:\n- {agent_id: ${id}, path: agents/${id}, status: active}\n`)
   if (nativeVersion === '1.0') writeLegacyHarnessFixture(agent, id)
-  else writeNativeHarnessFixture(business, agent, id, { profile })
+  else writeNativeHarnessFixture(business, agent, id, { profile, credentialEnvironmentKeys })
   const git = args => {
     const result = spawnSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgSign=false', ...args], { cwd: business, encoding: 'utf8' })
     assert.equal(result.status, 0, result.stderr)

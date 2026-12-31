@@ -204,10 +204,10 @@ test('带 Git 标签的真实启动预览绑定冻结身份，工作树漂移不
 })
 
 test('原生 up 预览报告未提供的授权凭据，已过滤的旧模型名称不计入缺项', async t => {
-  const f = fixture(t), business = createBusinessRepository(f.repo, { id: agent })
+  const f = fixture(t), business = createBusinessRepository(f.repo, {
+    id: agent, credentialEnvironmentKeys: ['DEEPSEEK_API_KEY', 'LOCAL_LLM_API_KEY', 'FIXTURE_TOOL_TOKEN'],
+  })
   const manifest = join(business.agent, 'harness.yaml')
-  write(manifest, readFileSync(manifest, 'utf8').replace('credential_environment_keys: []',
-    'credential_environment_keys: [DEEPSEEK_API_KEY, LOCAL_LLM_API_KEY, FIXTURE_TOOL_TOKEN]'))
   json(join(f.repo, 'config/sites.json'), { assistant: '/assistant/' })
   f.select(xiaomi)
   f.project(xiaomi, manifest)
