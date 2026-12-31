@@ -28,7 +28,7 @@ import { compositionExecutionDigest, createCompositionExecutionStore } from '@ha
 import { mcpLocalPath } from '@harness-engineering-platform/hep-mcp/local-state-path'
 import { workflowRuns } from '@harness-engineering-platform/hep-mcp/workflow-runs'
 import { background } from '@harness-engineering-platform/hep-context/background'
-import { workspaceIdentity } from '@harness-engineering-platform/hep-context/workspace'
+import { workspaceConfigPath, workspaceIdentity } from '@harness-engineering-platform/hep-context/workspace'
 import { currentBusinessContext, withBusinessContext } from '@harness-engineering-platform/hep-business-control/runtime-control'
 
 const { Context } = await platformTestDependency('@deepseek-ai/cordis')
@@ -361,12 +361,14 @@ async function sdkSignedFixture(t) {
   const drift = []
   const contracts = { status: async () => new Map([[server.id, { state: 'ready', lkgDigest: contractDigest(catalog), drift }]]),
     catalogs: async () => new Map([[server.id, catalog]]) }
-  const config = join(root, 'config'), file = join(config, 'mcp-compositions.json')
-  await mkdir(config, { recursive: true })
+  const file = workspaceConfigPath(root, 'mcp-compositions.json')
+  const access = workspaceConfigPath(root, 'business-access.json')
+  await mkdir(dirname(file), { recursive: true })
+  await mkdir(dirname(access), { recursive: true })
   await writeFile(file, JSON.stringify({ schema_version: '1.0', compositions: [] }))
   const operations = catalog.tools.map(tool => ({ serverId: server.id, operationId: tool.name, kind: 'read', method: 'GET',
     target: tool.publication.tool.httpOperation.urlTemplate, queryParameters: Object.keys(tool.fields) }))
-  await writeFile(join(config, 'business-access.json'), JSON.stringify({ schemaVersion: 1, enabled: true, agents: [], operations }))
+  await writeFile(access, JSON.stringify({ schemaVersion: 1, enabled: true, agents: [], operations }))
   fixture.configureBusinessControlStateRoot(root, join(root, 'control-state'))
   const entry = { id: 'inventory', draft: { toolName: signedTool, title: '资产与告警样例', description: '', connectionId: server.id } }
   const { revision } = writeCompositions(file, { schema_version: '1.0', compositions: [entry] }, readCompositions(file).revision)
