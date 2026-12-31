@@ -25,7 +25,6 @@ const required = {
   DSH_WORKSPACE_PATH: '/work/harness/workspace',
   DSH_MODEL_RUNTIME_HOST: '/tmp/placeholder/model-runtime.mjs',
   DSH_MODEL_PATCH_HOST: '/tmp/placeholder/model-patch.yml',
-  DSH_SITES_CONFIG_HOST: '/tmp/placeholder/sites.json',
   DSH_PRESETS_HOST: '/tmp/placeholder/presets',
   DSH_MANAGED_HOST: '/tmp/placeholder/managed',
   DSH_EVAL_TARGET_PRESET: 'placeholder-agent',
@@ -73,6 +72,8 @@ for (const mode of ['verification']) {
   assert.equal(managedModules.read_only, true)
   assert.equal(config.services['home-init'].volumes.find(volume => volume.target === '/var/lib/dsh/profiles/node_modules').source, managedModules.source)
   assert.equal(config.services.dsh.environment.DSH_EVAL_TARGET_PRESET, required.DSH_EVAL_TARGET_PRESET)
+  assert.equal(config.services.dsh.environment.DSH_HEP_WEB_BASE_PATH, '/assistant/')
+  assert.ok(!config.services.dsh.volumes.some(volume => volume.target === '/opt/harness-config/sites.json'))
   assert.deepEqual(config.services['home-init'].entrypoint,
     ['node', '/opt/dsh-adapter/prepare-verification-home.mjs'])
   assert.equal(config.services.dsh.environment.NODE_OPTIONS, undefined,

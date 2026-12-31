@@ -467,7 +467,7 @@ function evaluationInstanceManifest({ repo, workspace, home, name, project, port
     status: 'creating', route_ready: false, listen_host: '127.0.0.1', unsafe_no_auth: Boolean(fixture), lan_access: false,
     skip_testing_notice: !analysis, trusted_host: null, port, image_tag: image.image_tag, image_id: image.image_id,
     image_build_fingerprint: image.image_build_fingerprint, image_platform: image.platform, adapter_root: adapter, web_adapter_root: webAdapter,
-    web_base_path: base, sites_config_file: sitesConfig(repo), runtime_environment_secret: secretFile, runtime_environment_sources: environment.sources,
+    web_base_path: base, runtime_environment_secret: secretFile, runtime_environment_sources: environment.sources,
     web_profile_manifest: profiles.profile, web_profile_runtime_manifest: profiles.webProfile, web_profile_seed_directory: profiles.seed,
     evaluation_patch: contract.evaluation_patch, managed_patch: analysis ? null : profiles.managedPatch && !contract.native_home ? '/opt/dsh-profile-compat/managed.patch.yml' : contract.patch,
     ...(profiles.managedPatch ? { runtime_managed_patch_host: profiles.managedPatch, original_managed_patch: contract.patch } : {}),
@@ -570,7 +570,7 @@ async function launchPreparedEvaluation(repo: string, registry: InstanceRegistry
   makeUserDirectory(home, user)
   makeUserDirectory(join(home, 'profiles/web'), user)
   const profiles = nativeProfile(repo, contract, directory, analysis, Boolean(businessFile))
-  prepareRuntimeConfiguration(repo, sitesConfig(repo), user.uid, user.gid, Boolean(businessFile))
+  if (businessFile) prepareRuntimeConfiguration(repo, user.uid, user.gid)
 
   const dependencyMounts = privateRuntimeMounts(repo, contract, analysis)
   const nativeHome = !analysis ? evaluationNativeHome(contract, body.presets, profiles.managedPatch) : undefined
@@ -601,7 +601,7 @@ async function launchPreparedEvaluation(repo: string, registry: InstanceRegistry
   const manifest = evaluationInstanceManifest({ repo, workspace, home, name, project, port, containerName, contract: mounted, policy, image,
     analysis, fixture, body, profiles, instanceId, preset, environment, workspacePath, base, business, businessFile })
   const composeEnv = { DSH_IMAGE_TAG: image.image_id, DSH_RUNTIME_UID: String(user.uid), DSH_RUNTIME_GID: String(user.gid),
-    DSH_ADAPTER_HOST: adapter, DSH_HOME_HOST: home, DSH_SITES_CONFIG_HOST: sitesConfig(repo), DSH_WEB_ADAPTER_HOST: webAdapter,
+    DSH_ADAPTER_HOST: adapter, DSH_HOME_HOST: home, DSH_WEB_ADAPTER_HOST: webAdapter,
     DSH_MODEL_RUNTIME_HOST: join(plugin, 'model-runtime.js'), DSH_MODEL_PATCH_HOST: join(directory, 'model.patch.yml'),
     DSH_EVALUATION_WAIT_HOST: join(plugin, 'evaluation-wait.mjs'), DSH_EVAL_TARGET_PRESET: preset, DSH_WORKSPACE_PATH: workspacePath,
     DSH_EVALUATION_PATCH: contract.evaluation_patch, DSH_WEB_PROFILE_MANIFEST_HOST: profiles.profile,

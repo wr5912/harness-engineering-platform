@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url'
 import { fallbackOriginField, fallbackVolumeReference, harnessWorkspacePath, projectWorkspacePath, runtimeComposeHealthcheck,
   runtimeComposeService, taskTemporaryEnvironment, webLaunch } from './instance-compose.mts'
 import { validateTrustedHost } from './managed-launch-request.mts'
+import { isSitePath, managedWebBasePathEnv } from '../../../host/hep-context/contracts/paths.ts'
 
 const require = createRequire(new URL('../../../tooling/hep-deploy/platform-support/plugin/package.json', import.meta.url))
 const { load, dump } = require('js-yaml')
@@ -54,11 +55,12 @@ type Mount = { source: string; target: string; read_only?: boolean }
 type WorkspaceService = { volumes: Mount[]; environment: string[]; tmpfs?: string[]; working_dir?: string; env_file?: unknown; secrets?: string[] }
 
 function validateManagedComposeOptions(options: ManagedComposeOptions, legacy: boolean) {
-  const { name, workspaceId, analysisWorkspace, lanAccess, trustedHost, imageFingerprint, imageId } = options
+  const { name, workspaceId, analysisWorkspace, healthPath, lanAccess, trustedHost, imageFingerprint, imageId } = options
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) || (!legacy && !workspaceId)) throw new Error('实例名与 Compose 项目名不匹配')
   if (analysisWorkspace && lanAccess) throw new Error('归因实例只允许监听 127.0.0.1，不能启用 --lan-access')
   if (analysisWorkspace && options.unsafeNoAuth) throw new Error('归因实例不能启用 --unsafe-no-auth')
   if (options.pluginNodeModules) throw new Error('实例必须使用标准 Runtime 镜像内的依赖，不支持宿主 --plugin-node-modules')
+  if (!analysisWorkspace && healthPath !== undefined && !isSitePath(healthPath)) throw new Error('无效实例 Web 基址')
   validateTrustedHost(trustedHost)
   if (imageFingerprint && !/^sha256:[0-9a-f]{64}$/.test(imageFingerprint)) throw new Error('镜像构建指纹格式无效，不能确定只读安装 fallback 卷')
   if (imageId && !/^sha256:[0-9a-f]{64}$/.test(imageId)) throw new Error('镜像 ID 格式无效，不能确定只读安装 fallback 卷')
@@ -89,8 +91,7 @@ function attachAssetMounts(service: WorkspaceService, options: ManagedComposeOpt
   const { assetLoadDirectory, analysisWorkspace, nativeHome } = options
   const modules = service.volumes.find(mount => mount.target === '/var/lib/dsh/profiles/web/node_modules')
   if (modules) modules.source = literal(options.profileModules ?? join(adapter, 'verification-home-controls/module-deny'))
-  service.volumes.push(binding('${DSH_SITES_CONFIG_HOST:?站点路径由工作区配置注入}', '/opt/harness-config/sites.json'),
-    binding('${DSH_MODEL_RUNTIME_HOST:?模型授权插件由启动器注入}', '/opt/harness-model-runtime/model-runtime.mjs'),
+  service.volumes.push(binding('${DSH_MODEL_RUNTIME_HOST:?模型授权插件由启动器注入}', '/opt/harness-model-runtime/model-runtime.mjs'),
     binding('${DSH_MODEL_PATCH_HOST:?模型授权 Patch 由启动器注入}', modelPatch))
   if (assetLoadDirectory) service.volumes.push(binding(literal(assetLoadDirectory), '/opt/harness-asset-load'))
   if (options.harnessRuntime && !analysisWorkspace) service.volumes.push(
@@ -116,15 +117,16 @@ function attachTaskTemporary(service: WorkspaceService, { taskTemporary, analysi
   return environment
 }
 
-function attachWorkspace(service: WorkspaceService, compose: Record<string, unknown>, options: ManagedComposeOptions) {
+function attachWorkspace(service: WorkspaceService, compose: Record<string, unknown>, options: ManagedComposeOptions, healthPath: string) {
   const { analysisWorkspace, nativeHome, nativeTask, runtimeSecret } = options
   const temporaryEnvironment = attachTaskTemporary(service, options)
-  service.environment.push('HARNESS_SITES_CONFIG=/opt/harness-config/sites.json')
+  if (!analysisWorkspace) service.environment.push(`${managedWebBasePathEnv}=${healthPath}`)
   if (runtimeSecret) {
     delete service.env_file
     service.secrets = ['hep_runtime_environment']
     compose.secrets = { hep_runtime_environment: { file: './runtime-environment.secret.json' } }
-  } else service.environment.push(...[...new Set(options.runtimeEnvNames)].filter(name => !Object.hasOwn(temporaryEnvironment, name)))
+  } else service.environment.push(...[...new Set(options.runtimeEnvNames)]
+    .filter(name => name !== managedWebBasePathEnv && !Object.hasOwn(temporaryEnvironment, name)))
   if (analysisWorkspace) service.working_dir = analysisWorkspacePath
   else if (options.projectWorkspace) {
     service.volumes.push(binding('${DSH_PROJECT_WORKSPACE_HOST:?业务工作副本由启动器注入}', projectWorkspacePath, options.projectWorkspaceReadOnly === true))
@@ -171,7 +173,8 @@ function fallbackVolumeName({ imageId, imageFingerprint, fallbackOrigin, project
 
 export function renderManagedCompose(options: ManagedComposeOptions): string {
   const { name, project, workspaceId, port, nativeHome, lanAccess, trustedHost, bindHome,
-    imageId, fallbackOrigin, runtimeSecret, assetLoadDirectory, healthPath = '/' } = options
+    imageId, fallbackOrigin, runtimeSecret, assetLoadDirectory } = options
+  const healthPath = options.healthPath ?? (options.analysisWorkspace ? '/' : '/assistant/')
   const legacy = project === 'dsh-dev-' + name
   validateManagedComposeOptions(options, legacy)
 
@@ -203,7 +206,7 @@ export function renderManagedCompose(options: ManagedComposeOptions): string {
   }
 
   attachAssetMounts(service, options)
-  attachWorkspace(service, compose, options)
+  attachWorkspace(service, compose, options, healthPath)
   const patches = managedWebPatches(compose, options)
   Object.assign(service, webLaunch({ patches, port, host: lanAccess ? undefined : '127.0.0.1',
     trustedHosts: trustedHost ? [trustedHost] : [], environmentLoader: runtimeSecret ? '/opt/dsh-adapter/runtime-environment.mts' : undefined }))

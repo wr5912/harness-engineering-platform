@@ -2,7 +2,7 @@ import { resilienceFixture } from '../../../../../tests/support/resilience-trace
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -145,7 +145,10 @@ test('私有业务实例停用缺依赖的可选插件，保留其余插件及�
 
   json(join(data, 'workspace.json'), { schemaVersion: 1, id: workspace })
   json(join(data, 'config/repositories.json'), { schemaVersion: 1, repositories: [{ id: 'business-agents', path: business }] })
-  json(join(data, 'config/sites.json'), { platform: '/hep/', assistant: '/assistant/' })
+  const assistantPath = '/resilience/assistant/', sites = join(data, 'config/sites.json')
+  json(sites, { platform: '/hep/', assistant: assistantPath })
+  chmodSync(sites, 0o640)
+  const initialSites = statSync(sites)
   const defaults = yaml.load(readFileSync(join(adapter, 'runtime-model.patch.yml'), 'utf8')).find((row: { id: string }) => row.id === 'agent-default-model').config
   json(join(data, 'config/business-model-default.json'), { schema_version: '1.2', default: defaults })
   const businessSource = resilienceWorkspacePaths(sourceWorkspace).business
@@ -180,7 +183,7 @@ test('私有业务实例停用缺依赖的可选插件，保留其余插件及�
   ]))
   write(join(managed, 'available/index.mjs'), `export const name = 'fixture-available'; export const inject = ['connection'];
 export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fixture/status', methods: ['GET'],
-  requestBody: 'buffered', fetch: async () => Response.json({value: 'ready'}) }); }\n`)
+  requestBody: 'buffered', fetch: async () => Response.json({value: 'ready', dotenv: process.env.HEP_FIXTURE_PROJECT_ENV ?? null}) }); }\n`)
   const packageFile = join(managed, 'no-dependency/package.json')
   const dependencies = { 'hep-fixture-missing-package': '^1.0.0' }
   json(packageFile, { hep: { required: false }, dependencies })
@@ -220,13 +223,16 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
   assert.match(pluginRows.find((plugin: { id: string }) => plugin.id === 'no-dependency').reason, /缺少依赖/)
   assert.match(pluginRows.find((plugin: { id: string }) => plugin.id === 'apply-error').reason, /装载失败/)
   const base = new URL(initial.base_url)
-  const healthyPlugin = () => {
+  assert.equal(base.pathname, assistantPath)
+  const mounts = JSON.parse(checked(docker('inspect', '--format', '{{json .Mounts}}', initial.container_name), '核对站点装载'))
+  assert.ok(mounts.every((mount: { Destination: string }) => mount.Destination !== '/opt/harness-config/sites.json'))
+  const healthyPlugin = (dotenv: string | null = 'loaded') => {
     // 每次独立连接，避免同步 CLI 阻塞后复用已过期的空闲套接字。
     const response = run('curl', ['--noproxy', '*', '--silent', '--show-error', '--fail', '--max-time', '8',
       '--header', `Origin: ${base.origin}`, new URL('api/hep-fixture/status', base).href], 10_000)
-    assert.deepEqual(JSON.parse(checked(response, '读取健康插件状态')), { value: 'ready' })
+    assert.deepEqual(JSON.parse(checked(response, '读取健康插件状态')), { value: 'ready', dotenv })
   }
-  healthyPlugin()
+  healthyPlugin(null)
   const native = async (method: string, args: object) => {
     const rpcId = randomUUID()
     const response = await fetch(new URL('api/' + method, base), { method: 'POST', headers: {
@@ -282,8 +288,13 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
   const first = retainFixturePlugin(data, agentId, '1.0.0')
   const second = retainFixturePlugin(data, agentId, '2.0.0')
   const third = retainFixturePlugin(data, agentId, '3.0.0')
+  write(join(initial.state_dir, 'project-workspace/.env'), [
+    'HEP_FIXTURE_PROJECT_ENV=loaded', 'HARNESS_WEB_BASE_PATH=/ignored/',
+    'HARNESS_BUSINESS_AGENT_ID=ignored-agent', 'HARNESS_BUSINESS_INSTANCE_ID=ignored-instance',
+  ].join('\n') + '\n')
   const originalRelease = switchRelease(first)
   assert.match(originalRelease, /^[a-f0-9]{64}$/u)
+  healthyPlugin()
   assertPackageVersion('1.0.0')
   const shadowCommand = launchFor(shadow, initialSource, '--plugin-release', second)
   const shadowPreview = previewRelease(shadowCommand, '预览未选实例的初始发布批次')
@@ -364,5 +375,8 @@ export function apply(ctx) { ctx.connection.fetch.register({ path: '/api/hep-fix
   mark('instance-readback')
   const final = JSON.parse(checked(instance(['ps', '--all']), '查询失败实例'))
   assert.notEqual(final.instances.find((item: { name: string }) => item.name === name)?.state, 'running')
+  const finalSites = statSync(sites)
+  assert.deepEqual([finalSites.ino, finalSites.uid, finalSites.gid, finalSites.mode],
+    [initialSites.ino, initialSites.uid, initialSites.gid, initialSites.mode])
   t.diagnostic('必要插件装载异常时，启动失败且实例不报告为运行中')
 })

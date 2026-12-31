@@ -16,10 +16,10 @@ function legacyFixtureCredential(root) {
   return join(root, '.hep/state/credentials/mcp-manager/credentials.json')
 }
 
-test('启动准备覆盖私有配置目录及文件，不改写配置内容和其他数据', t => {
+test('业务启动准备私有配置和 MCP 投影，保留共享站点文件', t => {
   const f = fixture(t), root = f.config.assetRoot, sites = join(root, 'config/sites.json')
   const sitesContent = '{"platform":"/hep/","中文":"保留"}'
-  writeFileSync(sites, sitesContent, { mode: 0o600 })
+  writeFileSync(sites, sitesContent, { mode: 0o640 })
   writeFileSync(join(root, 'config/unrelated.json'), '{}', { mode: 0o640 })
   chmodSync(join(root, 'config'), 0o700)
   const projection = mcpRuntimeCatalogPath(root)
@@ -31,13 +31,14 @@ test('启动准备覆盖私有配置目录及文件，不改写配置内容和�
   publishPlatformEntry(root, 'http://platform.example/hep/')
   const entryContent = readFileSync(entry)
   const before = readFileSync(projection), uid = process.geteuid() || 1000, gid = process.geteuid() === 0 ? 1000 : process.getegid()
-  const result = prepareRuntimeConfiguration(root, sites, uid, gid, true)
+  const result = prepareRuntimeConfiguration(root, uid, gid)
   for (const path of [...result.directories, ...result.files]) {
     assert.equal(statSync(path).uid, uid)
     assert.equal(statSync(path).gid, gid)
     assert.equal(statSync(path).mode & 0o777, result.directories.includes(path) ? 0o700 : 0o600)
   }
   assert.equal(readFileSync(sites, 'utf8'), sitesContent)
+  assert.equal(statSync(sites).mode & 0o777, 0o640)
   assert.equal(statSync(dirname(entry)).mode & 0o777, 0o711)
   assert.equal(statSync(entry).mode & 0o777, 0o644)
   assert.deepEqual(readFileSync(entry), entryContent)
@@ -45,7 +46,6 @@ test('启动准备覆盖私有配置目录及文件，不改写配置内容和�
   assert.equal(statSync(credential).mode & 0o777, 0o640)
   assert.ok(!result.files.includes(credential) && !result.directories.includes(dirname(credential)))
   assert.equal(statSync(join(root, 'config/unrelated.json')).mode & 0o777, 0o640)
-  assert.throws(() => prepareRuntimeConfiguration(root, join(root, 'missing.json'), uid, gid, false), /missing.json.*目标用户.*ENOENT/)
 })
 
 test('已登记的业务插件跨平台更新保持原内容，显式切换和回退使用指定摘要', t => {
@@ -472,8 +472,8 @@ test('业务渲染改独立bridge和回环映射，标准镜像及MCP配置保�
   assert.equal(compose.services.dsh.network_mode, undefined)
   assert.deepEqual(compose.services.dsh.ports, ['127.0.0.1:53191:53191'])
   assert.deepEqual(compose.services.dsh.networks, ['business'])
-  assert.ok(compose.services.dsh.environment.includes('HARNESS_BUSINESS_AGENT_ID=soc'))
-  assert.ok(compose.services.dsh.environment.includes('HARNESS_BUSINESS_INSTANCE_ID=business-test'))
+  assert.deepEqual(compose.services.dsh.environment.filter(value => value.startsWith('DSH_HEP_WEB_BASE_PATH=') || value.startsWith('HARNESS_BUSINESS_')),
+    ['DSH_HEP_WEB_BASE_PATH=/agents/soc/instances/business-test/'])
   assert.equal(compose.services.dsh.command[compose.services.dsh.command.indexOf('--host') + 1], '127.0.0.1')
   assert.equal(patch.find(item => item.id === 'webserver').config.host, '0.0.0.0')
   assert.equal(patch.find(item => item.id === 'web-runtime').config.publicUrl, 'http://host.docker.internal:53190/agents/soc/instances/business-test/')

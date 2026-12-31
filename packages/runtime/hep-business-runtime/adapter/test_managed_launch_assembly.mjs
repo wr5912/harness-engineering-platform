@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, chownSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
 import test from 'node:test'
+import { initializeTestWorkspace, useInstallationFixtureIdentity } from '../../../../tests/support/resilience-program.mts'
+import { writeNativeHarnessFixture } from '../../../../tests/support/business-workspace.mjs'
+import { inspectTemporaryRegistration } from '../../../tooling/hep-deploy/layout/temporary-gc.mts'
 import { fallbackOriginField, legacyComposeFallbackOrigin } from './instance-compose.mts'
 import { prepareConfiguration } from './managed-instance-up-execution.mts'
 import { managedInstanceEnvironment, managedLaunchComposeEnvironment } from './managed-instance-environment.mts'
@@ -58,14 +61,22 @@ for (const [mutation, diagnostic] of [
 }
 
 function fixture(t) {
-  const root = isolated(t), repository = join(root, 'data'), bin = join(root, 'bin'), log = join(root, 'docker.jsonl')
+  const root = isolated(t), bin = join(root, 'bin'), log = join(root, 'docker.jsonl')
+  const { data: repository, program: launchProgram } = initializeTestWorkspace(root, { split: true })
   const directory = join(repository, '.hep/state/instances', name), analysis = join(root, 'analysis')
   const statusFile = join(root, 'docker-status')
   put(join(repository, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspace, legacyRoots: [] }))
   put(join(repository, 'config/sites.json'), JSON.stringify({ assistant: '/assistant/' }))
+  useInstallationFixtureIdentity(root)
+  for (const path of ['apps/web/dsh-adapter/lib', 'packages/tooling/hep-deploy/platform-support/plugin/lib']) {
+    const target = join(launchProgram, path)
+    mkdirSync(dirname(target), { recursive: true })
+    symlinkSync(join(program, path), target, 'dir')
+  }
   mkdirSync(analysis)
   const imageId = 'sha256:' + 'd'.repeat(64)
-  const contract = { agent_id: 'neutral-fixture', source_id: 'business:neutral-fixture', source_kind: 'business', preset_id: 'neutral-fixture',
+  const contract = { harness_schema_version: '3.0', agent_id: 'neutral-fixture', source_id: 'business:neutral-fixture',
+    source_kind: 'business', preset_id: 'neutral-fixture',
     image: { local_image_tag: 'hep:fixture', image_id: imageId }, model_policy: analysisModelPolicy('neutral-fixture'),
     evaluation_patch: '/opt/dsh-adapter/evaluation-registry.patch.yml',
     runtime_environment_values: { FIXTURE_RUNTIME: token }, runtime_environment_sources: { FIXTURE_RUNTIME: 'deployment' } }
@@ -106,8 +117,8 @@ const poll = action === 'cancel-preflight' ? setInterval(() => {
   if (existsSync(started)) controller.abort(new Error('fixture stopped preflight'))
 }, 15) : undefined
 try {
-  if (action === 'preflight' || action === 'cancel-preflight') await preflightManagedInstance(${JSON.stringify(program)}, input, controller.signal)
-  else if (materializeManagedInstance(${JSON.stringify(program)}, input).directory !== input.directory) throw new Error('unexpected directory')
+  if (action === 'preflight' || action === 'cancel-preflight') await preflightManagedInstance(${JSON.stringify(launchProgram)}, input, controller.signal)
+  else if (materializeManagedInstance(${JSON.stringify(launchProgram)}, input).directory !== input.directory) throw new Error('unexpected directory')
 } catch (error) {
   console.error(error.message)
   process.exitCode = 1
@@ -115,10 +126,11 @@ try {
 `], { input: JSON.stringify({ ...input, ...changes }), env: { ...env, ...environment }, encoding: 'utf8', timeout: 30_000 })
   }
   const dockerCalls = () => existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map(JSON.parse) : []
-  return { directory, input, statusFile, dockerCalls, call }
+  const temporary = path => inspectTemporaryRegistration(root, relative(root, path))
+  return { directory, input, statusFile, dockerCalls, call, temporary }
 }
 
-test('真实 Node 预检只展开隔离 Compose，成功和失败都回收并保留构建产物', t => {
+test('真实 Node 预检只展开隔离 Compose，结束租约并保留构建产物', t => {
   const f = fixture(t), manifest = join(program, 'apps/web/dsh-adapter/lib/build.outputs.json')
   const captureBuild = () => [readFileSync(manifest), ...json(manifest).files.map(file => readFileSync(join(dirname(manifest), file)))]
   const prior = captureBuild()
@@ -133,7 +145,7 @@ test('真实 Node 预检只展开隔离 Compose，成功和失败都回收并保
   const calls = f.dockerCalls()
   assert.equal(calls.length, 2)
   for (const call of calls) {
-    assert.equal(existsSync(call.stage), false)
+    assert.equal(f.temporary(call.stage)?.state, 'terminal')
     assert.equal(dirname(call.model), call.stage)
     assert.deepEqual(call.secret, {})
     assert.equal(call.hasEnvironmentValue, false)
@@ -151,11 +163,11 @@ test('原生可写工作区按正式路径预检，实例目录留待实际发�
   const [call, extra] = f.dockerCalls()
   assert.equal(extra, undefined)
   assert.equal(call.projectWorkspace, join(f.directory, 'project-workspace'))
-  assert.equal(existsSync(call.stage), false)
+  assert.equal(f.temporary(call.stage)?.state, 'terminal')
   assert.equal(existsSync(f.directory), false)
 })
 
-test('取消实际 Compose 预检会中断本批子进程并回收暂存文件', async t => {
+test('取消实际 Compose 预检会中断本批子进程并结束暂存租约', async t => {
   const f = fixture(t)
   writeFileSync(f.statusFile, 'wait')
   const result = f.call('cancel-preflight')
@@ -166,7 +178,7 @@ test('取消实际 Compose 预检会中断本批子进程并回收暂存文件',
   assert.equal(readFileSync(terminated, 'utf8'), 'yes')
   const [call, extra] = f.dockerCalls()
   assert.equal(extra, undefined)
-  assert.equal(existsSync(call.stage), false)
+  assert.equal(f.temporary(call.stage)?.state, 'terminal')
   assert.equal(existsSync(f.directory), false)
 })
 
@@ -213,9 +225,10 @@ test('普通受管来源直接装配，发布同一 Profile 与只读来源入�
   assert.equal(record.session_preset, record.target_preset)
   assert.equal(record.container_name, project + '-dsh')
   assert.equal(record.web_base_path, '/assistant/')
-  assert.equal(record.web_adapter_root, resolve(import.meta.dirname, '../../../../apps/web/dsh-adapter'))
+  assert.equal(record.web_adapter_root, join(program, 'apps/web/dsh-adapter'))
   assert.deepEqual(record.mounts, { workspace, presets, managed })
-  assert.deepEqual(record.mount_modes, { workspace: 'ro', presets: 'ro', managed: 'ro' })
+  assert.deepEqual(record.mount_modes, { workspace: 'ro', presets: 'ro', managed: 'ro', project_workspace: 'rw' })
+  assert.equal(record.project_workspace_host, join(f.directory, 'project-workspace'))
   assert.deepEqual(record.required_env_names, ['FIXTURE_RUNTIME'])
   assert.deepEqual(record.optional_env_names, ['POLICY_CONFIGURATION_MCP_URL'])
   for (const key of ['dev_target_file', 'patch_overlay', 'cordis_trust_accepted']) assert.equal(record[key], undefined)
@@ -415,10 +428,8 @@ test('有效 Node 直接探测标准来源依赖，无需打包和类型转换',
   const sourceId = `business:${name}`
   const env = { PATH: process.env.PATH, HOME: repository, HARNESS_BUSINESS_AGENTS_ROOT: business,
     HEP_PYTHON: join(repository, 'no-python') }
-  put(join(source, 'harness.yaml'), JSON.stringify({ agent: { id: name }, loadable_assets: {
-    workspace: 'dsh/workspace', preset_root: 'dsh/presets', managed_root: 'dsh/managed',
-    preset_id: 'main', profile_patch: 'dsh/managed/main.patch.yml',
-  } }))
+  writeNativeHarnessFixture(business, source, name)
+  const plugins = join(source, 'dsh-home/profiles/web/harness-bundle/plugins')
   const entry = join(import.meta.dirname, 'harness-runtime.mts')
   const output = spawnSync(process.execPath, [entry, '--dependencies', repository, sourceId], {
     env, encoding: 'utf8', timeout: 15_000,
@@ -456,7 +467,7 @@ test('有效 Node 直接探测标准来源依赖，无需打包和类型转换',
     assert.match(mismatch.stderr, /业务依赖准备回执已变化/u)
     assert.equal(mismatch.stdout, '')
   }
-  const packageJson = join(source, 'dsh/workspace/package.json')
+  const packageJson = join(plugins, 'fixture/package.json')
   put(packageJson, '{')
   const invalid = run(contract)
   assert.equal(invalid.status, 1, invalid.stderr)
@@ -466,24 +477,15 @@ test('有效 Node 直接探测标准来源依赖，无需打包和类型转换',
   assert.equal(invalid.stdout, '')
 })
 
-test('运行配置按登记的原 HOME 属主准备，保留内容与未挂载的配置', t => {
+test('普通实例启动保留共享站点文件的内容、属主与权限', t => {
   const repository = isolated(t), home = join(repository, 'original-home')
-  const sites = join(repository, 'config/sites.json'), unrelated = join(repository, 'config/unrelated.json')
-  const content = '{"assistant":"/assistant/"}\n'
-  put(sites, content, { mode: 0o644 })
-  put(unrelated, '{}\n', { mode: 0o640 })
+  const sites = join(repository, 'config/sites.json')
+  const content = '{"assistant":"/different/assistant/"}\n'
+  put(sites, content, { mode: 0o640 })
   mkdirSync(home, { mode: 0o700 })
-  const uid = process.geteuid(), primary = process.getegid()
-  const group = process.getgroups().find(gid => gid !== primary)
-  if (uid === 0) chownSync(home, 1012, 1013)
-  else if (group !== undefined) chownSync(home, uid, group)
-  else t.mock.method(process, 'getegid', () => primary + 1)
-  const owner = statSync(home)
-  assert.notEqual(owner.gid, process.getegid())
-  const receipt = prepareConfiguration(repository, { current: { manifest: { home_directory: home } }, contract: {} })
-  assert.deepEqual(receipt, { uid: owner.uid, gid: owner.gid, directories: [], files: [sites] })
+  const before = statSync(sites)
+  assert.equal(prepareConfiguration(repository, { current: { manifest: { home_directory: home } }, contract: {} }), undefined)
+  const after = statSync(sites)
   assert.equal(readFileSync(sites, 'utf8'), content)
-  assert.equal(statSync(sites).mode & 0o777, 0o600)
-  assert.equal(statSync(unrelated).mode & 0o777, 0o640)
-  assert.equal(statSync(home).ino, owner.ino)
+  assert.deepEqual([after.ino, after.uid, after.gid, after.mode], [before.ino, before.uid, before.gid, before.mode])
 })

@@ -1,7 +1,6 @@
 import { readFileSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
-import { sitesConfig } from './evaluation-workspace.mts'
 import { composeProcessEnvironment } from '../../../host/hep-context/contracts/docker-process-environment.ts'
 import { fallbackOriginField, harnessWorkspacePath, legacyComposeFallbackOrigin, projectWorkspacePath } from './instance-compose.mts'
 import { captureCompose, ExecutionError } from './instance-execution.mts'
@@ -128,7 +127,7 @@ export function managedLaunchComposeEnvironment(request: LaunchComposeRequest): 
   const manifest = {
     ...launchWorkspaceMounts(contract, analysis, pluginModules), ...launchProfiles(adapter, contract, analysis),
     adapter_root: adapter, home_directory: contract.reload_manifest?.home_directory || join(directory, 'dsh-home'),
-    sites_config_file: sitesConfig(repository), web_adapter_root: join(program, 'apps/web/dsh-adapter'),
+    web_adapter_root: join(program, 'apps/web/dsh-adapter'),
     model_policy: true, image_id: imageId || contract.image.image_id, image_tag: contract.image.local_image_tag,
     target_preset: preset, evaluation_patch: contract.evaluation_patch, business_control: contract.business_control,
   }

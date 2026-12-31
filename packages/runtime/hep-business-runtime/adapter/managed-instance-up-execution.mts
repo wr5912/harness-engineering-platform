@@ -8,7 +8,7 @@ import { redactInstanceText } from '../../../host/hep-context/contracts/redactio
 import { prepareRuntimeConfiguration, registerStartedBusinessInstance } from './business.ts'
 import { readStrictJson } from '../../../host/hep-context/contracts/strict-json.ts'
 import { managedPluginDependencies, verifyFixedBusinessRuntimeImage, verifySelectedLegacyMcp } from './evaluation-execution-plugins.mts'
-import { InstancePortConflict, sitesConfig } from './evaluation-workspace.mts'
+import { InstancePortConflict } from './evaluation-workspace.mts'
 import { inspectAssets } from './instance-assets.mts'
 import { confirmManagedInstanceLaunch, LaunchConfirmationError } from './managed-instance-launch-confirmation.mts'
 import { validateLaunchRuntimeImage } from './managed-instance-launch-image.mts'
@@ -80,12 +80,13 @@ function reloadSourceDigest(dataRoot: string, launch: Up) {
 }
 
 export function prepareConfiguration(dataRoot: string, launch: Up) {
+  if (!launch.contract.business_control) return
   const home = launch.current?.manifest.home_directory
   const state = typeof home === 'string' ? statSync(home, { throwIfNoEntry: false }) : undefined
   const owner = state?.isDirectory() ? state : undefined
   const uid = owner?.uid ?? process.geteuid?.()
   const gid = uid ? owner?.gid ?? process.getegid?.() ?? 1000 : 1000
-  return prepareRuntimeConfiguration(dataRoot, sitesConfig(dataRoot), uid || 1000, gid, Boolean(launch.contract.business_control))
+  return prepareRuntimeConfiguration(dataRoot, uid || 1000, gid)
 }
 
 function optionsForAssembly(dataRoot: string, launch: Up, imageId: string): ManagedLaunchAssemblyInput {

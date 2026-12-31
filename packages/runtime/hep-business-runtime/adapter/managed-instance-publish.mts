@@ -7,7 +7,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { defaultAssetRoot, platformServiceRoot } from '../../../host/hep-context/contracts/paths.ts'
 import { allocatePublicationScratch } from '../../../host/hep-context/contracts/migration-file.ts'
 import { redactText } from '../../../host/hep-context/contracts/redaction.ts'
-import { InstancePortConflict, InstanceRegistry, instanceBelongsToWorkspace, instanceFileText, sitesConfig, workspaceId } from './evaluation-workspace.mts'
+import { InstancePortConflict, InstanceRegistry, instanceBelongsToWorkspace, instanceFileText, workspaceId } from './evaluation-workspace.mts'
 import { execute } from './instance-execution.mts'
 import { managedWorkspaceReport } from './managed-instance-launch-report.mts'
 import { managedContainerName, managedInstanceDirectory, managedProjectName, scopedManagedProject } from './managed-instance-target.mts'
@@ -203,7 +203,7 @@ function webRegistration(input: PublishRequest, postgres: boolean, previous?: Js
     trusted_host: launch.trustedHost ?? null, listen_host: launch.lanAccess ? '0.0.0.0' : '127.0.0.1', port,
     image_tag: source.image.local_image_tag, image_id: imageId, image_build_fingerprint: source.image.build_fingerprint ?? null,
     image_platform: source.image.platform ?? null, adapter_root: adapter, web_adapter_root: resolve(adapter, '../../../../apps/web/dsh-adapter'),
-    web_base_path: input.basePath, sites_config_file: sitesConfig(repository),
+    web_base_path: input.basePath,
     ...(input.runtimeEnvironment !== undefined ? { runtime_environment_secret: runtimeSecret } : {}),
     ...(source.runtime_environment_sources !== undefined ? { runtime_environment_sources: source.runtime_environment_sources } : {}),
     web_profile_manifest: profiles.runtime, web_profile_runtime_manifest: profiles.web, web_profile_seed_directory: profiles.seedDirectory,

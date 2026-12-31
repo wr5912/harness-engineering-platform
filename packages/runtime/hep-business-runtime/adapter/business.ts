@@ -13,7 +13,7 @@ import { platformEntryProjectionPath, preparePlatformEntryProjection } from '../
 import { resolveBusinessInstance } from '../../../host/hep-instances/contracts/business-instance.ts'
 import { preflightGatewayRegistration, updateGatewayRegistration } from '@harness-engineering-platform/hep-instances/gateway-registration'
 import { postgresInstanceRegistry, readInstanceRegistration } from '../../../host/hep-persistence-postgres/contracts/instance-registration.ts'
-import { defaultProgramRoot, platformServiceRoot } from '../../../host/hep-context/contracts/paths.ts'
+import { defaultProgramRoot, managedWebBasePathEnv, platformServiceRoot } from '../../../host/hep-context/contracts/paths.ts'
 import { writeMigrationFile } from '../../../host/hep-context/contracts/migration-file.ts'
 import { withProfileLock } from '../../../host/hep-context/contracts/profile-files.ts'
 import { bindPlatformGroupConnection, COMPOSITION_SERVICE_ID, isPlatformGroupReference, isPublishedCompositionGroup, isReservedCompositionToolName } from '../../../host/hep-mcp/contracts/connections.ts'
@@ -87,12 +87,11 @@ export function initializeBusinessWebProfile(assetRoot: string, settings: string
 }
 
 /** 实际启动时准备私有挂载；只处理 Runtime 直接读取的配置，不改动 Harness 或其他数据。 */
-export function prepareRuntimeConfiguration(assetRoot: string, sitesFile: string, uid: number, gid: number, business: boolean) {
+export function prepareRuntimeConfiguration(assetRoot: string, uid: number, gid: number) {
   const projection = mcpRuntimeCatalogPath(assetRoot)
-  if (business) preparePlatformEntryProjection(assetRoot)
-  const projected = existsSync(projection)
-  const directories = business ? [join(assetRoot, 'config'), ...(projected ? [dirname(projection)] : [])].filter(existsSync) : []
-  const files = [sitesFile, ...(business ? [join(assetRoot, 'config/business-access.json'), ...(projected ? [projection] : [])].filter(existsSync) : [])]
+  preparePlatformEntryProjection(assetRoot)
+  const directories = [join(assetRoot, 'config'), dirname(projection)].filter(existsSync)
+  const files = [join(assetRoot, 'config/business-access.json'), projection].filter(existsSync)
   for (const path of [...directories, ...new Set(files)]) {
     try {
       if (process.geteuid?.() === 0) chownSync(path, uid, gid)
@@ -562,9 +561,8 @@ function prepareBusinessNetwork(compose: any, service: any, input: BusinessRende
   // CLI 禁止 wildcard；受管 WebServer 只在本实例 bridge 内监听全部接口。
   command[host + 1] = '127.0.0.1'
   command.splice(tail, 0, '--patch', containerPatch)
-  service.environment.push(`HARNESS_ASSET_ROOT=${containerAssets}`)
-  service.environment.push(`HARNESS_BUSINESS_AGENT_ID=${input.agentId}`)
-  service.environment.push(`HARNESS_BUSINESS_INSTANCE_ID=${input.name}`)
+  service.environment = service.environment.filter((value: string) => !value.startsWith(managedWebBasePathEnv + '='))
+  service.environment.push(`HARNESS_ASSET_ROOT=${containerAssets}`, `${managedWebBasePathEnv}=${businessBasePath}`)
 }
 
 function mountBusinessRuntime(service: any, config: BusinessLaunchConfig, input: BusinessRenderInput,
@@ -583,7 +581,7 @@ function mountBusinessRuntime(service: any, config: BusinessLaunchConfig, input:
   }) : undefined
   // 管理面完整配置留在宿主，容器只读取已准备的运行投影。
   const configMounts = scoped || existsSync(managementMcpFile)
-    ? ['business-access.json', 'sites.json'].filter(name => existsSync(join(configDirectory, name))).map(name => ({
+    ? ['business-access.json', ...(scoped ? [] : ['sites.json'])].filter(name => existsSync(join(configDirectory, name))).map(name => ({
       type: 'bind', source: join(configDirectory, name), target: `${containerAssets}/config/${name}`, read_only: true,
     }))
     : [{ type: 'bind', source: configDirectory, target: `${containerAssets}/config`, read_only: true }]
@@ -731,7 +729,7 @@ const businessStartupErrors = new Set([
 ])
 
 export function businessStartupFailure(error: unknown, command?: string) {
-  if (error instanceof Error && (businessStartupErrors.has(error.message) || command === '--prepare-mounts' || command === '--prepare-managed')) return error.message
+  if (error instanceof Error && (businessStartupErrors.has(error.message) || command === '--prepare-managed')) return error.message
   if (command === '--entry' || command === '--check-entry') return '业务网页入口配置或实例登记读取失败，请核对当前数据工作区与网关登记'
   return '业务启动配置或来源文件解析失败'
 }
@@ -741,11 +739,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (process.argv[2] === '--prepare-managed') {
       const { candidate, dryRun, sourceRef, sourcePath } = JSON.parse(readFileSync(0, 'utf8'))
       console.log(JSON.stringify(prepareManagedMount(candidate, resolve(process.argv[3]!), dryRun === true, sourceRef, sourcePath)))
-      process.exit(0)
-    }
-    if (process.argv[2] === '--prepare-mounts') {
-      const input = JSON.parse(readFileSync(0, 'utf8'))
-      console.log(JSON.stringify(prepareRuntimeConfiguration(resolve(process.argv[3]!), input.sitesFile, input.uid, input.gid, input.business)))
       process.exit(0)
     }
     if (process.argv[2] === '--initialize-web-profile') {

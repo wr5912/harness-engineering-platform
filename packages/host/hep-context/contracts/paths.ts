@@ -86,6 +86,8 @@ export function workspaceLocalRelativePath(...parts: string[]): string {
   return join('.hep', 'state', ...parts)
 }
 
+export const managedWebBasePathEnv = 'DSH_HEP_WEB_BASE_PATH'
+
 export function isSitePath(value: unknown): value is string {
   return typeof value === 'string' && /^\/(?:[A-Za-z0-9_-]+\/)+$/.test(value)
 }
