@@ -4,6 +4,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { dirname, join, relative } from 'node:path'
 import { tmpdir } from 'node:os'
 import { execFileSync, spawnSync } from 'node:child_process'
+import { pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { collectPnpm, collectPython, preparedStandardNodeResources, prepareLfxRuntime, preparePlatformResources, prepareRuntimeImage, replacePlatformResources, selectRuntimePython } from '../prepare.mts'
 import { assertAgentResourceLayout, releasePlan } from '../release-config.mts'
@@ -164,7 +165,7 @@ writeFileSync('lib/client.js', 'export default ' + JSON.stringify(readFileSync('
 
 test('固定版本构建从业务制品库读取锁定输入并随全量介质核对摘要', async t => {
   const f = fixture(t), directory = weatherPlugin, plugin = join(f.candidate, directory)
-  const pkg = { name: 'weather-fixture', version: '1.0.0' }
+  const pkg = { name: 'weather-fixture', version: '1.0.0', type: 'module' }
   write(join(plugin, 'package.json'), JSON.stringify({ ...pkg, scripts: { build: 'node build.mjs' }, hep: { build: {
     identity: 'inputs', inputs: ['package.json', 'package-lock.json', 'build.mjs', 'src', 'city.txt'], outputs: ['lib/client.js'],
   } } }))
@@ -193,7 +194,8 @@ writeFileSync('lib/client.js', 'export default ' + JSON.stringify(summary))
   await prepareSelectedBusinessBuilds(f.data, selector, {}, { offline: true })
   const output = `${directory}/lib/client.js`, resolve = () => runtimeBusinessOutputs(f.candidate, f.data, f.business)
   const published = resolve().files.get(output)
-  assert.equal(readFileSync(published.sourcePath, 'utf8'), 'export default "本地天气：晴"')
+  const { default: publishedWeather } = await import(pathToFileURL(published.sourcePath).href)
+  assert.equal(publishedWeather, '本地天气：晴')
   assert.equal(existsSync(join(plugin, 'city.txt')), false)
 
   const checkSnapshot = (name, activeOnly = false, expectedCommit = commit) =>
@@ -202,7 +204,8 @@ writeFileSync('lib/client.js', 'export default ' + JSON.stringify(summary))
   assert.throws(() => checkSnapshot('content-build'), /业务插件构建产物尚未准备/)
   await verifyFrozenWorkspaceBusinessBuilds(f.data, f.business, commit, true)
   const prepared = join(checkSnapshot('exact-build').target, 'agents/alpha', directory)
-  assert.equal(readFileSync(join(prepared, 'lib/client.js'), 'utf8'), 'export default "本地天气：晴"')
+  const { default: preparedWeather } = await import(pathToFileURL(join(prepared, 'lib/client.js')).href)
+  assert.equal(preparedWeather, publishedWeather)
   assert.equal(readFileSync(join(prepared, 'city.txt'), 'utf8'), '本地天气：')
   assert.equal(existsSync(join(plugin, 'lib/client.js')), false)
   assert.equal(existsSync(join(plugin, 'city.txt')), false)
