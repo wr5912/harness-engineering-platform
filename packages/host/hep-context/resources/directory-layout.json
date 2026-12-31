@@ -168,6 +168,7 @@
         ".hep/state/artifacts/standard-node/<digest>/node_modules": "宿主 Profile 按标准 Runtime Image ID 共用的 Node 依赖",
         ".hep/state/artifacts/managed-plugin-profiles/<plugin-profile-id>/node_modules": "托管 Profile 按摘要安装的发布依赖",
         ".hep/state/backups/postgres": "PostgreSQL 备份与恢复回执",
+        ".hep/state/browser-inspections/<UUID>": "管理助手页面核验证据",
         ".hep/state/business-control": "业务控制的本机运行资料",
         ".hep/state/config-locks": "配置保存互斥锁",
         ".hep/state/evaluation-staging/<run-id>": "评测 Run 封存前的可恢复记录",

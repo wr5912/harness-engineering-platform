@@ -48,6 +48,7 @@ test('Docker 回收在枚举资源和登记回执前校验五仓目录', async t
 test('统一入口按类标注逻辑容量与安装阈值，并保留符号链接和硬链接边界', t => {
   const roots = fixture(t)
   const evidence = put(join(roots.controlRoot, '.hep/evidence/report.json'), 'evidence')
+  put(workspaceLocalPath(roots.dataRoot, 'browser-inspections', '470bb12b-aff7-4087-a5a8-62f2ac059704', 'host-result.json'), '{}')
   const run = put(join(roots.dataRoot, 'evolution/runs/run-fixture/run.yaml'), 'run')
   linkSync(run, join(dirname(run), 'second'))
   symlinkSync(evidence, join(dirname(run), 'link'))
@@ -57,11 +58,11 @@ test('统一入口按类标注逻辑容量与安装阈值，并保留符号链�
   put(workspaceLocalPath(roots.dataRoot, 'artifacts', 'mcp-contracts', 'contract.json'), 'lkg')
   put(platformEnvPath(roots.programRoot), 'HEP_STORAGE_WARN_BYTES=10\n')
   const report = storageReport(roots)
-  assert.deepEqual(report.classes.evidence, { files: 1, bytes: 8 })
+  assert.deepEqual(report.classes.evidence, { files: 2, bytes: 10 })
   assert.deepEqual(report.classes.run, { files: 1, bytes: 3 })
   assert.deepEqual(report.classes.lkg, { files: 1, bytes: 3 })
   assert.deepEqual(report.classes.operation, { files: 1, bytes: 4 })
-  assert.equal(report.totalBytes, 18)
+  assert.equal(report.totalBytes, 20)
   assert.equal(report.filesystems.length, 1)
   assert.deepEqual(report.filesystems[0].paths, [roots.programRoot, roots.dataRoot, roots.controlRoot,
     join(roots.controlRoot, '.hep/operations')])

@@ -99,6 +99,9 @@ test('分离数据根使用同一份实体路径、任务权限和定期清理�
   renameSync(legacy, current)
   const manager = join(root, 'manager-workspace'), business = join(root, contract.repositories.business)
   assert.equal(requireLayoutIdentity(root), root)
+  const inspection = join(current, '.hep/state/browser-inspections/470bb12b-aff7-4087-a5a8-62f2ac059704')
+  mkdirSync(inspection, { recursive: true })
+  writeFileSync(join(inspection, 'host-result.json'), '{}')
   assert.deepEqual(assistantWorkspaceScope(current).allowed_repository_ids, ['business-agents'])
   assert.equal(managementCwdCanWrite(current, manager), true)
   assert.equal(managementCwdCanWrite(current, business), true)
@@ -126,6 +129,7 @@ test('分离数据根使用同一份实体路径、任务权限和定期清理�
   const applied = cleanTmp(root, { apply: true, automatic: true, now, inspectOccupancy: () => () => false })
   assert.deepEqual(applied.removed, [name])
   assert.equal(existsSync(path), false)
+  assert.equal(existsSync(join(inspection, 'host-result.json')), true)
   assert.equal(inspectLayout(root).ok, true)
 
   symlinkSync(current, legacy)
