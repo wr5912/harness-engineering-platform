@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { installHistoricalInstanceIoFixture } from './fixtures/managed-instance.mts'
 
 const program = fileURLToPath(new URL('../../../../', import.meta.url))
 
@@ -115,10 +116,7 @@ test('托管日志按 PG 权威读取，只在明确未启用权威时读取历�
   const installed = join(fx.root, 'service')
   const control = join(fx.root, 'fixture-store-reply')
   const storeCalls = join(fx.root, 'store.jsonl')
-  mkdirSync(join(installed, 'config'), { recursive: true })
-  mkdirSync(join(installed, 'packages/tooling/hep-deploy/platform-support/store'), { recursive: true })
-  writeFileSync(join(installed, '.hep/state/config/hep-platform.env'), '')
-  writeFileSync(join(installed, 'packages/tooling/hep-deploy/platform-support/store/instance-io-cli.mts'), `
+  installHistoricalInstanceIoFixture(installed, `
 import { appendFileSync, readFileSync } from 'node:fs'
 const [operation, program, data, name] = process.argv.slice(2)
 appendFileSync(${JSON.stringify(storeCalls)}, JSON.stringify({ operation, program, data, name }) + '\\n')

@@ -2,7 +2,7 @@
 
 > 托管实例 CLI 和管理 RPC 按操作使用 TypeScript 适配器。独立安装和受管 Compose 镜像探针继续调用 `dsh-dev.mts` 的对应入口。现役换代按同批装载、失败恢复和回滚证据验收。 [托管实例 CLI](../../apps/cli/hep.mts) · [管理 RPC](../../packages/host/hep-instances/src/commands.ts) · [运行事实归属 ADR-0001](0001-data-ownership.md)
 
-产品 CLI 按操作分派到托管适配器。SDK 公共命令和管理 Worker 共用 TypeScript 宿主准备入口，由同一 SDK 执行器承接启动和终态登记。启用 PostgreSQL 的工作区通过 `@hep/store` 事务更新实例登记。实例适配器按选定服务根调用应用的 Node 登记入口。文件模式仍使用当前数据根中的登记。 [托管 SDK 准备](../../packages/runtime/hep-business-runtime/adapter/managed-instance-sdk-run.mts) · [SDK 执行器](../../packages/runtime/hep-business-runtime/adapter/sdk-instance.mts) · [Node 登记入口](../../apps/cli/instance-io.mts)
+产品 CLI 按操作分派到托管适配器。SDK 公共命令和管理 Worker 共用 TypeScript 宿主准备入口，由同一 SDK 执行器承接启动和终态登记。当前安装以选定服务根的平台环境配置确定登记权威，实例读写经 Node 登记入口使用 PostgreSQL。安装配置缺失时拒绝读取本地实例文件。开发态文件模式读取当前数据根中的登记。 [托管 SDK 准备](../../packages/runtime/hep-business-runtime/adapter/managed-instance-sdk-run.mts) · [SDK 执行器](../../packages/runtime/hep-business-runtime/adapter/sdk-instance.mts) · [Node 登记入口](../../apps/cli/instance-io.mts)
 
 CLI 和管理入口的重载预览、确认摘要和逐项回执由同一 TypeScript 适配器维护。DSH HOME 的原生装配和启动补偿复用 `up/replace`，由私有单实例协议转交，并在宿主锁内核对实例登记、原生装载和运行代次。[实例重载](../../packages/runtime/hep-business-runtime/adapter/managed-instance-reload.mts)
 
@@ -24,7 +24,7 @@ graph LR
   Worker --> State
   Stop --> State
   Observe --> State
-  State --> Store["@hep/store"]
+  State --> Store[PostgreSQL 实例事务]
 ```
 
 ## 写入位置与归属
