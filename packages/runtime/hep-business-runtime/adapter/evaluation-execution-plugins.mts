@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
+import { runDockerProbe } from '../../../host/hep-context/contracts/docker-probe.ts'
 import { composeProcessEnvironment } from '../../../host/hep-context/contracts/docker-process-environment.ts'
 import { requiredBusinessPlugin } from '../../../host/hep-assets/contracts/harness-runtime-config.ts'
 import { execute } from './instance-execution.mts'
@@ -8,10 +9,12 @@ import { managedMcpDeclarations } from './managed-mcp-seed.mts'
 import { nativePatchSchema, webProfileSeedPath } from './native-mcp-seed.mts'
 import { businessRuntimeEntry, businessRuntimeManifest, verifiedRuntimeBundleRoot } from './runtime-bundle.mts'
 import { realFileBelow, strictJson } from './source-contract.mts'
+import { runtimePackageProbeSource } from './standard-dependencies.mts'
 
 const yaml = createRequire(new URL('../../../tooling/hep-deploy/platform-support/plugin/package.json', import.meta.url))('js-yaml')
 const nativeEntry = 'file:///opt/harness-native-mcp/index.mjs'
 const legacyEntry = 'file:///opt/dsh-managed/mcp-manager/index.mjs'
+const program = resolve(import.meta.dirname, '../../../..')
 type Json = Record<string, any>
 
 export function profileManager(profileManifest?: string | null, sourceProfileSeed?: string | null) {
@@ -67,16 +70,12 @@ const { evaluatePluginCompatibility } = await import(pathToFileURL(require.resol
 console.log(JSON.stringify(evaluatePluginCompatibility(JSON.parse(process.argv[2])) ?? null));
 `
 
-function withRuntimePackages(script: string) {
-  const source = readFileSync(new URL('./runtime-packages.mjs', import.meta.url))
-  const moduleUrl = 'data:text/javascript;base64,' + source.toString('base64')
-  return 'const runtimePackages = await import(' + JSON.stringify(moduleUrl) + ');\n' + script
-}
-
-function probeImage(image: string, script: string, args: string[], stage = '核对 Runtime 插件依赖', timeout = 120_000) {
-  return JSON.parse(execute('docker', ['run', '--pull', 'never', '--rm', '--interactive', '--network', 'none', '--read-only',
+function probeImage(dataRoot: string, image: string, script: string, args: string[], stage = '核对 Runtime 插件依赖', timeout = 120_000) {
+  const env = composeProcessEnvironment()
+  const output = runDockerProbe(dataRoot, ['--pull', 'never', '--interactive', '--network', 'none', '--read-only',
     '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--entrypoint', 'node', image, '--input-type=module', '-', ...args],
-  { stage, timeout, input: script, env: composeProcessEnvironment() }).stdout)
+  command => execute('docker', command, { stage, timeout, input: script, env }).stdout, env)
+  return JSON.parse(output)
 }
 
 /** 固定的业务宿主制品沿用实例原摘要，按目标镜像的原生 DSH 规则预检。 */
@@ -84,7 +83,7 @@ export function verifyFixedBusinessRuntimeImage(dataRoot: string, bundle: string
   const root = verifiedRuntimeBundleRoot(dataRoot, bundle)
   if (!root) return
   const manifest = strictJson(join(root, businessRuntimeManifest(businessRuntimeEntry(root, 'fixed'))))
-  const issue = probeImage(image, fixedBusinessRuntimeProbe, [JSON.stringify(manifest)], '核对固定业务 Runtime 的 DSH 兼容性')
+  const issue = probeImage(dataRoot, image, fixedBusinessRuntimeProbe, [JSON.stringify(manifest)], '核对固定业务 Runtime 的 DSH 兼容性')
   if (issue === null) return
   if (typeof issue?.runtimeVersion !== 'string') throw new Error('固定业务 Runtime 的 DSH 兼容性回执无效')
   throw new Error(`固定业务 Runtime 与目标 DSH ${issue.runtimeVersion} 不兼容。请预览使用 --business-runtime-bundle current 的实例启动。`)
@@ -116,7 +115,7 @@ export function managedPluginDependencies(contract: Json, image: string, { exter
   })
   const requiredProbe = selected.some(plugin => Object.keys(plugin.dependencies).length)
   const problems = requiredProbe
-    ? probeImage(image, withRuntimePackages(dependencyProbe),
+    ? probeImage(contract.asset_root, image, runtimePackageProbeSource(program, dependencyProbe),
       [JSON.stringify(Object.fromEntries(selected.map(plugin => [plugin.id, plugin.dependencies])))]) : undefined
   if (requiredProbe && (!problems || typeof problems !== 'object' || Array.isArray(problems)
     || Object.keys(problems).length !== selected.length)) throw new Error('标准 Runtime 插件依赖回执无效')
@@ -134,7 +133,8 @@ export function verifyLegacyMcpClosure(contract: Json, image: string) {
   if (!realFileBelow(root, entry)) throw new Error('固定业务来源声明的原生 MCP 入口缺失或不是实体文件')
   const names = new Set([...readFileSync(join(root, entry), 'utf8').matchAll(/\bruntimeRequire\(\s*['"](@modelcontextprotocol\/(?:node|server))['"]\s*\)/g)].map(match => match[1]))
   if (!names.size) return
-  const missing = probeImage(image, withRuntimePackages(legacyProbe), [...names].sort(), `核对 Runtime ${image} 的旧原生 MCP SDK`, 20_000)
+  const missing = probeImage(contract.asset_root, image, runtimePackageProbeSource(program, legacyProbe),
+    [...names].sort(), `核对 Runtime ${image} 的旧原生 MCP SDK`, 20_000)
   if (!Array.isArray(missing) || !missing.every(entry => typeof entry === 'string')) throw new Error(`Runtime ${image} 的旧原生 MCP SDK 检查回执无效`)
   if (missing.length) throw new Error(`Runtime ${image} 无法加载固定来源 ${contract.source_ref} 所需的旧原生 MCP SDK：${missing.join('、')}；请选择已验证兼容的标准 Runtime 镜像`)
 }

@@ -2,7 +2,14 @@ import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 
-const lockDirectory = (programRoot: string) => join(programRoot, 'packages/runtime/hep-business-runtime/adapter/standalone-deps')
+const adapterDirectory = (programRoot: string) => join(programRoot, 'packages/runtime/hep-business-runtime/adapter')
+const lockDirectory = (programRoot: string) => join(adapterDirectory(programRoot), 'standalone-deps')
+
+export function runtimePackageProbeSource(programRoot: string, script: string) {
+  const source = readFileSync(join(adapterDirectory(programRoot), 'runtime-packages.mjs'))
+  const moduleUrl = 'data:text/javascript;base64,' + source.toString('base64')
+  return 'const runtimePackages = await import(' + JSON.stringify(moduleUrl) + ');\n' + script
+}
 
 export function readStandardRuntimeNodeLock(programRoot: string): Record<string, string> {
   const directory = lockDirectory(programRoot)

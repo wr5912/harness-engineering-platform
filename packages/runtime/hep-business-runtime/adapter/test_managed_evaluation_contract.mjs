@@ -23,15 +23,28 @@ const put = (path, value, options) => { mkdirSync(dirname(path), { recursive: tr
 
 function dependencyFixture(t) {
   const root = temporaryDirectory(t, 'hep-evaluation-contract-'), bin = join(root, 'bin'), managed = join(root, 'managed')
-  const calls = join(root, 'calls.jsonl'), response = join(root, 'response.json')
+  const calls = join(root, 'calls.jsonl'), response = join(root, 'response.json'), failure = join(root, 'failed')
+  const container = 'b'.repeat(64)
   put(join(bin, 'docker'), `#!${process.execPath}
-import { appendFileSync, readFileSync } from 'node:fs'
-appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ args: process.argv.slice(2), input: readFileSync(0, 'utf8') }) + '\\n')
+import { appendFileSync, existsSync, readFileSync } from 'node:fs'
+const args = process.argv.slice(2)
+appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ args, input: readFileSync(0, 'utf8'),
+  dockerHost: process.env.DOCKER_HOST, dockerContext: process.env.DOCKER_CONTEXT }) + '\\n')
+if (args[0] === 'container') {
+  if (args[1] === 'ls') console.log(${JSON.stringify(container)})
+  process.exit(0)
+}
+if (existsSync(${JSON.stringify(failure)})) {
+  console.error('模拟探针退出失败')
+  process.exit(1)
+}
 process.stdout.write(readFileSync(${JSON.stringify(response)}, 'utf8'))
 `, { mode: 0o700 })
-  t.mock.property(process, 'env', { PATH: bin + ':' + process.env.PATH, HOME: root, DOCKER_HOST: 'unix://' + join(root, 'no-docker.sock') })
-  const contract = { managed }, recorded = () => existsSync(calls) ? readFileSync(calls, 'utf8').trim().split('\n').map(JSON.parse) : []
-  return { root, managed, contract, recorded, probe: options => managedPluginDependencies(contract, image, options),
+  t.mock.property(process, 'env', { PATH: bin + ':' + process.env.PATH, HOME: root,
+    DOCKER_HOST: 'unix://' + join(root, 'no-docker.sock'), DOCKER_CONTEXT: 'ambient-test-context' })
+  const contract = { managed, asset_root: root }, recorded = () => existsSync(calls) ? readFileSync(calls, 'utf8').trim().split('\n').map(JSON.parse) : []
+  return { root, managed, contract, container, recorded, probe: options => managedPluginDependencies(contract, image, options),
+    fail: () => put(failure, ''),
     reply: value => put(response, JSON.stringify(value)),
     plugin: (name, value) => put(join(managed, name, 'package.json'), JSON.stringify(value)) }
 }
@@ -62,6 +75,26 @@ test('标准 Runtime 依赖探针在镜像内读取依赖并保留失败归属',
   assert.throws(() => f.probe(), /标准 Runtime 插件依赖回执无效/)
   f.reply({ 'dsh-voice-hub': ['pinyin-pro（要求 ^3.29.4，实际 3.0.0）'] })
   assert.throws(() => f.probe(), error => ['dsh-voice-hub/package.json', 'pinyin-pro（要求 ^3.29.4，实际 3.0.0）', image].every(value => error.message.includes(value)))
+})
+
+test('Runtime 探针失败时按工作区和探针名称核对只属于本次的容器', t => {
+  const f = dependencyFixture(t)
+  f.plugin('voice', { dependencies: { 'pinyin-pro': '^3.29.4' } })
+  f.fail()
+  assert.throws(() => f.probe(), /模拟探针退出失败/)
+  const calls = f.recorded()
+  for (const call of calls) {
+    assert.equal(call.dockerHost, 'unix://' + join(f.root, 'no-docker.sock'))
+    assert.equal(call.dockerContext, undefined)
+  }
+  const [start, inspect, cleanup] = calls.map(call => call.args)
+  const name = start[start.indexOf('--name') + 1]
+  const workspace = start.filter(arg => arg.startsWith('io.hep.workspace='))
+  assert.equal(workspace.length, 1)
+  assert.match(name, /^hep-probe-[a-f0-9-]+$/)
+  assert.deepEqual(inspect, ['container', 'ls', '--all', '--quiet', '--no-trunc', '--filter', 'name=^/' + name + '$',
+    '--filter', 'label=' + workspace[0], '--filter', 'label=io.hep.component=probe', '--filter', 'label=io.hep.retention=ephemeral'])
+  assert.deepEqual(cleanup, ['container', 'rm', '--force', '--volumes', f.container])
 })
 
 test('固定业务宿主制品由目标镜像的原生 DSH 判定兼容性', t => {

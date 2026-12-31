@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import test from 'node:test'
@@ -519,6 +519,31 @@ test('标准Runtime内兼容Node声明ready，保留原锁和scripts而不执行
   assert.deepEqual(result.value.mounts, []); assert.deepEqual(result.value.environment, {})
   assert.equal(readFileSync(join(f.candidate, 'dsh-home/profiles/web/harness-bundle/plugins/plugin/package-lock.json'), 'utf8'), lock)
   assert.equal(candidateDigest(f.candidate), before); assert.equal(existsSync(marker), false); assert.deepEqual(calls, [])
+})
+test('核验已选镜像依赖时，经标准输入发送闭包且不挂载宿主目录', t => {
+  const f = fixture(t)
+  const image = 'sha256:' + 'b'.repeat(64)
+  const trace = join(f.data, 'probe.json')
+  const bin = join(f.data, 'fixture-bin')
+  write(f.root, `${base}/project/package.json`, JSON.stringify({ dependencies: { zod: runtimeDependencies.zod } }))
+  write(bin, 'docker', `#!${process.execPath}
+const { readFileSync, writeFileSync } = require('node:fs')
+const args = process.argv.slice(2)
+writeFileSync(${JSON.stringify(trace)}, JSON.stringify({ args, input: readFileSync(0, 'utf8') }))
+console.log(JSON.stringify({ pythonObservations: null }))
+`)
+  chmodSync(join(bin, 'docker'), 0o700)
+  t.mock.property(process, 'env', { ...process.env, PATH: bin + ':' + process.env.PATH })
+  const result = resolvePreparedAssetDependencies(f.data, id, { image_id: image })
+  assert.equal(result.status, 'ready', JSON.stringify(result.reasons))
+  const { args, input } = JSON.parse(readFileSync(trace, 'utf8'))
+  assert.deepEqual(args.slice(args.indexOf('--network'), args.indexOf('--network') + 2), ['--network', 'none'])
+  assert.deepEqual(args.slice(-3), [image, '--input-type=module', '-'])
+  assert.equal(args.includes('--mount'), false)
+  const source = /data:text\/javascript;base64,([A-Za-z0-9+/=]+)/.exec(input)?.[1]
+  assert.ok(source)
+  assert.deepEqual(Buffer.from(source, 'base64'),
+    readFileSync(join(programRoot, 'packages/runtime/hep-business-runtime/adapter/runtime-packages.mjs')))
 })
 test('标准Runtime未包含或版本不兼容的Node依赖保持pending，不下载或重写声明', async t => {
   const f = fixture(t), { calls, handler } = dependencyHandler(f)

@@ -1,11 +1,10 @@
 import { spawn } from 'node:child_process'
-import { join } from 'node:path'
 import { assetDependencyFailure, readAssetDependencyDeclarations, runtimeNodeDependencyNames, type PreparedAssetDependencies } from '@harness-engineering-platform/hep-assets/dependency-declarations'
 import { candidateDigest } from '@harness-engineering-platform/hep-assets/candidate-files'
 import { assetDependencySource, type AssetDependencyCandidate } from '@harness-engineering-platform/hep-assets/source'
 import { programRoot } from '@harness-engineering-platform/hep-context/workspace'
 import { runDockerProbe } from '@harness-engineering-platform/hep-context/docker-probe'
-import { pythonDependencyQuery, readRuntimeDependencyProbeReceipt, runtimeProbeCommand, standardDependencies, verifyPythonDependencyObservations } from '@harness-engineering-platform/hep-deploy/standard-dependencies'
+import { pythonDependencyQuery, readRuntimeDependencyProbeReceipt, runtimePackageProbeSource, runtimeProbeCommand, standardDependencies, verifyPythonDependencyObservations } from '@harness-engineering-platform/hep-deploy/standard-dependencies'
 import { run } from '@harness-engineering-platform/hep-deploy/fsutil'
 
 type Body = Record<string, any>
@@ -53,17 +52,14 @@ export function resolvePreparedAssetDependencies(assetRoot: string, experimentId
 function checkImageDependencies(root: string, dataRoot: string, imageId: string, node: Record<string, Record<string, unknown>>, python: string[]) {
   if (!python.length && Object.values(node).every(deps => !Object.keys(deps).length)) return
   if (!/^sha256:[a-f0-9]{64}$/.test(imageId)) throw new Error('Runtime 镜像缺少有效的不可变 Image ID')
-  const adapter = join(root, 'packages/runtime/hep-business-runtime/adapter')
   const output = runDockerProbe(dataRoot, ['--pull', 'never', '--interactive', '--network', 'none', '--read-only',
     '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--env', 'PYTHONDONTWRITEBYTECODE=1',
-    '--mount', `type=bind,source=${adapter},target=/opt/dsh-adapter,readonly`,
-    '--entrypoint', 'node', imageId, '--input-type=module', '-'], args => run('docker', args, { timeout: 120_000, input: `
+    '--entrypoint', 'node', imageId, '--input-type=module', '-'], args => run('docker', args, { timeout: 120_000, input: runtimePackageProbeSource(root, `
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { runtimeInstallationClosure } from '/opt/dsh-adapter/runtime-packages.mjs';
 ${runtimeProbeCommand}
 const { satisfies } = createRequire('/opt/dsh/apps/cli/package.json')('semver');
-const installed = runtimeInstallationClosure();
+const installed = runtimePackages.runtimeInstallationClosure();
 for (const [path, dependencies] of Object.entries(${JSON.stringify(node)})) {
   for (const [name, range] of Object.entries(dependencies)) {
     const directory = installed.get(name);
@@ -76,7 +72,7 @@ for (const [path, dependencies] of Object.entries(${JSON.stringify(node)})) {
 }
 ${pythonDependencyQuery(python)}
 console.log(JSON.stringify({ pythonObservations }));
-` }))
+`) }))
   if (python.length) verifyPythonDependencyObservations(python, readRuntimeDependencyProbeReceipt(output).pythonObservations)
 }
 
