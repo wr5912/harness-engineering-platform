@@ -70,7 +70,7 @@ function retentionPaths({ programRoot, dataRoot, controlRoot }: Roots) {
   const control = (path: string) => controlRoot ? ['.hep', '.hep-lab'].map(base => join(controlRoot, base, path)) : []
   return {
     ephemeral: [local('tmp'), program('tmp'), ...(controlRoot ? [join(controlRoot, '.tmp')] : [])],
-    evidence: [join(dataRoot, 'evolution/evidence'), local('test-evidence'), ...control('evidence')],
+    evidence: [join(dataRoot, 'evolution/evidence'), local('browser-inspections'), local('test-evidence'), ...control('evidence')],
     run: [join(dataRoot, 'evolution/runs'), workspaceLocalPath(dataRoot, 'mcp', 'runs'), local('evaluation-staging')],
     release: [local('artifacts', 'agent-deployments'), ...control('releases')],
     image: [program('runtime-images'), local('artifacts', 'runtime-images')],
