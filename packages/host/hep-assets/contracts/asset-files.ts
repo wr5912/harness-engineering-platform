@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, unlinkSync, type Stats } from 'node:fs'
-import { ensurePublicationParent, withPublishedFile, writeMigrationFile } from '@harness-engineering-platform/hep-context/migration-file'
+import { ensurePublicationParent, withPublishedFile, writeMigrationFile } from '../../hep-context/contracts/migration-file.ts'
 import { join, relative, resolve, sep } from 'node:path'
 import { AssetOperationError } from './asset-error.ts'
 

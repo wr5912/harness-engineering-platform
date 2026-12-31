@@ -346,7 +346,7 @@ function stagePackageSources(options: PackOptions, staging: string, programRoot:
   const browserTools = options.includeImage ? copyBrowserTools(staging, options.arch) : undefined
   const version = platformBuildVersion(programRepository.commit)
   copyTree(join(stagedProgram, deployDirectory, 'install.sh'), join(staging, bundlePaths.install, 'install.sh'))
-  const workspace = dataRoot ? packWorkspace(programRoot, dataRoot, staging, options.includeWorkingTree) : undefined
+  const workspace = dataRoot ? packWorkspace(programRoot, dataRoot, staging, options.includeWorkingTree, Boolean(options.pluginPublicationSnapshot)) : undefined
   const pluginMedia = stagePluginReleaseMedia(staging, options.pluginPublicationSnapshot)
   const frozen = dataRoot ? loadPackFrozenCompositions(stagedProgram, deployDirectory) : undefined
   let dataRepository: ReturnType<typeof snapshotRepository> | undefined

@@ -112,7 +112,7 @@ export function verifyPackagedBusinessLayout(repository: string) {
 }
 
 /** 在标准 hep-lab 工作区打包时，四个独立资产仓与控制仓一起交付。 */
-export function packWorkspace(program: string, data: string, staging: string, workingTree = false): Manifest['workspace'] {
+export function packWorkspace(program: string, data: string, staging: string, workingTree = false, exactBuilds = false): Manifest['workspace'] {
   const root = dirname(program)
   if (!isHepLabRoot(root)) return undefined
   const { business: businessRoot, directoryLayoutVersion } = workspacePackagingRoots(root, data)
@@ -135,7 +135,7 @@ export function packWorkspace(program: string, data: string, staging: string, wo
     }
     if (name === 'business') {
       verifyPackagedBusinessLayout(target)
-      copyWorkspaceBusinessOutputs(target, data, repository.commit, source, staging)
+      copyWorkspaceBusinessOutputs(target, data, repository.commit, source, staging, exactBuilds)
     }
     repositories.push({ name, source, path, ...repository })
   }

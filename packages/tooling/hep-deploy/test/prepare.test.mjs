@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync } from 'node:fs'
-import { join, relative } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import { tmpdir } from 'node:os'
 import { execFileSync, spawnSync } from 'node:child_process'
 import test from 'node:test'
@@ -12,8 +12,8 @@ import { command, fixture, write } from './agent-fixture.mjs'
 import { collectEntries, sha256File } from '../manifest.mts'
 import { inspectImageArchive } from '../image.mts'
 import { collectKnowledge } from '../knowledge/index.mts'
-import { copyWorkspaceBusinessOutputs, preparePlatformBusinessBuilds, prepareSelectedBusinessBuilds, removeInstalledBusinessOutputCopies,
-  restoreWorkspaceBusinessOutputs, runtimeBusinessOutputs, verifyWorkspaceBusinessOutputs } from '../business-build.mts'
+import { copyWorkspaceBusinessOutputs, installedBusinessBuildDirectory, preparePlatformBusinessBuilds, prepareSelectedBusinessBuilds, removeInstalledBusinessOutputCopies,
+  restoreWorkspaceBusinessOutputs, runtimeBusinessOutputs, verifyFrozenWorkspaceBusinessBuilds, verifyWorkspaceBusinessOutputs } from '../business-build.mts'
 import { syncBusinessArtifacts } from '../agent/artifact-groups.mts'
 import { packWorkspaceBusinessArtifacts, verifyWorkspaceBusinessArtifacts } from '../workspace-artifacts.mts'
 import { bundlePaths } from '../bundle-layout.mts'
@@ -29,7 +29,7 @@ test('预制业务制品核对实际介质输入，完整准备复用已安装�
   const f = fixture(t), packagedPlugin = `agents/alpha/${weatherPlugin}`
   const plugin = join(f.candidate, weatherPlugin)
   const declaration = JSON.stringify({ scripts: { build: 'node build.mjs' }, hep: { build: {
-    inputs: ['package.json', 'package-lock.json', 'build.mjs'], outputs: ['lib/client.js'],
+    identity: 'inputs', inputs: ['package.json', 'package-lock.json', 'build.mjs'], outputs: ['lib/client.js'],
   } } })
   write(join(plugin, 'package.json'), declaration)
   write(join(plugin, 'package-lock.json'), '{}')
@@ -63,7 +63,18 @@ test('预制业务制品核对实际介质输入，完整准备复用已安装�
   write(installedCopy, generated)
   removeInstalledBusinessOutputCopies(f.business, outputs)
   assert.equal(existsSync(installedCopy), false)
+  const { files } = runtimeBusinessOutputs(f.candidate, f.data, f.business)
+  const installed = dirname(dirname(dirname(files.get(`${weatherPlugin}/lib/client.js`).sourcePath)))
+  const receipt = JSON.parse(readFileSync(join(installed, 'receipt.json'), 'utf8'))
+  const legacyKey = createHash('sha256').update(JSON.stringify({ schemaVersion: receipt.schemaVersion,
+    source: receipt.source, inputSha256: receipt.inputSha256 })).digest('hex')
+  const legacy = join(f.data, installedBusinessBuildDirectory, legacyKey)
+  renameSync(installed, legacy)
+  write(join(legacy, 'receipt.json'), JSON.stringify({ ...receipt, key: legacyKey }))
   await verify()
+  write(join(legacy, 'receipt.json'), JSON.stringify({ ...receipt, key: legacyKey, commit: 'a'.repeat(40) }))
+  await assert.rejects(verify(), /业务插件构建产物尚未准备/)
+  write(join(legacy, 'receipt.json'), JSON.stringify({ ...receipt, key: legacyKey }))
   assert.equal(existsSync(join(f.data, '.hep/state/artifacts/business-sources')), false)
   await preparePlatformBusinessBuilds(f.data, { onProgress() { assert.fail('已安装制品不能重新构建') } }, { offline: true })
   assert.equal(existsSync(join(f.data, '.hep/state/build-cache/business-plugins')), false)
@@ -106,11 +117,28 @@ writeFileSync('lib/client.js', 'export default ' + JSON.stringify(readFileSync('
   const first = resolve().files.get(output)
   assert.equal(readFileSync(first.sourcePath, 'utf8'), 'export default "晴"')
 
+  const firstCommit = command('git', ['rev-parse', 'HEAD'], f.business)
   write(join(f.candidate, 'evaluation.md'), '# 修改无关的评测用例\n')
   commit('更新业务用例')
   assert.deepEqual(resolve().files.get(output), first)
   const noRebuild = { onProgress() { assert.fail('构建输入相同应复用制品') } }
   await prepare(true, noRebuild)
+
+  const head = command('git', ['rev-parse', 'HEAD'], f.business)
+  const verify = () => verifyFrozenWorkspaceBusinessBuilds(f.data, f.business, head)
+  await assert.rejects(verify(), /业务插件构建产物尚未准备/)
+  await verifyFrozenWorkspaceBusinessBuilds(f.data, f.business, head, true)
+  await verify()
+  const exact = resolve().files.get(output)
+  assert.notEqual(exact.sourcePath, first.sourcePath)
+  const receiptPath = join(dirname(dirname(dirname(exact.sourcePath))), 'receipt.json')
+  const receipt = readFileSync(receiptPath, 'utf8')
+  write(receiptPath, JSON.stringify({ ...JSON.parse(receipt), commit: firstCommit }))
+  await assert.rejects(verify(), /业务插件构建缓存清单不完整/)
+  write(receiptPath, receipt)
+  rmSync(exact.sourcePath)
+  await assert.rejects(verify(), /业务插件构建缓存校验失败/)
+  write(exact.sourcePath, 'export default "晴"')
 
   write(join(plugin, 'weather.txt'), '阴')
   await prepare(false, noRebuild)

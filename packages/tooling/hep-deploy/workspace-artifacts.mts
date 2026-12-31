@@ -10,7 +10,7 @@ import { bundlePaths } from './bundle-layout.mts'
 import { run } from './fsutil.mts'
 import { sha256File, verifyEntries, type FileEntry, type Manifest } from './manifest.mts'
 
-const mediaDirectory = `${bundlePaths.offline}/business-artifacts`
+export const businessArtifactMediaDirectory = `${bundlePaths.offline}/business-artifacts`
 const variantMediaDirectory = `${bundlePaths.offline}/business-variant-artifacts`
 const currentArtifactDeclarations = ['web', 'sdk'].map(profile => `dsh-home/profiles/${profile}/harness-bundle/plugins/artifacts.json`)
 const retiredArtifactDeclarations = ['dsh/managed/artifacts.json', ...currentArtifactDeclarations.map(path => path.replace(/^dsh-home\//, 'dsh/'))]
@@ -90,7 +90,7 @@ export function materializeWorkspaceBusinessArtifacts(staging: string, dataRoot:
 export function packWorkspaceBusinessArtifacts(staging: string, dataRoot: string, repository?: string): void {
   const business = dataPath(staging, bundlePaths.business)
   for (const { artifact, source } of workspaceArtifactObjects(business, dataRoot)) {
-    copyBusinessArtifact(artifact, source, dataPath(staging, `${mediaDirectory}/${artifact.sha256}`), 0o400, staging)
+    copyBusinessArtifact(artifact, source, dataPath(staging, `${businessArtifactMediaDirectory}/${artifact.sha256}`), 0o400, staging)
   }
   if (!repository) return
   const provided = new Set(workspaceLocks(business).flatMap(group => group.artifacts.map(artifact => artifact.sha256)))
@@ -109,7 +109,7 @@ function verifyIndexedFile(files: Map<string, FileEntry>, path: string, sha256: 
 
 function inspectWorkspaceArtifact(root: string, files: Map<string, FileEntry>, path: string, lock: LockedBusinessArtifact) {
   const inline = `${bundlePaths.business}/${path}`
-  const offline = `${mediaDirectory}/${lock.sha256}`
+  const offline = `${businessArtifactMediaDirectory}/${lock.sha256}`
   const entryPath = files.has(inline) || lstatSync(lock.inline, { throwIfNoEntry: false }) ? inline : offline
   const entry = verifyIndexedFile(files, entryPath, lock.sha256)
   const source = dataPath(root, entryPath)
@@ -150,8 +150,8 @@ function verifyWorkspaceArtifactStore(directory: string, count: number, expected
 /** 安装前同时核验同一 Git 快照锁、介质文件清单和实体字节。 */
 export function inspectWorkspaceBusinessArtifacts(root: string, manifest: Manifest): VerifiedWorkspaceArtifacts {
   const result: VerifiedWorkspaceArtifacts = { metadata: [], artifacts: [], variantObjects: new Map() }
-  const media = dataPath(root, mediaDirectory)
-  const mediaFiles = manifest.files.filter(entry => entry.path.startsWith(mediaDirectory + '/'))
+  const media = dataPath(root, businessArtifactMediaDirectory)
+  const mediaFiles = manifest.files.filter(entry => entry.path.startsWith(businessArtifactMediaDirectory + '/'))
   const variantFiles = manifest.files.filter(entry => entry.path.startsWith(variantMediaDirectory + '/'))
   if (!manifest.workspace?.repositories.some(repository => repository.name === 'business')) {
     if (mediaFiles.length || variantFiles.length || lstatSync(media, { throwIfNoEntry: false })) throw new Error('业务制品离线目录缺少对应的业务 Git 快照')

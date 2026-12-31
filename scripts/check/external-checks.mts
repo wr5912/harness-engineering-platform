@@ -1,5 +1,7 @@
 import { spawnSync } from 'node:child_process'
-import { resolve } from 'node:path'
+import { lstatSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { parse } from 'yaml'
 import { inspectDshInternals } from '../../packages/tooling/hep-deploy/dsh/boundary.mts'
 import { businessAgentsRoot } from '../../packages/host/hep-context/contracts/workspace.ts'
@@ -39,7 +41,14 @@ export const externalChecks: Check[] = [
     const business = process.env.HARNESS_BUSINESS_AGENTS_ROOT || (data ? businessAgentsRoot(data) : undefined)
     if (!business) throw Error('构建前请用集成工作区或 HARNESS_BUSINESS_AGENTS_ROOT 明确业务仓')
     const { checkDshApi } = await import('../../packages/tooling/hep-deploy/dsh/api.mts')
-    return checkDshApi(context.root, resolve(business), undefined, undefined, data).findings
+    const findings = checkDshApi(context.root, resolve(business), undefined, undefined, data).findings
+    if (findings.length) return findings
+    const control = dirname(context.root)
+    const sourcesFile = join(control, '.hep/sources.json')
+    if (!lstatSync(sourcesFile, { throwIfNoEntry: false })?.isFile()) return findings
+    const { verifyPluginBuildInputs } = await import(pathToFileURL(join(control, 'tools/plugin-consumption.mts')).href)
+    await verifyPluginBuildInputs(control, resolve(business), process.env.HEP_LAB_PLUGIN_PUBLICATIONS)
+    return findings
   } },
   { id: 'C-EXT-03', mode: 'block', scope: 'files', points: ['L'], run(context) {
     const path = 'tests/platform/hep-mcp/mcp-contracts.test.mjs'
