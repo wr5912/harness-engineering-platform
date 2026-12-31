@@ -429,17 +429,23 @@ function variantBuilds(data: string, declarations: string, repository: string, h
   return prepared.values()
 }
 
+export function copyPreparedBusinessOutputs(candidate: string, dataRoot: string, commit: string, repository?: string, exactCommit = false): void {
+  const outputs = preparedBusinessOutputs(candidate, dataRoot, commit, false, exactCommit ? repository : undefined, undefined, exactCommit)
+  if (!outputs.size) return
+  const artifacts = new Map(readBusinessArtifactLocks(candidate).map(artifact => [artifact.path, artifact.sha256]))
+  for (const [path, source] of outputs) {
+    const artifact = artifacts.get(path)
+    if (artifact && artifact !== source.sha256) throw new Error(`业务插件构建文件与冻结制品摘要不一致：${path}`)
+    const target = dataPath(candidate, path)
+    mkdirSync(dirname(target), { recursive: true })
+    copyFileSync(source.sourcePath, target)
+    if (sha256File(target) !== source.sha256) throw new Error(`业务插件构建文件在复制期间变化：${path}`)
+  }
+}
+
 /** 主线制品沿用原位交付。固定变体制品跟随其提交和构建输入，避免写入另一工作树版本。 */
 export function copyWorkspaceBusinessOutputs(business: string, dataRoot: string, commit: string, repository?: string, mediaRoot?: string, exactCommit = false): void {
-  for (const relative of workspaceCandidates(business)) {
-    const candidate = dataPath(business, relative)
-    for (const [path, source] of preparedBusinessOutputs(candidate, dataRoot, commit, false, exactCommit ? repository : undefined, undefined, exactCommit)) {
-      const target = dataPath(candidate, path)
-      mkdirSync(dirname(target), { recursive: true })
-      copyFileSync(source.sourcePath, target)
-      if (sha256File(target) !== source.sha256) throw new Error(`业务插件构建文件在复制期间变化：${path}`)
-    }
-  }
+  for (const relative of workspaceCandidates(business)) copyPreparedBusinessOutputs(dataPath(business, relative), dataRoot, commit, repository, exactCommit)
   if (!repository || !mediaRoot) return
   for (const { build, commit: frozen } of variantBuilds(dataRoot, business, repository, commit)) {
     const { directory, files } = readPreparedBuild(dataRoot, build, frozen, undefined, exactCommit)

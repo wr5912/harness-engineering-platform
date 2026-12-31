@@ -1,21 +1,23 @@
 import { chmodSync, existsSync, globSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { copyTree, run, safeRelative } from './fsutil.mts'
-import { repositorySnapshotPolicy, snapshotRepository } from './repository.mts'
+import { copyRepositoryWorkingTree, repositorySnapshotPolicy, snapshotRepository } from './repository.mts'
 import { businessSnapshotSelection } from './business-snapshot.mts'
-import type { Manifest } from './manifest.mts'
+import { collectEntries, type Manifest } from './manifest.mts'
 import { assertPlatformInstallationGeneration } from '../../host/hep-context/contracts/installed-workspace-identity.ts'
 import { managerHomeSource } from '../../host/hep-context/contracts/manager-home.ts'
 import { isHepLabLocalFile, isHepLabRoot } from '../../host/hep-context/contracts/paths.ts'
 import { bundlePaths } from './bundle-layout.mts'
-import { packWorkspaceBusinessArtifacts } from './workspace-artifacts.mts'
-import { copyWorkspaceBusinessOutputs } from './business-build.mts'
+import { materializeWorkspaceBusinessArtifacts, packWorkspaceBusinessArtifacts } from './workspace-artifacts.mts'
+import { copyPreparedBusinessOutputs, copyWorkspaceBusinessOutputs, workspaceCandidates } from './business-build.mts'
 import { assertManagerWorkspaceHistory, isControlWorkingFile, managerWorkspaceMarker, managerWorkspaceRoot } from './manager-workspace-state.mts'
 import { installationHome } from '../../runtime/hep-business-runtime/adapter/install-location.mts'
 import { contract, workspaceDirectoryLayout } from '../../host/hep-context/contracts/directory-layout.ts'
 import { businessPluginRepositoryId, businessPluginRepositoryPath } from '../../host/hep-context/contracts/business-plugin-source.ts'
 import type { StateCopySource } from './state.mts'
-import { validateAuthoredBusinessHarness } from '../../host/hep-assets/contracts/business-asset-contract.ts'
+import { readBusinessManifest, validateAuthoredBusinessHarness } from '../../host/hep-assets/contracts/business-asset-contract.ts'
+import { dataPath } from '../../host/hep-assets/contracts/asset-files.ts'
 import { readHarnessDeclaration } from '../../host/hep-assets/contracts/harness-runtime-config.ts'
 import { assertCandidatePath } from '../../host/hep-assets/contracts/candidate-path.ts'
 import type { BootstrapRepositories } from './bootstrap/repository-draft.ts'
@@ -109,6 +111,40 @@ export function verifyPackagedBusinessLayout(repository: string) {
   for (const path of globSync(['agents/*/harness.yaml', 'agents/*/variants/*/harness.yaml'], { cwd: repository })) {
     validateAuthoredBusinessHarness(repository, readHarnessDeclaration(readFileSync(assertCandidatePath(repository, path), 'utf8')), path)
   }
+}
+
+/** 将业务目录检查所需的工作树、冻结制品和对应提交的生成物放入私有临时目录。 */
+export function stageWorkspaceBusinessAssets(staging: string, business: string, data: string, commit: string, activeOnly = false) {
+  const agents = dataPath(business, 'agents')
+  const currentSource = () => ({
+    files: collectEntries(business, ['.git', '.hep', '.tmp', 'node_modules', '__pycache__']),
+    directories: readdirSync(agents, { recursive: true, withFileTypes: true }).filter(entry => entry.isDirectory())
+      .map(entry => relative(agents, join(entry.parentPath, entry.name))).sort(),
+  })
+  const checkCommit = () => {
+    if (run('git', ['-C', business, 'rev-parse', 'HEAD']).trim() !== commit) {
+      throw new Error(`业务目录校验的工作树与锁定提交不符：${commit}`)
+    }
+  }
+  checkCommit()
+  const before = currentSource()
+  const assertSource = () => {
+    checkCommit()
+    if (!isDeepStrictEqual(currentSource(), before)) throw new Error('业务目录校验期间工作树内容发生变化')
+  }
+  const target = dataPath(staging, bundlePaths.business)
+  copyRepositoryWorkingTree(business, target, { includeWorkingFile: path => path !== 'agents' && !path.startsWith('agents/') })
+  // 业务目录校验也检查未入 Git 的实体目录与运行残留。
+  copyTree(agents, dataPath(target, 'agents'))
+  const candidates = workspaceCandidates(target)
+  const active = activeOnly && new Set(readBusinessManifest(target)?.agents?.filter(agent => agent.status === 'active').map(agent => agent.path))
+  const selected = active ? candidates.filter(path => active.has(path)) : candidates
+  materializeWorkspaceBusinessArtifacts(staging, data, activeOnly ? selected : undefined)
+  for (const path of selected) {
+    copyPreparedBusinessOutputs(dataPath(target, path), data, commit, business, true)
+  }
+  assertSource()
+  return { target, assertSource }
 }
 
 /** 在标准 hep-lab 工作区打包时，四个独立资产仓与控制仓一起交付。 */

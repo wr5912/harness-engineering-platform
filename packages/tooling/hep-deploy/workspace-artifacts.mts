@@ -16,8 +16,10 @@ const currentArtifactDeclarations = ['web', 'sdk'].map(profile => `dsh-home/prof
 const retiredArtifactDeclarations = ['dsh/managed/artifacts.json', ...currentArtifactDeclarations.map(path => path.replace(/^dsh-home\//, 'dsh/'))]
 const artifactDeclarations = [...currentArtifactDeclarations, ...retiredArtifactDeclarations]
 
-function workspaceLocks(business: string, indexedDeclarations: string[] = [], includedFiles?: ReadonlySet<string>) {
-  const declarations = new Set([...artifactDeclarations.flatMap(path => globSync(`agents/*/${path}`, { cwd: business })), ...indexedDeclarations])
+function workspaceLocks(business: string, indexedDeclarations: string[] = [], includedFiles?: ReadonlySet<string>,
+  candidates: readonly string[] = ['agents/*']) {
+  const declarations = new Set([...candidates.flatMap(candidate =>
+    artifactDeclarations.flatMap(path => globSync(`${candidate}/${path}`, { cwd: business }))), ...indexedDeclarations])
   return [...declarations].sort().filter(path => !includedFiles || includedFiles.has(path)).map(path => {
     const relative = path.split('/').slice(2).join('/')
     if (retiredArtifactDeclarations.includes(relative)) throw new Error(`旧业务制品声明已退役：${path}`)
@@ -29,8 +31,10 @@ function workspaceLocks(business: string, indexedDeclarations: string[] = [], in
   })
 }
 
-function* workspaceArtifactObjects(business: string, dataRoot: string, includedFiles?: ReadonlySet<string>) {
-  for (const group of workspaceLocks(business, [], includedFiles)) {
+type WorkspaceArtifactSelection = { includedFiles?: ReadonlySet<string>; candidates?: readonly string[] }
+
+function* workspaceArtifactObjects(business: string, dataRoot: string, { includedFiles, candidates }: WorkspaceArtifactSelection = {}) {
+  for (const group of workspaceLocks(business, [], includedFiles, candidates)) {
     for (const artifact of group.artifacts) {
       if ((!includedFiles || includedFiles.has(`${group.candidate}/${artifact.path}`)) && inspectBusinessArtifact(artifact.inline, artifact)) continue
       const source = businessArtifactObject(dataRoot, artifact)
@@ -63,7 +67,7 @@ function variantArtifactObject(dataRoot: string, artifact: LockedBusinessArtifac
 /** 按将进包的 Git 文件和数据仓对象库检查实际制品。 */
 export function verifyWorkspaceBusinessArtifacts(business: string, dataRoot: string): void {
   const includedFiles = new Set(run('git', ['-C', business, 'ls-files', '-z', '--cached', '--others', '--exclude-standard']).split('\0').filter(Boolean))
-  for (const _object of workspaceArtifactObjects(business, dataRoot, includedFiles)) {
+  for (const _object of workspaceArtifactObjects(business, dataRoot, { includedFiles })) {
     // 枚举时核对摘要，保持对象库只读。
   }
   const provided = new Set(workspaceLocks(business, [], includedFiles).flatMap(group => group.artifacts.map(artifact => artifact.sha256)))
@@ -72,9 +76,9 @@ export function verifyWorkspaceBusinessArtifacts(business: string, dataRoot: str
   }
 }
 
-export function materializeWorkspaceBusinessArtifacts(staging: string, dataRoot: string): string[] {
+export function materializeWorkspaceBusinessArtifacts(staging: string, dataRoot: string, candidates?: readonly string[]): string[] {
   const business = dataPath(staging, bundlePaths.business)
-  const missing = [...workspaceArtifactObjects(business, dataRoot)]
+  const missing = [...workspaceArtifactObjects(business, dataRoot, { candidates })]
   for (const { artifact } of missing) {
     if (lstatSync(artifact.inline, { throwIfNoEntry: false })) {
       throw new Error(`业务快照内的制品与来源摘要不一致：${artifact.path}`)

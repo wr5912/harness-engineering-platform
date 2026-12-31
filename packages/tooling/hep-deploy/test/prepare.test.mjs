@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import { tmpdir } from 'node:os'
 import { execFileSync, spawnSync } from 'node:child_process'
@@ -16,6 +16,7 @@ import { copyWorkspaceBusinessOutputs, installedBusinessBuildDirectory, prepareP
   restoreWorkspaceBusinessOutputs, runtimeBusinessOutputs, verifyFrozenWorkspaceBusinessBuilds, verifyWorkspaceBusinessOutputs } from '../business-build.mts'
 import { syncBusinessArtifacts } from '../agent/artifact-groups.mts'
 import { packWorkspaceBusinessArtifacts, verifyWorkspaceBusinessArtifacts } from '../workspace-artifacts.mts'
+import { stageWorkspaceBusinessAssets } from '../workspace.mts'
 import { bundlePaths } from '../bundle-layout.mts'
 import { managerProfileAssets, managerProfileProject, managerSkillAssets, managerSkillProject } from '../program-dependencies.mts'
 import { cleanTmp, inspectTemporaryRegistration } from '../layout/temporary-gc.mts'
@@ -183,6 +184,17 @@ writeFileSync('lib/client.js', 'export default ' + JSON.stringify(summary))
   assert.equal(readFileSync(published.sourcePath, 'utf8'), 'export default "本地天气：晴"')
   assert.equal(existsSync(join(plugin, 'city.txt')), false)
 
+  const checkSnapshot = (name, activeOnly = false, expectedCommit = commit) =>
+    stageWorkspaceBusinessAssets(join(f.root, '.tmp/work', name), f.business, f.data, expectedCommit, activeOnly)
+  assert.throws(() => checkSnapshot('different-commit', false, '0'.repeat(40)), /与锁定提交不符/)
+  assert.throws(() => checkSnapshot('content-build'), /业务插件构建产物尚未准备/)
+  await verifyFrozenWorkspaceBusinessBuilds(f.data, f.business, commit, true)
+  const prepared = join(checkSnapshot('exact-build').target, 'agents/alpha', directory)
+  assert.equal(readFileSync(join(prepared, 'lib/client.js'), 'utf8'), 'export default "本地天气：晴"')
+  assert.equal(readFileSync(join(prepared, 'city.txt'), 'utf8'), '本地天气：')
+  assert.equal(existsSync(join(plugin, 'lib/client.js')), false)
+  assert.equal(existsSync(join(plugin, 'city.txt')), false)
+
   const media = join(f.root, '.tmp/work/media'), checkout = join(media, bundlePaths.business)
   cpSync(f.business, checkout, { recursive: true, filter: path => !path.endsWith('/.git') })
   copyWorkspaceBusinessOutputs(checkout, f.data, commit)
@@ -194,6 +206,32 @@ writeFileSync('lib/client.js', 'export default ' + JSON.stringify(summary))
   rmSync(join(media, received.path))
   write(join(media, received.path), '无效制品')
   assert.throws(() => verifyWorkspaceBusinessOutputs(media, manifest), /业务制品摘要不符/)
+
+  const ignored = join(f.candidate, 'local.sqlite')
+  write(join(f.business, '.git/info/exclude'), '*.sqlite\n')
+  write(ignored, '本地状态')
+  mkdirSync(join(f.candidate, 'versions'))
+  const liveLayout = checkSnapshot('actual-layout')
+  assert.ok(existsSync(join(liveLayout.target, 'agents/alpha/local.sqlite')))
+  assert.ok(existsSync(join(liveLayout.target, 'agents/alpha/versions')))
+  rmSync(ignored)
+  rmSync(join(f.candidate, 'versions'), { recursive: true })
+  assert.throws(liveLayout.assertSource, /工作树内容发生变化/)
+
+  const archived = join(f.business, 'agents/archived')
+  cpSync(f.candidate, archived, { recursive: true })
+  write(join(f.business, 'manifest.yaml'), 'agents:\n- {agent_id: alpha, path: agents/alpha, status: active}\n- {agent_id: archived, path: agents/archived, status: archived}\n')
+  write(join(archived, directory, 'SHA256SUMS'), `${'1'.repeat(64)}  city.txt\n`)
+  assert.throws(() => checkSnapshot('all-agents'), /业务制品缺失/)
+  const active = checkSnapshot('active-agents', true).target
+  assert.ok(existsSync(join(active, 'agents/archived/harness.yaml')), '非活跃资产仍参与业务索引及实体目录校验')
+  rmSync(archived, { recursive: true })
+  write(join(f.business, 'manifest.yaml'), 'agents:\n- {agent_id: alpha, path: agents/alpha, status: active}\n')
+
+  rmSync(artifacts[0].target)
+  assert.throws(() => checkSnapshot('missing-artifact'), /业务制品缺失/)
+  write(artifacts[0].target, '无效制品')
+  assert.throws(() => checkSnapshot('wrong-artifact'), /业务制品摘要不符/)
 })
 
 test('旧制品声明不可写入当前制品库或进入业务介质', t => {
