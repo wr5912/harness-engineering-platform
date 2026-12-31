@@ -32,6 +32,7 @@ test('业务启动准备私有配置和 MCP 投影，保留共享站点文件', 
   const entryContent = readFileSync(entry)
   const before = readFileSync(projection), uid = process.geteuid() || 1000, gid = process.geteuid() === 0 ? 1000 : process.getegid()
   const result = prepareRuntimeConfiguration(root, uid, gid)
+  assert.ok(result.directories.includes(dirname(projection)) && result.files.includes(projection))
   for (const path of [...result.directories, ...result.files]) {
     assert.equal(statSync(path).uid, uid)
     assert.equal(statSync(path).gid, gid)
@@ -46,6 +47,14 @@ test('业务启动准备私有配置和 MCP 投影，保留共享站点文件', 
   assert.equal(statSync(credential).mode & 0o777, 0o640)
   assert.ok(!result.files.includes(credential) && !result.directories.includes(dirname(credential)))
   assert.equal(statSync(join(root, 'config/unrelated.json')).mode & 0o777, 0o640)
+
+  rmSync(projection)
+  const empty = statSync(dirname(projection))
+  const withoutProjection = prepareRuntimeConfiguration(root, uid, gid)
+  assert.ok(!withoutProjection.directories.includes(dirname(projection)))
+  assert.ok(!withoutProjection.files.includes(projection))
+  const after = statSync(dirname(projection))
+  assert.deepEqual([after.uid, after.gid, after.mode], [empty.uid, empty.gid, empty.mode])
 })
 
 test('已登记的业务插件跨平台更新保持原内容，显式切换和回退使用指定摘要', t => {

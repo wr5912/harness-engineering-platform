@@ -90,8 +90,8 @@ export function initializeBusinessWebProfile(assetRoot: string, settings: string
 export function prepareRuntimeConfiguration(assetRoot: string, uid: number, gid: number) {
   const projection = mcpRuntimeCatalogPath(assetRoot)
   preparePlatformEntryProjection(assetRoot)
-  const directories = [join(assetRoot, 'config'), dirname(projection)].filter(existsSync)
   const files = [join(assetRoot, 'config/business-access.json'), projection].filter(existsSync)
+  const directories = [join(assetRoot, 'config'), ...(files.includes(projection) ? [dirname(projection)] : [])].filter(existsSync)
   for (const path of [...directories, ...new Set(files)]) {
     try {
       if (process.geteuid?.() === 0) chownSync(path, uid, gid)
