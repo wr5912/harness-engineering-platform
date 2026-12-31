@@ -198,21 +198,27 @@ process.exit(spawnSync(${JSON.stringify(npm)}, process.argv.slice(2), { stdio: '
 })
 
 test('业务制品组按相同内容锁发布、恢复工作区和装入独立 ZIP', async t => {
-  const f = fixture(t), assets = 'dsh-home/profiles/web/harness-bundle/plugins/voice/assets'
+  const f = fixture(t), plugins = 'dsh-home/profiles/web/harness-bundle/plugins'
+  const assets = `${plugins}/voice/assets`
   const group = [['runtime.wasm', Buffer.from([0, 97, 115, 109, 1, 0, 0, 0])], ['model.data', Buffer.from('fixture model')]]
   const files = group.map(([name, bytes]) => {
     const path = join(f.candidate, assets, name)
     write(path, bytes)
     return { name, path, bytes, sha256: sha256File(path) }
   })
-  const checksums = 'dsh-home/profiles/web/harness-bundle/plugins/voice/SHA256SUMS'
+  const checksums = `${plugins}/voice/SHA256SUMS`
   const lockedChecksums = files.map(file => `${file.sha256}  ${file.name}\n`).join('')
   write(join(f.candidate, checksums), lockedChecksums)
-  const declaration = join(f.candidate, 'dsh-home/profiles/web/harness-bundle/plugins/artifacts.json')
+  const declaration = join(f.candidate, plugins, 'artifacts.json')
   const declare = directory => write(declaration, JSON.stringify({ schemaVersion: 1, groups: [{ checksums, directory, files: files.map(file => file.name) }] }))
-  for (const directory of ['dsh/workspace', 'dsh-home/profiles/web/harness-bundle/plugins/../workspace', '/dsh-home/profiles/web/harness-bundle/plugins/voice', null]) {
+  for (const [directory, error] of [
+    ['dsh/workspace', /业务制品必须位于/],
+    [`${plugins}/../workspace`, /Harness 路径必须位于 Candidate 内/],
+    [`/${plugins}/voice`, /业务制品必须位于/],
+    [null, /业务制品组目录必须是插件目录内的相对路径/],
+  ]) {
     declare(directory)
-    assert.throws(() => syncBusinessArtifacts(f.data, f.id, 'publish'), /业务制品必须位于 dsh-home\/profiles\/web\/harness-bundle\/plugins|路径必须是工作区内的 POSIX 相对路径|业务制品组目录/)
+    assert.throws(() => syncBusinessArtifacts(f.data, f.id, 'publish'), error)
   }
   declare(assets)
   const digest = agentCandidateDigest(f.candidate)

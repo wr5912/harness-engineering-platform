@@ -278,11 +278,15 @@ test('首次安装和全量更新在写盘前核对随包原始 Runtime 归档�
 })
 
 test('全量更新以分配块预检介质和保留状态，空间不足时保留现有安装', async t => {
-  const media = bundle('update-state-budget')
-  write(join(media, bundlePaths.data, 'workspace.json'), '{"schemaVersion":1,"id":"workspace-update-space"}')
-  freezeFixtureMedia(media)
+  const image = process.env.HEP_TEST_POSTGRES_IMAGE ?? 'postgres:17-alpine'
+  const media = replacementMedia('update-state-budget', { postgres: true })
   const existing = { ...splitOptions(media, join(root, 'update-state-budget-existing')), skipImage: true, skipPrepare: true }
   install(existing)
+  const local = corePostgresPaths(existing.dataRoot)
+  t.after(() => purgeCorePostgres(local, image))
+  setEnvironment({ root: existing.prefix, entries: ['HEP_DATABASE_URL_FILE=' + local.appUrlFile] })
+  await initializeCorePostgres(existing.prefix, existing.dataRoot, image)
+  assert.equal((await activateFreshDatabase(existing.prefix, existing.dataRoot, image)).status, 'activated')
 
   const unit = 4096
   let availableBlocks = 10000
@@ -597,13 +601,13 @@ test('覆盖安装备份支持校验、还原和安装失败自动回退', async
 })
 
 test('全新离线安装在 prepare 前创建首次账号并收紧 HOME 凭据，更新保留现场账号', () => {
-  const path = bundle('first-local-account'), prefix = join(root, 'first-local-account-program')
-  write(join(path, 'manager-workspace/harness-engineering-platform-data/workspace.json'), '{"schemaVersion":1,"id":"workspace-first-account"}')
-  const managerHome = join(root, 'platform-manager-dsh-home')
-  const credential = join(managerHome, '.credentials.yaml')
+  const media = bundle('first-local-account')
+  const input = splitOptions(media, join(root, 'first-local-account-site'))
+  write(join(media, bundlePaths.data, 'workspace.json'), '{"schemaVersion":1,"id":"workspace-first-account"}')
+  const credential = join(media, bundlePaths.managerHome, '.credentials.yaml')
   write(credential, 'fixture-secret')
   chmodSync(credential, 0o644)
-  writeLauncher(path, `import json, os, stat
+  writeLauncher(media, `import json, os, stat
 data = os.environ["HARNESS_ASSET_ROOT"]
 account = json.load(open(os.path.join(data, ".hep/state/credentials/admin.json")))
 if account.get("schemaVersion") == 2:
@@ -613,31 +617,29 @@ else:
     assert account["username"] == "existing-owner" and account["password"]
 assert stat.S_IMODE(os.stat(os.path.join(os.environ["HARNESS_MANAGER_DSH_HOME"], ".credentials.yaml")).st_mode) == 0o600
 `)
-  manifest(path)
-  const recorded = JSON.parse(readFileSync(join(path, 'install/manifest.json')))
-  recorded.data = { sensitive: false }
-  write(join(path, 'install/manifest.json'), JSON.stringify(recorded))
-  install(options(path, prefix))
-  const file = join(prefix + '-data', '.hep/state/credentials/admin.json')
+  freezeFixtureMedia(media)
+  const installed = install(input)
+  const file = join(installed.dataRoot, '.hep/state/credentials/admin.json')
   const locator = join(process.env.XDG_CONFIG_HOME, 'harness-engineering-platform/workspace.json')
-  assert.equal(JSON.parse(readFileSync(locator, 'utf8')).assetRoot, prefix + '-data')
-  const installedIdentity = JSON.parse(readFileSync(join(prefix + '-data', 'workspace.json'), 'utf8')).id
+  assert.equal(JSON.parse(readFileSync(locator, 'utf8')).assetRoot, installed.dataRoot)
+  const installedIdentity = JSON.parse(readFileSync(join(installed.dataRoot, 'workspace.json'), 'utf8')).id
   assert.match(installedIdentity, /^workspace-[0-9a-f-]{36}$/)
   assert.notEqual(installedIdentity, 'workspace-first-account')
-  const { managed } = readPlatformAccountFile(prefix + '-data')
+  const { managed } = readPlatformAccountFile(installed.dataRoot)
   assert.equal(managed.primaryAdministrator, 'admin')
   assert.deepEqual(managed.accounts, [{ username: 'admin', role: 'admin' }, { username: 'superadmin', role: 'superadmin' }])
   assert.equal(statSync(file).mode & 0o777, 0o600)
   assert.equal(readFileSync(credential, 'utf8'), 'fixture-secret')
+  assert.equal(statSync(credential).mode & 0o777, 0o644)
   const preserved = '{"username":"existing-owner","password":"existing-private"}\n'
   writeFileSync(file, preserved)
-  const updated = join(root, 'updated-local-account-program')
-  install({ ...options(path, updated), preserveFrom: { prefix, dataRoot: prefix + '-data' } })
-  assert.equal(readFileSync(join(updated + '-data', '.hep/state/credentials/admin.json'), 'utf8'), preserved)
-  assert.equal(JSON.parse(readFileSync(join(updated + '-data', 'workspace.json'), 'utf8')).id, installedIdentity)
+  const next = splitOptions(media, join(root, 'updated-local-account-site'))
+  const updated = install({ ...next, preserveFrom: { prefix: installed.prefix, dataRoot: installed.dataRoot, managerHome: installed.managerHome } })
+  assert.equal(readFileSync(join(updated.dataRoot, '.hep/state/credentials/admin.json'), 'utf8'), preserved)
+  assert.equal(JSON.parse(readFileSync(join(updated.dataRoot, 'workspace.json'), 'utf8')).id, installedIdentity)
   assert.deepEqual(JSON.parse(readFileSync(locator, 'utf8')), {
-    assetRoot: updated + '-data',
-    managerDshHome: managerHome,
+    assetRoot: updated.dataRoot,
+    managerDshHome: updated.managerHome,
   })
   assert.equal(statSync(locator).mode & 0o777, 0o600)
 })
@@ -1040,7 +1042,7 @@ test('当前离线介质的预检核对全部 Git 来源，并在不一致时保
   assert.equal(readFileSync(draft, 'utf8'), '保留现场业务草稿')
 })
 
-async function pauseBundleUpdate(t, options, gate, gateVariable) {
+async function pauseBundleUpdate(t, options, gate, gateVariable, waitMs = 20_000) {
   mkdirSync(dirname(gate), { recursive: true })
   const consumer = new URL('../installation-engine.mts', import.meta.url).href
   const worker = spawn(process.execPath, ['--input-type=module', '-e',
@@ -1051,7 +1053,8 @@ async function pauseBundleUpdate(t, options, gate, gateVariable) {
     try { process.kill(-worker.pid, 'SIGKILL') } catch (error) { if (error.code !== 'ESRCH') throw error }
     await done
   })
-  for (let attempt = 0; attempt < 400 && !existsSync(gate) && worker.exitCode === null; attempt++) await delay(50)
+  const deadline = Date.now() + waitMs
+  while (Date.now() < deadline && !existsSync(gate) && worker.exitCode === null && worker.signalCode === null) await delay(50)
   assert.ok(existsSync(gate), `子安装器已到达 ${basename(gate)}`)
   return { worker, done }
 }
@@ -1139,23 +1142,39 @@ test('当前代际原址更新期间安装器被终止，按原事务预览、�
 })
 
 test('真实 Docker 原址原布局全量更新写入新工作区，挂载失败后恢复工作区和容器状态',
-  { skip: !replacementImage, timeout: 160_000 }, async t => {
+  { skip: !replacementImage, timeout: 280_000 }, async t => {
     const docker = (...args) => run('docker', args).trim()
     const image = docker('image', 'inspect', '--format', '{{.Id}}', replacementImage)
+    const postgres = process.env.HEP_TEST_POSTGRES_IMAGE ?? 'postgres:17-alpine'
     const site = join(root, 'same-layout-live'), prefix = join(site, bundlePaths.program), dataRoot = join(site, basename(bundlePaths.data))
     const tag = randomUUID().slice(0, 8), running = `zz-test-t30-${tag}-up`, stopped = `zz-test-t30-${tag}-down`
     const volume = `zz-test-t30-${tag}-volume`, marker = `io.hep.fixture=${tag}`
-    const installArgs = { ...options(replacementMedia('same-layout-current'), prefix), dataRoot, skipImage: true }
+    const media = replacementMedia('same-layout-current', { postgres: true })
+    const installArgs = { ...options(media, prefix), dataRoot, skipImage: true }
     await installDeployment(installArgs)
     const workspaceId = workspaceIdentity(dataRoot).id
     const owned = `io.hep.workspace=${workspaceId}`
-    t.after(() => {
+    const local = corePostgresPaths(dataRoot)
+    let db
+    const purgeDockerFixture = () => {
       const ids = new Set([owned, marker].flatMap(label => docker('ps', '-aq', '--filter', `label=${label}`).split('\n').filter(Boolean)))
       for (const id of ids) docker('rm', '--force', id)
-      if (docker('volume', 'ls', '-q', '--filter', `label=${owned}`) === volume) docker('volume', 'rm', volume)
+      if (docker('volume', 'ls', '-q', '--filter', `label=${owned}`).split('\n').includes(volume)) docker('volume', 'rm', volume)
       assert.equal(docker('ps', '-aq', '--filter', `label=${owned}`), '')
       assert.equal(docker('volume', 'ls', '-q', '--filter', `label=${owned}`), '')
+    }
+    t.after(async () => {
+      const errors = []
+      for (const cleanup of [() => db?.destroy(), () => purgeCorePostgres(local, postgres), purgeDockerFixture]) {
+        try { await cleanup() }
+        catch (error) { errors.push(error) }
+      }
+      if (errors.length) throw new AggregateError(errors, '容器回退夹具清理失败')
     })
+    setEnvironment({ root: prefix, entries: ['HEP_DATABASE_URL_FILE=' + local.appUrlFile] })
+    await initializeCorePostgres(prefix, dataRoot, postgres)
+    assert.equal((await activateFreshDatabase(prefix, dataRoot, postgres)).status, 'activated')
+    db = createStore(readDatabaseUrl(local.adminUrlFile))
     const instance = name => join(dataRoot, '.hep/state/instances', name)
     const projectFile = (name, file) => join(instance(name), 'project-workspace', file)
     const compose = (name, ...command) => docker('compose', '--env-file', '/dev/null', '--project-name', name, '--file', join(instance(name), 'compose.yaml'), ...command)
@@ -1165,7 +1184,11 @@ test('真实 Docker 原址原布局全量更新写入新工作区，挂载失败
       '--workdir', '/', '--entrypoint', '/bin/sh', image, '-c', 'printf retained >/state/volume-check')
     for (const name of [running, stopped]) {
       write(projectFile(name, 'draft'), '保留现场任务')
-      write(join(instance(name), 'instance.json'), JSON.stringify({ name, project: name, profile: 'web', asset_root: dataRoot, workspace_id: workspaceId }))
+      const id = randomUUID().replaceAll('-', '')
+      const payload = { name, agent_id: 'example', instance_id: id, source_id: 'business:example',
+        project: name, profile: 'web', asset_root: dataRoot, workspace_id: workspaceId, home_directory: join(instance(name), 'dsh-home') }
+      await sql`insert into hep.instances (id, workspace_id, name, agent_id, mode, status, payload)
+        values (${id}, ${workspaceId}, ${name}, 'example', 'managed', 'stopped', ${JSON.stringify(payload)}::jsonb)`.execute(db)
       write(join(instance(name), 'compose.yaml'), JSON.stringify({ services: { dsh: {
         image, network_mode: 'none', pull_policy: 'never', user: `${process.getuid()}:${process.getgid()}`,
         working_dir: '/work', entrypoint: ['/bin/sh', '-c', 'exec sleep 300'], stop_grace_period: '1s',
@@ -1177,14 +1200,14 @@ test('真实 Docker 原址原布局全量更新写入新工作区，挂载失败
     }
     compose(stopped, 'stop')
     const originals = [container(running).Id, container(stopped).Id], previousInode = statSync(dirname(projectFile(running, 'draft'))).ino
-    const update = { ...installArgs, update: true, bundleRoot: replacementMedia('same-layout-next') }
+    const update = { ...installArgs, update: true, bundleRoot: replacementMedia('same-layout-next', { postgres: true }) }
     const unregistered = docker('create', '--network', 'none', '--pull', 'never', '--label', marker,
       '--label', `com.docker.compose.project=${running}`, '--entrypoint', '/bin/sh', image, '-c', 'exit 0')
     await assert.rejects(installDeployment({ ...update, dryRun: true }), /Compose 项目包含未登记为本安装资源的容器/)
     assert.equal(container(running).Id, originals[0])
     docker('rm', unregistered)
 
-    const bad = replacementMedia('same-layout-failed', { failAttach: true })
+    const bad = replacementMedia('same-layout-failed', { failAttach: true, postgres: true })
     await assert.rejects(installDeployment({ ...update, bundleRoot: bad }), /更新失败，已恢复原安装/)
     assert.equal(statSync(dirname(projectFile(running, 'draft'))).ino, previousInode)
     assert.equal(container(running).State.Running, true)
@@ -1195,7 +1218,7 @@ test('真实 Docker 原址原布局全量更新写入新工作区，挂载失败
     assert.ok(!readdirSync(root).some(name => name.startsWith('same-layout-live.backup-')))
 
     const gate = join(root, '.tmp/interrupted-layout/compose-started')
-    const { worker, done } = await pauseBundleUpdate(t, update, gate, 'HEP_TEST_BUNDLE_ATTACH_GATE')
+    const { worker, done } = await pauseBundleUpdate(t, update, gate, 'HEP_TEST_BUNDLE_ATTACH_GATE', 90_000)
     const interim = container(running).Id
     assert.notEqual(interim, restored[0])
     process.kill(-worker.pid, 'SIGKILL')
@@ -1399,10 +1422,18 @@ exec ${quote(process.execPath)} "$(dirname "$0")/platform-update-fixture.mjs" "$
   const context = 'packages/host/hep-context'
   const buildTools = ['build-env', 'build-npm', 'pnpm-lock', 'source-build']
   const exports = Object.fromEntries([...buildTools, 'platform-bundles'].map(name => [`./${name}`, `./build/${name}.mts`]))
+  exports['./postgres-projections'] = './postgres-projections.mts'
+  installRegistryPackages(program)
+  for (const name of ['hep-instances', 'hep-persistence-postgres']) {
+    const file = join(program, 'packages/host', name, 'package.json')
+    const manifest = JSON.parse(readFileSync(file, 'utf8'))
+    write(file, JSON.stringify({ ...manifest, name: `@harness-engineering-platform/${name}` }))
+  }
   repository(program, { '.gitignore': '.hep/state/\nnode_modules/\n',
     [deployToolDirectory + '/install.sh']: '#!/bin/sh\n',
     [deployToolDirectory + '/cli.mts']: 'export {}\n',
     [deployToolDirectory + '/package.json']: JSON.stringify({ name: deployPackage, private: true, exports }),
+    [deployToolDirectory + '/postgres-projections.mts']: `export * from ${JSON.stringify(new URL('../postgres-projections.mts', import.meta.url).href)}\n`,
     [deployToolDirectory + '/platform-support/profile/package.json']: '{}\n',
     [deployToolDirectory + '/platform-support/profile/cordis.patch.yml']: '# 候选托管 Profile\n[]\n',
     [deployToolDirectory + '/platform-support/profile/pnpm-workspace.yaml']: '{}\n',
@@ -2025,6 +2056,12 @@ mkdirSync('lib', { recursive: true }); writeFileSync('lib/client.js', 'export de
   assert.equal(existsSync(join(fresh.dataRoot, '../manager-workspace/.local')), false)
   assert.equal(existsSync(join(fresh.dataRoot, '../manager-workspace/.tmp')), false)
 
+  const postgres = process.env.HEP_TEST_POSTGRES_IMAGE ?? 'postgres:17-alpine'
+  const local = corePostgresPaths(onSite.dataRoot)
+  t.after(() => purgeCorePostgres(local, postgres))
+  setEnvironment({ root: onSite.prefix, entries: ['HEP_DATABASE_URL_FILE=' + local.appUrlFile] })
+  await initializeCorePostgres(onSite.prefix, onSite.dataRoot, postgres)
+  assert.equal((await activateFreshDatabase(onSite.prefix, onSite.dataRoot, postgres)).status, 'activated')
   writeDeploymentLocator(onSite.dataRoot, join(dirname(onSite.prefix), bundlePaths.managerHome))
   const update = { ...onSite, bundleRoot: current.media }
   const preview = await updateBundle({ ...update, dryRun: true })
@@ -2365,17 +2402,17 @@ test('已有标准 Runtime 镜像身份匹配时直接复用，不重复导入�
 })
 
 test('首次安装绑定实际随包镜像，私有 ZIP 暂存复用归档字节，更新保留现场默认', async t => {
-  const path = bundle('default-image-bundle'), prefix = join(root, 'default-image-program')
+  const path = bundle('default-image-bundle')
+  const target = splitOptions(path, join(root, 'default-image-site'))
+  const { prefix, dataRoot: data } = target
   const bundled = runtimeArchiveFixture(join(path, 'image.tar')), source = 'sha256:' + 'e'.repeat(64), onsite = 'sha256:' + 'f'.repeat(64)
-  const dataPath = 'manager-workspace/harness-engineering-platform-data'
+  const dataPath = bundlePaths.data
   const registry = '.hep/state/artifacts/runtime-images/registry.json', fakeBin = join(root, 'default-image-bin'), calls = join(root, 'default-image-calls.jsonl')
   const loaded = join(root, 'default-image-loaded')
   write(join(path, dataPath, 'workspace.json'), '{"schemaVersion":1,"id":"workspace-default-image","legacyRoots":[]}')
   write(join(path, dataPath, registry), JSON.stringify({ schemaVersion: 1, environment: 'source', selected: { id: source }, previousByInstance: {} }))
-  manifest(path, { archive: 'image.tar', tag: 'hep:bundled', id: bundled, fingerprint: 'sha256:' + 'a'.repeat(64), arch: process.arch === 'arm64' ? 'arm64' : 'amd64' })
-  const metadata = JSON.parse(readFileSync(join(path, 'install/manifest.json'), 'utf8'))
-  metadata.data = { sensitive: false }
-  write(join(path, 'install/manifest.json'), JSON.stringify(metadata))
+  freezeFixtureMedia(path, { image: { archive: 'image.tar', tag: 'hep:bundled', id: bundled,
+    fingerprint: 'sha256:' + 'a'.repeat(64), arch: process.arch === 'arm64' ? 'arm64' : 'amd64' } })
   write(join(fakeBin, 'docker'), `#!${process.execPath}
 const fs=require('fs'),a=process.argv.slice(2)
 const loaded=${JSON.stringify(loaded)}
@@ -2398,12 +2435,11 @@ if(a[0]==='image'&&a[1]==='inspect') {
   process.env.PATH = fakeBin + ':' + previous
   delete process.env.HEP_FIXTURE_IMAGE_UNLOADED
   try {
-    const dryRun = install({ ...options(path, prefix), dryRun: true })
+    const dryRun = install({ ...target, dryRun: true })
     assert.equal(dryRun.status, 'planned')
     assert.equal(dryRun.image.loaded, false)
     assert.equal(existsSync(calls), false, '预演只报告计划，不查询或导入镜像')
-    const result = install({ ...options(path, prefix), skipPrepare: true })
-    const data = prefix + '-data'
+    const result = install({ ...target, skipPrepare: true })
     assert.equal(result.image.selected, true)
     assert.equal(result.image.reused, true)
     assert.equal(result.image.loaded, false)
@@ -2421,20 +2457,18 @@ if(a[0]==='image'&&a[1]==='inspect') {
     const nativeCalls = readFileSync(calls, 'utf8').trim().split('\n').map(JSON.parse)
     assert.ok(nativeCalls.some(call => call.args[0] === 'image' && call.args[1] === 'tag'
       && call.node === join(prefix, '.hep/toolchain/installed/node/bin/node') && call.python === join(prefix, '.hep/toolchain/installed/python/bin/python3')), '默认选择API使用已安装运行环境')
-    const oldPrefix = join(root, 'onsite-program'), oldData = oldPrefix + '-data'
-    write(join(oldData, 'workspace.json'), '{"schemaVersion":1,"id":"workspace-onsite","legacyRoots":[]}')
-    write(join(oldData, registry), JSON.stringify({ schemaVersion: 1, environment: 'onsite', selected: { id: onsite }, previousByInstance: {} }))
-    const updatedPrefix = join(root, 'updated-default-image-program')
-    const updated = install({ ...options(path, updatedPrefix), skipPrepare: true, preserveFrom: { prefix: oldPrefix, dataRoot: oldData } })
+    write(join(data, registry), JSON.stringify({ schemaVersion: 1, environment: 'onsite', selected: { id: onsite }, previousByInstance: {} }))
+    const updatedTarget = splitOptions(path, join(root, 'updated-default-image-site'))
+    const updated = install({ ...updatedTarget, skipPrepare: true, preserveFrom: { prefix, dataRoot: data, managerHome: result.managerHome } })
     assert.notEqual(updated.image.selected, true)
-    assert.equal(JSON.parse(readFileSync(join(updatedPrefix + '-data', registry))).selected.id, onsite)
-    const skippedPrefix = join(root, 'skipped-default-image-program')
-    const skipped = install({ ...options(path, skippedPrefix), skipPrepare: true, skipImage: true })
+    assert.equal(JSON.parse(readFileSync(join(updated.dataRoot, registry))).selected.id, onsite)
+    const skippedTarget = splitOptions(path, join(root, 'skipped-default-image-site'))
+    const skipped = install({ ...skippedTarget, skipPrepare: true, skipImage: true })
     assert.notEqual(skipped.image.selected, true)
     assert.equal(skipped.image.loaded, false)
     assert.ok(skipped.warnings.includes('按要求跳过镜像导入'))
-    assert.equal(JSON.parse(readFileSync(join(skippedPrefix + '-data', registry))).selected.id, source)
-    assert.equal(existsSync(join(skippedPrefix + '-data', '.hep/state/artifacts/runtime-images/proofs')), false)
+    assert.equal(JSON.parse(readFileSync(join(skipped.dataRoot, registry))).selected.id, source)
+    assert.equal(existsSync(join(skipped.dataRoot, '.hep/state/artifacts/runtime-images/proofs')), false)
     process.env.HEP_FIXTURE_IMAGE_UNLOADED = '1'
     const zipScratch = join(root, '.tmp/work/bootstrap-zip-abcdefgh')
     mkdirSync(zipScratch, { recursive: true, mode: 0o700 })
@@ -2443,7 +2477,7 @@ if(a[0]==='image'&&a[1]==='inspect') {
     chmodSync(media, 0o700)
     mkdirSync(installerScratch, { mode: 0o700 })
     process.env.TMPDIR = installerScratch
-    const input = options(media, join(root, 'imported-default-image-program'))
+    const input = splitOptions(media, join(root, 'imported-default-image-site'))
     const imported = await installDeployment({ ...input, skipPrepare: true })
     assert.equal(imported.image.loaded, true)
     assert.equal(imported.image.reused, undefined)
@@ -2461,7 +2495,7 @@ if(a[0]==='image'&&a[1]==='inspect') {
     })
     syncBuiltinESMExports()
     try {
-      const fallback = options(media, join(root, 'cross-device-image-program'))
+      const fallback = splitOptions(media, join(root, 'cross-device-image-site'))
       await installDeployment({ ...fallback, skipPrepare: true })
       const copy = join(images(fallback.dataRoot), archiveSha256 + '.tar')
       assert.ok(acrossDevices.mock.calls.some(call => call.arguments[0] === unpackedArchive))
