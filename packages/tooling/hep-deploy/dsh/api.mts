@@ -156,7 +156,7 @@ function linkBusinessSources(root: string, target: string, replaced: ReadonlySet
   }
 }
 
-function projectBusinessInputs(root: string, dataRoot: string, target: string): boolean {
+function businessInputProjection(root: string, dataRoot: string) {
   const projected = new Map<string, { sourcePath: string; sha256: string }>()
   const roots = businessPluginRoots(root)
   const packages = roots.flatMap(({ candidate }) =>
@@ -182,6 +182,11 @@ function projectBusinessInputs(root: string, dataRoot: string, target: string): 
       replaced.add(path)
     }
   }
+  return { packages, projected, replaced }
+}
+
+function projectBusinessInputs(root: string, dataRoot: string, target: string): boolean {
+  const { packages, projected, replaced } = businessInputProjection(root, dataRoot)
   if (!replaced.size) return false
   linkBusinessSources(root, target, replaced)
   for (const [path, { sourcePath, sha256 }] of projected) {
