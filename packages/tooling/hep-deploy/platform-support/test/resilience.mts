@@ -4,7 +4,6 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { parseArgs } from 'node:util'
-import { nativeRetryScenarioTimeoutMs } from '../../../../../tests/support/resilience-program.mts'
 import { inspectImage } from '../../image.mts'
 
 const program = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../..')
@@ -18,18 +17,18 @@ const cases = {
   'module-start': { command: () => testCommand(modules, '可选条目') },
   'async-reject': { command: () => testCommand(modules, '异步事件') },
   'mcp-upstream': { command: () => testCommand('tests/platform/hep-mcp/mcp-contracts.test.mjs', 'C-EXT-0[34]|合同探测区分'), requiresBuild: true },
-  // 多次真实容器切换和回退完成后，还需回收两个实例和独立数据库。
-  'optional-plugin': { command: () => testCommand('packages/tooling/hep-deploy/platform-support/test/resilience-plugins.test.mts'), timeout: 1_500_000, requiresBuild: true },
+  // 原生场景在各操作内限时，整个测试进程须等操作回执和资源清理完成。
+  'optional-plugin': { command: () => testCommand('packages/tooling/hep-deploy/platform-support/test/resilience-plugins.test.mts'), timeout: 0, requiresBuild: true },
   'model-429': { command: () => testCommand('packages/tooling/hep-deploy/platform-support/plugin/test/resilience-native.test.mjs'),
-    timeout: nativeRetryScenarioTimeoutMs + 20_000, env: { HEP_RESILIENCE_NATIVE: '1' }, requiresBuild: true },
-  'supervisor-restart': { command: () => testCommand('packages/tooling/hep-deploy/platform-support/test/resilience-supervisor.test.mts'), timeout: 450_000, requiresBuild: true },
+    timeout: 0, env: { HEP_RESILIENCE_NATIVE: '1' }, requiresBuild: true },
+  'supervisor-restart': { command: () => testCommand('packages/tooling/hep-deploy/platform-support/test/resilience-supervisor.test.mts'), timeout: 0, requiresBuild: true },
   'evidence-disk': {
     command: (fixture: string) => ['unshare', '--user', '--map-root-user', '--mount', '--propagation', 'private',
       'sh', '-eu', '-c',
       'mount -t tmpfs -o size=64k,mode=0700,nosuid,nodev tmpfs "$1"; shift; exec "$@"',
       'hep-resilience', fixture, ...testCommand(modules, 'ENOSPC')],
   },
-  'postgres-offline': { command: () => testCommand('packages/tooling/hep-deploy/platform-support/test/resilience-postgres.test.mts'), timeout: 420_000, requiresBuild: true },
+  'postgres-offline': { command: () => testCommand('packages/tooling/hep-deploy/platform-support/test/resilience-postgres.test.mts'), timeout: 0, requiresBuild: true },
 } as const
 
 type Scenario = keyof typeof cases

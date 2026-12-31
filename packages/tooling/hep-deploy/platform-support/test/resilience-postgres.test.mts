@@ -18,7 +18,8 @@ import { importInstances } from '@harness-engineering-platform/hep-persistence-p
 import { planInstanceImport } from '@harness-engineering-platform/hep-persistence-postgres/instance-import-source'
 import { readUpdateActivity } from '../../update-activity.mts'
 import { activateBusinessControl, importBusinessControl, loadBusinessAuthority, planBusinessControlImport } from '../store/business-control.mts'
-import { offlinePrepareTimeoutMs, prepareResilienceWorkspace, resilienceWorkspacePaths } from '../../../../../tests/support/resilience-program.mts'
+import { foregroundReadyTimeoutMs } from '../../platform-readiness.mts'
+import { prepareResilienceWorkspace, resilienceWorkspacePaths } from '../../../../../tests/support/resilience-program.mts'
 
 const source = fileURLToPath(new URL('../../../../../', import.meta.url))
 const { activateInstanceDatabase, saveInstance } = createPostgresRegistry(source)
@@ -146,7 +147,7 @@ async function conversation(rpc: ReturnType<typeof platformRequests>, home: stri
   await observe(async () => existsSync(file) && readFileSync(file, 'utf8').includes(conversationAnswer), 15_000)
 }
 
-test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理写入返回明确错误', { timeout: 380_000 }, async t => {
+test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理写入返回明确错误', async t => {
   const root = mkdtempSync(join(tmpdir(), 'hep-resilience-postgres-'))
   const sourceProgram = resolve(process.env.HARNESS_PROGRAM_ROOT || source)
   const { program, data, home, business, managerWorkspace } = resilienceWorkspacePaths(root, dirname(sourceProgram))
@@ -203,7 +204,7 @@ test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理�
   await once(upstream, 'listening')
   prepareResilienceWorkspace(root, sourceProgram)
   prepareWorkspace(data, home, id, gateway, tcpAddress(upstream))
-  const prepare = spawnSync(launcher, ['prepare', '--offline', '--use-prebuilt'], { env, encoding: 'utf8', timeout: offlinePrepareTimeoutMs })
+  const prepare = spawnSync(launcher, ['prepare', '--offline', '--use-prebuilt'], { env, encoding: 'utf8' })
   assert.equal(prepare.status, 0, [prepare.error?.message, prepare.stderr].filter(Boolean).join('\n'))
   initialized = true
   await seedDatabase(program, data, postgres, image)
@@ -224,7 +225,7 @@ test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理�
         healthProbe = String((error as Error).cause ?? error)
         return false
       })
-    }, 90_000).catch(error => {
+    }, foregroundReadyTimeoutMs).catch(error => {
       const path = workspaceLocalPath(data, 'platform-service', 'platform.log')
       const serverLog = existsSync(path) ? readFileSync(path, 'utf8').slice(-3000) : ''
       throw new Error(`${error.message}（${Math.round(performance.now() - launchedAt)} ms，${healthProbe}）\n${runtimeLog}\n${serverLog}`, { cause: error })

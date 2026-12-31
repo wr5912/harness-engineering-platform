@@ -14,7 +14,8 @@ import { expectedImage, inspectImage, verifySharedRuntimeImage } from '../../ima
 import { platformEnvPath, setEnvironment } from '../../../../host/hep-context/contracts/environment.ts'
 import { managedState, systemdUserEnvironment, workspaceAutostartService } from '../../platform-lifecycle.mts'
 import { platformEntryProjectionPath } from '../../../../host/hep-context/contracts/platform-entry.ts'
-import { offlinePrepareTimeoutMs, prepareResilienceWorkspace, resilienceWorkspacePaths } from '../../../../../tests/support/resilience-program.mts'
+import { foregroundReadyTimeoutMs } from '../../platform-readiness.mts'
+import { prepareResilienceWorkspace, resilienceWorkspacePaths } from '../../../../../tests/support/resilience-program.mts'
 
 const program = fileURLToPath(new URL('../../../../../', import.meta.url)).replace(/\/$/, '')
 const instancePort = 17881
@@ -130,7 +131,7 @@ test('systemd 在五秒内恢复平台，已运行 DSH 实例保持原进程', a
   unit = workspaceAutostartService(dataRoot)
   unitFile = join(homedir(), '.config/systemd/user', unit)
   assert.equal(existsSync(unitFile), false)
-  cli(['prepare', '--offline', '--use-prebuilt'], offlinePrepareTimeoutMs)
+  cli(['prepare', '--offline', '--use-prebuilt'], 0)
   cli(['autostart', 'enable'])
   const unitText = readFileSync(unitFile, 'utf8')
   assert.ok(unitText.includes(dataRoot) && unitText.includes(`HARNESS_MANAGER_DSH_HOME=${home}`))
@@ -166,7 +167,7 @@ test('systemd 在五秒内恢复平台，已运行 DSH 实例保持原进程', a
   const healthy = () => fetch(url + 'healthz', { signal: AbortSignal.timeout(300) }).then(response => response.ok, () => false)
   const platformReady = async () => managedState(dataRoot, privateProgram)?.phase === 'running' && await healthy()
   checked(systemctl('start', unit), '启动隔离 systemd 单元')
-  assert.ok(await observe(platformReady, 120_000), '隔离 systemd 单元未完成首次启动')
+  assert.ok(await observe(platformReady, foregroundReadyTimeoutMs), '隔离 systemd 单元未完成首次启动')
   const previous = managedState(dataRoot, privateProgram)
   assert.ok(previous && isOwned(previous.pid), '仅允许故障注入本次测试单元的子进程')
   const projection = () => JSON.parse(readFileSync(platformEntryProjectionPath(dataRoot), 'utf8'))

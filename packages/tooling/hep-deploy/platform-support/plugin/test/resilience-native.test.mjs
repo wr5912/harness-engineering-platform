@@ -9,7 +9,8 @@ import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { nativeRetryScenarioTimeoutMs, offlinePrepareTimeoutMs, prepareResilienceWorkspace, resilienceWorkspacePaths } from '../../../../../../tests/support/resilience-program.mts'
+import { foregroundReadyTimeoutMs } from '../../../platform-readiness.mts'
+import { prepareResilienceWorkspace, resilienceWorkspacePaths } from '../../../../../../tests/support/resilience-program.mts'
 import { setTimeout as delay } from 'node:timers/promises'
 
 const program = fileURLToPath(new URL('../../../../../../', import.meta.url))
@@ -41,7 +42,7 @@ async function observe(read, signal, diagnostic) {
 }
 
 test('429 后 DSH 原生重试，管理会话显示运行状态并呈现固定回复',
-  { skip: process.env.HEP_RESILIENCE_NATIVE !== '1', timeout: nativeRetryScenarioTimeoutMs }, async t => {
+  { skip: process.env.HEP_RESILIENCE_NATIVE !== '1' }, async t => {
   const bufferedReply = Promise.withResolvers()
   const observedRequests = []
   const chunk = (delta, finish_reason) => JSON.stringify({ id: 'fixture', object: 'chat.completion.chunk', created: 1, model,
@@ -121,7 +122,7 @@ test('429 后 DSH 原生重试，管理会话显示运行状态并呈现固定�
     provider: ${provider}
     model: ${model}
 `)
-  const prepare = spawnSync(launcher, ['prepare', '--offline', '--use-prebuilt'], { cwd: privateProgram, env, encoding: 'utf8', timeout: offlinePrepareTimeoutMs })
+  const prepare = spawnSync(launcher, ['prepare', '--offline', '--use-prebuilt'], { cwd: privateProgram, env, encoding: 'utf8' })
   assert.equal(prepare.status, 0, prepare.error?.message ?? prepare.stderr)
   const child = spawn(launcher, ['start', '--foreground', '--host', '127.0.0.1', '--port', String(platformPort), '--public-url', base],
     { env, stdio: ['ignore', 'pipe', 'pipe'] })
@@ -132,7 +133,7 @@ test('429 后 DSH 原生重试，管理会话显示运行状态并呈现固定�
     assert.equal(child.exitCode, null, errorLog)
     try { return (await fetch(base + 'healthz', { signal: AbortSignal.timeout(350) })).ok }
     catch { return false }
-  }, AbortSignal.timeout(35_000), () => `管理平台健康入口超时：${errorLog}`)
+  }, AbortSignal.timeout(foregroundReadyTimeoutMs), () => `管理平台健康入口超时：${errorLog}`)
 
   const login = await fetch(base + 'login', { method: 'POST', redirect: 'manual', headers: { origin }, body: new URLSearchParams(account) })
   assert.equal(login.status, 303)
@@ -153,7 +154,7 @@ test('429 后 DSH 原生重试，管理会话显示运行状态并呈现固定�
   assert.equal(accepted.accepted, true)
   const session = async () => (await native('session/list', { args: { _request: {} } })).items.find(item => item.sessionId === sessionId)
   await observe(async () => observedRequests.includes(200) && (await session())?.running, AbortSignal.timeout(20_000),
-    () => `原生重试或运行状态等待超时，模拟上游收到响应序列 ${JSON.stringify(observedRequests)}`)
+    () => `原生重试或运行状态等待超时，模拟上游响应 ${JSON.stringify(observedRequests)}\n${errorLog}`)
   assert.equal(observedRequests[0], 429)
   bufferedReply.resolve()
   const view = join(home, 'storages/session_projcache/sessions', sessionId + '.json')

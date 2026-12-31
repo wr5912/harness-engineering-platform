@@ -6,9 +6,6 @@ import { nativeManagementPackages, nativePlugins, platformSupportSources, progra
 import { contract as directoryContract, workspaceDirectoryLayout } from '../../packages/host/hep-context/contracts/directory-layout.ts'
 
 const source = fileURLToPath(new URL('../../', import.meta.url))
-// 离线 prepare 内部的镜像同步有 120 秒预算，测试的准备阶段要等到实际回执。
-export const offlinePrepareTimeoutMs = 150_000
-export const nativeRetryScenarioTimeoutMs = offlinePrepareTimeoutMs + 90_000
 
 function projectPackageDependencies(program: string, sourceRoot: string, packages: Set<string>) {
   const privatePackages = new Map([...packages].map(path => [realpathSync(join(sourceRoot, path)), join(program, path)]))
@@ -155,6 +152,7 @@ function linkPreparedRuntimeTools(program: string, sourceRoot: string) {
   const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
   const prepared = join('.hep/state/deploy-platform-assets', arch)
   const tools = [
+    ...['dsh', 'node', 'pnpm', 'python', 'standard-node'].map(name => join('.hep/toolchain/installed', name)),
     ...['dsh', 'node', 'pnpm', 'python', 'prepared.json', 'standard-node'].map(name => join(prepared, name)),
     join('.hep/state/lfx-runtime', arch, 'python'),
   ]
