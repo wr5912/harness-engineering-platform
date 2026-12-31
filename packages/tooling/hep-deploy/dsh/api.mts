@@ -1,9 +1,10 @@
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, globSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, globSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { standardNodeModulesRoot } from '../standard-dependencies.mts'
 import { businessBuilds, managedBusinessOutputs, workspaceCandidates } from '../business-build.mts'
+import { businessArtifacts } from '../agent/artifact-groups.mts'
 import { nativeHarnessBundle, readHarnessDeclaration } from '../../../host/hep-assets/contracts/harness-runtime-config.ts'
 import { validateAuthoredBusinessHarness } from '../../../host/hep-assets/contracts/business-asset-contract.ts'
 import { preparedBuildNpm } from '../build/build-npm.mts'
@@ -145,7 +146,9 @@ function linkBusinessSources(root: string, target: string, replaced: ReadonlySet
   }
   for (const directory of directories) {
     mkdirSync(join(target, directory), { recursive: true })
-    for (const name of readdirSync(join(root, directory))) {
+    const source = join(root, directory)
+    if (replaced.has(directory) || !existsSync(source)) continue
+    for (const name of readdirSync(source)) {
       if (name === '.git' || name === '.local' || name === '.tmp') continue
       const path = join(directory, name)
       if (!directories.has(path) && !replaced.has(path)) symlinkSync(join(root, path), join(target, path))
@@ -153,28 +156,41 @@ function linkBusinessSources(root: string, target: string, replaced: ReadonlySet
   }
 }
 
-function projectBusinessOutputs(root: string, dataRoot: string, target: string): boolean {
-  const outputs = new Map<string, { sourcePath: string; sha256: string }>()
+function projectBusinessInputs(root: string, dataRoot: string, target: string): boolean {
+  const projected = new Map<string, { sourcePath: string; sha256: string }>()
   const roots = businessPluginRoots(root)
   const packages = roots.flatMap(({ candidate }) =>
     businessBuilds(join(root, candidate)).map(({ directory }) => join(candidate, directory)))
-  if (!packages.length) return false
   const replaced = new Set(packages.map(path => join(path, 'node_modules')))
   for (const { candidate, plugins } of roots) {
-    for (const [file, entry] of managedBusinessOutputs(join(root, candidate), dataRoot)) {
+    const harness = join(root, candidate)
+    const artifacts = businessArtifacts(harness, dataRoot)
+    for (const [file, entry] of managedBusinessOutputs(harness, dataRoot)) {
       const path = join(candidate, file)
       const [plugin] = relative(plugins, path).split('/')
-      outputs.set(path, entry)
+      const artifact = artifacts.get(file)
+      if (artifact && artifact.sha256 !== entry.sha256) throw Error(`业务制品与同一文件的编译输出摘要不同：${path}`)
+      projected.set(path, entry)
       replaced.add(join(plugins, plugin, 'lib'))
     }
+    for (const [file, entry] of artifacts) {
+      const path = join(candidate, file)
+      const [plugin, directory] = relative(plugins, path).split('/')
+      const replacedLibrary = directory === 'lib' && replaced.has(join(plugins, plugin, directory))
+      if (projected.has(path) || !replacedLibrary && lstatSync(join(root, path), { throwIfNoEntry: false })?.isFile()) continue
+      projected.set(path, entry)
+      replaced.add(path)
+    }
   }
+  if (!replaced.size) return false
   linkBusinessSources(root, target, replaced)
-  for (const [path, { sourcePath, sha256 }] of outputs) {
+  for (const [path, { sourcePath, sha256 }] of projected) {
     const file = join(target, path)
     mkdirSync(dirname(file), { recursive: true })
     copyFileSync(sourcePath, file)
-    if (sha256File(file) !== sha256) throw Error(`业务插件生成文件在投影期间变化：${path}`)
+    if (sha256File(file) !== sha256) throw Error(`业务制品在类型检查投影期间变化：${path}`)
   }
+  if (!packages.length) return true
   const npm = preparedBuildNpm()
   for (const path of packages) {
     // 类型检查重用已缓存的锁定依赖，构建脚本只在制品准备入口执行。
@@ -198,7 +214,7 @@ function compileBusiness(
   try {
     let source = root
     if (temporary && dataRoot) {
-      try { source = projectBusinessOutputs(root, dataRoot, temporary) ? temporary : root }
+      try { source = projectBusinessInputs(root, dataRoot, temporary) ? temporary : root }
       catch (error) {
         return [{ path: root, message: error instanceof Error ? error.message : String(error) }]
       }
