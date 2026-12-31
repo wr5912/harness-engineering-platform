@@ -5,7 +5,7 @@ import { dirname, join, relative } from 'node:path'
 import { tmpdir } from 'node:os'
 import { execFileSync, spawnSync } from 'node:child_process'
 import test from 'node:test'
-import { collectPnpm, collectPython, prepareLfxRuntime, preparePlatformResources, prepareRuntimeImage, replacePlatformResources, selectRuntimePython } from '../prepare.mts'
+import { collectPnpm, collectPython, preparedStandardNodeResources, prepareLfxRuntime, preparePlatformResources, prepareRuntimeImage, replacePlatformResources, selectRuntimePython } from '../prepare.mts'
 import { assertAgentResourceLayout, releasePlan } from '../release-config.mts'
 import { bundledGlibcWarnings } from '../fsutil.mts'
 import { command, fixture, write } from './agent-fixture.mjs'
@@ -25,6 +25,18 @@ import { contract, temporaryGcRulesFor } from '../../../host/hep-context/contrac
 
 const currentPlugins = 'dsh-home/profiles/web/harness-bundle/plugins'
 const weatherPlugin = `${currentPlugins}/weather`
+
+test('标准 Node 缓存按 Runtime 镜像、架构及构建指纹复用', t => {
+  const { root } = fixture(t), target = join(root, 'standard-node'), nodeModules = join(target, 'node_modules')
+  const image = { id: 'sha256:' + '1'.repeat(64), arch: 'amd64', fingerprint: 'sha256:' + '2'.repeat(64) }
+  write(join(target, 'image.json'), JSON.stringify({ imageId: image.id, arch: image.arch, fingerprint: image.fingerprint }))
+  assert.equal(preparedStandardNodeResources(target, image), undefined)
+  mkdirSync(nodeModules)
+  assert.deepEqual(preparedStandardNodeResources(target, image), { root: target, nodeModules })
+  assert.equal(preparedStandardNodeResources(target, { ...image, id: 'sha256:' + '3'.repeat(64) }), undefined)
+  assert.equal(preparedStandardNodeResources(target, { ...image, arch: 'arm64' }), undefined)
+  assert.equal(preparedStandardNodeResources(target, { ...image, fingerprint: 'sha256:' + '4'.repeat(64) }), undefined)
+})
 
 test('预制业务制品核对实际介质输入，完整准备复用已安装回执并忽略无 Harness 的插件', async t => {
   const f = fixture(t), packagedPlugin = `agents/alpha/${weatherPlugin}`

@@ -197,12 +197,23 @@ export function collectPython(python: string, target: string): { version: string
 }
 
 /** 标准镜像的业务依赖也是宿主编译的类型来源，不能用 DSH 自身依赖替代。 */
+type StandardNodeImage = { id: string; arch: string; fingerprint?: string }
+const standardNodeReceipt = (image: StandardNodeImage) => JSON.stringify({ imageId: image.id, arch: image.arch, fingerprint: image.fingerprint })
+
+export function preparedStandardNodeResources(target: string, image: StandardNodeImage) {
+  const receipt = join(target, 'image.json'), nodeModules = join(target, 'node_modules')
+  if (existsSync(receipt) && readFileSync(receipt, 'utf8') === standardNodeReceipt(image) && existsSync(nodeModules)) {
+    return { root: target, nodeModules }
+  }
+}
+
 export async function prepareStandardNodeResources(input: { programRoot: string; arch: Arch; imageArchive?: string; target?: string; dataRoot?: string; imageId?: string; archiveSha256?: string }, hooks: AgentPackageHooks = {}) {
   const archive = input.imageArchive ?? workspaceLocalPath(input.programRoot, 'runtime-images', input.arch, 'dsh-runtime.tar')
   let image = await prepareRuntimeImage(input.programRoot, input.arch, archive, undefined, hooks, input.dataRoot, input.imageId, input.archiveSha256)
   const target = input.target ?? dirname(standardNodeModulesRoot(input.programRoot, input.arch))
-  const marker = JSON.stringify({ imageId: image.id, arch: image.arch, fingerprint: image.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'] })
-  if (existsSync(join(target, 'image.json')) && readFileSync(join(target, 'image.json'), 'utf8') === marker && existsSync(join(target, 'node_modules'))) return { root: target, nodeModules: join(target, 'node_modules') }
+  const identity = { id: image.id, arch: image.arch, fingerprint: image.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'] }
+  const prepared = preparedStandardNodeResources(target, identity)
+  if (prepared) return prepared
   let local
   try { local = inspectImage(image.id) } catch { /* 归档尚未导入当前打包机。 */ }
   if (!local) image = loadImageArchive(archive, { id: image.id, arch: input.arch })
@@ -213,7 +224,7 @@ export async function prepareStandardNodeResources(input: { programRoot: string;
     const container = run('docker', ['create', '--network', 'none', '--entrypoint', 'true', image.id]).trim()
     try { await agentCommand('docker', ['cp', `${container}:/opt/dsh-standalone/dependencies/node_modules`, join(staging, 'node_modules')], { signal: hooks.signal }) }
     finally { run('docker', ['rm', container]) }
-    writeFileSync(join(staging, 'image.json'), JSON.stringify({ imageId: image.id, arch: image.arch, fingerprint: image.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'] }))
+    writeFileSync(join(staging, 'image.json'), standardNodeReceipt(identity))
     replaceWorkspaceDirectory(input.programRoot, staging, target)
     return { root: target, nodeModules: join(target, 'node_modules') }
   } finally { rmSync(staging, { recursive: true, force: true }) }
