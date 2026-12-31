@@ -5,7 +5,7 @@ import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
 import { temporaryDirectory } from '../../../../tests/support/testkit.mts'
-import { managedPluginDependencies, verifyFixedBusinessRuntimeImage } from './evaluation-execution-plugins.mts'
+import { managedPluginDependencies, verifyFixedBusinessRuntimeImage, verifyLegacyMcpClosure } from './evaluation-execution-plugins.mts'
 import { apply as applyJudgeGuard } from './evaluation-judge-guard.mjs'
 import { managedInstanceEnvironment, managedLaunchComposeEnvironment } from './managed-instance-environment.mts'
 import { prepareManagedWebProfile, renderManagedLaunch } from './managed-launch-assembly.mts'
@@ -26,7 +26,7 @@ function dependencyFixture(t) {
   const calls = join(root, 'calls.jsonl'), response = join(root, 'response.json')
   put(join(bin, 'docker'), `#!${process.execPath}
 import { appendFileSync, readFileSync } from 'node:fs'
-appendFileSync(${JSON.stringify(calls)}, JSON.stringify(process.argv.slice(2)) + '\\n')
+appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ args: process.argv.slice(2), input: readFileSync(0, 'utf8') }) + '\\n')
 process.stdout.write(readFileSync(${JSON.stringify(response)}, 'utf8'))
 `, { mode: 0o700 })
   t.mock.property(process, 'env', { PATH: bin + ':' + process.env.PATH, HOME: root, DOCKER_HOST: 'unix://' + join(root, 'no-docker.sock') })
@@ -36,19 +36,27 @@ process.stdout.write(readFileSync(${JSON.stringify(response)}, 'utf8'))
     plugin: (name, value) => put(join(managed, name, 'package.json'), JSON.stringify(value)) }
 }
 
-test('标准 Runtime 依赖探针固定镜像、无网络、只读且保留失败归属', t => {
+function checkImageProbe({ args, input }, module = true) {
+  for (const [name, value] of [['--network', 'none'], ['--pull', 'never'], ['--entrypoint', 'node'], ['--cap-drop', 'ALL']]) {
+    assert.equal(args[args.indexOf(name) + 1], value)
+  }
+  for (const flag of ['--interactive', '--read-only', 'no-new-privileges', image]) assert.ok(args.includes(flag))
+  for (const flag of ['--mount', '-v', '--volume']) assert.ok(!args.includes(flag))
+  assert.equal(args[args.indexOf('--input-type=module') + 1], '-')
+  const source = /data:text\/javascript;base64,([A-Za-z0-9+/=]+)"/.exec(input)?.[1]
+  if (module) assert.deepEqual(Buffer.from(source, 'base64'), readFileSync(join(adapter, 'runtime-packages.mjs')))
+  else assert.equal(source, undefined)
+}
+
+test('标准 Runtime 依赖探针在镜像内读取依赖并保留失败归属', t => {
   const f = dependencyFixture(t)
   f.plugin('dsh-voice-hub', { dependencies: { 'pinyin-pro': '^3.29.4', 'sherpa-onnx-node': '^1.13.6' } })
   f.reply({ 'dsh-voice-hub': [] })
   assert.deepEqual(f.probe(), [])
   const [call] = f.recorded()
-  for (const [name, value] of [['--network', 'none'], ['--pull', 'never'], ['--entrypoint', 'node']]) {
-    assert.equal(call[call.indexOf(name) + 1], value)
-  }
-  assert.ok(call.includes('--read-only'))
-  assert.ok(call.includes(image))
-  assert.match(call.at(-2), /runtimeInstallationClosure\(\)/)
-  assert.deepEqual(JSON.parse(call.at(-1)), { 'dsh-voice-hub': { 'pinyin-pro': '^3.29.4', 'sherpa-onnx-node': '^1.13.6' } })
+  checkImageProbe(call)
+  assert.match(call.input, /runtimeInstallationClosure\(\)/)
+  assert.deepEqual(JSON.parse(call.args.at(-1)), { 'dsh-voice-hub': { 'pinyin-pro': '^3.29.4', 'sherpa-onnx-node': '^1.13.6' } })
   assert.equal(existsSync(join(f.managed, 'dsh-voice-hub/node_modules')), false)
   f.reply({})
   assert.throws(() => f.probe(), /标准 Runtime 插件依赖回执无效/)
@@ -70,11 +78,25 @@ test('固定业务宿主制品由目标镜像的原生 DSH 判定兼容性', t =
   f.reply({ runtimeVersion: '0.4.0-rc.1', requirements: manifest.peerDependencies })
   assert.throws(() => verifyFixedBusinessRuntimeImage(f.root, fixed.sha256, image), /DSH 0\.4\.0-rc\.1 不兼容.*--business-runtime-bundle current/)
   const [call] = f.recorded()
-  assert.ok(call.includes(image))
-  assert.match(call.at(-2), /evaluatePluginCompatibility/)
-  assert.deepEqual(JSON.parse(call.at(-1)), manifest)
+  checkImageProbe(call, false)
+  assert.match(call.input, /evaluatePluginCompatibility/)
+  assert.deepEqual(JSON.parse(call.args.at(-1)), manifest)
   f.reply(null)
   assert.doesNotThrow(() => verifyFixedBusinessRuntimeImage(f.root, fixed.sha256, image))
+})
+
+test('固定来源的 MCP 依赖预检复用镜像内安装闭包', t => {
+  const f = dependencyFixture(t)
+  put(join(f.managed, 'mcp-manager/index.mjs'), "runtimeRequire('@modelcontextprotocol/node')\n", { mode: 0o600 })
+  const contract = { ...f.contract, source_ref: 'git:' + 'a'.repeat(40) }
+  f.reply([])
+  assert.doesNotThrow(() => verifyLegacyMcpClosure(contract, image))
+  const [call] = f.recorded()
+  checkImageProbe(call)
+  assert.match(call.input, /runtimePackages\.installationClosure/)
+  assert.equal(call.args.at(-1), '@modelcontextprotocol/node')
+  f.reply(['@modelcontextprotocol/node:toNodeHandler'])
+  assert.throws(() => verifyLegacyMcpClosure(contract, image), /无法加载固定来源.*toNodeHandler/)
 })
 
 test('缺失必需依赖拒绝启动，宿主目录和参数均不能替代标准镜像', t => {

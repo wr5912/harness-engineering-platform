@@ -2,8 +2,9 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join } from 'node:path'
 import test from 'node:test'
+import { createSdkWorkspaceLayout } from '../../../../tests/support/sdk-workspace.mjs'
 import { bindPlatformEntry } from '../../../host/hep-context/contracts/platform-entry.ts'
 import { loadDeleteState, removeDeletedRegistration } from './managed-instance-delete-state.mts'
 import { managedInstanceEnvironment } from './managed-instance-environment.mts'
@@ -13,8 +14,7 @@ import { ensureTarget } from './prepare-verification-home.mjs'
 import { readModelPolicy } from './run-record-policy.mts'
 
 const yaml = createRequire(new URL('../../../tooling/hep-deploy/platform-support/plugin/package.json', import.meta.url))('js-yaml')
-const program = resolve(import.meta.dirname, '../../../..')
-const asset = 'fixture-asset', name = 'zz-test-profile-seed', workspace = 'workspace-profile-seed'
+const asset = 'fixture-asset', name = 'zz-test-profile-seed', workspace = 'workspace-fixture-sdk'
 const project = 'hep-' + workspace + '-' + name, publicEntry = 'https://platform.example.invalid/tenant/'
 const sourceKind = 'business:' + asset
 const legacyBundle = '@deepseek-ai/dsh-experimental-schedule-bundle'
@@ -28,8 +28,9 @@ const write = (path, value) => {
 }
 
 function fixture(t, live, existing) {
-  const repository = mkdtempSync(join(tmpdir(), 'hep-managed-profile-seed-'))
-  t.after(() => rmSync(repository, { recursive: true, force: true }))
+  const root = mkdtempSync(join(tmpdir(), 'hep-managed-profile-seed-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { data: repository, program } = createSdkWorkspaceLayout(root)
   const environment = Object.fromEntries(['HEP_TEST_INSTANCE_REGISTRY', 'HARNESS_INSTANCE_STATE_ROOT', 'XDG_STATE_HOME']
     .map(name => [name, process.env[name]]))
   delete process.env.HARNESS_INSTANCE_STATE_ROOT
@@ -46,7 +47,6 @@ function fixture(t, live, existing) {
   const profile = join(managed, profileName), seed = join(managed, seedName)
   const homeProfile = join(home, 'profiles/web/package.json'), homePatch = join(home, 'profiles/web', patchName)
   const manifestPath = join(directory, 'instance.json')
-  write(join(repository, 'workspace.json'), { schemaVersion: 1, id: workspace, legacyRoots: [] })
   write(join(repository, 'config/sites.json'), { assistant: '/assistant/', platform: '/tenant/' })
   write(join(repository, 'config/business-model-default.json'), { schema_version: '1.2',
     default: { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'off' } })
@@ -62,19 +62,21 @@ function fixture(t, live, existing) {
   const receipt = existing ? { name, project, asset_root: repository, workspace_id: workspace, source_id: sourceKind,
     agent_id: asset, mode: 'verification', port: 18511, profile: 'web', instance_id: 'a'.repeat(32), home_directory: home } : null
   if (receipt) {
+    mkdirSync(join(directory, 'project-workspace/.tmp'), { recursive: true })
+    write(join(directory, 'project-workspace-source.json'), { agent_id: asset, candidate_source_root: null, project_path: null })
     write(homePatch, retainedSettings)
     write(homeProfile, readFileSync(profile))
     write(manifestPath, receipt)
   }
   const imageId = 'sha256:' + '1'.repeat(64)
-  const contract = { agent_id: asset, source_id: sourceKind, source_kind: 'business', preset_id: asset,
+  const contract = { harness_schema_version: '3.0', agent_id: asset, source_id: sourceKind, source_kind: 'business', preset_id: asset,
     image: { local_image_tag: 'hep:fixture', image_id: imageId }, model_policy: readModelPolicy(repository, asset),
     workspace: join(repository, 'source/workspace'), presets: join(repository, 'source/presets'), managed,
     profile_manifest: profile, patch: '/opt/dsh-managed/main.patch.yml',
     evaluation_patch: '/opt/dsh-adapter/evaluation-registry.patch.yml' }
   const plan = { repository, directory, name, project, mode: 'verification', port: 18511, contract, imageId, current: receipt,
     basePath: '/assistant/', workspacePath: '/work/harness/workspace', requiredEnvironment: [], runtimeEnvironmentNames: [] }
-  return { directory, file, profile, seed, home, homeProfile, homePatch, manifestPath, plan, bundles }
+  return { program, directory, file, profile, seed, home, homeProfile, homePatch, manifestPath, plan, bundles }
 }
 
 test('命名 HOME 仅在显式迁移且复制了实际文件时切换到 bind', t => {
@@ -91,7 +93,7 @@ test('命名 HOME 仅在显式迁移且复制了实际文件时切换到 bind', 
 
 test('同名重建保留 bind HOME、会话、外部链接和权限，拒绝以软链替代 Profile', t => {
   const f = fixture(t, false, false)
-  materializeManagedInstance(program, f.plan)
+  materializeManagedInstance(f.program, f.plan)
   const first = readFileSync(f.manifestPath)
   const profileRoot = join(f.home, 'profiles'), old = join(f.home, 'profiles-saved')
   const session = join(f.home, 'storages/session.json'), external = join(f.plan.repository, 'outside-home')
@@ -108,15 +110,15 @@ test('同名重建保留 bind HOME、会话、外部链接和权限，拒绝以�
   assert.equal(statSync(dirname(f.homeProfile)).uid, statSync(f.home).uid)
   renameSync(profileRoot, old)
   symlinkSync(external, profileRoot)
-  assert.throws(() => materializeManagedInstance(program, { ...f.plan, current: JSON.parse(first) }), /受控目录不是普通目录/)
+  assert.throws(() => materializeManagedInstance(f.program, { ...f.plan, current: JSON.parse(first) }), /受控目录不是普通目录|登记目录须为实体目录/)
   assert.deepEqual(readFileSync(f.manifestPath), first)
   assert.ok(!existsSync(join(external, 'web')))
   unlinkSync(profileRoot)
   renameSync(old, profileRoot)
   const originalIdentity = JSON.parse(first).instance_id
-  const deleted = loadDeleteState(program, f.plan.repository, name, originalIdentity, false)
+  const deleted = loadDeleteState(f.program, f.plan.repository, name, originalIdentity, false)
   removeDeletedRegistration(deleted)
-  materializeManagedInstance(program, f.plan)
+  materializeManagedInstance(f.program, f.plan)
   const current = JSON.parse(readFileSync(f.manifestPath, 'utf8'))
   assert.equal(current.home_directory, f.home)
   assert.notEqual(current.instance_id, originalIdentity)
@@ -134,7 +136,7 @@ test('生命周期按 bind HOME 属主或宿主用户配置 UID、GID，root 使
   const { uid, gid } = statSync(f.home)
   const target = { directory: f.directory, project, file: f.file }
   const identity = (manifest = {}) => {
-    const environment = managedInstanceEnvironment(program, { ...target, manifest })
+    const environment = managedInstanceEnvironment(f.program, { ...target, manifest })
     return [environment.DSH_RUNTIME_UID, environment.DSH_RUNTIME_GID]
   }
   assert.deepEqual(identity({ home_directory: f.home }), uid ? [String(uid), String(gid)] : ['1000', '1000'])
@@ -148,10 +150,10 @@ test('生命周期按 bind HOME 属主或宿主用户配置 UID、GID，root 使
 for (const [live, existing] of [[true, false], [false, false], [true, true]]) {
   test(`运行 Profile 种子保持工具范围、来源字节与原 HOME，live=${live} existing=${existing}`, t => {
     const f = fixture(t, live, existing), original = readFileSync(f.seed)
-    materializeManagedInstance(program, f.plan)
+    materializeManagedInstance(f.program, f.plan)
     const manifest = JSON.parse(readFileSync(f.manifestPath, 'utf8'))
-    const environment = managedInstanceEnvironment(program, { ...f, project, manifest })
-    const projected = join(f.directory, 'profile-seed')
+    const environment = managedInstanceEnvironment(f.program, { ...f, project, manifest })
+    const projected = join(f.home, 'profiles/web/profile-seed')
     assert.equal(manifest.web_profile_seed_directory, projected)
     assert.equal(environment.DSH_WEB_PROFILE_SEED_DIR_HOST, projected)
     const seed = join(projected, seedName)

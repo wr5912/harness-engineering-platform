@@ -9,7 +9,6 @@ import { nativePatchSchema, webProfileSeedPath } from './native-mcp-seed.mts'
 import { businessRuntimeEntry, businessRuntimeManifest, verifiedRuntimeBundleRoot } from './runtime-bundle.mts'
 import { realFileBelow, strictJson } from './source-contract.mts'
 
-const adapter = import.meta.dirname
 const yaml = createRequire(new URL('../../../tooling/hep-deploy/platform-support/plugin/package.json', import.meta.url))('js-yaml')
 const nativeEntry = 'file:///opt/harness-native-mcp/index.mjs'
 const legacyEntry = 'file:///opt/dsh-managed/mcp-manager/index.mjs'
@@ -32,10 +31,9 @@ const dependencyProbe = `
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { runtimeInstallationClosure } from '/opt/dsh-adapter/runtime-packages.mjs';
 const { satisfies } = createRequire('/opt/dsh/apps/cli/package.json')('semver');
-const installed = runtimeInstallationClosure();
-const declared = JSON.parse(process.argv[1]);
+const installed = runtimePackages.runtimeInstallationClosure();
+const declared = JSON.parse(process.argv[2]);
 const problems = Object.entries(declared).map(([plugin, dependencies]) =>
   [plugin, Object.entries(dependencies).flatMap(([name, range]) => {
     const directory = installed.get(name);
@@ -47,13 +45,12 @@ console.log(JSON.stringify(Object.fromEntries(problems)));
 
 const legacyProbe = `
 import { createRequire } from 'node:module';
-import { installationClosure } from '/opt/dsh-adapter/runtime-packages.mjs';
-const anchor = installationClosure('/opt/dsh/apps/cli/package.json').get('@deepseek-ai/dsh-mcp-client');
+const anchor = runtimePackages.installationClosure('/opt/dsh/apps/cli/package.json').get('@deepseek-ai/dsh-mcp-client');
 if (!anchor) throw new Error('缺少原生 @deepseek-ai/dsh-mcp-client');
 const load = createRequire(anchor + '/package.json');
 const symbols = { '@modelcontextprotocol/node': ['toNodeHandler'], '@modelcontextprotocol/server': ['McpServer', 'createMcpHandler'] };
 const missing = [];
-for (const name of process.argv.slice(1)) {
+for (const name of process.argv.slice(2)) {
   try {
     const imported = load(name);
     for (const symbol of symbols[name]) if (typeof imported[symbol] !== 'function') missing.push(name + ':' + symbol);
@@ -67,14 +64,19 @@ import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 const require = createRequire('/opt/dsh/apps/cli/package.json');
 const { evaluatePluginCompatibility } = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-app-boot')).href);
-console.log(JSON.stringify(evaluatePluginCompatibility(JSON.parse(process.argv[1])) ?? null));
+console.log(JSON.stringify(evaluatePluginCompatibility(JSON.parse(process.argv[2])) ?? null));
 `
 
+function withRuntimePackages(script: string) {
+  const source = readFileSync(new URL('./runtime-packages.mjs', import.meta.url))
+  const moduleUrl = 'data:text/javascript;base64,' + source.toString('base64')
+  return 'const runtimePackages = await import(' + JSON.stringify(moduleUrl) + ');\n' + script
+}
+
 function probeImage(image: string, script: string, args: string[], stage = '核对 Runtime 插件依赖', timeout = 120_000) {
-  return JSON.parse(execute('docker', ['run', '--pull', 'never', '--rm', '--network', 'none', '--read-only',
-    '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
-    '--mount', `type=bind,source=${adapter},target=/opt/dsh-adapter,readonly`,
-    '--entrypoint', 'node', image, '--input-type=module', '-e', script, ...args], { stage, timeout, env: composeProcessEnvironment() }).stdout)
+  return JSON.parse(execute('docker', ['run', '--pull', 'never', '--rm', '--interactive', '--network', 'none', '--read-only',
+    '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--entrypoint', 'node', image, '--input-type=module', '-', ...args],
+  { stage, timeout, input: script, env: composeProcessEnvironment() }).stdout)
 }
 
 /** 固定的业务宿主制品沿用实例原摘要，按目标镜像的原生 DSH 规则预检。 */
@@ -114,7 +116,8 @@ export function managedPluginDependencies(contract: Json, image: string, { exter
   })
   const requiredProbe = selected.some(plugin => Object.keys(plugin.dependencies).length)
   const problems = requiredProbe
-    ? probeImage(image, dependencyProbe, [JSON.stringify(Object.fromEntries(selected.map(plugin => [plugin.id, plugin.dependencies])))]) : undefined
+    ? probeImage(image, withRuntimePackages(dependencyProbe),
+      [JSON.stringify(Object.fromEntries(selected.map(plugin => [plugin.id, plugin.dependencies])))]) : undefined
   if (requiredProbe && (!problems || typeof problems !== 'object' || Array.isArray(problems)
     || Object.keys(problems).length !== selected.length)) throw new Error('标准 Runtime 插件依赖回执无效')
   return selected.flatMap(({ id, file, required }) => {
@@ -131,7 +134,7 @@ export function verifyLegacyMcpClosure(contract: Json, image: string) {
   if (!realFileBelow(root, entry)) throw new Error('固定业务来源声明的原生 MCP 入口缺失或不是实体文件')
   const names = new Set([...readFileSync(join(root, entry), 'utf8').matchAll(/\bruntimeRequire\(\s*['"](@modelcontextprotocol\/(?:node|server))['"]\s*\)/g)].map(match => match[1]))
   if (!names.size) return
-  const missing = probeImage(image, legacyProbe, [...names].sort(), `核对 Runtime ${image} 的旧原生 MCP SDK`, 20_000)
+  const missing = probeImage(image, withRuntimePackages(legacyProbe), [...names].sort(), `核对 Runtime ${image} 的旧原生 MCP SDK`, 20_000)
   if (!Array.isArray(missing) || !missing.every(entry => typeof entry === 'string')) throw new Error(`Runtime ${image} 的旧原生 MCP SDK 检查回执无效`)
   if (missing.length) throw new Error(`Runtime ${image} 无法加载固定来源 ${contract.source_ref} 所需的旧原生 MCP SDK：${missing.join('、')}；请选择已验证兼容的标准 Runtime 镜像`)
 }
