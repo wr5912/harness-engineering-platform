@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, watch, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, watch, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -245,16 +245,19 @@ test('systemd 在五秒内恢复平台，已运行 DSH 实例保持原进程', a
   assert.equal(previous.url, url)
   assert.equal(previous.publicUrl, publicUrl)
   assert.deepEqual(projection(), { schemaVersion: 1, workspaceId: id, publicUrl })
-  const usesPrivateHome = (pid: number) => readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0').includes(`DSH_HOME=${home}`)
+  const expectedDshEntry = process.env.HARNESS_DSH_ENTRY
+  assert.ok(expectedDshEntry, '验收入口须登记核验过的宿主 DSH')
+  const lockedDsh = realpathSync(expectedDshEntry)
   const runtimeTemporaryDirectory = (pid: number) => {
     const rows = readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0')
+    assert.ok(rows.includes(`DSH_HOME=${home}`), '实际平台服务须使用私有 HOME')
+    assert.ok(rows.includes(`HARNESS_DSH_ENTRY=${lockedDsh}`), '实际平台服务须使用验收入口核验的宿主 DSH')
     const temporary = rows.find(row => row.startsWith('TMPDIR='))?.slice('TMPDIR='.length)
     assert.ok(temporary && existsSync(temporary), '原生平台须使用已创建的暂存目录')
     assert.equal(dirname(temporary), join(dataRoot, '.tmp/work'))
     assert.ok(rows.includes(`TMP=${temporary}`) && rows.includes(`TEMP=${temporary}`))
     return temporary
   }
-  assert.ok(usesPrivateHome(previousNative.pid), '实际平台服务初次启动须使用私有 HOME')
   const previousTemporary = runtimeTemporaryDirectory(previousNative.pid)
   const clockTicks = Number(checked(command('getconf', ['CLK_TCK']), '读取 Linux 进程时钟频率'))
   assert.ok(Number.isSafeInteger(clockTicks) && clockTicks > 0)
@@ -285,7 +288,6 @@ test('systemd 在五秒内恢复平台，已运行 DSH 实例保持原进程', a
   assert.equal(recovered.publicUrl, publicUrl)
   assert.deepEqual(projection(), { schemaVersion: 1, workspaceId: id, publicUrl })
   assert.equal(readFileSync(platformEnvPath(privateProgram), 'utf8'), environment)
-  assert.ok(usesPrivateHome(recoveredNative.pid), '恢复后的实际平台服务须复用私有 HOME')
   assert.notEqual(runtimeTemporaryDirectory(recoveredNative.pid), previousTemporary, '新进程使用新登记的暂存')
   const after = instanceState()
   assert.equal(after.Running, true)

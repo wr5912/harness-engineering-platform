@@ -79,6 +79,9 @@ test('七仓韧性夹具使用分离数据根并复用已准备的工具', t => 
   write(join(source, 'tools/hep-lab'), '#!/bin/sh\n')
   const { program } = resilienceWorkspacePaths(source)
   const input = join('.hep/state/deploy-platform-assets', process.arch === 'arm64' ? 'arm64' : 'amd64')
+  const installed = '.hep/toolchain/installed'
+  write(join(program, installed, 'dsh/apps/cli/lib/bin.js'), 'locked DSH')
+  write(join(program, installed, 'pnpm/bin/pnpm'), 'locked pnpm')
   write(join(program, input, 'dsh/apps/cli/lib/bin.js'), 'DSH')
   write(join(program, input, 'data/workspace.json'), '{}')
 
@@ -89,6 +92,8 @@ test('七仓韧性夹具使用分离数据根并复用已准备的工具', t => 
   assert.equal(Object.keys(workspaceDirectoryLayout(destination).repositories).length, 7)
   assert.deepEqual(inspectLayout(destination).issues, [])
   assert.equal(realpathSync(join(target.program, input, 'dsh')), join(program, input, 'dsh'))
+  assert.equal(existsSync(join(target.program, installed, 'dsh')), false)
+  assert.equal(realpathSync(join(target.program, installed, 'pnpm')), join(program, installed, 'pnpm'))
   assert.equal(existsSync(join(target.program, input, 'data')), false)
 })
 

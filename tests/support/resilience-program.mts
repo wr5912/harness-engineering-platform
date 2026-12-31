@@ -211,8 +211,10 @@ export function writeFixtureDshExecutionPackages(bin: string, version: string) {
 function linkPreparedRuntimeTools(program: string, sourceRoot: string) {
   const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
   const prepared = join('.hep/state/deploy-platform-assets', arch)
+  const names = ['dsh', 'node', 'pnpm', 'python', 'standard-node']
   const tools = [
-    ...['dsh', 'node', 'pnpm', 'python', 'prepared.json', 'standard-node'].map(name => join(prepared, name)),
+    ...names.filter(name => !existsSync(join(sourceRoot, prepared, name))).map(name => join('.hep/toolchain/installed', name)),
+    ...[...names, 'prepared.json'].map(name => join(prepared, name)),
     join('.hep/state/lfx-runtime', arch, 'python'),
   ]
   // 离线场景复用已校验的解释器与依赖，平台状态和制品写入仍留在本次验收根。
