@@ -1042,22 +1042,109 @@ test('当前离线介质的预检核对全部 Git 来源，并在不一致时保
   assert.equal(readFileSync(draft, 'utf8'), '保留现场业务草稿')
 })
 
-async function pauseBundleUpdate(t, options, gate, gateVariable, waitMs = 20_000) {
+function spawnBundleUpdate(options, gate, gateVariable) {
   mkdirSync(dirname(gate), { recursive: true })
   const consumer = new URL('../installation-engine.mts', import.meta.url).href
-  const worker = spawn(process.execPath, ['--input-type=module', '-e',
+  return spawn(process.execPath, ['--input-type=module', '-e',
     `import { installDeployment } from ${JSON.stringify(consumer)}; await installDeployment(JSON.parse(process.argv[1]))`, JSON.stringify(options)],
   { detached: true, env: { ...process.env, [gateVariable]: gate }, stdio: ['ignore', 'ignore', 'inherit'] })
-  const done = once(worker, 'exit')
-  t.after(async () => {
-    try { process.kill(-worker.pid, 'SIGKILL') } catch (error) { if (error.code !== 'ESRCH') throw error }
-    await done
-  })
-  const deadline = Date.now() + waitMs
-  while (Date.now() < deadline && !existsSync(gate) && worker.exitCode === null && worker.signalCode === null) await delay(50)
-  assert.ok(existsSync(gate), `子安装器已到达 ${basename(gate)}`)
-  return { worker, done }
 }
+
+function bundleUpdateGroupRunning(pid) {
+  return run('ps', ['-e', '-o', 'pgid=', '-o', 'stat='], { timeout: 2_000 }).split('\n').some(line => {
+    const [group, state] = line.trim().split(/\s+/u)
+    return Number(group) === pid && !/^[XZ]/u.test(state)
+  })
+}
+
+async function stopBundleUpdateGroup(pid, done) {
+  try { process.kill(-pid, 'SIGKILL') }
+  catch (error) { if (error.code !== 'ESRCH') throw error }
+  const deadline = Date.now() + 5_000
+  while (bundleUpdateGroupRunning(pid)) {
+    assert.ok(Date.now() < deadline, '子安装器进程组未退出')
+    await delay(50)
+  }
+  return await done
+}
+
+function bundleUpdateFixture(t, ...cleanups) {
+  let stop
+  t.after(async () => {
+    await stop?.()
+    const errors = []
+    for (const cleanup of cleanups) {
+      try { await cleanup() }
+      catch (error) { errors.push(error) }
+    }
+    if (errors.length) throw new AggregateError(errors, '全量更新夹具清理失败')
+  })
+  return async (start, gate, waitMs = 20_000) => {
+    t.signal.throwIfAborted()
+    const worker = start()
+    const done = once(worker, 'exit')
+    // 创建失败由 spawn 事件报告，退出回执留给已启动的进程。
+    void done.catch(() => {})
+    let stopped
+    stop = () => {
+      if (worker.pid) return stopped ??= stopBundleUpdateGroup(worker.pid, done)
+    }
+    try {
+      await once(worker, 'spawn')
+      const deadline = Date.now() + waitMs
+      while (Date.now() < deadline && !existsSync(gate) && worker.exitCode === null && worker.signalCode === null) {
+        await delay(50, undefined, { signal: t.signal })
+      }
+      t.signal.throwIfAborted()
+      assert.ok(existsSync(gate), `子安装器未到达 ${basename(gate)}`)
+      assert.ok(worker.exitCode === null && worker.signalCode === null, '子安装器在闸点退出')
+      return { worker, done, stop }
+    } catch (error) {
+      await stop()
+      throw error
+    }
+  }
+}
+
+test('更新夹具在闸点超时或主体提前结束后先停止进程组', async t => {
+  const readiness = join(root, 'update-worker-descendant-ready')
+  const missingGate = join(root, 'update-gate-not-reached')
+  const descendant = 'require("node:fs").writeFileSync(process.argv[1], String(process.pid)); setInterval(() => {}, 1000)'
+  const launcher = `require("node:child_process").spawn(process.execPath, ['-e', ${JSON.stringify(descendant)}, process.argv[1]],
+    { stdio: 'ignore' }); setInterval(() => {}, 1000)`
+  const startWorker = path => spawn(process.execPath, ['-e', launcher, path], { detached: true, stdio: 'ignore' })
+  let cleanupCount = 0
+  const assertStoppedBeforeCleanup = worker => {
+    assert.equal(worker.signalCode, 'SIGKILL')
+    assert.equal(bundleUpdateGroupRunning(worker.pid), false)
+    cleanupCount++
+  }
+  await t.test('安装器在闸点前超时', async t => {
+    let worker
+    const pauseUpdate = bundleUpdateFixture(t, () => assertStoppedBeforeCleanup(worker))
+    await assert.rejects(pauseUpdate(() => {
+      worker = startWorker(readiness)
+      return worker
+    }, missingGate, 2_000), /子安装器未到达/)
+    assert.ok(existsSync(readiness), '闸点超时时安装后续进程已在运行')
+    assert.equal(worker.signalCode, 'SIGKILL')
+    assert.equal(bundleUpdateGroupRunning(worker.pid), false)
+    assert.equal(cleanupCount, 0)
+  })
+  assert.equal(cleanupCount, 1)
+  await t.test('到达闸点后由清理钩子负责停止', async t => {
+    const gate = join(root, 'update-gate-ready')
+    let worker
+    const pauseUpdate = bundleUpdateFixture(t, () => assertStoppedBeforeCleanup(worker))
+    await pauseUpdate(() => {
+      worker = startWorker(gate)
+      return worker
+    }, gate)
+    assert.equal(bundleUpdateGroupRunning(worker.pid), true)
+    assert.equal(cleanupCount, 1)
+  })
+  assert.equal(cleanupCount, 2)
+})
 
 async function resumeBundleAfterChildExit(resume) {
   for (let attempt = 1; ; attempt++) {
@@ -1078,7 +1165,7 @@ test('当前代际原址更新期间安装器被终止，按原事务预览、�
   const source = replacementMedia('interrupted-layout-before', { postgres: true })
   await installDeployment({ ...options(source, prefix), dataRoot, skipImage: true })
   const local = corePostgresPaths(dataRoot)
-  t.after(() => purgeCorePostgres(local, image))
+  const pauseUpdate = bundleUpdateFixture(t, () => purgeCorePostgres(local, image))
   setEnvironment({ root: prefix, entries: ['HEP_DATABASE_URL_FILE=' + local.appUrlFile] })
   await initializeCorePostgres(prefix, dataRoot, image)
   assert.equal((await activateFreshDatabase(prefix, dataRoot, image)).status, 'activated')
@@ -1096,7 +1183,7 @@ test('当前代际原址更新期间安装器被终止，按原事务预览、�
   const update = { ...options(medium, prefix), dataRoot, skipImage: true, update: true }
   const cli = (...args) => JSON.parse(run(join(medium, 'install/install.sh'), ['--update', '--resume', '--skip-image', '--json', ...args],
     { env: { ...process.env, TMPDIR: scratch } }))
-  const { worker, done } = await pauseBundleUpdate(t, update, gate, 'HEP_TEST_BUNDLE_SWITCH_GATE')
+  const { worker, done, stop } = await pauseUpdate(() => spawnBundleUpdate(update, gate, 'HEP_TEST_BUNDLE_SWITCH_GATE'), gate)
   assert.notEqual(statSync(site).ino, originalInode)
   process.kill(worker.pid, 'SIGKILL')
   assert.deepEqual(await done, [null, 'SIGKILL'])
@@ -1114,7 +1201,7 @@ test('当前代际原址更新期间安装器被终止，按原事务预览、�
   const foreign = replacementMedia('interrupted-layout-foreign')
   await assert.rejects(installDeployment({ ...update, bundleRoot: foreign, resume: true }), /与原全量更新介质.*不一致/)
   assert.notEqual(statSync(site).ino, originalInode)
-  process.kill(-worker.pid, 'SIGKILL')
+  await stop()
   const partial = join(account, 'interrupted-target'), unrelated = join(site, 'unrelated.txt')
   renameSync(site, partial)
   try {
@@ -1163,14 +1250,7 @@ test('真实 Docker 原址原布局全量更新写入新工作区，挂载失败
       assert.equal(docker('ps', '-aq', '--filter', `label=${owned}`), '')
       assert.equal(docker('volume', 'ls', '-q', '--filter', `label=${owned}`), '')
     }
-    t.after(async () => {
-      const errors = []
-      for (const cleanup of [() => db?.destroy(), () => purgeCorePostgres(local, postgres), purgeDockerFixture]) {
-        try { await cleanup() }
-        catch (error) { errors.push(error) }
-      }
-      if (errors.length) throw new AggregateError(errors, '容器回退夹具清理失败')
-    })
+    const pauseUpdate = bundleUpdateFixture(t, () => db?.destroy(), () => purgeCorePostgres(local, postgres), purgeDockerFixture)
     setEnvironment({ root: prefix, entries: ['HEP_DATABASE_URL_FILE=' + local.appUrlFile] })
     await initializeCorePostgres(prefix, dataRoot, postgres)
     assert.equal((await activateFreshDatabase(prefix, dataRoot, postgres)).status, 'activated')
@@ -1218,11 +1298,10 @@ test('真实 Docker 原址原布局全量更新写入新工作区，挂载失败
     assert.ok(!readdirSync(root).some(name => name.startsWith('same-layout-live.backup-')))
 
     const gate = join(root, '.tmp/interrupted-layout/compose-started')
-    const { worker, done } = await pauseBundleUpdate(t, update, gate, 'HEP_TEST_BUNDLE_ATTACH_GATE', 90_000)
+    const { stop } = await pauseUpdate(() => spawnBundleUpdate(update, gate, 'HEP_TEST_BUNDLE_ATTACH_GATE'), gate, 90_000)
     const interim = container(running).Id
     assert.notEqual(interim, restored[0])
-    process.kill(-worker.pid, 'SIGKILL')
-    assert.deepEqual(await done, [null, 'SIGKILL'])
+    assert.deepEqual(await stop(), [null, 'SIGKILL'])
     const recovered = await resumeBundleAfterChildExit(() => installDeployment({ ...update, resume: true }))
     assert.equal(recovered.status, 'rolled-back')
     assert.equal(statSync(dirname(projectFile(running, 'draft'))).ino, previousInode)
