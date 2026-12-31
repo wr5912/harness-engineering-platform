@@ -319,7 +319,23 @@ test('H14 在真实 Loader 中共享并轮换 PostgreSQL 池，卸载后收尾�
   const queryRuns = repository => repository.evaluation.recent(['fixture-agent'], 10)
   assert.equal((await queryRuns(service))[0].id, 'run-fixture')
   assert.deepEqual(await service.instances.list(), [{ name: 'fixture', agent_id: 'fixture-agent' }])
-  assert.equal((await service.mcpContracts(mcpCatalogPolicy).status(['fixture-missing'])).size, 0)
+  const contracts = service.mcpContracts(mcpCatalogPolicy)
+  assert.equal((await contracts.status(['fixture-missing'])).size, 0)
+  const upstream = { id: 'zz-test-notices', kind: 'mcp', url: 'http://localhost/mcp', authKind: 'none' }
+  const observe = fixed => contracts.observe(upstream, { at: new Date().toISOString(), latencyMs: 1, catalog: {
+    tools: [{ name: 'read', fixed }], protocolVersion: '2025-06-18' } })
+  const currentChange = async () => (await contracts.status([upstream.id], true)).get(upstream.id).change
+  await observe('before')
+  assert.equal(await currentChange(), undefined)
+  const pendingContract = await observe('after')
+  const change = await currentChange()
+  assert.equal(change.action, 'mcp_contract_review')
+  assert.deepEqual(change.changedTools, ['read'])
+  assert.equal(change.current, pendingContract.pendingDigest)
+  await observe('after')
+  assert.deepEqual(await currentChange(), change)
+  await observe('before')
+  assert.equal(await currentChange(), undefined)
   const engineering = service.engineeringOperations(), operationId = 'fixture-engineering'
   const planText = JSON.stringify({ kind: 'improvement', goal: '整理示例资料' })
   assert.equal(await engineering.read(operationId), undefined)

@@ -1,3 +1,5 @@
+import { compositionContractImpact, reviewTools } from './composition-contracts.ts'
+import type { ContractStatus, ContractUpdate } from '../contracts/contract-catalog.ts'
 import { artifactPage } from '../contracts/composition-results.ts'
 import { compositionExecutionDigest } from '@harness-engineering-platform/hep-mcp/execution-receipts'
 import { currentBusinessContext, getBusinessControl } from '@harness-engineering-platform/hep-business-control/runtime-control'
@@ -15,7 +17,7 @@ import { readCompositions, matchesPublishedReadBinding, publishedCompositionRead
 import { isReservedCompositionToolName } from '../contracts/connections.ts'
 import { createCatalogPager, entrySummary } from './catalog-page.ts'
 import { compositionCodeSource } from './composition-source.ts'
-import { compositionContractCatalogs, compositionContractDrift, compositionStructure, compositionVersion, implementationIdentity, type McpRegistry } from './executor.ts'
+import { compositionContractCatalogs, compositionStructure, compositionVersion, implementationIdentity, type McpRegistry } from './executor.ts'
 import { checkedReadProof, failure, resolveInRegistry, success, versionDefinition, type ReadProof, type ResolvedView } from './composition-resolution.ts'
 import { publicConnection } from './openapi-connection.ts'
 
@@ -41,13 +43,8 @@ async function loadedDrafts(registry: McpRegistry, root: string, catalog: Catalo
   return { compositions, error: compositions.length === drafts.compositions.length ? drafts.error : '有固定联调草稿未装载，请重新绑定' }
 }
 
-export async function listState(registry: McpRegistry, assetRoot: string, compositionsFile: string) {
-  const { catalog, revision } = readCompositions(compositionsFile)
-  const [contracts, contractCatalogs] = await Promise.all([
-    registry.contracts?.status([...registry.openapi.keys(), ...registry.mcp.keys()]).catch(() => undefined),
-    compositionContractCatalogs(registry).catch(() => undefined),
-  ])
-  const drafts = await loadedDrafts(registry, assetRoot, catalog, contractCatalogs)
+async function compositionViews(registry: McpRegistry, assetRoot: string, catalog: Catalog,
+  contracts: Map<string, ContractStatus> | undefined, contractCatalogs: Awaited<ReturnType<typeof compositionContractCatalogs>>, compact = false) {
   const resolveVersion = async (config: CompositionConfig, compositionId: string, versionId?: string, draft = false): Promise<VersionResolution> => {
     try {
       const resolved = await resolveInRegistry(registry, assetRoot, config, catalog, { candidate: draft, published: !draft })
@@ -56,19 +53,52 @@ export async function listState(registry: McpRegistry, assetRoot: string, compos
       return { definition: { bindingError: error instanceof Error ? error.message : String(error) } }
     }
   }
-  const compositions = await Promise.all(catalog.compositions.map(async entry => {
+  return Promise.all(catalog.compositions.map(async entry => {
     const published = entry.published && await resolveVersion(entry.published, entry.id, entry.publishedVersionId)
     const draft = entry.draft && await resolveVersion(entry.draft, entry.id, undefined, true)
+    const impact = async (view?: VersionResolution) => view?.resolved
+      ? compositionContractImpact(view.resolved.registry, view.resolved.config, catalog, contracts, contractCatalogs) : []
+    const contractImpacts = { draft: await impact(draft), published: await impact(published) }
     const graph = async (view: typeof published) => view && (view.resolved
       ? compositionStructure(view.resolved.config, catalog, view.resolved.extension, true)
       : { nodes: [], edges: [], unavailable: view.definition.bindingError })
     return { id: entry.id, draft: entry.draft, published: entry.published, publishedVersionId: entry.publishedVersionId,
-      ...published?.definition, draftInputSchema: draft?.definition.inputSchema,
+      ...published?.definition, draftInputSchema: draft?.definition.inputSchema, draftRevision: draft?.definition.binding?.versionId,
       ...(draft?.definition.bindingError ? { draftBindingError: draft.definition.bindingError } : {}),
-      ...(draft?.resolved && contracts ? { reviewTools: await compositionContractDrift(draft.resolved.registry, draft.resolved.config, catalog, contracts).catch(() => []) } : {}),
-      graphs: { draft: await graph(draft), published: await graph(published) },
+      contractImpacts, reviewTools: reviewTools(contractImpacts.draft),
+      graphs: compact ? undefined : { draft: await graph(draft), published: await graph(published) },
     }
   }))
+}
+
+export async function contractUpdates(registry: McpRegistry, assetRoot: string, compositionsFile: string) {
+  const workspace_id = workspaceIdentity(assetRoot).id
+  const contracts = await registry.contracts?.status([...registry.openapi.keys(), ...registry.mcp.keys()], true)
+  const changes = [...(contracts ?? [])].filter(([, status]) => status.state !== 'ready' || status.change?.changedTools.length)
+  if (!changes.length) return { workspace_id, updates: [] }
+  const { catalog } = readCompositions(compositionsFile)
+  const entries = await compositionViews(registry, assetRoot, catalog, contracts, await compositionContractCatalogs(registry), true)
+  const versions = ['draft', 'published'] as const
+  const updates: ContractUpdate[] = changes.map(([service, status]) => ({
+    service, status, consumers: entries.flatMap(entry => versions.flatMap(version => {
+      const impact = entry.contractImpacts[version].find(item => item.service === service)
+      if (!impact) return []
+      const config = entry[version]
+      return [{ id: entry.id, version, name: config?.title || config?.toolName, impact,
+        revision: version === 'draft' ? entry.draftRevision : entry.publishedVersionId }]
+    })),
+  }))
+  return { workspace_id, updates }
+}
+
+export async function listState(registry: McpRegistry, assetRoot: string, compositionsFile: string) {
+  const { catalog, revision } = readCompositions(compositionsFile)
+  const [contracts, contractCatalogs] = await Promise.all([
+    registry.contracts?.status([...registry.openapi.keys(), ...registry.mcp.keys()], true).catch(() => new Map()),
+    compositionContractCatalogs(registry).catch(() => new Map()),
+  ])
+  const drafts = await loadedDrafts(registry, assetRoot, catalog, contractCatalogs)
+  const compositions = await compositionViews(registry, assetRoot, catalog, contracts, contractCatalogs)
   const available = new Set(compositions.filter(entry => entry.published && entry.binding).map(entry => entry.id))
   return {
     workspace_id: workspaceIdentity(assetRoot).id,
@@ -152,7 +182,7 @@ export async function compositionTools(state: ViewState, payload: unknown, signa
   const selectedReads = currentSignedReadSelection()
   const publishedOnly = !!selectedReads || (payload as { publishedOnly?: unknown } | null)?.publishedOnly === true
   const { catalog } = readCompositions(compositionsFile)
-  const contractCatalogs = await compositionContractCatalogs(registry).catch(() => undefined)
+  const contractCatalogs = await compositionContractCatalogs(registry).catch(() => new Map())
   const drafts = publishedOnly ? { compositions: [], error: undefined } : await loadedDrafts(registry, assetRoot, catalog, contractCatalogs)
   const declared = catalog.compositions.filter(entry => {
     if (!entry.published || isReservedCompositionToolName(entry.published.toolName)) return false

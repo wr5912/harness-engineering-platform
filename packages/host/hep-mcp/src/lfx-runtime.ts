@@ -15,7 +15,7 @@ import { callLfxMcp, callLfxPythonMcp, openLfxCallbacks } from './lfx-callback-s
 import { lfxPythonHooks } from '../contracts/lfx-python-assets.ts'
 import { collectLfxPythonArtifacts, prepareLfxPython } from './lfx-python-hooks.ts'
 import { lfxWorkflowCallbacks } from './lfx-workflow-callbacks.ts'
-import { callLfxSourceMetadata } from './lfx-source-catalog.ts'
+import { callLfxSourceMetadata, scopeLfxOperations } from './lfx-source-catalog.ts'
 import { callLfxDiagnosticProposal } from './lfx-diagnostic-proposal.ts'
 
 /** 宿主核对的调用归属只由执行器传给 Python 运行，不进入扩展提供方合同。 */
@@ -232,6 +232,8 @@ export function lfxWorkflow(root: string, id: string, previous: CompositionWorkf
 export function resolvedLfxWorkflow(root: string, config: CompositionConfig, bundle: LfxBundle, contract: CompositionContract,
   declared: CompositionWorkflow | undefined, invoke: Soc, childContracts: ReadonlyMap<string, CompositionContract>): CompositionWorkflow {
   const sourceDigest = config.flowDigest!
+  const scope = scopeLfxOperations(config, bundle, invoke)
+  invoke = scope.invoke
   const hooks = bundle.typescript === undefined ? lfxPythonHooks(bundle) : {}
   const artifacts: CompositionWorkflow['artifacts'] = hooks.artifacts
     ? (result, context) => context ? collectLfxPythonArtifacts(bundle, result, context) : []
@@ -243,7 +245,7 @@ export function resolvedLfxWorkflow(root: string, config: CompositionConfig, bun
     sourceDigest, inputSchema: contract.inputSchema, outputSchema: contract.outputSchema,
     ...(contract.responseMode === 'complete' ? { responseMode: 'complete' } : {}),
     connections: declared?.connections ?? (value => Object.values(value.connections ?? {})),
-    native: { digest: () => sourceDigest, bundle },
+    native: { digest: () => sourceDigest, bundle, operations: scope.operations },
     structure: async () => lfxCanvas(bundle.flow),
     async prepare(input, selected, signal, context) {
       const snapshot = hooks.prepare ? await prepareLfxPython(bundle, input, selected, signal, invoke, context)

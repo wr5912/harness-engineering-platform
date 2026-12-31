@@ -1,6 +1,7 @@
 import { pluginRecordOf } from '@deepseek-ai/dsh-session-store'
 import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
 import { z } from 'zod'
+import { noticeSubject } from './assistant-notices.ts'
 import { assistantViewSchema } from '../contracts/assistant-view.ts'
 import { normalizeManagementContext } from './business-assets.ts'
 import { assistantActions, type AssistantDomain } from './tool-contracts.ts'
@@ -13,6 +14,8 @@ export const projectionKey = 'harnessPlatformAssistant'
 
 const assistantStateSchema = z.object({
   session_id: z.string(), workspace_id: z.string().optional(), inherited_event_count: z.number().int().nonnegative(), active: z.boolean(),
+  notice_subject: z.string().optional(),
+  notices: z.array(z.record(z.string(), z.any())).optional(),
   actor_id: z.string().optional(),
   model: z.record(z.string(), z.any()).optional(),
   repository: z.record(z.string(), z.any()).optional(),
@@ -47,6 +50,8 @@ function projectProposal(state: AssistantState, data: MapValue, sequence: number
 function applyLocalRecord(state: AssistantState, data: MapValue, sequence: number): AssistantState {
   if (data.owner_session_id !== state.session_id || sequence < state.inherited_event_count) return state
   switch (data.kind) {
+    case 'notices': return data.subject && data.subject === state.notice_subject && data.context_id === state.task_context.context_id
+      ? { ...state, notices: data.notices } : state
     case 'actor-binding':
       return typeof data.actor_id === 'string' && !state.actor_id ? { ...state, actor_id: data.actor_id } : state
     case 'submission':
@@ -63,11 +68,27 @@ function applyLocalRecord(state: AssistantState, data: MapValue, sequence: numbe
   }
 }
 
+function settleProposal(state: AssistantState, data: MapValue, sequence: number): AssistantState {
+  const proposal = state.proposals.find(item => item.id === data.id)
+  if (!proposal) return state
+  const next = { ...state, proposals: state.proposals.map(item => item === proposal ? proposalState({ ...item, ...data }) : item) }
+  if (sequence < state.inherited_event_count || data.owner_session_id !== state.session_id
+    || proposal.context_id !== state.task_context.context_id || noticeSubject(state.task_context)) return next
+  if (proposal.domain === 'mcp' && proposal.action === 'publishComposition' && ['completed', 'failed'].includes(data.state)
+    && typeof data.input?.compositionId === 'string') {
+    const subject = 'composition:' + data.input.compositionId
+    if (state.notice_subject !== subject) delete next.notices
+    next.notice_subject = subject
+  }
+  return next
+}
+
 function applyAssistantRecord(state: AssistantState, data: MapValue, sequence: number): AssistantState {
   // 原生 fork 继承消息历史，工作区任务需要由子会话重新发起。
   if (sequence < state.inherited_event_count && ['task', 'context', 'repository'].includes(data.kind)) return state
   if (typeof data.workspace_id === 'string' && !state.workspace_id) state = { ...state, workspace_id: data.workspace_id }
   switch (data.kind) {
+    case 'notices':
     case 'actor-binding':
     case 'submission':
     case 'automatic-save':
@@ -75,6 +96,10 @@ function applyAssistantRecord(state: AssistantState, data: MapValue, sequence: n
       return applyLocalRecord(state, data, sequence)
     case 'task': {
       const next = { ...state, active: true, task_context: normalizeManagementContext(data.context ?? {}) }
+      const subject = noticeSubject(next.task_context)
+      if (state.notice_subject !== subject || state.task_context.context_id !== next.task_context.context_id) delete next.notices
+      if (subject) next.notice_subject = subject
+      else delete next.notice_subject
       if (data.task === undefined) delete next.task
       else next.task = data.task
       return next
@@ -90,8 +115,7 @@ function applyAssistantRecord(state: AssistantState, data: MapValue, sequence: n
     case 'proposal':
       return projectProposal(state, data, sequence)
     case 'settlement':
-      if (!state.proposals.some(item => item.id === data.id)) return state
-      return { ...state, proposals: state.proposals.map(item => item.id === data.id ? proposalState({ ...item, ...data }) : item) }
+      return settleProposal(state, data, sequence)
     default:
       return state
   }
@@ -105,9 +129,13 @@ function toolInputRetry(event: { type: string; data: unknown }) {
 }
 
 export const assistantProjection = {
-  key: projectionKey, stateVersion: 14, stateSchema: assistantStateSchema,
+  key: projectionKey, stateVersion: 16, stateSchema: assistantStateSchema,
   wire: { viewSchema: assistantViewSchema, view: state => ({ session_id: state.session_id,
     ...(state.workspace_id ? { workspace_id: state.workspace_id } : {}),
+    ...(state.notices?.length && { notice_count: state.notices.length }),
+    ...(state.notice_subject && { notice_subject: state.notice_subject }),
+    ...(state.notice_subject && state.task_context.context_id && { notice_context_id: state.task_context.context_id }),
+    ...(state.notice_subject && state.actor_id && { notice_owner: state.actor_id }),
     pending_proposals: state.proposals.filter(item => item.state === 'awaiting_confirmation').length,
     unknown_proposals: state.proposals.filter(item => item.state === 'unknown').length,
     running_proposals: state.proposals.filter(item => item.state === 'running').length,

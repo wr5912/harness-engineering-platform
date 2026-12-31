@@ -24,6 +24,8 @@ const submissionRequestId = () => globalThis.crypto?.randomUUID?.() ?? 'xxxxxxxx
   return (marker === 'x' ? value : value & 3 | 8).toString(16)
 })
 type PendingSubmission = { root: string; sessionId: SessionId; requestId: string; task?: string; context: AssistantContext }
+class RejectedNotice extends Error {}
+
 interface AssistantSnapshot {
   sessionId?: SessionId
   reference?: SessionReference
@@ -261,7 +263,14 @@ class AssistantClient {
   private async acceptedSubmission(value: PendingSubmission) {
     const response = await this.rpc.call(CHANNEL, 'assistant/status', { session_id: value.sessionId, request_id: value.requestId })
     if (!response.ok) throw new Error(response.error.message)
-    return (response.value as { submission?: { request_id: string; state: string } }).submission?.state === 'accepted'
+    const state = (response.value as { submission?: { state: string } }).submission?.state
+    if (state === 'rejected') {
+      const error = new RejectedNotice('提醒版本或会话任务已变化，请刷新后再继续。')
+      this.clearPending(value)
+      if (!this.disposed && this.getRoot() === value.root) this.publish({ error: error.message })
+      throw error
+    }
+    return state === 'accepted'
   }
 
   private async finishSubmission(value: PendingSubmission, generation: number, view: number) {
@@ -283,7 +292,9 @@ class AssistantClient {
       if (accepted) await this.finishSubmission(value, current, view)
       else this.publish({ error: '原任务尚未确认受理。可继续核对，或重试同一次提交；不会另建会话。' })
     } catch (error) {
-      if (!this.disposed && this.generation === current && this.getRoot() === value.root) this.publish({ error: `任务受理结果仍待核对：${error instanceof Error ? error.message : '连接暂不可用'}` })
+      if (!(error instanceof RejectedNotice) && !this.disposed && this.generation === current && this.getRoot() === value.root) {
+        this.publish({ error: `任务受理结果仍待核对：${error instanceof Error ? error.message : '连接暂不可用'}` })
+      }
     } finally { if (!this.disposed) this.publish({ busy: false }) }
   }
 
@@ -321,7 +332,10 @@ class AssistantClient {
     const response = await this.rpc.call(CHANNEL, 'assistant/session', {
       task: value.task, context: value.context, session_id: value.sessionId, request_id: value.requestId,
     })
-    if (!response.ok) throw new Error(response.error.message)
+    if (!response.ok) {
+      if (response.error.code === 'notice_changed') this.clearPending(value)
+      throw new Error(response.error.message)
+    }
     const sessionId = (response.value as { session_id: SessionId }).session_id
     if (!sessionId) throw new Error('助手未返回会话标识，请重试。')
     if (sessionId !== value.sessionId) throw new Error('助手返回的会话与已建立的会话不一致，请重试。')
@@ -332,7 +346,10 @@ class AssistantClient {
       if (!await this.acceptedSubmission(value)) return false
       await this.finishSubmission(value, generation, view)
       return true
-    } catch { return false }
+    } catch (error) {
+      if (error instanceof RejectedNotice) throw error
+      return false
+    }
   }
 
   private async resumeSubmission(value: PendingSubmission, task: string | undefined, context: AssistantContext, generation: number, view: number) {

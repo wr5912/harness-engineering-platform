@@ -88,6 +88,40 @@ test('每个新任务使用独立 Session；融合确认可以续接原任务，
   assert.ok(f.references.every(item => item.released === 1))
 })
 
+test('服务端明确拒绝过期提醒后释放待确认提交，可以发送最新提醒', async () => {
+  let submissions = 0
+  const f = fixture(async (_channel, endpoint, body) => {
+    if (endpoint !== 'assistant/session') return { ok: true, value: { proposals: [] } }
+    if (++submissions === 1) return { ok: false, error: { code: 'notice_changed', message: '提醒版本已变化' } }
+    return { ok: true, value: { session_id: body.session_id } }
+  }, undefined, { original: { cwd: '/repo' } })
+  const target = { page: 'mcp', session_id: 'original', notice_continuation: { id: 'notice', revision: '1' } }
+  await assert.rejects(f.assistant.create('验证旧提醒', target), /提醒版本已变化/)
+  assert.equal(f.assistant.getSnapshot().pendingSubmission, undefined)
+  await f.assistant.create('验证新提醒', { ...target, notice_continuation: { id: 'notice', revision: '2' } })
+  assert.equal(f.assistant.getSnapshot().sessionId, 'original')
+  assert.equal(submissions, 2)
+  f.assistant.dispose()
+})
+
+test('拒绝回执丢失后按服务端终态清除提醒提交', async () => {
+  let submissions = 0, state = 'not_received'
+  const f = fixture(async (_channel, endpoint) => {
+    if (endpoint === 'assistant/session') { submissions++; throw new Error('连接中断') }
+    return { ok: true, value: { submission: { state } } }
+  }, undefined, { original: { cwd: '/repo' } })
+  const target = { page: 'mcp', session_id: 'original', notice_continuation: { id: 'notice', revision: '1' } }
+  await assert.rejects(f.assistant.create('验证旧提醒', target), /连接中断/)
+  assert.ok(f.assistant.getSnapshot().pendingSubmission)
+  state = 'rejected'
+  await f.assistant.recoverSubmission()
+  assert.equal(f.assistant.getSnapshot().pendingSubmission, undefined)
+  assert.match(f.assistant.getSnapshot().error, /提醒版本或会话任务已变化/)
+  await f.assistant.retrySubmission()
+  assert.equal(submissions, 1)
+  f.assistant.dispose()
+})
+
 test('未加载仓库目录时使用服务端缺省值，收到分离布局后采用已登记目标', async () => {
   const manager = { id: 'manager-workspace', workspace: '/manager-workspace', available: true }
   const business = { id: 'business-agents', workspace: '/manager-workspace/business-agents', available: true }

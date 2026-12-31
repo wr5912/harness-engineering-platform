@@ -330,7 +330,7 @@ async function stepEditor(config, entries) {
   ui.mount(fields.type, { ...fields.props, value: config, entries, change(value) { changed = value; ui.props().value = value } })
   return { ui, changed: () => changed }
 }
-const pinnedStages = ['collect', 'infer'].map(phase => { const config = stage(`pinned-${phase}`, phase).draft; return { id: `pinned-${phase}`, published: config, versions: [{ versionId: `${phase}-v1`, config }] } })
+const pinnedStages = ['collect', 'infer'].map(phase => { const config = stage(`pinned-${phase}`, phase).draft; return { id: `pinned-${phase}`, published: config, publishedVersionId: `${phase}-v1`, versions: [{ versionId: `${phase}-v1`, config }] } })
 
 test('步骤key自动生成且不提供编辑，新子步骤按真实入参建立事件与前序Run映射', async t => {
   const view = await stepEditor({ ...parent.draft, steps: [] }, pinnedStages)
@@ -362,7 +362,7 @@ test('高级映射与旧步骤引用不改写；资产输入不从事件或未�
   assert.equal(ui.nodes().find(node => typeof node.type === 'function' && node.type.name === 'DetailDrawer').props.title, '高级输入映射')
   assert.deepEqual(JSON.parse(JSON.stringify(mapping.props.value)), complex)
   assert.equal(changes.length, 0)
-  const asset = { id: 'assets', published: { toolName: 'assets', title: '资产查询', description: '', connectionId: 'soc' }, versions: [] }
+  const asset = { id: 'assets', publishedVersionId: 'asset-v1', published: { toolName: 'assets', title: '资产查询', description: '', connectionId: 'soc' }, versions: [] }
   asset.versions.push({ versionId: 'asset-v1', config: asset.published })
   ui.mount(component.type, { step: { id: 'asset-step', compositionId: 'assets', versionId: 'asset-v1', inputMap: { asset: '' } }, previous: config.steps, entries: [...pinnedStages, asset], change(value) { changes.push(value) } })
   const options = ui.nodes().filter(node => node.type === 'option')
@@ -373,7 +373,7 @@ test('高级映射与旧步骤引用不改写；资产输入不从事件或未�
 
 test('复合子链不承诺Run输出，常见来源不从复合结果自动制造运行引用', async t => {
   const child = { ...parent.draft, steps: [{ id: 'assets', compositionId: 'assets', versionId: 'asset-v1', inputMap: { asset: '9106' } }] }
-  const composite = { id: 'child-chain', published: child, versions: [{ versionId: 'chain-v1', config: child }] }
+  const composite = { id: 'child-chain', published: child, publishedVersionId: 'chain-v1', versions: [{ versionId: 'chain-v1', config: child }] }
   const view = await stepEditor({ ...parent.draft, steps: [{ id: 'chain', compositionId: 'child-chain', versionId: 'chain-v1', inputMap: { incident_id: '$input.incident_id' } }, { id: 'next', compositionId: '', versionId: '', inputMap: {} }] }, [...pinnedStages, composite]); const { ui } = view; t.after(ui.dispose)
   const label = ui.nodes().filter(node => node.type === 'label' && ui.text(node).startsWith('已发布子组合'))[1]
   ui.nodes(label).find(node => node.type === 'select').props.onChange({ target: { value: 'pinned-infer' } }); ui.render()

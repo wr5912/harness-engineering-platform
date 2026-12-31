@@ -83,6 +83,13 @@ export const baseTheme = `${visualTokens}
 .harness-guide{color:var(--hep-muted);background:var(--hep-surface-muted);padding:16px;border-radius:8px;margin-top:16px;line-height:1.8;font-size:12px}
 .harness-fields{margin:8px 0;overflow-wrap:anywhere}.harness-fields>div{margin:10px 0}.harness-fields dt{font-size:12px;color:var(--hep-muted)}.harness-fields dd{margin:4px 0 0}
 .harness-password-field{display:flex;align-items:center;position:relative;min-width:0}.harness-platform .harness-password-field input{width:100%;padding-right:calc(max(36px,var(--hep-hit-target)) + 8px)}.harness-platform .harness-password-field button{position:absolute;right:4px;display:grid;place-items:center;width:max(36px,var(--hep-hit-target));min-height:max(36px,var(--hep-hit-target));padding:4px;border:0;background:transparent;color:var(--hep-muted)}
+.harness-notices{pointer-events:auto;position:relative;max-height:38vh;overflow:auto;overflow-wrap:anywhere;padding:10px 14px;background:var(--hep-surface);color:inherit;flex:none}
+.harness-notices summary{cursor:pointer;font-weight:600}
+.harness-notices article{padding:10px 0;border-top:1px solid var(--hep-border);margin-top:8px}
+.harness-notices p{margin:6px 0}
+.harness-notices time,.harness-notices small{font-size:12px}
+.harness-notices textarea{display:block;width:100%;box-sizing:border-box;resize:vertical;margin:6px 0}
+@media(max-width:600px){.harness-notices{max-height:50vh}}
 .harness-platform[data-page=conversations]{background:transparent;pointer-events:none}.harness-platform[data-page=conversations] .harness-topbar{pointer-events:auto}.harness-platform[data-page=conversations] .harness-content{display:flex;flex-direction:column;overflow:hidden}
 .harness-platform dialog::backdrop{background:var(--hep-backdrop,#10283e52)}
 body[data-ds-dark-theme] .harness-platform dialog::backdrop{backdrop-filter:blur(8px)}

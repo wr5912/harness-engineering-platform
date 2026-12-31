@@ -1,3 +1,4 @@
+import { NoticeArea, SessionNotices } from './assistant/notices.tsx'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
 import type { Context } from '@deepseek-ai/cordis'
@@ -399,7 +400,7 @@ function PlatformPage({ account, catalog, rpc, assistant, updates, theme, brandi
       </div>
     </header>
     {page !== 'home' && page !== 'conversations' && <button type="button" className="harness-assistant-launch" aria-expanded={visible} aria-label={visible ? '收起 AI 助手' : `打开 AI 助手${statusLabel === 'AI 助手' ? '' : `，${statusLabel}`}`} title={statusLabel === 'AI 助手' ? '平台 AI 助手' : `AI 助手 · ${statusLabel}`} data-status={waiting || status?.pendingInteraction ? 'waiting' : status?.running ? 'running' : unread || status?.completionUnread ? 'unread' : undefined} onClick={toggleAssistantOpen}><AssistantIcon/></button>}
-    <div className="harness-body">
+    <NoticeArea rpc={rpc} assistant={assistant} navigate={navigate} sessions={sessions} updates={updates} workspace={assets?.workspace?.id}>
       <div className="harness-content">
         {(page === 'modules' || pageFailure) && <ModuleStatusPage rows={modules.rows} error={modules.error} failure={pageFailure} />}
         {mountedPages.current.has('home') && <div hidden={page !== 'home'}><HomePage active={page === 'home'} catalog={catalog} account={account} rpc={rpc} updates={updates} sessions={sessions} assistant={assistant} navigate={navigate} startConversation={async (_root, prompt, context) => { await assistant.create(prompt, context ?? { page: 'home' }); collapseOnEntry.current = true }} /></div>}
@@ -409,6 +410,7 @@ function PlatformPage({ account, catalog, rpc, assistant, updates, theme, brandi
         <div hidden={page !== 'gateway' || Boolean(pageFailure)}><BusinessControlPage rpc={rpc} updates={updates} active={page === 'gateway'} target={target} onNavigate={navigate} assistantVisible={floating} onAssistantVisibilityChange={setOpen} onAssistantReturnChange={onAssistantReturnChange} /></div>
         {mountedPages.current.has('mcp') && <div hidden={page !== 'mcp' || Boolean(pageFailure)}><McpPage rpc={rpc} updates={updates} onContext={onContext} target={target} onNavigate={navigate} active={page === 'mcp'} /></div>}
         {page === 'database' && <DatabasePage rpc={rpc}/>}
+        <SessionNotices full={full}/>
         <div ref={conversation} className="harness-conversation-viewport" hidden={!full}/>
         <section className="harness-assistant harness-assistant-floating" hidden={!floating} aria-label="平台 AI 助手" style={{ '--hep-assistant-width': `${assistantWidth}px` } as CSSProperties}>
           <div className="hep-assistant-resize" role="separator" tabIndex={0} aria-label="调整助手宽度" aria-orientation="vertical" aria-valuemin={360} aria-valuemax={560} aria-valuenow={assistantWidth}
@@ -432,18 +434,17 @@ function PlatformPage({ account, catalog, rpc, assistant, updates, theme, brandi
             {fixedObject && !sameObject && hasViewedObject && <button type="button" disabled={assistantState.busy} onClick={() => newAssistantTask({ ...target, page })}>以当前对象新建任务</button>}
             {(viewedIds.length > 0 || fixedIds.length > 0) && <details className="harness-assistant-context-ids"><summary>查看完整对象 ID</summary><dl>{viewedIds.map(([label, value]) => <div key={`viewed-${label}`}><dt>当前查看 · {label}</dt><dd><code>{value}</code></dd></div>)}{!sameObject && fixedIds.map(([label, value]) => <div key={`fixed-${label}`}><dt>任务对象 · {label}</dt><dd><code>{value}</code></dd></div>)}</dl></details>}
           </div>
+          <SessionNotices full={false} floating={floating}/>
           {assistantState.sessionId && assistantState.platformContext === false && <p className="harness-assistant-scope">当前为其他工作区会话。平台操作请使用“新任务”。</p>}
           {assistantState.error && <p className="harness-assistant-error" role="alert">{assistantState.error}</p>}
           {assistantState.pendingSubmission && <div className="harness-assistant-scope" role="status">任务受理结果待核对。<button type="button" disabled={assistantState.busy} onClick={() => { background('核对原任务', () => assistant.recoverSubmission()) }}>核对原任务</button><button type="button" disabled={assistantState.busy} onClick={() => void assistant.retrySubmission().catch(() => {})}>重试原提交</button></div>}
           <div className="harness-assistant-workspace">
             <div className="harness-assistant-chat">
               {floating && assistantState.reference ? <SessionProvider session={assistantState.reference} empty={() => <p role="status">正在连接会话…</p>}>{renderSlot('harness.assistant.conversation', {})}</SessionProvider> : <div className="harness-assistant-empty"><PlatformLogo size={48}/><h2>开始新的平台任务</h2><p>管理智能体版本、评测、实例和 MCP。</p><button className="harness-primary" disabled={assistantState.busy} onClick={() => newAssistantTask()}>新建任务会话</button></div>}
-            </div>
-          </div>
+            </div></div>
         </section>
       </div>
-    </div>
-  </div>
+    </NoticeArea></div>
 }
 
 function PlatformSite(props: PlatformProps) {
