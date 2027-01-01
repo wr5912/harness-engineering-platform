@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import test from 'node:test'
@@ -9,6 +9,7 @@ import { activatePlatformDeveloper, assertDeveloperEnrollmentComplete, developer
   withPlatformAccountChangesPaused } from '../../../packages/host/hep-context/contracts/platform-account-store.ts'
 import { developerRepositoryCommand, provisionDeveloperRepositories } from '../../../packages/host/hep-assets/contracts/developer-repositories.ts'
 import { installationOperationPath, platformInstallationGeneration } from '../../../packages/host/hep-context/contracts/installed-workspace-identity.ts'
+import { openWorkspaceConfigLock, tryConfigLock } from '../../../packages/host/hep-context/contracts/config-lock.ts'
 
 const binding = { githubUserId: 912, repositoryIds: { 'business-agents': 2003, 'dsh-business-plugins': 3004 } }
 const initial = {
@@ -220,6 +221,75 @@ if (args.includes('ls-remote') && checkout) {
   } finally { process.env.PATH = path }
   assert.equal(git('-C', checkouts[0].repo, 'status', '--porcelain'), '?? local-draft.txt')
   assert.equal(git('-C', checkouts[0].repo, 'rev-parse', 'HEAD'), checkouts[0].head)
+})
+
+test('注册期间配置文件改变 Git 来源时停止绑定，核对后可以重试', async t => {
+  for (const editAt of [1, 2]) {
+    await t.test(editAt === 1 ? '远端预检期间' : '最终远端回读期间', async t => {
+      const { workspace, bin, data, git, checkouts } = developerCheckouts(t)
+      const registry = join(data, 'config/repositories.json')
+      const original = readFileSync(registry, 'utf8')
+      const edited = JSON.parse(original)
+      edited.repositories[1].url = 'https://github.com/fixture/reconfigured-plugins.git'
+      const path = process.env.PATH
+      writeFileSync(join(bin, 'git'), `#!${process.execPath}
+const fs = require('node:fs'), { execFileSync } = require('node:child_process')
+const args = process.argv.slice(2), env = { ...process.env, PATH: ${JSON.stringify(path)} }
+const checkout = ${JSON.stringify(checkouts)}.find(({ url }) => args.includes(url))
+const marker = ${JSON.stringify(join(workspace, 'registry-edit-checkpoint'))}
+if (args.includes('ls-remote') && checkout) {
+  if (checkout.id === 'business-agents') {
+    const next = 1 + (fs.existsSync(marker) ? Number(fs.readFileSync(marker, 'utf8')) : 0)
+    fs.writeFileSync(marker, String(next))
+    if (next === ${editAt}) {
+      const config = ${JSON.stringify(registry)}
+      fs.writeFileSync(config + '.editor', ${JSON.stringify(JSON.stringify(edited))})
+      fs.renameSync(config + '.editor', config)
+    }
+  }
+  console.log(checkout.head + ' refs/heads/test-dev')
+} else execFileSync('git', args, { stdio: 'inherit', env })
+`, { mode: 0o755 })
+      const { secret } = issuePlatformAccountCode(data, 'admin', 'test', 'invite', { githubLogin: 'test-octocat', adoptExisting: true })
+      const activate = () => activatePlatformDeveloper(data, 'test', secret, 'developer-fixture-password', (invitation, reserve) =>
+        provisionDeveloperRepositories(data, 'test', invitation, reserve, AbortSignal.timeout(30_000)))
+      process.env.PATH = bin + ':' + path
+      try {
+        await assert.rejects(activate(), /注册期间业务仓 Git 来源或目录已变化/)
+        assert.equal(platformDeveloper(data), undefined)
+        assert.deepEqual(JSON.parse(readFileSync(registry, 'utf8')), edited)
+        if (editAt === 1) assert.doesNotThrow(() => assertDeveloperEnrollmentComplete(data))
+        else assert.throws(() => assertDeveloperEnrollmentComplete(data), /尚未完成的开发者双仓绑定/)
+        for (const { repo, head } of checkouts) assert.equal(git('-C', repo, 'rev-parse', 'HEAD'), head)
+        writeFileSync(registry, original)
+        await activate()
+      } finally { process.env.PATH = path }
+      assert.deepEqual(platformDeveloper(data)?.binding, binding)
+    })
+  }
+})
+
+test('双仓注册与业务仓登记发布共用互斥保护', async t => {
+  const root = site(t)
+  const { secret } = issuePlatformAccountCode(root, 'admin', 'test', 'invite', { githubLogin: 'test-octocat' })
+  const activate = provision => activatePlatformDeveloper(root, 'test', secret, 'developer-fixture-password', provision)
+  const editor = openWorkspaceConfigLock(root, 'repositories.json')
+  try {
+    assert.equal(tryConfigLock(editor), true)
+    await assert.rejects(activate(async () => assert.fail('登记发布期间不应开始绑定')), /业务仓登记正在更新/)
+  } finally { closeSync(editor) }
+  await activate(async (_, reserve) => {
+    const publication = openWorkspaceConfigLock(root, 'repositories.json')
+    try { assert.equal(tryConfigLock(publication), false) }
+    finally { closeSync(publication) }
+    const { confirm, heads } = reserve(binding, initial)
+    for (const id of Object.keys(heads)) confirm(id, heads[id])
+    return binding
+  })
+  const publication = openWorkspaceConfigLock(root, 'repositories.json')
+  try { assert.equal(tryConfigLock(publication), true) }
+  finally { closeSync(publication) }
+  assert.deepEqual(platformDeveloper(root)?.binding, binding)
 })
 
 test('开发仓写入前保护本地分支、提交与草稿', async t => {

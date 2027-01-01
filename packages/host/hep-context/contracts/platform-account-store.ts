@@ -1,7 +1,7 @@
 import { createHash, randomBytes, scrypt, scryptSync, timingSafeEqual } from 'node:crypto'
 import { closeSync, constants, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { tryConfigLock } from './config-lock.ts'
+import { openWorkspaceConfigLock, tryConfigLock } from './config-lock.ts'
 import { workspaceReplacementPending } from './installed-workspace-identity.ts'
 import { workspaceLocalPath, writeWorkspaceFile } from './paths.ts'
 import { parsePlatformAdministrators, type PlatformAccountRole } from './platform-accounts.ts'
@@ -313,6 +313,7 @@ export async function activatePlatformDeveloper(root: string, username: string, 
   developerBranch(username)
   if (!codePattern.test(secret)) throw new Error('邀请或重置凭据无效')
   const unlock = lockAccounts(root)
+  let repositoryLock: number | undefined
   try {
     const state = currentManagedAccounts(root)
     const code = state.codes.find(item => item.username === username && item.sha256 === sha256(secret)
@@ -324,6 +325,8 @@ export async function activatePlatformDeveloper(root: string, username: string, 
       throw new Error('个人开发安装只能绑定一名开发者')
     }
     const verifier = securePassword(password)
+    repositoryLock = openWorkspaceConfigLock(root, 'repositories.json')
+    if (!tryConfigLock(repositoryLock, true)) throw new Error('业务仓登记正在更新，请重试双仓绑定')
     const developer = await provision(code.invitation, (binding, plans) => {
       const { heads, confirmed } = reserveDeveloperBranches(code, binding, plans)
       saveAccounts(root, state)
@@ -338,7 +341,10 @@ export async function activatePlatformDeveloper(root: string, username: string, 
     state.accounts.push({ username, role: 'developer', verifier, developer })
     state.codes = state.codes.filter(item => item !== code)
     saveAccounts(root, state)
-  } finally { unlock() }
+  } finally {
+    if (repositoryLock !== undefined) closeSync(repositoryLock)
+    unlock()
+  }
 }
 
 function sameDeveloperBinding(left: DeveloperBinding, right: DeveloperBinding) {

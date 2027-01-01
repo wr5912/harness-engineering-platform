@@ -241,29 +241,43 @@ export async function provisionDeveloperRepositories(root: string, username: str
   if (user.login.toLowerCase() !== invitation.githubLogin.toLowerCase()) {
     throw new Error('本机 gh 登录身份与邀请登记的 GitHub 账号不同')
   }
-  const plans = await Promise.all(developerRepositoryIds.map(async id => {
-    const repo = location(root, id)
+  const repositories = developerRepositoryIds.map(id => location(root, id))
+  const verifySources = () => {
+    for (const repo of repositories) {
+      const current = location(root, repo.id)
+      if (current.slug !== repo.slug || current.target !== repo.target || current.owner !== repo.owner) {
+        throw new Error(`${repo.id} 在注册期间业务仓 Git 来源或目录已变化，请核对配置后重试`)
+      }
+    }
+  }
+  const plans = await Promise.all(repositories.map(async repo => {
     const [project, base, existing] = await Promise.all([githubProject(repo, signal),
       github<{ commit: { sha: string } }>(['repos/' + repo.slug + '/branches/main'], signal),
       remoteCommit(repo, branch, signal)])
     await requireMainPullRequest(repo, project.administrator, signal)
-    if (!commitPattern.test(base.commit.sha)) throw new Error(`${id} 的 main 未返回有效提交`)
+    if (!commitPattern.test(base.commit.sha)) throw new Error(`${repo.id} 的 main 未返回有效提交`)
     const installationCommit = await verifyEnrollmentCheckout(root, repo, branch, existing ?? base.commit.sha, existing ? branch : 'main', signal)
     return { repo, project: project.id, base: base.commit.sha, existing, installationCommit }
   }))
+  verifySources()
   const binding: DeveloperBinding = { githubUserId: user.id,
     repositoryIds: Object.fromEntries(plans.map(({ repo, project }) => [repo.id, project])) as DeveloperBinding['repositoryIds'] }
   const { heads, confirm } = reserve(binding, Object.fromEntries(plans.map(({ repo, base, existing }) =>
     [repo.id, { base, existing }])) as DeveloperBranchPlan)
   for (const { repo, existing, installationCommit } of plans) {
+    verifySources()
     const expected = heads[repo.id]
-    if (!existing) await createPersonalBranch(repo, branch, expected, confirm, signal)
+    if (!existing) {
+      await createPersonalBranch(repo, branch, expected, confirm, signal)
+      verifySources()
+    }
     await enrollCheckout(root, repo, branch, expected, user, signal, installationCommit)
   }
   for (const { repo } of plans) {
     if (await remoteCommit(repo, branch, signal) !== heads[repo.id]) throw new Error(`${repo.id} 的个人分支未通过远端回读`)
   }
   await Promise.all(plans.map(({ repo }) => confirmEnrolledCheckout(repo, branch, heads[repo.id], signal)))
+  verifySources()
   return binding
 }
 
