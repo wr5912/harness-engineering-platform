@@ -19,7 +19,7 @@ source ./tools/hep-env.sh --inherit
 
 `packages/tooling/hep-deploy/platform-support/test.sh test-plugin` 包含数据库导航、端点权限和 SQL 解析回归。使用本机已有 PostgreSQL 17 测试镜像时，同套件还在隔离容器验证目录授权、分页、查询限额、变更事务及断连恢复。
 
-在程序仓可用 `./packages/tooling/hep-deploy/platform-support/hep test resilience --scenario module-start --scenario async-reject --scenario evidence-disk --json` 验证管理模块启动、异步失败隔离和证据盘写满。三个场景直接读取当前源码。证据盘场景在私有挂载命名空间使用 64 KiB tmpfs。韧性入口按所选场景准备制品。加 `--level quick` 执行快速诊断，首次失败即停止。定向回归和选定场景都不能用于签发。正式回执使用干净检出、不筛选场景，指定 `--runtime-image <Image ID> --report <文件>`，八项断言、进程退出与夹具清理须在同次运行中全部通过。
+在程序仓可用 `./packages/tooling/hep-deploy/platform-support/hep test resilience --scenario module-start --scenario async-reject --scenario evidence-disk --json` 验证管理模块启动、异步失败隔离和证据盘写满。三个场景直接读取当前源码。证据盘场景在私有挂载命名空间使用 64 KiB tmpfs。韧性入口按所选场景准备制品。加 `--level quick` 执行快速诊断，首次失败即停止。定向回归和选定场景都不能用于签发。正式回执使用干净检出、不筛选场景，指定 `--runtime-image <Image ID> --report <文件>`，八项断言、进程退出与夹具清理须在同次运行中全部通过。自动恢复验证平台进程、HTTP 就绪和原有 DSH 实例的连续性，耗时随回执记录。
 
 `packages/tooling/hep-deploy/platform-support/test.sh test-composition-runtime` 使用固定回执验收编排运行，包含 Node 驱动的 LFX Worker 环回协议和数据仓资产发现原生图用例。`packages/tooling/hep-deploy/platform-support/test.sh test-lfx-native` 由 Node 执行 H03 的 Graph、Component、并发和取消回归，通过已准备的锁定解释器调用官方 LFX 引擎。回调走本机 stdio 夹具，各案使用独立运行上下文。
 
