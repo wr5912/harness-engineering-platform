@@ -219,7 +219,7 @@ test('Run CLI freezes original bytes, validates evidence, serializes repeated tr
   assert.match(fx.call(['record', '--run', id, '-'], JSON.stringify(trial(id, { trial_id: 'later' }))).stderr, /finalized Run/)
 })
 
-test('原生 Harness 可省略项目种子，Run 仍冻结插件和外部输入',
+test('原生 Harness 可省略项目种子及自定义插件，Run 仍冻结实际来源和外部输入',
   { skip: !existsSync(nativeHarnessSchema) && '该跨仓回归需要检出业务仓资产合同' }, t => {
   const fx = fixture(t), id = runId(), run = fx.directory(id)
   const profile = 'dsh-home/profiles/web', bundle = profile + '/harness-bundle'
@@ -235,6 +235,14 @@ test('原生 Harness 可省略项目种子，Run 仍冻结插件和外部输入'
   for (const path of [profile + '/cordis.patch.yml', bundle + '/presets/zz-test-run/agent.cordis.yml']) {
     write(fx.agent, path, '[]\n')
   }
+  const withoutPlugins = runId(), emptyRun = fx.directory(withoutPlugins)
+  assert.equal(fx.ok(...init, '--run-id', withoutPlugins), withoutPlugins)
+  const empty = read(join(emptyRun, 'inputs.lock.json')).harness_trees
+  assert.equal(empty.managed.file_count, 0)
+  assert.deepEqual(empty.managed, empty.workspace)
+  assert.equal(fx.ok('finalize', '--run', withoutPlugins, '--status', 'failed'), withoutPlugins)
+  assert.equal(read(join(emptyRun, 'summary.json')).source_verification.status, 'matched')
+
   write(fx.agent, bundle + '/plugins/role-tool-matrix.yaml', fx.role)
   const fixtureBytes = '{"mode":"mock-replay"}\n'
   write(fx.agent, bundle + '/plugins/compute-workflow/fixtures.json', fixtureBytes)
