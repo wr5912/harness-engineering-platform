@@ -125,11 +125,18 @@ async function configuredOrigin(repo: Remote, signal: AbortSignal) {
   }
 }
 
-async function requireTracking(repo: Remote, branch: string, signal: AbortSignal) {
+async function trackedCheckoutCommit(repo: Remote, branch: string, signal: AbortSignal) {
   await configuredOrigin(repo, signal)
-  const checkout = await git(['branch', '--show-current'], signal, repo.target)
-  const upstream = await git(['for-each-ref', '--format=%(upstream:short)', personalRef(branch)], signal, repo.target)
-  if (checkout !== branch || upstream !== 'origin/' + branch) throw new Error(`${repo.id} 须检出 ${branch} 并跟踪 origin/${branch}`)
+  const ref = personalRef(branch)
+  const result = await git(['for-each-ref', '--format=%(HEAD) %(refname) %(objectname) %(upstream)', ref], signal, repo.target)
+  const [checkedOut, localRef, commit, upstream] = result.split(' ')
+  if (checkedOut === '*' && localRef === ref && commit && upstream === 'refs/remotes/origin/' + branch) return commit
+}
+
+async function requireTracking(repo: Remote, branch: string, signal: AbortSignal) {
+  const commit = await trackedCheckoutCommit(repo, branch, signal)
+  if (!commit) throw new Error(`${repo.id} 须检出 ${branch} 并跟踪 origin/${branch}`)
+  return commit
 }
 
 async function clean(repo: Remote, signal: AbortSignal) {
@@ -261,9 +268,9 @@ export async function provisionDeveloperRepositories(root: string, username: str
 }
 
 async function confirmEnrolledCheckout(repo: Remote, branch: string, expected: string, signal: AbortSignal) {
-  await configuredOrigin(repo, signal)
-  const current = await git(['for-each-ref', '--format=%(HEAD) %(objectname) %(upstream:short)', personalRef(branch)], signal, repo.target)
-  if (current !== `* ${expected} origin/${branch}`) throw new Error(`${repo.id} 当前检出的个人分支、上游或提交在注册期间已变化`)
+  if (await trackedCheckoutCommit(repo, branch, signal) !== expected) {
+    throw new Error(`${repo.id} 当前检出的个人分支、上游或提交在注册期间已变化`)
+  }
 }
 
 async function createPersonalBranch(repo: Remote, branch: string, commit: string,
@@ -291,28 +298,35 @@ async function executeDeveloperRepositoryCommand(root: string, subject: string, 
   if (!account) throw new Error('该操作需要已绑定个人分支的开发者')
   const repo = location(root, id)
   const branch = account.branch
-  const [user, project] = await Promise.all([githubIdentity(signal), githubProject(repo, signal), requireTracking(repo, branch, signal)])
+  const [user, project, head] = await Promise.all([githubIdentity(signal), githubProject(repo, signal), requireTracking(repo, branch, signal)])
   if (user.id !== account.binding.githubUserId || project.id !== account.binding.repositoryIds[id]) {
     throw new Error('本机 GitHub 登录或当前远端已偏离开发者绑定')
   }
   const inRepo = (args: string[]) => git(args, signal, repo.target)
+  const requireUnchangedCheckout = async () => {
+    if (await requireTracking(repo, branch, signal) !== head) throw new Error(`${repo.id} 的 ${branch} 本地提交已变化，请刷新后重试`)
+  }
   const identity = ['-c', 'user.name=' + author(user).name, '-c', 'user.email=' + author(user).email]
   switch (action) {
     case 'status':
-      return { branch, commit: await inRepo(['rev-parse', 'HEAD']), summary: await inRepo(['--no-optional-locks', 'status', '--short']), project: repo.slug }
+      return { branch, commit: head, summary: await inRepo(['--no-optional-locks', 'status', '--short']), project: repo.slug }
     case 'pull':
+    case 'sync-main': {
+      const remoteBranch = action === 'pull' ? branch : 'main'
       await clean(repo, signal)
-      await fetchBranch(repo, branch, signal)
-      return { commit: await inRepo(['merge', '--ff-only', '--no-overwrite-ignore', 'origin/' + branch]) }
-    case 'sync-main':
+      await fetchBranch(repo, remoteBranch, signal)
       await clean(repo, signal)
-      await fetchBranch(repo, 'main', signal)
-      return { commit: await inRepo([...identity, 'merge', '--no-edit', '--no-overwrite-ignore', 'origin/main']) }
+      await requireUnchangedCheckout()
+      const merge = action === 'pull' ? ['merge', '--ff-only'] : [...identity, 'merge', '--no-edit']
+      return { commit: await inRepo([...merge, '--no-overwrite-ignore', 'origin/' + remoteBranch]) }
+    }
     case 'commit': {
       if (!input.message?.trim() || input.message.length > 4000 || !input.paths?.length || input.paths.length > 100
         || input.paths.some(path => !path || path.includes('\\') || path.split('/').some(part => !part || part === '.' || part === '..')
           || /[\u0000-\u001f\u007f]/u.test(path))) throw new Error('请选择提交的文件并填写提交说明')
+      await requireUnchangedCheckout()
       await inRepo(['--literal-pathspecs', 'add', '--', ...input.paths])
+      await requireUnchangedCheckout()
       return { commit: await inRepo([...identity, '--literal-pathspecs', 'commit', '--only', '-m', input.message, '--', ...input.paths]) }
     }
     case 'push':

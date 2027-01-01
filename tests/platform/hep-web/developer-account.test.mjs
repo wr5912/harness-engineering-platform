@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import test from 'node:test'
@@ -144,7 +144,7 @@ else if (args.includes('rev-list') || args.includes('rev-parse') && args.at(-1) 
   }
 })
 
-test('两仓远端回读期间本地切走个人分支时，不激活账号', async t => {
+function developerCheckouts(t) {
   const workspace = site(t), bin = join(workspace, 'bin')
   const data = join(workspace, 'harness-engineering-platform-data')
   const ids = ['business-agents', 'dsh-business-plugins']
@@ -177,6 +177,11 @@ const result = endpoint === 'user' ? { id: 912, login: 'test-octocat' }
   : { id, full_name: endpoint.slice('repos/'.length), default_branch: 'main', permissions: { push: true, admin: false } }
 console.log(JSON.stringify(result))
 `, { mode: 0o755 })
+  return { workspace, bin, data, git, checkouts }
+}
+
+test('两仓远端回读期间本地切走个人分支时，不激活账号', async t => {
+  const { workspace, bin, data, git, checkouts } = developerCheckouts(t)
   const path = process.env.PATH
   writeFileSync(join(bin, 'git'), `#!${process.execPath}
 const fs = require('node:fs'), { execFileSync } = require('node:child_process')
@@ -215,6 +220,84 @@ if (args.includes('ls-remote') && checkout) {
   } finally { process.env.PATH = path }
   assert.equal(git('-C', checkouts[0].repo, 'status', '--porcelain'), '?? local-draft.txt')
   assert.equal(git('-C', checkouts[0].repo, 'rev-parse', 'HEAD'), checkouts[0].head)
+})
+
+test('开发仓写入前保护本地分支、提交与草稿', async t => {
+  for (const [action, change, reason] of [
+    ['pull', 'checkout', /须检出 test-dev/],
+    ['sync-main', 'checkout', /须检出 test-dev/],
+    ['pull', 'draft', /有未提交内容/],
+    ['sync-main', 'commit', /本地提交已变化/],
+    ['commit', 'checkout', /须检出 test-dev/],
+    ['pull', 'none'],
+    ['sync-main', 'none'],
+    ['commit', 'none'],
+  ]) {
+    await t.test(action + ' ' + change, async t => {
+      const { bin, data, git, checkouts } = developerCheckouts(t)
+      const [business, plugins] = checkouts
+      const { repo, head, url } = business
+      const localGit = (...args) => git('-C', repo, ...args)
+      localGit('config', 'user.name', 'Fixture')
+      localGit('config', 'user.email', 'fixture@example.invalid')
+      localGit('config', 'commit.gpgSign', 'false')
+      localGit('switch', '-qc', 'fixture-upstream')
+      writeFileSync(join(repo, 'incoming.txt'), '来自远端的变更')
+      localGit('add', 'incoming.txt')
+      localGit('-c', 'core.hooksPath=/dev/null', 'commit', '-qm', '远端新提交')
+      const incoming = localGit('rev-parse', 'HEAD')
+      localGit('switch', '-q', 'test-dev')
+      const draft = '操作期间保存的草稿'
+      const input = action === 'commit' ? { message: '提交草稿', paths: ['local-draft.txt'] } : {}
+      if (action === 'commit') writeFileSync(join(repo, 'local-draft.txt'), draft)
+      const { secret } = issuePlatformAccountCode(data, 'admin', 'test', 'invite', { githubLogin: 'test-octocat', adoptExisting: true })
+      await activatePlatformDeveloper(data, 'test', secret, 'developer-fixture-password', async (_, reserve) => {
+        reserve(binding, Object.fromEntries(checkouts.map(({ id, head }) => [id, { base: head, existing: head }])))
+        return binding
+      })
+      const path = process.env.PATH
+      writeFileSync(join(bin, 'git'), `#!${process.execPath}
+const { execFileSync } = require('node:child_process')
+const { writeFileSync } = require('node:fs')
+const args = process.argv.slice(2), env = { ...process.env, PATH: ${JSON.stringify(path)} }
+const git = (...args) => execFileSync('git', args, { env, stdio: 'inherit' })
+const change = '${change}'
+if (args.includes('fetch')) {
+  if (!args.includes(${JSON.stringify(url)})) throw Error('预期使用测试仓的 HTTPS 远端')
+  git('update-ref', args.at(-1).split(':')[1], '${incoming}')
+  if (change === 'checkout') git('switch', '-q', 'main')
+  if (change === 'draft') writeFileSync('local-draft.txt', '${draft}')
+  if (change === 'commit') git('-c', 'core.hooksPath=/dev/null', 'commit', '--allow-empty', '-qm', '并发本地提交')
+} else {
+  git(...args)
+  if (args.includes('add') && change === 'checkout') git('switch', '-q', 'main')
+}
+`, { mode: 0o755 })
+      process.env.PATH = bin + ':' + path
+      try {
+        const command = developerRepositoryCommand(data, 'platform-account:test', 'business-agents', action, input, AbortSignal.timeout(30_000))
+        if (reason) await assert.rejects(command, reason)
+        else await command
+      } finally { process.env.PATH = path }
+      assert.equal(localGit('rev-parse', 'refs/heads/main'), head)
+      assert.equal(localGit('branch', '--show-current'), change === 'checkout' ? 'main' : 'test-dev')
+      if (change === 'commit') {
+        assert.equal(localGit('rev-parse', 'HEAD^'), head)
+        assert.equal(localGit('log', '-1', '--format=%s'), '并发本地提交')
+      } else if (action === 'commit' && !reason) {
+        assert.equal(localGit('rev-parse', 'HEAD^'), head)
+        assert.equal(localGit('log', '-1', '--format=%s'), input.message)
+        assert.equal(localGit('show', 'HEAD:local-draft.txt'), draft)
+      } else assert.equal(localGit('rev-parse', 'refs/heads/test-dev'), reason ? head : incoming)
+      if (change === 'draft' || action === 'commit' && !!reason) {
+        assert.equal(readFileSync(join(repo, 'local-draft.txt'), 'utf8'), draft)
+        assert.equal(localGit('status', '--porcelain'), action === 'commit' ? 'A  local-draft.txt' : '?? local-draft.txt')
+      } else assert.equal(localGit('status', '--porcelain'), '')
+      if (reason || action === 'commit') assert.throws(() => readFileSync(join(repo, 'incoming.txt')), { code: 'ENOENT' })
+      else assert.equal(readFileSync(join(repo, 'incoming.txt'), 'utf8'), '来自远端的变更')
+      assert.equal(git('-C', plugins.repo, 'rev-parse', 'HEAD'), plugins.head)
+    })
+  }
 })
 
 test('两仓绑定成功才激活账户，连接中断后复用同一 GitHub 用户和仓库', async t => {
