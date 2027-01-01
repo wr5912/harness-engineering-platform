@@ -7,7 +7,7 @@
   "standalone-deps/package.json": "sha256:4b3321d3e11b47c8a918e6729c267eee5a27881b3df2c16763793e3011ff2a99",
   "standalone-deps/package-lock.json": "sha256:009c34b47e24fc091d12abf24c0b4ad47b1e281d18d50dacd6f3ea1941bfcdf8",
   "standalone-deps/requirements.txt": "sha256:a00f933e87f072bf26e880dce84cde64e6644fa273def55f54f47d3846212212",
-  "build-image.sh": "sha256:85bd3a248121d7cfc9600e359d8f7b9ea9cbb70b8fe668fc5a81f49c5b843c37",
+  "build-image.sh": "sha256:c07052acdccd850e0bee35e7775a517569bbcb4d0ee17a0c6d96972f5904a607",
   "image-identity.mts": "sha256:e02641d7fbcda96f9b2bada6b6c58c798467b7ab5a2c752291e87d3cbbba4f63",
   "build-download-preflight.sh": "sha256:40467afa617f59f40a363eefe2b194d75eb0de47d6e19db318265fe3b854202e",
   "build-download-preflight.mts": "sha256:45c32cc2fa7407fdf2b2a73a712c1196df7b9cf43464e874704c9301e906ad99"

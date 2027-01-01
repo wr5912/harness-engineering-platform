@@ -11,7 +11,7 @@ import { preparedBuildNpm } from '../build/build-npm.mts'
 import { run } from '../fsutil.mts'
 import { sha256File } from '../manifest.mts'
 import { businessAgentsRoot } from '../../../host/hep-context/contracts/workspace.ts'
-import { dshSourceLockFile, readDshSourceLock } from '../../../host/hep-context/contracts/source-lock.ts'
+import { dshSourceLockFile, readDshSourceLock, type DshSourceLock } from '../../../host/hep-context/contracts/source-lock.ts'
 import { pluginTypePaths } from './typecheck.mts'
 import { declarationsRoot } from './declarations.mts'
 import { inspectDshInternals, type DshApiFinding as Finding } from './boundary.mts'
@@ -239,7 +239,26 @@ function platformTypeProject(programRoot: string) {
     ? current : join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/tsconfig.json')
 }
 
-export function checkDshApi(programRoot: string, businessRoot: string, lock = readDshSourceLock(programRoot, { requireIdentity: true }), explicit?: string, dataRoot?: string) {
+function inspectSourceImports(ts: typeof import('typescript'), paths: Record<string, string[]>,
+  root: string, files: string[], label: '平台' | '业务') {
+  const findings: Finding[] = []
+  for (const path of files) {
+    const source = readFileSync(join(root, path), 'utf8')
+    const displayPath = label === '业务' ? join(root, path) : path
+    findings.push(...inspectDshInternals(displayPath, source).map(item => ({ ...item, message: `C-EXT-01 ${item.message}` })))
+    for (const item of importedDsh(ts, source)) {
+      if (paths[item.fileName]) continue
+      findings.push({
+        path: displayPath,
+        line: source.slice(0, item.pos).split('\n').length,
+        message: `${label}使用的 ${item.fileName} 缺少锁定版公开类型声明`,
+      })
+    }
+  }
+  return findings
+}
+
+function checkSources(programRoot: string, businessRoot: string | undefined, lock: DshSourceLock, explicit?: string, dataRoot?: string) {
   const dsh = declarationsRoot(programRoot, lock, explicit)
   const paths = publicDeclarationPaths(dsh)
   const { require, mapped, modules } = typeMap(programRoot, paths)
@@ -248,25 +267,15 @@ export function checkDshApi(programRoot: string, businessRoot: string, lock = re
   const pluginFiles = typedSources(programRoot, ['packages/tooling/hep-deploy/platform-support/plugin/src/**/*.{ts,tsx}', 'packages/*/*/src/**/*.{ts,tsx}'])
   const adapters = typedSources(programRoot, ['apps/web/dsh-adapter/src/**/*.{ts,tsx}', 'plugins/mcp-manager/**/*.{ts,tsx}'])
   const platformFiles = [...pluginFiles, ...adapters]
-  const businessSources = businessPluginRoots(businessRoot).map(({ plugins }) => join(plugins, '**/*.{ts,tsx,mts,js,mjs}'))
-  const businessFiles = typedSources(businessRoot, businessSources)
-    .filter(path => !/\.[cm]?js$/.test(path) || statSync(join(businessRoot, path)).size <= 1_000_000)
-  if (!platformFiles.length || !businessFiles.length) throw Error('平台或业务仓未发现待查的源码，请核对程序根与业务仓根')
-  const findings: Finding[] = []
-  for (const [root, files, label] of [[programRoot, platformFiles, '平台'], [businessRoot, businessFiles, '业务']] as const) {
-    for (const path of files) {
-      const source = readFileSync(join(root, path), 'utf8')
-      const displayPath = label === '业务' ? join(businessRoot, path) : path
-      findings.push(...inspectDshInternals(displayPath, source).map(item => ({ ...item, message: `C-EXT-01 ${item.message}` })))
-      for (const item of importedDsh(ts, source)) {
-        if (!paths[item.fileName]) findings.push({
-          path: displayPath,
-          line: source.slice(0, item.pos).split('\n').length,
-          message: `${label}使用的 ${item.fileName} 缺少锁定版公开类型声明`,
-        })
-      }
-    }
+  const businessFiles = businessRoot
+    ? typedSources(businessRoot, businessPluginRoots(businessRoot).map(({ plugins }) => join(plugins, '**/*.{ts,tsx,mts,js,mjs}')))
+      .filter(path => !/\.[cm]?js$/.test(path) || statSync(join(businessRoot, path)).size <= 1_000_000)
+    : []
+  if (!platformFiles.length || businessRoot && !businessFiles.length) {
+    throw Error('平台或业务仓未发现待查的源码，请核对程序根与业务仓根')
   }
+  const findings = inspectSourceImports(ts, paths, programRoot, platformFiles, '平台')
+  if (businessRoot) findings.push(...inspectSourceImports(ts, paths, businessRoot, businessFiles, '业务'))
   const overrides = { paths: mapped, typeRoots: [join(modules, '@types')], noEmit: true }
   const platformPaths = { ...pluginTypePaths(programRoot, dataRoot), ...paths }
   const platform = compileProject(programRoot, compiler, {
@@ -279,7 +288,19 @@ export function checkDshApi(programRoot: string, businessRoot: string, lock = re
   }, '平台通用插件和适配器', programRoot))
   // 业务插件使用各自的 React 声明。只有 DSH 公开 API 统一覆盖全部项目。
   const { react: _react, 'react-dom': _reactDom, ...businessPaths } = mapped
-  const business = compileBusiness(programRoot, compiler, businessRoot, businessFiles, { ...projectOptions, paths: businessPaths }, dataRoot)
+  const business = businessRoot
+    ? compileBusiness(programRoot, compiler, businessRoot, businessFiles, { ...projectOptions, paths: businessPaths }, dataRoot)
+    : []
   return { declarationsRoot: dsh, version: lock.cli_version, commit: lock.commit, publicExports: Object.keys(paths).length,
     sources: { platform: platformFiles.length, business: businessFiles.length }, findings: [...findings, ...platform, ...business] }
+}
+
+export function checkDshApi(programRoot: string, businessRoot: string, lock = readDshSourceLock(programRoot, { requireIdentity: true }),
+  explicit?: string, dataRoot?: string) {
+  if (!businessRoot) throw Error('需要明确业务仓根执行完整 DSH API 检查')
+  return checkSources(programRoot, businessRoot, lock, explicit, dataRoot)
+}
+
+export function checkRuntimeDshApi(programRoot: string, explicit?: string, dataRoot?: string) {
+  return checkSources(programRoot, undefined, readDshSourceLock(programRoot, { requireIdentity: true }), explicit, dataRoot)
 }

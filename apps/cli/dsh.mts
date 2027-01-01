@@ -2,7 +2,7 @@ import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { businessAgentsRoot } from '../../packages/host/hep-context/contracts/workspace.ts'
-import { checkDshApi } from '../../packages/tooling/hep-deploy/dsh/api.mts'
+import { checkDshApi, checkRuntimeDshApi } from '../../packages/tooling/hep-deploy/dsh/api.mts'
 import { prepareDshUpgrade, rollbackDshUpgrade } from '../../packages/tooling/hep-deploy/dsh/upgrade.mts'
 
 const programRoot = fileURLToPath(new URL('../..', import.meta.url))
@@ -18,8 +18,11 @@ const output = (value: object) => console.log(JSON.stringify(value, null, 2))
 
 function checkApi(root: string, business: string | undefined, data: string | undefined) {
   if (!business) throw Error('需要 --business-root 或集成工作区')
-  const result = checkDshApi(root, resolve(business), undefined, options.declarations, data)
-  output({ id: 'C-EXT-02', ok: !result.findings.length, ...result })
+  apiReceipt('C-EXT-02', checkDshApi(root, resolve(business), undefined, options.declarations, data))
+}
+
+function apiReceipt(id: 'C-EXT-02' | 'DSH-RUNTIME-API', result: ReturnType<typeof checkDshApi>) {
+  output({ id, ok: !result.findings.length, ...result })
   process.exitCode = result.findings.length ? 1 : 0
 }
 
@@ -40,6 +43,7 @@ function rollback(root: string) {
 function run() {
   if (!command || options.help) {
     console.log('用法：hep dsh check [--declarations DIR] [--business-root DIR]\n'
+      + '      hep dsh check-runtime-api [--declarations DIR]\n'
       + '      hep dsh upgrade --to TAG [--source GIT] [--declarations DIR] [--dry-run] [--stage-lock FILE]\n'
       + '      hep dsh rollback --from REPORT [--apply]')
     return
@@ -47,6 +51,10 @@ function run() {
   if (args.positionals.length !== 1) throw Error('只接受一个 DSH 子命令')
   const root = resolve(options['program-root'] ?? programRoot)
   const data = process.env.HARNESS_ASSET_ROOT
+  if (command === 'check-runtime-api') {
+    if (options['business-root']) throw Error('Runtime API 检查使用平台源码与锁定 DSH 声明')
+    return apiReceipt('DSH-RUNTIME-API', checkRuntimeDshApi(root, options.declarations, data))
+  }
   const business = options['business-root'] ?? process.env.HARNESS_BUSINESS_AGENTS_ROOT ?? (data ? businessAgentsRoot(data) : undefined)
   switch (command) {
     case 'check': return checkApi(root, business, data)

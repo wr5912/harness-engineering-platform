@@ -310,9 +310,23 @@ test('C-EXT-02 拒绝候选源码中的未发布私有包，即使仓库内有�
   assert.ok(result.receipt.findings.some(item => item.path.endsWith(sampleSource) && item.message.includes('缺少锁定版公开类型声明')))
 })
 
-test('标准 Runtime 构建遇到 API 签名破坏时在调用 Docker 前失败', t => {
-  const { root, program, business, native, write } = testSources(t)
+test('Runtime 构建仅核对平台 API，业务诊断由完整候选检查阻断', async t => {
+  for (const brokenPlatform of [false, true]) {
+    await t.test(brokenPlatform ? '平台接口不兼容时不调用 Docker' : '业务接口诊断保留在联合检查中', t => {
+      verifyRuntimeApiPreflight(t, brokenPlatform)
+    })
+  }
+})
+
+function verifyRuntimeApiPreflight(t, brokenPlatform) {
+  const { root, program, business, native, write, run } = testSources(t)
   write(native, 'packages/fixture/labels/index.d.ts', 'export function formatLabel(value: number): string\n')
+  const platformSource = 'packages/tooling/hep-deploy/platform-support/plugin/src/index.ts'
+  if (brokenPlatform) write(program, platformSource, readFileSync(join(business, sampleSource), 'utf8'))
+  const combined = run('check', '--declarations', native)
+  assert.equal(combined.code, 1)
+  assert.equal(combined.receipt.id, 'C-EXT-02')
+  assert.ok(combined.receipt.findings.some(item => item.path.endsWith(sampleSource) && /TS2345/.test(item.message)))
   const build = 'packages/runtime/hep-business-runtime/adapter/build-image.sh'
   copyFileSync(join(project, build), join(program, build))
   mkdirSync(join(program, 'apps/cli'), { recursive: true })
@@ -326,6 +340,9 @@ test('标准 Runtime 构建遇到 API 签名破坏时在调用 Docker 前失败'
     '}',
     '',
   ].join('\n'))
+  write(program, 'scripts/check/runner.mts', `import assert from 'node:assert/strict'
+assert.deepEqual(process.argv.slice(-4), ['--point', 'B', '--id', 'C-DEP-07'])
+`)
   const docker = join(root, 'bin/docker')
   write(root, 'bin/docker', '#!/usr/bin/env bash\nprintf touched > "$HEP_DOCKER_TEST_MARKER"\nexit 99\n')
   chmodSync(docker, 0o755)
@@ -336,11 +353,17 @@ test('标准 Runtime 构建遇到 API 签名破坏时在调用 Docker 前失败'
     HARNESS_BUSINESS_AGENTS_ROOT: business,
   } })
   assert.equal(result.status, 1, result.stderr)
-  assert.match(result.stderr, /C-EXT-02/)
-  assert.ok(result.stderr.includes(sampleSource))
-  assert.match(result.stderr, /"line": 2/)
-  assert.ok(!existsSync(marker))
-})
+  assert.match(result.stderr, /DSH-RUNTIME-API/)
+  assert.ok(!result.stderr.includes(sampleSource))
+  if (brokenPlatform) {
+    assert.ok(result.stderr.includes(platformSource))
+    assert.match(result.stderr, /"line": 2/)
+    assert.ok(!existsSync(marker))
+  } else {
+    assert.match(result.stderr, /docker buildx version 失败/)
+    assert.ok(existsSync(marker))
+  }
+}
 
 test('标签预演记录完整候选身份，回滚校验来源后只写锁', t => {
   const { candidate, root, program, native, version, write, git, run } = testSources(t)
