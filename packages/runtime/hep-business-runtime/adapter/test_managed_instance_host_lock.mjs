@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import test from 'node:test'
+import { installInstanceIoFixture } from './fixtures/managed-instance.mts'
 import { acquireManagedInstanceLock } from './managed-instance-host-lock.mts'
 import { tcpPortAvailable } from './tcp-port-probe.mts'
 
@@ -52,7 +53,7 @@ test('不同数据根在同一宿主锁下选端口，直到本进程持有真�
   const { directory, lock } = setup(t), port = await adjacentPorts(), bin = join(directory, 'bin')
   mkdirSync(bin)
   writeFileSync(join(bin, 'docker'), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
-  const environment = { ...process.env, PATH: bin + ':' + process.env.PATH, HEP_TEST_INSTANCE_REGISTRY: 'file' }
+  const environment = { ...process.env, PATH: bin + ':' + process.env.PATH }
   const code = `
     import { once } from 'node:events'
     import { createServer } from 'node:net'
@@ -75,10 +76,10 @@ test('不同数据根在同一宿主锁下选端口，直到本进程持有真�
   `
   const states = ['zz-test-lock-a', 'zz-test-lock-b'].map(name => {
     const program = join(directory, name, 'program'), data = join(directory, name, 'data')
-    mkdirSync(join(program, 'config'), { recursive: true })
+    installInstanceIoFixture(program)
     mkdirSync(data, { recursive: true })
     writeFileSync(join(program, '.hep/state/config/hep-platform.env'), `HEP_INSTANCE_PG_ENABLED=false\nHEP_INSTANCE_PORT_RANGE=${port}-${port + 1}\n`)
-    return worker(t, code, [program, data, name, lock], environment)
+    return worker(t, code, [program, data, name, lock], { ...environment, HARNESS_PLATFORM_SERVICE_ROOT: program })
   })
   const results = await Promise.all(states.map(state => state.message))
   assert.deepEqual(results.map(row => row.port).sort((a, b) => a - b), [port, port + 1])

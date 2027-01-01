@@ -259,7 +259,7 @@ else process.exit(82)
   const entry = fileURLToPath(new URL('../../../../apps/cli/hep', import.meta.url))
   const env = { ...process.env, PATH: dataRoot + ':' + process.env.PATH, HEP_NODE: process.execPath,
     HOME: dataRoot, HARNESS_PLATFORM_SERVICE_ROOT: program, HARNESS_INSTANCE_STATE_ROOT: dataRoot,
-    HEP_TEST_INSTANCE_REGISTRY: '', HEP_PYTHON: '/must-not-execute/python', HARNESS_PYTHON: '/must-not-execute/python' }
+    HEP_PYTHON: '/must-not-execute/python', HARNESS_PYTHON: '/must-not-execute/python' }
   const result = spawnSync(entry, ['instance', '--repo', dataRoot, 'provider-rebind', name, '--preview', '--bindings', '{}'],
     { env, encoding: 'utf8', timeout: 15_000 })
   assert.equal(result.status, 0, result.stderr)

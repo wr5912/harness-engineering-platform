@@ -79,7 +79,8 @@ function fixture(t) {
     native_home: contract.native_home, mounts: { workspace: contract.workspace, presets: contract.presets, managed: contract.managed } }))
   writeFileSync(state, '{}')
   writeFixtureDocker(bin, { state, log, expected, compose, target })
-  const env = { PATH: bin + ':' + process.env.PATH, HOME: root, DOCKER_HOST: 'unix://' + join(root, 'no-docker.sock'), HEP_TEST_INSTANCE_REGISTRY: 'file' }
+  const env = { PATH: bin + ':' + process.env.PATH, HOME: root, HARNESS_PLATFORM_SERVICE_ROOT: root,
+    DOCKER_HOST: 'unix://' + join(root, 'no-docker.sock') }
   const invoke = (action, expectation) => {
     const request = action === 'reattach' ? { action, name, dataRoot } : { action, name, dataRoot, contract, expectation }
     const result = spawnSync(process.execPath, [script], { input: JSON.stringify(request), encoding: 'utf8',

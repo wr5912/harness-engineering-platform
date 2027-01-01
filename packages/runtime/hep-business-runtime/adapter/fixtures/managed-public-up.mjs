@@ -25,7 +25,7 @@ export function publicFixture(t, { apply = false, occupied = false, requireConfi
   const python = join(bin, 'absent-python')
   const env = { PATH: bin + ':' + process.env.PATH, HOME: home, GIT_CONFIG_NOSYSTEM: '1', DOCKER_HOST: 'unix://' + join(root, 'blocked-docker.sock'),
     HEP_NODE: join(bin, 'node'), HARNESS_NODE: join(bin, 'node'), HEP_PYTHON: python, HARNESS_PYTHON: python, HARNESS_ASSET_ROOT: data,
-    HARNESS_BUSINESS_AGENTS_ROOT: git, HARNESS_PLATFORM_SERVICE_ROOT: service, HEP_TEST_INSTANCE_REGISTRY: 'file',
+    HARNESS_BUSINESS_AGENTS_ROOT: git, HARNESS_PLATFORM_SERVICE_ROOT: service,
     HEP_INSTANCE_PREVIEW_KEY: fixtureKey, XDG_CONFIG_HOME: join(root, 'xdg') }
   const runOptions = { env, cwd: root, encoding: 'utf8', timeout: 45_000 }
   const run = (entry, args) => spawnSync(entry, args, runOptions)

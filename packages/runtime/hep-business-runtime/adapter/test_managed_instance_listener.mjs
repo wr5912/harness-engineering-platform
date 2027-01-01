@@ -20,8 +20,7 @@ function fixture(t, behavior = {}) {
     project: `hep-${workspace}-${name}`, workspace_id: workspace, image_id: image }
   mkdirSync(bin)
   mkdirSync(directory, { recursive: true })
-  mkdirSync(join(authority, 'config'), { recursive: true })
-  writeFileSync(join(authority, '.hep/state/config/hep-platform.env'), 'HEP_INSTANCE_PG_ENABLED=false\n')
+  mkdirSync(authority)
   writeFileSync(join(dataRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspace }))
   writeFileSync(join(directory, 'instance.json'), JSON.stringify(manifest))
   writeFileSync(file, '{}\n')
@@ -49,7 +48,7 @@ if (args[0] === 'ps') {
 } else process.exit(99)
 `, { mode: 0o755 })
   const run = (args, input) => spawnSync(process.execPath, args, { input: JSON.stringify(input), encoding: 'utf8', timeout: 7_000,
-    env: { PATH: bin + ':' + process.env.PATH, HOME: root, HARNESS_PLATFORM_SERVICE_ROOT: authority, HEP_TEST_INSTANCE_REGISTRY: 'file',
+    env: { PATH: bin + ':' + process.env.PATH, HOME: root, HARNESS_PLATFORM_SERVICE_ROOT: authority,
       DOCKER_HOST: 'unix://' + join(root, 'no-docker.sock') } })
   return {
     call: (action, port) => run([fileURLToPath(tool)], { dataRoot, name, action, port }),

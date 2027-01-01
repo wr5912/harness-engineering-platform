@@ -6,7 +6,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
 import test from 'node:test'
-import { initializeTestWorkspace, useInstallationFixtureIdentity } from '../../../../tests/support/resilience-program.mts'
+import { initializeTestWorkspace } from '../../../../tests/support/resilience-program.mts'
 import { writeNativeHarnessFixture } from '../../../../tests/support/business-workspace.mjs'
 import { inspectTemporaryRegistration } from '../../../tooling/hep-deploy/layout/temporary-gc.mts'
 import { fallbackOriginField, legacyComposeFallbackOrigin } from './instance-compose.mts'
@@ -67,7 +67,6 @@ function fixture(t) {
   const statusFile = join(root, 'docker-status')
   put(join(repository, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspace, legacyRoots: [] }))
   put(join(repository, 'config/sites.json'), JSON.stringify({ assistant: '/assistant/' }))
-  useInstallationFixtureIdentity(root)
   for (const path of ['apps/web/dsh-adapter/lib', 'packages/tooling/hep-deploy/platform-support/plugin/lib']) {
     const target = join(launchProgram, path)
     mkdirSync(dirname(target), { recursive: true })
@@ -83,7 +82,7 @@ function fixture(t) {
   const input = { repository, directory, name, project, mode: 'verification', port: 31882, contract, imageId, analysis,
     basePath: '/assistant/', workspacePath: '/work/harness/analysis', requiredEnvironment: ['FIXTURE_RUNTIME'], runtimeEnvironmentNames: ['FIXTURE_RUNTIME'] }
   const env = { PATH: bin + ':' + process.env.PATH, HOME: root, DOCKER_HOST: 'unix://' + join(root, 'docker-disabled.sock'),
-    HEP_TEST_INSTANCE_REGISTRY: 'file', HEP_PYTHON: join(root, 'python-unavailable'), HARNESS_PYTHON: join(root, 'python-unavailable') }
+    HEP_PYTHON: join(root, 'python-unavailable'), HARNESS_PYTHON: join(root, 'python-unavailable') }
   writeFileSync(statusFile, '0')
   put(join(bin, 'docker'), `#!${process.execPath}
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'

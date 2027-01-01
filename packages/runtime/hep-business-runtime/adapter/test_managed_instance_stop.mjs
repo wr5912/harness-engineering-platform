@@ -81,8 +81,8 @@ registerHooks({ resolve(specifier, context, next) {
 `)
   const environment = {
     ...process.env, PATH: root + ':' + process.env.PATH, HOME: root, HEP_NODE: process.execPath, NODE_OPTIONS: '--import=' + hook,
-    HARNESS_PLATFORM_SERVICE_ROOT: '', HEP_DATA_ROOT: '', HARNESS_ASSET_ROOT: root,
-    HARNESS_INSTANCE_STATE_ROOT: join(root, 'state'), HEP_TEST_INSTANCE_REGISTRY: 'file',
+    HARNESS_PLATFORM_SERVICE_ROOT: root, HEP_DATA_ROOT: '', HARNESS_ASSET_ROOT: root,
+    HARNESS_INSTANCE_STATE_ROOT: join(root, 'state'),
     HEP_PYTHON: join(root, 'missing-python'), HARNESS_PYTHON: join(root, 'missing-python'), DEEPSEEK_API_KEY: 'ambient-fixture',
   }
   const run = (args, overrides = {}, entry = 'packages/tooling/hep-deploy/platform-support/hep') => exec(join(program, entry), ['instance', ...args],
@@ -275,7 +275,7 @@ async function checkPostgresStop(t, installAuthority) {
   fx.save({ status: 'running', business_control: { runtime_generation: 'fixture-generation' } })
   const manifest = readFileSync(fx.manifest, 'utf8')
   installAuthority(service, manifest, trace, control)
-  const env = { HARNESS_PLATFORM_SERVICE_ROOT: service, HEP_TEST_INSTANCE_REGISTRY: '' }
+  const env = { HARNESS_PLATFORM_SERVICE_ROOT: service }
   assert.equal(JSON.parse((await fx.run(['stop', 'fixture'], env, 'apps/cli/hep')).stdout).stopped, true)
   const rows = () => readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line))
   assert.deepEqual(rows().filter(row => row.operation === 'confirm'), [{

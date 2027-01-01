@@ -103,7 +103,7 @@ writeFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)))
 process.exitCode = 99
 `, { mode: 0o700 })
   const env = { PATH: bin + ':' + process.env.PATH, HOME: f.root, XDG_CONFIG_HOME: join(f.root, 'xdg'), HEP_NODE: process.execPath,
-    HEP_PYTHON: join(bin, 'missing-python'), HARNESS_PYTHON: join(bin, 'missing-python'), HEP_TEST_INSTANCE_REGISTRY: 'file',
+    HEP_PYTHON: join(bin, 'missing-python'), HARNESS_PYTHON: join(bin, 'missing-python'),
     HARNESS_ASSET_ROOT: dataRoot, HARNESS_PLATFORM_SERVICE_ROOT: f.root, HARNESS_BUSINESS_AGENTS_ROOT: source,
     DOCKER_HOST: 'unix://' + join(f.root, 'no-docker.sock'),
     GIT_CONFIG_NOSYSTEM: '1' }
@@ -288,8 +288,7 @@ test('开发实例刷新实际资产摘要并复用登记代次，认证发布�
 
 test('业务预检和实际渲染沿同一身份组合，历史 Compose 沿已登记的业务 Patch', t => {
   const f = fixture(t), { directory, dataRoot: repository, name, agentId } = f.plan
-  const { HARNESS_PLATFORM_SERVICE_ROOT: _service, ...env } = process.env
-  t.mock.property(process, 'env', { ...env, HOME: f.root, HEP_TEST_INSTANCE_REGISTRY: 'file' })
+  t.mock.property(process, 'env', { ...process.env, HARNESS_PLATFORM_SERVICE_ROOT: f.root, HOME: f.root })
   writeFileSync(join(repository, 'workspace.json'), '{"schemaVersion":1,"id":"workspace-business-render","legacyRoots":[]}\n')
   writeFileSync(join(f.managed, 'fixture.patch.yml'), '[]\n')
   const selected = f.preview({ identityMode: 'development', accessMode: 'anonymous', providerBindings: {} })
@@ -386,7 +385,7 @@ test('私有预览进程只输出安全类别和登记字段，不回显启动�
   const f = fixture(t)
   const script = new URL('./managed-launch-business.mts', import.meta.url).pathname
   const run = (request, args = [script]) => spawnSync(process.execPath, args, { cwd: f.root, input: JSON.stringify(request), encoding: 'utf8', timeout: 15_000,
-    env: { HOME: f.root, HEP_ROOT: f.root, XDG_CONFIG_HOME: join(f.root, 'xdg'), HEP_TEST_INSTANCE_REGISTRY: 'file' } })
+    env: { HOME: f.root, HEP_ROOT: f.root, XDG_CONFIG_HOME: join(f.root, 'xdg') } })
   const result = run(f.plan)
   assert.equal(result.status, 0, result.stderr)
   const receipt = JSON.parse(result.stdout)

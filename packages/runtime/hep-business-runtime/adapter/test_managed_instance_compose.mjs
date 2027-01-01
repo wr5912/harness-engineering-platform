@@ -70,8 +70,8 @@ if (argv[0] === 'ps') {
 `, { mode: 0o700 })
   const env = {
     ...process.env, HOME: root, PATH: root + ':' + process.env.PATH, HEP_NODE: process.execPath,
-    HARNESS_PLATFORM_SERVICE_ROOT: '', HEP_DATA_ROOT: '', HARNESS_ASSET_ROOT: root, HARNESS_INSTANCE_STATE_ROOT: join(root, 'state'),
-    HEP_TEST_INSTANCE_REGISTRY: 'file', HEP_PYTHON: join(root, 'missing-python'), HARNESS_PYTHON: join(root, 'missing-python'),
+    HARNESS_PLATFORM_SERVICE_ROOT: root, HEP_DATA_ROOT: '', HARNESS_ASSET_ROOT: root, HARNESS_INSTANCE_STATE_ROOT: join(root, 'state'),
+    HEP_PYTHON: join(root, 'missing-python'), HARNESS_PYTHON: join(root, 'missing-python'),
     DEEPSEEK_API_KEY: 'neutral-shell-fixture', COMPOSE_FILE: '/not-admitted/docker-compose.yaml',
     DSH_MANAGED_PATCH_OVERLAY: '/not-admitted/host.patch.yml',
   }

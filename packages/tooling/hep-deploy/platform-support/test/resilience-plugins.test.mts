@@ -77,7 +77,6 @@ test('私有业务实例停用缺依赖的可选插件，保留其余插件及�
   const env: NodeJS.ProcessEnv = { ...process.env, HEP_ROOT: program, HARNESS_ASSET_ROOT: data, HARNESS_PROGRAM_ROOT: program, HARNESS_BUSINESS_AGENTS_ROOT: business,
     HEP_DATA_ROOT: data, HARNESS_MANAGER_DSH_HOME: home, HARNESS_MANAGER_WORKSPACE_ROOT: managerWorkspace, DSH_TELEMETRY_DISABLED: '1' }
   delete env.HEP_DATABASE_URL_FILE
-  delete env.HEP_TEST_INSTANCE_REGISTRY
   let commandDeadline = performance.now() + optionalPluginScenarioTimeoutMs
   let cleanup = false
   function run(executable: string, args: string[], timeout = 20_000) {

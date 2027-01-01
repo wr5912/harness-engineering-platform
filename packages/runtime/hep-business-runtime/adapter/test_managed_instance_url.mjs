@@ -43,8 +43,8 @@ else process.exit(82)
 `, { mode: 0o700 })
   const environment = {
     ...process.env, PATH: root + ':' + process.env.PATH, HOME: root, HEP_NODE: process.execPath,
-    HARNESS_PLATFORM_SERVICE_ROOT: '', HEP_DATA_ROOT: '', HARNESS_ASSET_ROOT: root,
-    HARNESS_INSTANCE_STATE_ROOT: join(root, 'state'), HEP_TEST_INSTANCE_REGISTRY: 'file',
+    HARNESS_PLATFORM_SERVICE_ROOT: root, HEP_DATA_ROOT: '', HARNESS_ASSET_ROOT: root,
+    HARNESS_INSTANCE_STATE_ROOT: join(root, 'state'),
     HEP_PYTHON: join(root, 'missing-python'), HARNESS_PYTHON: join(root, 'missing-python'),
   }
   const command = (args, entry = 'packages/tooling/hep-deploy/platform-support/hep') => run(join(program, entry), ['instance', ...args], {

@@ -36,7 +36,7 @@ function fixture(t, { externalState = false, legacy = false } = {}) {
   ].join('\n')
   writeFileSync(join(bin, 'docker'), script, { mode: 0o755 })
   const env = { PATH: bin + ':' + process.env.PATH, HOME: root, DOCKER_HOST: 'unix://' + join(root, 'no-docker.sock'),
-    HARNESS_INSTANCE_STATE_ROOT: state, HEP_TEST_INSTANCE_REGISTRY: 'file' }
+    HARNESS_PLATFORM_SERVICE_ROOT: root, HARNESS_INSTANCE_STATE_ROOT: state }
   const call = (action, outputs = {}, selected = manifest) => {
     writeFileSync(behavior, JSON.stringify(outputs))
     writeFileSync(log, '')

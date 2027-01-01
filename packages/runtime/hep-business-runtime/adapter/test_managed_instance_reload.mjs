@@ -159,8 +159,8 @@ function fixture(t, names = ['reload-a'], { deployEnvironment = false } = {}) {
   writeReloadDocker(bin, dockerState, inputTrace, source)
   const python = join(bin, 'absent-python')
   const environment = { ...process.env, PATH: bin + ':' + process.env.PATH, HARNESS_BUSINESS_AGENTS_ROOT: business,
-    HEP_ROOT: isolatedProgram, HARNESS_PROGRAM_ROOT: isolatedProgram, HEP_DATA_ROOT: root,
-    HARNESS_ASSET_ROOT: root, HEP_TEST_INSTANCE_REGISTRY: 'file', HEP_PYTHON: python, HARNESS_PYTHON: python,
+    HEP_ROOT: isolatedProgram, HARNESS_PROGRAM_ROOT: isolatedProgram, HARNESS_PLATFORM_SERVICE_ROOT: isolatedProgram, HEP_DATA_ROOT: root,
+    HARNESS_ASSET_ROOT: root, HEP_PYTHON: python, HARNESS_PYTHON: python,
     ...(deployEnvironment ? { [declaredAsset]: 'http://old-shell.example.invalid/assets', UNDECLARED_RUNTIME: 'ambient-private-fixture' } : {}),
     DOCKER_HOST: 'unix://' + join(root, 'blocked-docker.sock') }
   delete environment.HEP_INSTANCE_PREVIEW_KEY

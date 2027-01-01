@@ -116,7 +116,6 @@ export class InstanceRegistry {
 
   get postgres() {
     if (this.enabled !== undefined) return this.enabled
-    if (process.env.HEP_TEST_INSTANCE_REGISTRY === 'file') return this.enabled = false
     if (!isRegularFile(platformEnvPath(this.program))) {
       if (hasPlatformInstallation(this.program)) throw new Error('当前安装缺少 PostgreSQL 平台配置文件')
       return this.enabled = false

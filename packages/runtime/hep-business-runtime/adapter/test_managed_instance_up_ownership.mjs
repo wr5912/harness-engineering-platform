@@ -78,8 +78,8 @@ async function available(t) {
 }
 
 function useOnlyPort(f, port) {
-  f.env.HARNESS_PLATFORM_SERVICE_ROOT = f.data
-  f.file(join(f.data, '.hep/state/config/hep-platform.env'), `HEP_INSTANCE_PORT_RANGE=${port}-${port}\n`)
+  f.env.HARNESS_PLATFORM_SERVICE_ROOT = f.program
+  f.file(join(f.program, '.hep/state/config/hep-platform.env'), `HEP_INSTANCE_PORT_RANGE=${port}-${port}\n`)
   defaults(f)
 }
 
@@ -172,7 +172,6 @@ test('停止的业务实例只接受 PostgreSQL 权威保存的三种提供方�
   f.file(session, '保留会话\n')
   defaults(f)
   f.env.HARNESS_PLATFORM_SERVICE_ROOT = f.data
-  delete f.env.HEP_TEST_INSTANCE_REGISTRY
   save(f, { mode: 'wrong-file-registration' })
   const original = readFileSync(f.instance)
   f.file(join(f.data, '.hep/state/config/hep-platform.env'), '')

@@ -25,7 +25,7 @@ const total = async file => (await import(pathToFileURL(file).href)).total
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'hep-managed-project-test-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  t.mock.property(process, 'env', { ...process.env, HEP_TEST_INSTANCE_REGISTRY: 'file' })
+  t.mock.property(process, 'env', { ...process.env, HARNESS_PLATFORM_SERVICE_ROOT: root })
   const repository = join(root, 'data'), candidate = join(root, 'candidate'), directory = join(repository, '.hep/state/instances/zz-test-project')
   const workspace = join(directory, 'project-workspace'), origin = join(directory, 'project-workspace-source.json')
   const seed = join(candidate, candidateProject, 'source.ts'), target = join(workspace, 'source.ts')

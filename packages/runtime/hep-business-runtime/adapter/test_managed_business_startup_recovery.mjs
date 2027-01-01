@@ -49,7 +49,7 @@ function fixture(t, { actualSource = source, actualDigest = newDigest, hasPrevio
   const run = () => spawnSync(process.execPath, ['--input-type=module', '-e', code], {
     encoding: 'utf8', timeout: 20_000, input: JSON.stringify({ program, root, launch }),
     env: { PATH: bin + ':' + process.env.PATH, HOME: root, HEP_ROOT: program, HARNESS_PLATFORM_SERVICE_ROOT: program,
-      HEP_TEST_INSTANCE_REGISTRY: 'file', DOCKER_HOST: 'unix://' + join(root, 'blocked.sock') },
+      DOCKER_HOST: 'unix://' + join(root, 'blocked.sock') },
   })
   return { file, record, manifest, run }
 }

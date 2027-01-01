@@ -1037,7 +1037,8 @@ test('公开 hep instance 切换预览使用 Node 和已应用凭据来源，期
   writeFileSync(join(directory, 'runtime-environment.secret.json'), JSON.stringify({ FIXTURE_RUNTIME_TOKEN: secret }), { mode: 0o600 })
   writeFileSync(join(f.root, 'config/deployment.yaml'), 'runtimeEnvironment: 无效但已应用环境不应读取\n')
   const registry = readFileSync(f.registry, 'utf8'), manifest = readFileSync(join(directory, 'instance.json'), 'utf8')
-  const environment = { ...f.environment, HEP_TEST_INSTANCE_REGISTRY: 'file', HEP_PYTHON: join(f.root, 'missing-python'), HARNESS_PYTHON: join(f.root, 'missing-python') }
+  const environment = { ...f.environment, HARNESS_PLATFORM_SERVICE_ROOT: fileRegistryProgram,
+    HEP_PYTHON: join(f.root, 'missing-python'), HARNESS_PYTHON: join(f.root, 'missing-python') }
   const command = spawnSync(join(repo, 'apps/cli/hep'), ['instance', '--repo=' + f.root, 'image-switch', 'runtime-fixture', '--image-id', id('b'), '--dry-run'],
     { encoding: 'utf8', env: environment })
   assert.equal(command.status, 0, command.stderr)
@@ -1191,7 +1192,8 @@ test('实际回环原生会话仍在运行时拒绝镜像切换且不写入回�
   const directory = switchState(f, 'a', images)
   setSwitchManifest(directory, { port, web_base_path: '/assistant/' })
   const child = spawn(join(repo, 'apps/cli/hep'), ['instance', '--repo', f.root, 'image-switch', 'runtime-fixture', '--image-id', id('b')], {
-    env: { ...f.environment, HEP_TEST_INSTANCE_REGISTRY: 'file', HEP_PYTHON: join(f.root, 'missing-python') }, stdio: ['ignore', 'ignore', 'pipe'],
+    env: { ...f.environment, HARNESS_PLATFORM_SERVICE_ROOT: fileRegistryProgram, HEP_PYTHON: join(f.root, 'missing-python') },
+    stdio: ['ignore', 'ignore', 'pipe'],
   })
   let stderr = ''
   child.stderr.setEncoding('utf8')

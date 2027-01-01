@@ -40,7 +40,8 @@ if (args[0] === 'ps') {
 } else if (args[0] === 'volume' && args[1] === 'ls') process.exit(0)
 else process.exit(98)
 `, { mode: 0o755 })
-  const env = { PATH: bin + ':' + process.env.PATH, HOME: root, DOCKER_HOST: 'unix://' + join(root, 'no-docker.sock'), HEP_TEST_INSTANCE_REGISTRY: 'file' }
+  const env = { PATH: bin + ':' + process.env.PATH, HOME: root, HARNESS_PLATFORM_SERVICE_ROOT: root,
+    DOCKER_HOST: 'unix://' + join(root, 'no-docker.sock') }
   const call = (lock, confirmation = expected) => {
     const result = spawnSync(process.execPath, [tool], { input: JSON.stringify({ name, dataRoot, descriptor: 3, expected: confirmation }),
       env, stdio: ['pipe', 'pipe', 'pipe', lock], encoding: 'utf8', timeout: 12_000 })

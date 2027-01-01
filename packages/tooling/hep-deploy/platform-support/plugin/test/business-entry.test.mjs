@@ -172,7 +172,7 @@ if (args[0] === 'ps') {
 `, { mode: 0o700 })
   const unavailable = join(root, 'missing-python')
   t.mock.property(process, 'env', { ...process.env, PATH: root + ':' + process.env.PATH, HOME: root,
-    HARNESS_PLATFORM_SERVICE_ROOT: root, HARNESS_INSTANCE_STATE_ROOT: state, HEP_TEST_INSTANCE_REGISTRY: 'file',
+    HARNESS_PLATFORM_SERVICE_ROOT: root, HARNESS_INSTANCE_STATE_ROOT: state,
     HEP_NODE: process.execPath, HEP_PYTHON: unavailable, HARNESS_PYTHON: unavailable, DOCKER_HOST: 'unix://' + join(root, 'no-docker.sock') })
   const observeRegistration = (name, status, businessGateway = false) => {
     const directory = join(state, name)

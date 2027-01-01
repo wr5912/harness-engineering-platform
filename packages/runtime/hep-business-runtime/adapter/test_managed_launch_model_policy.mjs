@@ -31,7 +31,6 @@ function fixture(t, { configure = true } = {}) {
   const manifest = join(repo, 'agents', agent, 'manifest.yaml'), defaults = join(repo, 'config/business-model-default.json')
   mkdirSync(service)
   process.env.HARNESS_PLATFORM_SERVICE_ROOT = service
-  process.env.HEP_TEST_INSTANCE_REGISTRY = 'file'
   write(manifest, `agent_id: ${agent}\n`)
   const select = (route, schema_version = '1.2') => json(defaults, { schema_version, default: route })
   if (configure) select(deepseek)
@@ -51,7 +50,6 @@ function fixture(t, { configure = true } = {}) {
 test('执行器从协调器读取已确认模型与唯一实例登记，保留调用进程的根', t => {
   const f = fixture(t, { configure: false }), executor = join(f.root, 'executor'), trace = join(f.root, 'registry-call.json')
   process.env.HEP_ROOT = process.env.HARNESS_PROGRAM_ROOT = executor
-  delete process.env.HEP_TEST_INSTANCE_REGISTRY
   write(join(f.service, '.hep/state/config/hep-platform.env'), 'HEP_LLM_PROVIDER=deepseek-official\nHEP_LLM_MODEL=deepseek-flash\nHEP_LLM_REASONING_EFFORT=off\n')
   write(join(f.service, 'packages/tooling/hep-deploy/platform-support/store/instance-io-cli.mts'), `
     import { writeFileSync } from 'node:fs'

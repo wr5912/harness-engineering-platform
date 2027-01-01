@@ -40,8 +40,8 @@ for (const item of observed[command] || []) console.log(JSON.stringify(item))
   })
   const environment = {
     ...process.env, PATH: root + ':' + process.env.PATH, HOME: root, HEP_NODE: process.execPath,
-    HARNESS_PLATFORM_SERVICE_ROOT: '', HARNESS_BUSINESS_AGENTS_ROOT: '', HEP_DATA_ROOT: '', HARNESS_ASSET_ROOT: root, XDG_STATE_HOME: '',
-    HARNESS_INSTANCE_STATE_ROOT: state, HEP_TEST_INSTANCE_REGISTRY: 'file',
+    HARNESS_PLATFORM_SERVICE_ROOT: root, HARNESS_BUSINESS_AGENTS_ROOT: '', HEP_DATA_ROOT: '', HARNESS_ASSET_ROOT: root, XDG_STATE_HOME: '',
+    HARNESS_INSTANCE_STATE_ROOT: state,
     HEP_PYTHON: join(root, 'missing-python'), HARNESS_PYTHON: join(root, 'missing-python'),
   }
   const run = (options, entry = 'apps/cli/hep', extra = {}) => spawnSync(join(program, entry), ['instance', ...options],
@@ -197,7 +197,7 @@ else console.log(JSON.stringify(payload))
 `)
   writeFileSync(archive, JSON.stringify([{ ...base, name: 'pg-only', route_ready: true, business_control: { identity_mode: 'published' } }]))
   fx.writeDocker({ ps: [fx.row('pg-only', 'running'), fx.row('filesystem-only', 'running')] })
-  const env = { HARNESS_PLATFORM_SERVICE_ROOT: service, HEP_TEST_INSTANCE_REGISTRY: '' }
+  const env = { HARNESS_PLATFORM_SERVICE_ROOT: service }
   const status = fx.report(['ps', '--all', '--lifecycle-only'], 'apps/cli/hep', env)
   assert.equal(status.instances.length, 1)
   assert.equal(status.instances[0].name, 'pg-only')
@@ -225,7 +225,7 @@ else console.log(JSON.stringify(payload))
   assert.equal(fx.calls().length, calls)
 })
 
-test('当前安装从平台配置确定实例登记，缺少配置时在观察容器前拒绝', t => {
+test('当前安装沿用 PostgreSQL 登记，旧测试变量无效，缺少配置时在观察容器前拒绝', t => {
   const fx = fixture(t)
   const service = join(fx.root, 'program')
   const trace = join(fx.root, 'registry-requests.jsonl')
@@ -248,7 +248,7 @@ assert.equal(operation, 'list')
 console.log(JSON.stringify(${JSON.stringify([row])}))
 `)
   fx.writeDocker({ ps: [fx.row('pg-only', 'running'), fx.row('filesystem-only', 'running')] })
-  const environment = { HARNESS_PLATFORM_SERVICE_ROOT: service, HEP_TEST_INSTANCE_REGISTRY: '' }
+  const environment = { HARNESS_PLATFORM_SERVICE_ROOT: service, HEP_TEST_INSTANCE_REGISTRY: 'file' }
   const options = ['ps', '--all', '--lifecycle-only']
   const report = fx.report(options, 'apps/cli/hep', environment)
   assert.deepEqual(report.instances.map(item => item.name), ['pg-only'])

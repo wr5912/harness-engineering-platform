@@ -30,12 +30,12 @@ const write = (path, value) => {
 function fixture(t, live, existing) {
   const root = mkdtempSync(join(tmpdir(), 'hep-managed-profile-seed-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const { data: repository, program } = createSdkWorkspaceLayout(root)
-  const environment = Object.fromEntries(['HEP_TEST_INSTANCE_REGISTRY', 'HARNESS_INSTANCE_STATE_ROOT', 'XDG_STATE_HOME']
+  const { data: repository, program } = createSdkWorkspaceLayout(root, { installed: false })
+  const environment = Object.fromEntries(['HARNESS_PLATFORM_SERVICE_ROOT', 'HARNESS_INSTANCE_STATE_ROOT', 'XDG_STATE_HOME']
     .map(name => [name, process.env[name]]))
   delete process.env.HARNESS_INSTANCE_STATE_ROOT
   delete process.env.XDG_STATE_HOME
-  process.env.HEP_TEST_INSTANCE_REGISTRY = 'file'
+  process.env.HARNESS_PLATFORM_SERVICE_ROOT = program
   t.after(() => {
     for (const [name, value] of Object.entries(environment)) {
       if (value === undefined) delete process.env[name]

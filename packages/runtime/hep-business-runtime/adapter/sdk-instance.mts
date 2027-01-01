@@ -71,11 +71,9 @@ let result: any, stopping = false, child: ChildProcess | undefined, generationWr
 const programRoot = resolve(adapter, '../../../..')
 const projectedRegistryEnvironment: NodeJS.ProcessEnv = {
   HARNESS_PLATFORM_SERVICE_ROOT: process.env.HARNESS_PLATFORM_SERVICE_ROOT,
-  HEP_TEST_INSTANCE_REGISTRY: process.env.HEP_TEST_INSTANCE_REGISTRY,
   HARNESS_SDK_CONTROL_FILE: undefined,
 }
 process.env.HARNESS_PLATFORM_SERVICE_ROOT = programRoot
-delete process.env.HEP_TEST_INSTANCE_REGISTRY
 const registry = new InstanceRegistry(programRoot, manifest.asset_root)
 const stopRequested = () => stopping || Boolean(process.env.HARNESS_SDK_STOP_FILE && existsSync(process.env.HARNESS_SDK_STOP_FILE))
 const ownsGeneration = () => {
