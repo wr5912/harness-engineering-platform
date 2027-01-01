@@ -1,28 +1,22 @@
 import assert from 'node:assert/strict'
-import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test, { type TestContext } from 'node:test'
 import { pruneManagerTasks } from '../../../packages/host/hep-context/contracts/manager-task-retention.ts'
 import { managerTaskActivityFile, withManagerTaskLock } from '../../../packages/host/hep-context/contracts/manager-task-files.ts'
+import { initializeTestWorkspace } from '../../../tests/support/resilience-program.mts'
 
 const hep = fileURLToPath(new URL('../hep.mts', import.meta.url))
 
 function workspace(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), 'hep-task-files-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const manager = join(root, 'manager-workspace')
-  const data = join(manager, 'harness-engineering-platform-data')
-  mkdirSync(data, { recursive: true })
-  for (const repository of [root, data, join(manager, 'business-agents'), join(root, 'harness-engineering-platform'), join(root, 'platform-manager-dsh-home')]) {
-    mkdirSync(repository, { recursive: true })
-    execFileSync('git', ['-C', repository, '-c', 'init.templateDir=', 'init', '-q'])
-  }
-  writeFileSync(join(manager, '.manager-workspace'), '管理工作区\n')
+  const { data, managerWorkspace: manager } = initializeTestWorkspace(root, { split: true })
   function call(args: string[], dataRoot = data, entry = hep) {
     const env = { ...process.env, HEP_NODE: process.execPath, HEP_ROOT: '', HARNESS_PROGRAM_ROOT: '',
       HARNESS_MANAGER_WORKSPACE_ROOT: '', HARNESS_BUSINESS_AGENTS_ROOT: '' }
@@ -36,20 +30,12 @@ function workspace(t: TestContext) {
 test('冻结程序装入工作区锁及 H01 文件合同后能通过实际 CLI 分配任务目录', t => {
   const { root, data, manager, call } = workspace(t)
   const program = join(root, 'frozen program')
+  const context = 'packages/host/hep-context'
   for (const file of ['apps/cli/hep.mts', 'apps/cli/retired-instance.mts', 'apps/cli/task-files.mts',
-    'packages/tooling/hep-deploy/workspace-layout-lock.mts',
-    'packages/host/hep-context/contracts/business-plugin-source.ts', 'packages/host/hep-context/contracts/installed-workspace-identity.ts',
-    'packages/host/hep-context/contracts/migration-file.ts', 'packages/host/hep-context/contracts/temporary-gc.ts',
-    'packages/host/hep-context/contracts/temporary-gc-tree.ts',
-    'packages/host/hep-context/contracts/manager-task-files.ts', 'packages/host/hep-context/contracts/paths.ts',
-    'packages/host/hep-context/contracts/applied-platform.ts', 'packages/host/hep-context/contracts/workspace.ts',
-    'packages/host/hep-context/contracts/directory-layout.ts', 'packages/host/hep-context/resources/directory-layout.json',
-    'packages/host/hep-context/contracts/directory-layout-error.ts',
-    'packages/host/hep-context/resources/plugin-catalog.json', 'packages/host/hep-context/contracts/config-lock.ts', 'packages/host/hep-context/contracts/strict-json.ts',
-    'packages/host/hep-context/package.json']) {
+    'packages/tooling/hep-deploy/workspace-layout-lock.mts', join(context, 'contracts'), join(context, 'resources'), join(context, 'package.json')]) {
     const target = join(program, file)
     mkdirSync(dirname(target), { recursive: true })
-    copyFileSync(new URL('../../../' + file, import.meta.url), target)
+    cpSync(new URL('../../../' + file, import.meta.url), target, { recursive: true })
   }
   const result = call(['open'], data, join(program, 'apps/cli/hep.mts'))
   assert.equal(result.code, 0, JSON.stringify(result.receipt))
