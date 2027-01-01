@@ -3,7 +3,8 @@ import { lstatSync, readFileSync, readdirSync, realpathSync, writeFileSync } fro
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { requireLayout, requirePlatformLayout, workspaceDirectoryLayout } from '../../host/hep-context/contracts/directory-layout.ts'
-import { platformInstallationGeneration, requireInstalledPlatformGeneration, runtimeImageIdentity, type RuntimeImageIdentity } from '../../host/hep-context/contracts/installed-workspace-identity.ts'
+import { installedWorkspaceGit, platformInstallationGeneration, requireInstalledPlatformGeneration,
+  runtimeImageIdentity, type RuntimeImageIdentity } from '../../host/hep-context/contracts/installed-workspace-identity.ts'
 import { managerHome } from '../../host/hep-context/contracts/manager-home.ts'
 import { dshSourceLockPath, readDshSourceLock } from '../../host/hep-context/contracts/source-lock.ts'
 import { run } from './fsutil.mts'
@@ -141,7 +142,7 @@ export function platformUpdateTarget(programRoot: string, dataRoot: string) {
   const source = readDshSourceLock(programRoot, { requireIdentity: true })
   const arch = process.arch === 'x64' ? 'amd64' : process.arch
   if (arch !== 'amd64' && arch !== 'arm64') throw new Error('平台独立升级未声明支持此主机架构')
-  const programCommit = run('git', ['-C', programRoot, 'rev-parse', 'HEAD']).trim()
+  const programCommit = run(installedWorkspaceGit(programRoot), ['-C', programRoot, 'rev-parse', 'HEAD']).trim()
   const target: Target = {
     installationGeneration: platformInstallationGeneration,
     arch, layoutVersion: workspaceDirectoryLayout(workspace).version, programCommit, dshCommit: source.commit, dshVersion: source.cli_version,

@@ -5,7 +5,7 @@ import { contract, ensureDirectory, requirePlatformLayout } from '../../host/hep
 import { managerHome } from '../../host/hep-context/contracts/manager-home.ts'
 import { writeMigrationFile } from '../../host/hep-context/contracts/migration-file.ts'
 import { processBirth } from '../../host/hep-context/contracts/platform-entry.ts'
-import { platformInstallationGeneration } from '../../host/hep-context/contracts/installed-workspace-identity.ts'
+import { installedWorkspaceGit, platformInstallationGeneration } from '../../host/hep-context/contracts/installed-workspace-identity.ts'
 import { workspaceIdentity } from '../../host/hep-context/contracts/workspace.ts'
 
 export type UpdateRoots = { programRoot: string; dataRoot: string }
@@ -74,7 +74,9 @@ function platformSwitchAtLaunch(roots: UpdateRoots) {
   const expected = receipt.status === 'starting' ? receipt.release.components.program.commit
     : receipt.status === 'starting-restored' ? compatibility?.programCommit : undefined
   if (running && expected && compatibility?.installationGeneration === platformInstallationGeneration) {
-    const head = spawnSync('git', ['-C', roots.programRoot, 'rev-parse', 'HEAD'], { encoding: 'utf8', timeout: 3000 })
+    const head = spawnSync(installedWorkspaceGit(roots.programRoot), ['-C', roots.programRoot, 'rev-parse', 'HEAD'], {
+      encoding: 'utf8', timeout: 3000,
+    })
     if (head.status === 0 && head.stdout.trim() === expected) return { id, running, receipt, ready: true }
   }
   return { id, running, receipt, ready: false }

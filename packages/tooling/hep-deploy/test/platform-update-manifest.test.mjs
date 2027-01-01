@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash, generateKeyPairSync, sign } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { execFile, spawnSync } from 'node:child_process'
@@ -11,13 +11,16 @@ import { promisify } from 'node:util'
 import test from 'node:test'
 import { contract } from '../../../host/hep-context/contracts/directory-layout.ts'
 import { processBirth } from '../../../host/hep-context/contracts/platform-entry.ts'
-import { assertPlatformLaunchReady, blockingPlatformSwitch, platformUpdateBootId } from '../platform-update-receipt.mts'
-import { platformInstallationGeneration } from '../../../host/hep-context/contracts/installed-workspace-identity.ts'
+import { assertPlatformLaunchReady, blockingPlatformSwitch, platformUpdateBootId, updateLocation } from '../platform-update-receipt.mts'
+import { installedGitDirectory, platformInstallationGeneration } from '../../../host/hep-context/contracts/installed-workspace-identity.ts'
 import { dshSourceLockFile } from '../../../host/hep-context/contracts/source-lock.ts'
 import { bundlePaths, deployToolLayout } from '../bundle-layout.mts'
 import { run, tarCreate, tarList, zipCreate, zipExtract } from '../fsutil.mts'
 import { collectEntries, sha256File, writeManifest } from '../manifest.mts'
 import { platformUpdateTarget, platformUpdateTargetMatches, verifyPlatformUpdate } from '../platform-update-manifest.mts'
+import { stagePlatformUpdate } from '../platform-update-stage.mts'
+import { preparePlatformSwitch, switchPlatformFiles, verifyPlatformSwitch } from '../platform-update-switch.mts'
+import { allocateCommandScratch } from '../layout/temporary-gc.mts'
 import { programDependencyProjects } from '../program-dependencies.mts'
 import { repositorySnapshotPolicy, snapshotRepository } from '../repository.mts'
 import { workspaceInstallDataPath } from '../workspace.mts'
@@ -120,6 +123,24 @@ function cliWorkspace(t) {
   return { cli, command, programRoot, dataRoot, target, record }
 }
 
+function withBundledGitOnly(programRoot, work) {
+  const git = join(programRoot, installedGitDirectory, 'git')
+  mkdirSync(dirname(git), { recursive: true })
+  copyFileSync(run('which', ['git']).trim(), git)
+  chmodSync(git, 0o755)
+  const bin = mkdtempSync(join(tmpdir(), 'platform-update-local-path-'))
+  const previous = process.env.PATH
+  try {
+    for (const command of ['tar', 'gzip', 'sync']) symlinkSync(run('which', [command]).trim(), join(bin, command))
+    process.env.PATH = bin
+    assert.equal(spawnSync('git', ['--version']).error?.code, 'ENOENT')
+    return work(git)
+  } finally {
+    process.env.PATH = previous
+    rmSync(bin, { recursive: true, force: true })
+  }
+}
+
 test('部署 CLI 按安装布局、锁版 DSH 和宿主架构核对签名制品', t => {
   const { cli, target } = cliWorkspace(t)
   const { bundle, trustedKey, signed } = fixture(t, target)
@@ -171,6 +192,10 @@ test('签名事务中断后禁止混合启动，活跃执行器可启动已核�
   assert.throws(accept, /尚未完成/)
   assert.doesNotThrow(() => assertPlatformLaunchReady(roots, { systemd: false, parent: process.pid }))
   assert.doesNotThrow(() => assertPlatformLaunchReady(roots, { systemd: true, parent: 0 }))
+  withBundledGitOnly(programRoot, () => {
+    assert.equal(blockingPlatformSwitch(roots), undefined)
+    assert.doesNotThrow(() => assertPlatformLaunchReady(roots, { systemd: true, parent: 0 }))
+  })
   saved('rolled-back', birth, 'other-boot')
   assert.doesNotThrow(accept)
 })
@@ -252,7 +277,7 @@ async function serveFixture(t, root, archive) {
 }
 
 test('平台升级 CLI 从冻结安装介质选取三个组件，核对离线和在线同一 ZIP', async t => {
-  const { programRoot, cli, command, target } = cliWorkspace(t)
+  const { programRoot, dataRoot, cli, command, target, record } = cliWorkspace(t)
   const { root, keys, trustedKey } = fixture(t, target)
   const { release, program, home, manifest, plugin } = offlineRelease(root, programRoot, target)
   const signingKey = join(root, 'release.key'), out = join(root, 'update.zip'), expanded = join(root, 'expanded')
@@ -280,6 +305,37 @@ test('平台升级 CLI 从冻结安装介质选取三个组件，核对离线和
   const seed = tarList(join(expanded, 'manager-home.tar')).filter(entry => !entry.endsWith('/') && entry !== './files.json').sort()
   assert.deepEqual(seed, ['./profiles/harness-platform/package.json', './skills/demo/SKILL.md'])
   for (const repo of [program, home]) assert.equal(run('git', ['-C', repo, 'status', '--porcelain']), '')
+
+  await t.test('只有随包 Git 时完成签名预检、切换和原址恢复', t => {
+    const location = updateLocation({ programRoot, dataRoot }, '00000000-0000-4000-8000-000000000002')
+    mkdirSync(location.directory, { recursive: true })
+    const installPath = '.hep/state/installation.json'
+    const files = collectEntries(join(programRoot, 'packages')).map(file => ({
+      ...file, path: join(bundlePaths.program, 'packages', file.path),
+    }))
+    const before = JSON.stringify({ ...record, package: { ...record.package, arch: target.arch }, files })
+    write(programRoot, installPath, before)
+    const stage = allocateCommandScratch(location.root, programRoot)
+    const publish = allocateCommandScratch(location.root, programRoot)
+    t.after(() => { publish.close(); stage.close() })
+    withBundledGitOnly(programRoot, git => {
+      const verified = cli('verify-platform-update', '--bundle-root', expanded, '--trusted-key', trustedKey)
+      assert.equal(verified.status, 0, verified.stderr)
+      const report = JSON.parse(verified.stdout)
+      const payload = stagePlatformUpdate(expanded, report, stage.path, programRoot, dataRoot, location.home)
+      const after = manifest.package.commit
+      const transaction = preparePlatformSwitch(location, stage.path, payload, target.programCommit, after, 1)
+      const head = () => run(git, ['-C', programRoot, 'rev-parse', 'HEAD']).trim()
+      verifyPlatformSwitch(location, transaction)
+      switchPlatformFiles(location, publish.path, stage.path, transaction, 'after')
+      assert.equal(head(), after)
+      assert.equal(JSON.parse(readFileSync(join(programRoot, installPath), 'utf8')).package.commit, after)
+      switchPlatformFiles(location, publish.path, stage.path, transaction, 'before')
+      verifyPlatformSwitch(location, transaction)
+      assert.equal(head(), target.programCommit)
+      assert.equal(readFileSync(join(programRoot, installPath), 'utf8'), before)
+    })
+  })
 
   write(expanded, 'manager-home.tar', '发生变化')
   const tampered = join(root, 'modified.zip')

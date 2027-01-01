@@ -2,11 +2,11 @@ import { chmodSync, closeSync, constants, copyFileSync, fsyncSync, lstatSync, mk
   rmdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, relative } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import { platformBuildVersion } from '../../host/hep-context/contracts/installed-workspace-identity.ts'
+import { installedWorkspaceGit, platformBuildVersion } from '../../host/hep-context/contracts/installed-workspace-identity.ts'
 import { isCoveredByLayout, isDeclaredDirectory, withPhysicalDirectory } from '../../host/hep-context/contracts/directory-layout.ts'
 import { ensurePublicationParent, publishStagedFile } from '../../host/hep-context/contracts/migration-file.ts'
 import { bundlePaths } from './bundle-layout.mts'
-import { isSubpath, run } from './fsutil.mts'
+import { isSubpath, run, withInstallationGit } from './fsutil.mts'
 import { readManifest, type FileEntry } from './manifest.mts'
 import { managerSeedPaths, matches, observed, programUpdatePath, scopedPath, validUpdateFile, type UpdateChange, type UpdateScope } from './platform-update-preview.mts'
 import { syncUpdateDirectory, type updateLocation } from './platform-update-receipt.mts'
@@ -23,7 +23,7 @@ const installationPath = '.hep/state/installation.json'
 
 export type PlatformSwitch = { before: string; after: string; ref: string; paths: string[]; changes: Change[]; backupAttempt: number }
 
-const git = (root: string, ...args: string[]) => run('git', ['-c', 'core.hooksPath=/dev/null', '-C', root, ...args], {
+const git = (root: string, ...args: string[]) => run(installedWorkspaceGit(root), ['-c', 'core.hooksPath=/dev/null', '-C', root, ...args], {
   env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))), GIT_OPTIONAL_LOCKS: '0' },
 })
 const scopedUnder = (path: string, parent: string) => path === parent || path.startsWith(parent + '/')
@@ -102,7 +102,7 @@ function importCandidate(program: string, stage: string, bundle: string, to: str
   const source = join(stage, 'git-source')
   mkdirSync(source)
   try {
-    restoreRepository(source, bundle, to, bundle, false, null)
+    withInstallationGit(installedWorkspaceGit(program), () => restoreRepository(source, bundle, to, bundle, false, null))
     git(program, 'fetch', '--quiet', '--no-tags', '--update-shallow', '--no-write-fetch-head', '--', source, 'HEAD')
     if (git(program, 'rev-parse', '--verify', `${to}^{commit}`).trim() !== to) throw new Error('目标 Git 未收到签名程序提交')
   } finally { rmSync(source, { recursive: true }) }

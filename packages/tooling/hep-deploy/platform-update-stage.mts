@@ -1,10 +1,11 @@
 import { chmodSync, constants, copyFileSync, lstatSync, mkdirSync, readdirSync, realpathSync, statfsSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { readAppliedPlatform } from '../../host/hep-context/contracts/applied-platform.ts'
+import { installedWorkspaceGit } from '../../host/hep-context/contracts/installed-workspace-identity.ts'
 import { dshSourceLockPath } from '../../host/hep-context/contracts/source-lock.ts'
 import { workspaceExtensionPaths } from './extensions/entries.mts'
 import { installedDshCli } from './bundle-layout.mts'
-import { assertSafeArchive, isSubpath, run, tarExtract } from './fsutil.mts'
+import { assertSafeArchive, isSubpath, run, tarExtract, withInstallationGit } from './fsutil.mts'
 import { sha256File, verifyEntries, type FileEntry } from './manifest.mts'
 import { platformLayoutResource, programMigrationPath, type verifyPlatformUpdate } from './platform-update-manifest.mts'
 import { inventoryName, observed, planPlatformAssets, type UpdateChange } from './platform-update-preview.mts'
@@ -103,7 +104,7 @@ export function stagePlatformUpdate(media: string, verified: ReturnType<typeof v
   if (!lstatSync(bundle, { throwIfNoEntry: false })?.isFile()) throw new Error('程序归档缺少 Git 制品')
   const shallow = lstatSync(bundle + '.shallow', { throwIfNoEntry: false })
   if (shallow && !shallow.isFile()) throw new Error('程序 Git shallow 记录须为普通文件')
-  validateBundledBranch(programRoot, bundle, verified.components.program.commit, null)
+  withInstallationGit(installedWorkspaceGit(programRoot), () => validateBundledBranch(programRoot, bundle, verified.components.program.commit, null))
   readRepositorySnapshot(bundle, verified.components.program.commit, undefined)
   verifyPayload(checkout, plan.inventories.program)
   verifyPayload(managerHome, plan.inventories.managerHome, [inventoryName])
