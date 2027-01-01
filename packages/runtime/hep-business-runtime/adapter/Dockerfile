@@ -24,7 +24,8 @@ COPY --from=dsh_source / /opt/dsh
 ENV NODE_USE_ENV_PROXY=1
 
 RUN --mount=type=cache,id=dsh-pnpm-store,target=/root/.local/share/pnpm/store,sharing=shared \
-    test -n "$DSH_CLIENT_COMMIT_HASH" \
+    umask 022 \
+    && test -n "$DSH_CLIENT_COMMIT_HASH" \
     && test -n "$DSH_LOCK_SHA256" \
     && test -n "$DSH_CLI_VERSION" \
     && test -n "$DSH_PACKAGE_MANAGER" \
@@ -68,6 +69,7 @@ RUN --mount=type=bind,source=apt-snapshot.sha256,target=/tmp/debian.sha256,ro \
     && fc-cache -f \
     && fc-match -f '%{family}\n' 'sans-serif:lang=zh-cn' | grep -Eq 'Noto.*CJK' \
     && cd /opt/dsh-standalone/dependencies \
+    && umask 022 \
     && npm ci --omit=dev --registry="$DSH_NPM_REGISTRY" \
     && python3 -m venv /opt/dsh-standalone/python-env \
     && /opt/dsh-standalone/python-env/bin/pip install --index-url "$DSH_PIP_INDEX_URL" --no-cache-dir --require-hashes -r requirements.txt \
@@ -90,7 +92,12 @@ RUN mkdir -p /opt/dsh-adapter /opt/harness-model-runtime /opt/dsh-standalone/ada
 
 ENV HOME=/var/lib/dsh DSH_HOME=/var/lib/dsh XDG_CACHE_HOME=/var/lib/dsh/.cache
 WORKDIR /work/harness/workspace
-USER node
-RUN cd /opt/dsh-standalone/dependencies \
+# 托管与独立安装沿用宿主 UID，安装文件须可由镜像默认身份以外的用户读取。
+USER 1001:1001
+RUN test -r /opt/dsh/package.json && test -r /opt/dsh/apps/cli/package.json \
+    && node -e "require('node:module').createRequire('/opt/dsh/apps/cli/package.json')('semver')" \
+    && node /opt/dsh/apps/cli/lib/bin.js --version \
+    && cd /opt/dsh-standalone/dependencies \
     && test -r package.json && test -r package-lock.json && test -r requirements.txt
+USER node
 ENTRYPOINT ["node", "/opt/dsh/apps/cli/lib/bin.js"]
