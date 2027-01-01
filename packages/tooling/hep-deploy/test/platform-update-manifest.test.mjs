@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash, generateKeyPairSync, sign } from 'node:crypto'
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { execFile, spawnSync } from 'node:child_process'
@@ -306,7 +306,7 @@ test('平台升级 CLI 从冻结安装介质选取三个组件，核对离线和
   assert.deepEqual(seed, ['./profiles/harness-platform/package.json', './skills/demo/SKILL.md'])
   for (const repo of [program, home]) assert.equal(run('git', ['-C', repo, 'status', '--porcelain']), '')
 
-  await t.test('只有随包 Git 时完成签名预检、切换和原址恢复', t => {
+  await t.test('只有随包 Git 时核对现场漂移并完成签名切换和原址恢复', t => {
     const location = updateLocation({ programRoot, dataRoot }, '00000000-0000-4000-8000-000000000002')
     mkdirSync(location.directory, { recursive: true })
     const installPath = '.hep/state/installation.json'
@@ -325,15 +325,67 @@ test('平台升级 CLI 从冻结安装介质选取三个组件，核对离线和
       const payload = stagePlatformUpdate(expanded, report, stage.path, programRoot, dataRoot, location.home)
       const after = manifest.package.commit
       const transaction = preparePlatformSwitch(location, stage.path, payload, target.programCommit, after, 1)
-      const head = () => run(git, ['-C', programRoot, 'rev-parse', 'HEAD']).trim()
+      const localGit = (...args) => run(git, ['-C', programRoot, ...args]).trim()
+      const head = () => localGit('rev-parse', 'HEAD')
+      const switchFiles = direction => switchPlatformFiles(location, publish.path, stage.path, transaction, direction)
+      const readReceipt = () => readFileSync(join(programRoot, installPath), 'utf8')
+      const edited = transaction.changes.find(item => item.scope === 'program'
+        && item.before?.type === 'file' && item.after?.type === 'file' && item.before.sha256 !== item.after.sha256)
+      assert.ok(edited)
+      const programFile = join(programRoot, edited.path)
+      const oldContents = readFileSync(programFile)
       verifyPlatformSwitch(location, transaction)
-      switchPlatformFiles(location, publish.path, stage.path, transaction, 'after')
+
+      localGit('branch', 'parallel-maintenance')
+      localGit('symbolic-ref', 'HEAD', 'refs/heads/parallel-maintenance')
+      assert.throws(() => switchFiles('after'), /Git 分支或提交已发生外部变化/)
+      assert.equal(localGit('symbolic-ref', 'HEAD'), 'refs/heads/parallel-maintenance')
+      assert.equal(readReceipt(), before)
+      assert.deepEqual(readFileSync(programFile), oldContents)
+      localGit('symbolic-ref', 'HEAD', transaction.ref)
+
+      writeFileSync(programFile, '另一次维护留下的暂存修改')
+      localGit('add', '--', edited.path)
+      writeFileSync(programFile, oldContents)
+      const staged = localGit('rev-parse', ':' + edited.path)
+      assert.throws(() => switchFiles('after'), /Git 索引已发生外部变化/)
+      assert.equal(localGit('rev-parse', ':' + edited.path), staged)
+      assert.equal(readReceipt(), before)
+      assert.deepEqual(readFileSync(programFile), oldContents)
+      localGit('reset', '-q', 'HEAD', '--', edited.path)
+
+      const otherReceipt = JSON.stringify({ ...JSON.parse(before), operatorNote: '另一次现场写入' })
+      write(programRoot, installPath, otherReceipt)
+      assert.throws(() => switchFiles('after'), /不能覆盖事务外的现场文件.*installation\.json/)
+      assert.equal(readReceipt(), otherReceipt)
+      assert.deepEqual(readFileSync(programFile), oldContents)
+      write(programRoot, installPath, before)
+
+      const candidateReceipt = join(stage.path, 'installation.json')
+      renameSync(candidateReceipt, candidateReceipt + '.saved')
+      assert.throws(() => switchFiles('after'), /原件缺失或路径不符.*installation\.json/)
+      assert.equal(readReceipt(), before)
+      assert.deepEqual(readFileSync(programFile), oldContents)
+      renameSync(candidateReceipt + '.saved', candidateReceipt)
+
+      switchFiles('after')
       assert.equal(head(), after)
-      assert.equal(JSON.parse(readFileSync(join(programRoot, installPath), 'utf8')).package.commit, after)
-      switchPlatformFiles(location, publish.path, stage.path, transaction, 'before')
+      const activeReceipt = readReceipt()
+      const newContents = readFileSync(programFile)
+      assert.equal(JSON.parse(activeReceipt).package.commit, after)
+      assert.notDeepEqual(newContents, oldContents)
+
+      localGit('symbolic-ref', 'HEAD', 'refs/heads/parallel-maintenance')
+      assert.throws(() => switchFiles('before'), /Git 分支或提交已发生外部变化/)
+      assert.equal(readReceipt(), activeReceipt)
+      assert.deepEqual(readFileSync(programFile), newContents)
+      localGit('symbolic-ref', 'HEAD', transaction.ref)
+      writeFileSync(programFile, oldContents)
+      chmodSync(programFile, edited.before.mode)
+      switchFiles('before')
       verifyPlatformSwitch(location, transaction)
       assert.equal(head(), target.programCommit)
-      assert.equal(readFileSync(join(programRoot, installPath), 'utf8'), before)
+      assert.equal(readReceipt(), before)
     })
   })
 

@@ -184,12 +184,18 @@ function indexMatches(program: string, commit: string, paths: string[]) {
   return !paths.some(path => changed.has(path))
 }
 
-function verifyGit(location: Location, transaction: PlatformSwitch, direction: 'before' | 'after') {
+function inspectGitTransition(location: Location, transaction: PlatformSwitch, direction: 'before' | 'after') {
   const program = location.binding.programRoot, { before, after, ref, paths } = transaction
   const current = head(program), wanted = transaction[direction], other = direction === 'before' ? after : before
   if (branch(program) !== ref || current !== wanted && current !== other) throw new Error('平台程序 Git 分支或提交已发生外部变化')
-  if (!indexMatches(program, wanted, paths)) {
-    if (!indexMatches(program, other, paths)) throw new Error('平台程序 Git 索引已发生外部变化')
+  const updateIndex = !indexMatches(program, wanted, paths)
+  if (updateIndex && !indexMatches(program, other, paths)) throw new Error('平台程序 Git 索引已发生外部变化')
+  return { program, ref, current, wanted, other, updateIndex }
+}
+
+function switchGit(location: Location, transaction: PlatformSwitch, direction: 'before' | 'after') {
+  const { program, ref, current, wanted, other, updateIndex } = inspectGitTransition(location, transaction, direction)
+  if (updateIndex) {
     // 文件已按回执发布。这里只移动受影响的索引项并保留其他暂存改动。
     git(program, 'read-tree', '-i', '-m', other, wanted)
   }
@@ -225,16 +231,23 @@ function removeEmptyParents(location: Location, change: Change) {
 
 /** 平台停机期间逐文件发布。恢复只接受已记账的新旧内容。 */
 export function switchPlatformFiles(location: Location, scratch: string, candidate: string, transaction: PlatformSwitch, direction: 'before' | 'after') {
+  inspectGitTransition(location, transaction, direction)
   const other = direction === 'after' ? 'before' : 'after'
-  for (const [index, item] of transaction.changes.entries()) {
+  const writes = transaction.changes.flatMap((item, index) => {
     const actual = observedChange(location, item), wanted = item[direction]
-    if (matches(actual, wanted)) continue
+    if (matches(actual, wanted)) return []
     if (!matches(actual, item[other])) throw new Error(`不能覆盖事务外的现场文件：${item.path}`)
     const source = direction === 'after' ? candidateFile(candidate, item) : join(backupDirectory(location, transaction.backupAttempt), String(index))
+    if (wanted?.type === 'file' && (!lstatSync(source, { throwIfNoEntry: false })?.isFile() || realpathSync(source) !== source)) {
+      throw new Error(`平台切换所需原件缺失或路径不符：${item.path}`)
+    }
+    return [{ item, wanted, source, actual }]
+  })
+  for (const { item, wanted, source, actual } of writes) {
     changePath(location, scratch, item, wanted, source, actual)
   }
   for (const item of transaction.changes.filter(change => !change[direction])) removeEmptyParents(location, item)
-  verifyGit(location, transaction, direction)
+  switchGit(location, transaction, direction)
   requireMatches(location, transaction.changes, direction)
   for (const item of transaction.changes) if (item[direction]?.type === 'symlink') {
     const root = rootOf(location, item)
