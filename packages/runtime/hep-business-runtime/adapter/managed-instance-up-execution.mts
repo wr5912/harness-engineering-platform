@@ -1,4 +1,3 @@
-import { statSync } from 'node:fs'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { synchronizeInheritedRuntimeImageReferences } from '@harness-engineering-platform/hep-deploy/runtime-image'
@@ -11,6 +10,7 @@ import { managedPluginDependencies, verifyFixedBusinessRuntimeImage, verifySelec
 import { InstancePortConflict } from './evaluation-workspace.mts'
 import { inspectAssets } from './instance-assets.mts'
 import { confirmManagedInstanceLaunch, LaunchConfirmationError } from './managed-instance-launch-confirmation.mts'
+import { managedRuntimeOwner } from './managed-instance-environment.mts'
 import { validateLaunchRuntimeImage } from './managed-instance-launch-image.mts'
 import { runningManagedService } from './managed-instance-ownership.mts'
 import { chooseManagedInstancePort, reservedManagedInstancePorts } from './managed-instance-ports.mts'
@@ -81,12 +81,8 @@ function reloadSourceDigest(dataRoot: string, launch: Up) {
 
 export function prepareConfiguration(dataRoot: string, launch: Up) {
   if (!launch.contract.business_control) return
-  const home = launch.current?.manifest.home_directory
-  const state = typeof home === 'string' ? statSync(home, { throwIfNoEntry: false }) : undefined
-  const owner = state?.isDirectory() ? state : undefined
-  const uid = owner?.uid ?? process.geteuid?.()
-  const gid = uid ? owner?.gid ?? process.getegid?.() ?? 1000 : 1000
-  return prepareRuntimeConfiguration(dataRoot, uid || 1000, gid)
+  const { uid, gid } = managedRuntimeOwner(launch.current?.manifest.home_directory)
+  return prepareRuntimeConfiguration(dataRoot, uid, gid)
 }
 
 function optionsForAssembly(dataRoot: string, launch: Up, imageId: string): ManagedLaunchAssemblyInput {

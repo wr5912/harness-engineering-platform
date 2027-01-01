@@ -124,13 +124,13 @@ function publishManagedProfileFiles(plan: Plan, archives: string, work: string, 
 }
 
 export function preflightManagedPublishedProfile(program: string, manifest: string, modules: string, imageId: string,
-  mount: { source: string; target: string }, expected: PluginObservation) {
+  mount: { source: string; target: string }, expected: PluginObservation, owner: { uid: number; gid: number }) {
   const profile = '/var/lib/dsh/profiles/web'
   const adapter = join(program, 'packages/runtime/hep-business-runtime/adapter')
   const code = 'const {inspectPublishedPluginProfile} = await import("/opt/dsh-adapter/standalone/plugin-observation.mts"); '
     + 'await inspectPublishedPluginProfile(JSON.parse(process.argv[1]))'
   execute('docker', ['run', '--rm', '--pull', 'never', '--network', 'none', '--read-only', '--cap-drop', 'ALL',
-    '--security-opt', 'no-new-privileges:true', '--user', '1000:1000', ...pluginProfileBind(adapter, '/opt/dsh-adapter', true),
+    '--security-opt', 'no-new-privileges:true', '--user', owner.uid + ':' + owner.gid, ...pluginProfileBind(adapter, '/opt/dsh-adapter', true),
     ...pluginProfileBind(manifest, `${profile}/package.json`, true), ...pluginProfileBind(modules, `${profile}/node_modules`, true),
     ...pluginProfileBind(mount.source, mount.target, true), '--entrypoint', 'node', imageId, '--input-type=module', '-e', code, JSON.stringify(expected)],
   { env: composeProcessEnvironment(), stage: '核对托管发布插件的原生 Bundle 装配', timeout: 30_000 })

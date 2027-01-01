@@ -9,6 +9,7 @@ import { fallbackOriginField } from './instance-compose.mts'
 
 const program = resolve(import.meta.dirname, '../../../..')
 const entry = fileURLToPath(new URL('./managed-instance-environment.mts', import.meta.url))
+const publishedProfile = new URL('./managed-published-profile.mts', import.meta.url).href
 const image = 'sha256:' + 'b'.repeat(64)
 const name = 'zz-test-compose-environment', project = 'dsh-dev-' + name
 
@@ -35,8 +36,29 @@ function fixture(t) {
     const value = result.status === 0 ? JSON.parse(result.stdout) : undefined
     return { ...result, value }
   }
-  return { directory, repository, patchDirectory, home, file, call }
+  return { root, directory, repository, patchDirectory, home, file, call }
 }
+
+test('托管插件容器预检使用托管实例的运行用户和组', t => {
+  const f = fixture(t)
+  const bin = join(f.root, 'bin')
+  mkdirSync(bin)
+  writeFileSync(join(bin, 'docker'), '#!/bin/sh\nprintf "%s\\n" "$@" > "$HOME/docker-args"\n', { mode: 0o755 })
+  const input = [program, f.file, f.directory, image, { source: f.directory, target: '/var/lib/dsh/bundle' },
+    { generation: 'fixture', profile: 'web', bundles: [], roots: [] }, { uid: 1517, gid: 1654 }]
+  const script = [
+    'import { readFileSync } from "node:fs"',
+    'const { preflightManagedPublishedProfile } = await import(process.argv[1])',
+    'preflightManagedPublishedProfile(...JSON.parse(readFileSync(0, "utf8")))',
+  ].join('\n')
+  const result = spawnSync(process.execPath, ['--input-type=module', '--eval', script, publishedProfile], {
+    encoding: 'utf8', input: JSON.stringify(input), timeout: 10_000,
+    env: { HOME: f.root, PATH: bin + ':' + process.env.PATH },
+  })
+  assert.equal(result.status, 0, result.stderr)
+  const args = readFileSync(join(f.root, 'docker-args'), 'utf8').trim().split('\n')
+  assert.equal(args[args.indexOf('--user') + 1], '1517:1654')
+})
 
 test('启动与停前预检共享不可变镜像、凭据隔离和已登记派生卷', t => {
   const f = fixture(t)

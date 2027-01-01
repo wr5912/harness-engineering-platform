@@ -14,7 +14,7 @@ import { managedRuntimeFileRoot } from './instance-assets.ts'
 import { legacyComposeFallbackOrigin } from './instance-compose.mts'
 import { execute } from './instance-execution.mts'
 import { renderManagedCompose } from './managed-compose.mts'
-import { preflightManagedLaunchCompose } from './managed-instance-environment.mts'
+import { managedRuntimeOwner, preflightManagedLaunchCompose } from './managed-instance-environment.mts'
 import { publishManagedInstance, runtimeSecret } from './managed-instance-publish.mts'
 import { assertManagedReplacementIdentity, managedInstanceDirectory, readManagedStartupTarget, scopedManagedProject } from './managed-instance-target.mts'
 import { selectManagedHome } from './managed-launch-workspace.mts'
@@ -76,13 +76,6 @@ function prepareHome(home: string) {
   }
 }
 
-function homeOwner(home?: string | null) {
-  const state = home ? statSync(home, { throwIfNoEntry: false }) : undefined
-  const uid = (state?.isDirectory() ? state.uid : process.geteuid?.()) || 1000
-  const gid = state?.isDirectory() ? state.gid : process.getegid?.()
-  return { uid, gid: process.geteuid?.() === 0 && !home ? 1000 : gid ?? 1000 }
-}
-
 function projectCompatibility(contract: JsonMap, original: string, runtime: string, directory: string, repository: string) {
   const compat = join(directory, 'profile-compat')
   let managed: string | undefined
@@ -105,7 +98,7 @@ function selectPublishedProfile(request: ProfileRequest, web: string, native: Re
   if (request.preflight) {
     const bundle = contract.native_home?.mounts.find((mount: Mount) => mount.target === contract.native_home.bundle)
     if (!bundle) throw new Error('托管发布插件缺少原生 Harness Bundle 的挂载声明')
-    preflightManagedPublishedProfile(program, staged.manifest, staged.modules, imageId, bundle, plan.observation)
+    preflightManagedPublishedProfile(program, staged.manifest, staged.modules, imageId, bundle, plan.observation, managedRuntimeOwner(request.home))
   }
   return { ...staged, activated: { release: selection.release, generation: plan.generation, observation: plan.observation, packages: plan.packages } }
 }
@@ -130,7 +123,7 @@ export function prepareManagedWebProfile(request: ProfileRequest) {
   if (!preflight && home) prepareHome(home)
   const seedDirectory = !analysis && !contract.business_control && !preflight
     ? publishNativeProfileSeed({ profile: original, sourceProfileSeed: contract.native_home?.profile_seed,
-      target: generated, repository, ...homeOwner(home) }) : dirname(original)
+      target: generated, repository, ...managedRuntimeOwner(home) }) : dirname(original)
   if (!preflight) paths.runtime_profile_seed_directory = seedDirectory
   const bundleTarget = join(compat, 'modules')
   assertGeneratedDirectory(bundleTarget)
