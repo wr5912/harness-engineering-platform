@@ -292,18 +292,23 @@ function bindMemberReadPolicy(ctx: Context, authorize: SessionAccess, projection
   }
 }
 
-export async function bindNativeSessionAccess(ctx: Context, authorize: SessionAccess) {
-  const { RemoteError } = await runtimeModule('@deepseek-ai/dsh-typert-protocol')
-  const members = bindMemberReadPolicy(ctx, authorize, await authorize.ready)
+function restoreNativeWorkingDirectory(ctx: Context) {
+  const previousHostPrefix = 'hep-manager-'
   ctx.inject(['workingDirectory'], child => {
     child.on('agent/created', async ({ agent, signal }) => {
       const previous = child.workingDirectory.host(agent.session)
       // 续接时按 DSH 会话协议将已退役的宿主选择迁回本机。
-      if (previous?.id.startsWith('hep-manager-') && isManagerTaskId(previous.id.slice('hep-manager-'.length))) {
+      if (previous?.id.startsWith(previousHostPrefix) && isManagerTaskId(previous.id.slice(previousHostPrefix.length))) {
         await child.workingDirectory.setHost(agent, null, signal)
       }
     })
   })
+}
+
+export async function bindNativeSessionAccess(ctx: Context, authorize: SessionAccess) {
+  const { RemoteError } = await runtimeModule('@deepseek-ai/dsh-typert-protocol')
+  const members = bindMemberReadPolicy(ctx, authorize, await authorize.ready)
+  restoreNativeWorkingDirectory(ctx)
   function remoteFailure(method: string, error: unknown): never {
     if ((error as { code?: string })?.code === 'forbidden') {
       throw new RemoteError('remote-access/denied', (error as Error).message, { action: `session/${method}`, reason: 'session-owner-required' })

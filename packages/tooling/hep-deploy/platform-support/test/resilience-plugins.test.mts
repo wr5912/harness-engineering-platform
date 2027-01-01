@@ -86,7 +86,10 @@ test('私有业务实例停用缺依赖的可选插件，保留其余插件及�
     return spawnSync(executable, args, { env, cwd: program, encoding: 'utf8', timeout: Math.min(timeout, remaining) })
   }
   function checked(result: ReturnType<typeof run>, label: string) {
-    assert.ok(!result.error && result.status === 0, `${label}：${[result.error?.message, result.stderr].filter(Boolean).join('\n')}`)
+    if (result.error) throw new Error(`${label}：${result.error.message}`, { cause: result.error })
+    const output = result.stderr.trim()
+    const detail = output.split('\n').findLast(line => line.startsWith('dsh-dev failed:')) ?? output.slice(-1200)
+    assert.equal(result.status, 0, `${label}：${detail || result.signal || '子命令没有返回错误详情'}`)
     return result.stdout.trim()
   }
   const instance = (args: string[], timeout = resilienceControlCommandTimeoutMs) => run(entry, ['instance', '--repo', data, ...args], timeout)

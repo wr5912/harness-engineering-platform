@@ -2,7 +2,7 @@
   "Dockerfile": "sha256:d9d6f68f51aa9b98be3910caf47fd7d5dddba68b8f183ed96386ac3a6280944b",
   "dsh-cli.sh": "sha256:27eabdd8633c89a32b700235464e9d88007d39a98759f5ba563589eb7b5726cf",
   "omit-dsh-mcp-test-deps.mts": "sha256:92ecc41e8d9185d3b44e0425a0ab70601a3367b485c1b11a4d0c0136cf9b7bea",
-  "dsh-native-prebuilds.mjs": "sha256:26a79744cc7dc116da1d9e15b87d185772d89a980801826895f350bd3316b64f",
+  "dsh-native-prebuilds.mjs": "sha256:ae676ab60ab1937bc99fd6a689e9db0ecaf0d6c0e446ff1989d7e1c08b69c461",
   "apt-snapshot.sources": "sha256:7bde8bae616f31b3abcf46ea33ede833218c42a71388642b04329a0fd3b4fd81",
   "apt-snapshot.sha256": "sha256:639c1a2821b5da9eb08fe709bc95920da1351d9e25c71f2951145742808a1a97",
   "standalone-deps/package.json": "sha256:4b3321d3e11b47c8a918e6729c267eee5a27881b3df2c16763793e3011ff2a99",
