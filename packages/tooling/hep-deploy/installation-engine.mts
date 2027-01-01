@@ -22,7 +22,7 @@ import { acquireInstallationGuard, installationOperationPath as operationPath } 
 import { bundlePaths } from './bundle-layout.mts'
 import type { InstallationStateProvider } from './installation-provider.mts'
 import { createWorkspaceOperation, workspaceLocalPath, writeWorkspaceFile } from '../../host/hep-context/contracts/paths.ts'
-import { installationDiskBudget, verifyInstallationManagerMount, verifyRequestedPorts } from './installation-preflight.mts'
+import { installationDiskBudget, verifyRequestedPorts } from './installation-preflight.mts'
 import { assertNoUnboundPersonalWorktrees } from './installation-repositories.mts'
 import { assertPluginReleaseHistory } from './plugin-release-media.mts'
 import { loadEnvironment } from '../../host/hep-context/contracts/environment.ts'
@@ -663,7 +663,6 @@ async function overwriteInstallation(options: EngineOptions, root: string, packa
   assertPluginReleaseHistory(location.dataRoot, verified.manifest.pluginMedia)
   const value = await snapshot(location)
   const storage = installationDiskBudget(location.roots, options, verified.manifest, { reclaimExisting: true, action: '覆盖安装' })
-  verifyInstallationManagerMount(options, verified.manifest)
   await verifyRequestedPorts(options, value.host, value.docker)
   const choice = options.overwrite ?? 'ask'
   const preview = { ...plan(value, choice === 'purge' ? undefined : options.backupDir ?? defaultBackupDir()), storage }
@@ -679,7 +678,6 @@ async function overwriteInstallation(options: EngineOptions, root: string, packa
     if (JSON.stringify(refreshed) !== JSON.stringify(value)) throw new Error('安装资源在确认后已变化，请重新预览')
     if (JSON.stringify(repositoryState(location)) !== JSON.stringify(preview.repositories)) throw new Error('Git 状态在确认后已变化，请重新预览')
     assertPluginReleaseHistory(location.dataRoot, verified.manifest.pluginMedia)
-    verifyInstallationManagerMount(options, verified.manifest)
     await verifyRequestedPorts(options, refreshed.host, refreshed.docker)
     writeJson(path, transaction)
     return maintain(options, transaction, path, options)
@@ -750,7 +748,6 @@ async function freshInstallation(options: EngineOptions, root: string) {
     return install(options)
   }
   const { manifest } = inspectBundle(options)
-  verifyInstallationManagerMount(options, manifest)
   const manifestPath = join(options.bundleRoot, bundlePaths.manifest)
   const frozen = sha256File(manifestPath)
   const launcherRunning = installationLauncherRunning()

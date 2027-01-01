@@ -9,7 +9,7 @@ import test from 'node:test'
 import { appliedPlatformPath, readAppliedPlatform } from '../../../../host/hep-context/contracts/applied-platform.ts'
 import { lfxRuntimeDirectory } from '../../../../host/hep-mcp/contracts/lfx-runtime-layout.ts'
 import { migrateNativeProfileReferences, migrateProfileSource } from '../../native-profile-references.mts'
-import { initializeTestWorkspace, prepareResilienceProgram, useInstallationFixtureIdentity, writeFixtureDshExecutionPackages } from '../../../../../tests/support/resilience-program.mts'
+import { initializeTestWorkspace, prepareResilienceProgram, useInstallationFixtureIdentity } from '../../../../../tests/support/resilience-program.mts'
 
 const entry = fileURLToPath(new URL('../../native-profile-references.mts', import.meta.url))
 const programSource = fileURLToPath(new URL('../../../../../', import.meta.url))
@@ -155,7 +155,6 @@ function modelLauncher(t, { applied = false } = {}) {
   writeFileSync(join(directory, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n")
   writeFileSync(patch, source)
   const dsh = join(bin, 'dsh'), pnpm = join(bin, 'pnpm')
-  writeFixtureDshExecutionPackages(bin, version)
   writeFileSync(dsh, `#!${process.execPath}
 const { appendFileSync } = require('node:fs')
 const args = process.argv.slice(2)

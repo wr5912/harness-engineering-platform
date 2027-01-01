@@ -7,7 +7,7 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { lfxRuntimeDirectory } from '../../../../host/hep-mcp/contracts/lfx-runtime-layout.ts'
 import { managementHostBundle } from '../../profile/management-host-bundle.mts'
-import { initializeTestWorkspace, prepareResilienceProgram, useInstallationFixtureIdentity, writeFixtureDshExecutionPackages } from '../../../../../tests/support/resilience-program.mts'
+import { initializeTestWorkspace, prepareResilienceProgram, useInstallationFixtureIdentity } from '../../../../../tests/support/resilience-program.mts'
 
 const source = fileURLToPath(new URL('../../../../../', import.meta.url))
 const lockFile = 'packages/runtime/hep-business-runtime/adapter/source.lock.json'
@@ -53,7 +53,6 @@ function fixture(t, { versioned = false } = {}) {
   const dsh = join(bin, 'dsh'), pnpm = join(bin, 'pnpm'), node = join(bin, 'node')
   symlinkSync(process.execPath, node)
   write(dsh, `#!/bin/sh\ntest "$*" = --version && printf '%s\\n' '${version}'\n`, 0o700)
-  writeFixtureDshExecutionPackages(bin, version)
   const pnpmScript = version => `#!${process.execPath}
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path')
 const args = process.argv.slice(2)

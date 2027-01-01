@@ -49,7 +49,7 @@ test('分离数据根后，研究证据在任务所在挂载发布，兼容同�
     const data = join(root, 'harness-engineering-platform-data')
     mkdirSync(data)
     const receipt = JSON.parse(execFileSync('/usr/bin/bwrap', [
-      '--die-with-parent', '--unshare-net', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--bind', root, root,
+      '--die-with-parent', '--unshare-net', '--ro-bind', '/', '/', '--dev', '/dev', '--bind', root, root,
       ...(mode === 'bind' ? ['--bind', data, data] : ['--tmpfs', data]),
       '--', process.execPath, '--input-type=module', '-e', run, root, mode,
     ], { encoding: 'utf8', timeout: 15_000 }))

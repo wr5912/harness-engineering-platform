@@ -26,7 +26,7 @@ import { install } from '../install.mts'
 import { copyDataState, platformHostStatePaths } from '../state.mts'
 import { sdkOperationPath } from '@harness-engineering-platform/hep-instances/sdk-operation-paths'
 import { compileProgramArtifacts } from '../compiled-artifacts.mts'
-import { copyRuntimeInspectionModules, writePlatformPnpmFixture, writeRuntimeProjection } from './agent-fixture.mjs'
+import { copyRuntimeInspectionModules, writeDshNativePrebuildFixture, writePlatformPnpmFixture, writeRuntimeProjection } from './agent-fixture.mjs'
 import { loadFrozenLfxBundle } from '../../../host/hep-mcp/contracts/lfx-frozen-assets.ts'
 import { lfxDigest } from '@harness-engineering-platform/hep-mcp/lfx-bundle-digest'
 import { publishCompositionVersion, readCompositions, versionConfig } from '../../../host/hep-mcp/contracts/composition-catalog.ts'
@@ -166,7 +166,7 @@ test('程序离线快照保留标准镜像采用的完整 Web 编译输入，不
       `${tooling}/profile/manager-context.mts`, `${tooling}/profile/prepare.mts`,
       'packages/host/hep-context/contracts/applied-platform.ts', `${tooling}/profile/applied-platform-prepare.mts`,
       'packages/host/hep-context/contracts/runtime-environment.ts',
-      'apps/cli/manager-start.mts', 'apps/cli/manager-initialize.mts', `${tooling}/manager-workspace-mount.mts`,
+      'apps/cli/manager-start.mts', 'apps/cli/manager-initialize.mts',
       `${tooling}/bootstrap-preflight.mts`,
       `${tooling}/bootstrap/server.mts`, `${tooling}/bootstrap/workspace.ts`, `${tooling}/bootstrap/client.ts`, `${tooling}/bootstrap/business-repository.ts`,
       'packages/host/hep-context/contracts/listen-address.ts',
@@ -462,6 +462,7 @@ test('打包时拒绝未构建的 DSH 和缺少二进制的 Git 资源', () => {
     assert.throws(() => pack(options), /缺少已构建的 DSH CLI/)
     mkdirSync(join(assets, 'dsh', 'apps', 'cli', 'lib'), { recursive: true })
     writeFileSync(join(assets, 'dsh', 'apps', 'cli', 'lib', 'bin.js'), '')
+    writeDshNativePrebuildFixture(join(assets, 'dsh'), options.arch)
     writeFileSync(join(assets, 'git', 'git'), '#!/bin/sh\n')
     assert.throws(() => pack(options), /Git 离线资源缺少可执行入口或包内二进制/)
   } finally { close() }
@@ -678,6 +679,7 @@ if(existsSync(advance)) {
     write(join(data, '.hep/state/artifacts/business-sources/managed-projections/fixture/runtime.wasm'), 'source-host projection')
     write(join(data, '.hep/state/artifacts/business-sources/retained/source.txt'), 'other source state')
     for (const path of ['node/stub', 'pnpm/stub', 'python/stub', 'dsh/apps/cli/lib/bin.js']) write(join(assets, path), '')
+    writeDshNativePrebuildFixture(join(assets, 'dsh'))
     for (const directory of [platformProject, 'apps/web/dsh-adapter']) {
       write(join(assets, 'program', directory, 'package.json'), readFileSync(join(program, directory, 'package.json')))
       write(join(assets, 'program', directory, 'pnpm-lock.yaml'), 'lockfileVersion: 9\n')
@@ -1071,6 +1073,7 @@ test('安装接受仍位于旧HOME中的完整目标路径，保留字面特殊�
     write(join(bundle, 'manager-workspace/harness-engineering-platform-data/workspace.json'), JSON.stringify({ id: 'workspace-path-test', program: oldProgram, data: join(oldData, 'agents/item'), home: join(oldHome, 'other') }))
     for (const path of ['node/bin/node', 'pnpm/bin/pnpm', 'git/git', 'python/bin/python3']) write(join(bundle, 'install/offline', path), '#!/bin/sh\nprintf "%s\\n" fixture-runtime\n', 0o755)
     write(join(bundle, 'install/offline/dsh/apps/cli/lib/bin.js'), '')
+    writeDshNativePrebuildFixture(join(bundle, 'install/offline/dsh'))
     write(join(bundle, 'install/manifest.json'), JSON.stringify({ schemaVersion: 1,
       package: { name: 'fixture', version: '1', commit: 'fixture', dirty: false, arch: process.arch === 'arm64' ? 'arm64' : 'amd64', createdAt: 'fixture', deployLayout: 'tooling-deploy-v1' },
       source: { home: oldHome, programRoot: oldProgram, dataRoot: oldData }, runtime: {}, data: { sensitive: false }, files: collectEntries(bundle) }))

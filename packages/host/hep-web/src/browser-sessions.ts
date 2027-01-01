@@ -216,6 +216,9 @@ export async function createBrowserSessions(ctx: Context, assetRoot: string, pub
   ctx['connection:authentication'].register({
     authenticate(req) {
       const session = active && sessionOf(req)
+      // 原生媒体下载没有 Session 参数，使用站点管理员的直接登录授权。
+      const nativeMedia = req.url && new URL(req.url, 'http://local.invalid').pathname === ctx.webServer.publicPath('/api/file')
+      if (nativeMedia && (!session || session.account.role !== 'admin' || peers.hasBrowser(session.digest))) return
       return session && (session.account.role !== 'operator' || allowsOperatorRequest(ctx, req)) ? peers.getPeer(session.digest, cookieName(req)) : undefined
     },
   })

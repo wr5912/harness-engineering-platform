@@ -3,7 +3,7 @@ import { basename, join, relative } from 'node:path'
 import { businessMcpManagerArtifact, businessMcpManagerModule } from '../../host/hep-mcp/contracts/native-manager-artifact.ts'
 import { nativeManagementPackages, nativePlugins } from '../../host/hep-context/contracts/plugin-catalog.ts'
 import { sha256File } from '../../host/hep-context/contracts/sha256-file.ts'
-import { retiredPluginOutputs } from '../../host/hep-context/contracts/plugin-retirement.ts'
+import { retiredNativePluginOutputs, retiredPluginOutputs } from '../../host/hep-context/contracts/plugin-retirement.ts'
 import type { UpdateEntry, UpdateOptions } from './update.mts'
 
 function rewriteCompositionIndex(path: string, output: string) {
@@ -48,6 +48,9 @@ export function currentPluginOutput(programRoot: string, id: 'C01' | 'H03') {
 }
 export function retiringOutputs(options: UpdateOptions) {
   if (options.clientOnly || options.preparedArtifact || !currentPluginOutput(options.programRoot, 'C01')) return []
-  return retiredPluginOutputs(options.programRoot).filter(path => !options.managementOnly || path.startsWith('lib/') && path !== 'lib/business-runtime.js')
-    .map(path => join(options.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin', path)).filter(path => Boolean(lstatSync(path, { throwIfNoEntry: false })))
+  const aggregate = retiredPluginOutputs(options.programRoot)
+    .filter(path => !options.managementOnly || path.startsWith('lib/') && path !== 'lib/business-runtime.js')
+    .map(path => join('packages/tooling/hep-deploy/platform-support/plugin', path))
+  return [...aggregate, ...retiredNativePluginOutputs].map(path => join(options.programRoot, path))
+    .filter(path => Boolean(lstatSync(path, { throwIfNoEntry: false })))
 }

@@ -1,7 +1,8 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import { workspaceIdentity } from '../../host/hep-context/contracts/workspace.ts'
+import { workspaceAutostartService } from '../../host/hep-context/contracts/platform-entry.ts'
+export { insidePlatformAutostartService, insideService, workspaceAutostartService } from '../../host/hep-context/contracts/platform-entry.ts'
 import { managerHome } from '../../host/hep-context/contracts/manager-home.ts'
 import { ensurePlatformEnvironment, platformEnvPath } from '../../host/hep-context/contracts/environment.ts'
 import { hasPlatformInstallation, requireInstalledPlatformGeneration } from '../../host/hep-context/contracts/installed-workspace-identity.ts'
@@ -52,9 +53,6 @@ export function probe(command: string, args: string[], timeout?: number) {
   const result = spawnSync(command, args, { encoding: 'utf8', env: commandEnvironment(command, args), timeout })
   if (result.error) return { available: false, status: undefined, output: result.error.message, timedOut: (result.error as NodeJS.ErrnoException).code === 'ETIMEDOUT' }
   return { available: true, status: result.status, output: `${result.stdout ?? ''}${result.stderr ?? ''}`.trim(), timedOut: false }
-}
-export function workspaceAutostartService(dataRoot: string) {
-  return `hep-platform-${workspaceIdentity(dataRoot).id}.service`
 }
 function autostartUnitPath(service: string) { return join(userHome(), '.config/systemd/user', service) }
 function ownsAutostartUnit(service: string, dataRoot: string, root = programRoot) {
@@ -144,11 +142,4 @@ export async function manageAutostart(subcommand: string, dataRoot: string, asJs
 
 export function serviceOwner(dataRoot: string, root = programRoot): boolean {
   return ownsAutostartUnit(workspaceAutostartService(dataRoot), dataRoot, root)
-}
-export function insideService(autostartService: string, pid: number | 'self' = 'self'): boolean {
-  try { return readFileSync(`/proc/${pid}/cgroup`, 'utf8').split('\n').some(line => line.endsWith('/' + autostartService)) }
-  catch { return false }
-}
-export function insidePlatformAutostartService(dataRoot: string) {
-  return insideService(workspaceAutostartService(dataRoot))
 }

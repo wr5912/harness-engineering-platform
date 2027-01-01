@@ -5,7 +5,7 @@ import { Readable } from 'node:stream'
 import { readAppliedPlatform, type AppliedPlatformBinding } from '../../host/hep-context/contracts/applied-platform.ts'
 import { hasPlatformInstallation } from '../../host/hep-context/contracts/installed-workspace-identity.ts'
 import { bootstrapPreflight } from './bootstrap-preflight.mts'
-import { launchManager, ManagerExecutionError, verifyManagerWorkspaceMount } from './manager-workspace-mount.mts'
+import { checkManagerSkillProfile } from './manager-skill-profile.mts'
 import { initializeLocalAccount } from './bootstrap/workspace.ts'
 import { workspaceExtensionPaths } from './extensions/entries.mts'
 import { allocateCommandTemporaryDirectory } from './layout/temporary-gc.mts'
@@ -20,7 +20,7 @@ import { authoredManagerRoots, dshExecutable, inspectManagementArtifacts, manage
   profileName, selectedManagerHome, type WorkspaceDescriptor } from './profile/manager-context.mts'
 import { runtimeDsh } from './profile/runtime-dsh.mts'
 import { checkListenPort, defaultListenIPv4 } from '../../host/hep-context/contracts/listen-address.ts'
-import { runtimeEnvironment, type RuntimeRequest } from '../../host/hep-context/contracts/runtime-environment.ts'
+import { execRuntimeCommand, runtimeEnvironment, type RuntimeRequest } from '../../host/hep-context/contracts/runtime-environment.ts'
 
 
 export class LauncherExit extends Error {
@@ -62,8 +62,6 @@ function startPlan(request: RuntimeRequest, options: StartOptions, workspace: Wo
   const { programRoot, dataRoot, home } = request
   requireLayout(requirePlatformLayout(programRoot, dataRoot, home))
   assertDurableRuntimePaths([programRoot, dataRoot], [home, request.managerRoot, request.businessRoot, request.python])
-  mark('workspace-mount')
-  verifyManagerWorkspaceMount(request.managerRoot)
   mark('platform-artifacts')
   const artifacts = inspectManagementArtifacts(programRoot, { required: true })
   const executable = dshExecutable(process.env)
@@ -139,11 +137,10 @@ function launchRuntime(request: RuntimeRequest, plan: ReturnType<typeof startPla
     const temporary = allocateCommandTemporaryDirectory(root, dataRoot, process.pid)
     Object.assign(environment, { TMPDIR: temporary, TMP: temporary, TEMP: temporary })
   } catch (error) { throw new LauncherExit(126, error instanceof Error ? error.message : String(error)) }
-  try { return launchManager(plan.command, environment) }
-  catch (error) {
-    if (error instanceof ManagerExecutionError) throw new LauncherExit(126, error.message)
-    throw error
-  }
+  checkManagerSkillProfile(request.home)
+  const [executable, ...args] = plan.command
+  try { return execRuntimeCommand(executable, args, environment) }
+  catch (error) { throw new LauncherExit(126, error instanceof Error ? error.message : String(error)) }
 }
 
 function protectManagerCredentials(home: string) {

@@ -65,9 +65,18 @@
 - id: ui-settings-models
   config:
     credentialOnboarding: false
+- id: workspace-files
+  config:
+    nativeOpen: false
 - id: session-query-sqlite
   config:
     path: ':memory:'
     openAt: first-search
 - id: skill-filesystem
   disabled: false
+  config:
+    includeDefaultRoots: false
+    customSkillDirs: !!js "[process.env.DSH_HOME + '/skills']"
+- id: agent-instructions
+  config:
+    projectRootMarkers: [.manager-workspace, .git]

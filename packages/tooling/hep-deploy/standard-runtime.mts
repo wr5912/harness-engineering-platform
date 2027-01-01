@@ -3,6 +3,7 @@ import { expectedImage, inspectImage, inspectImageArchive, loadImageArchive, ver
 import { imageArchiveInspection } from './image-archive.mts'
 import { run } from './fsutil.mts'
 import { createRequire } from 'node:module'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pythonDependencyQuery, readRuntimeDependencyProbeReceipt, runtimeProbeCommand, verifyPythonDependencyObservations } from '../../runtime/hep-business-runtime/adapter/python-dependency-probe.mts'
 import { readDshSourceLock } from '../../host/hep-context/contracts/source-lock.ts'
@@ -20,6 +21,7 @@ export function runtimeDependencyProbe(contract: RuntimeDependencyContract, dshV
   return `import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 ${runtimeProbeCommand}
+${dshVersion ? readFileSync(new URL('../../runtime/hep-business-runtime/adapter/dsh-native-prebuilds.mjs', import.meta.url), 'utf8') : ''}
 const contract = ${JSON.stringify(contract)};
 const runtime = '/opt/dsh-standalone';
 const dependencyRoot = runtime + '/dependencies';
@@ -46,6 +48,7 @@ if (!contract.reuseDefault) {
 ${!contract.reuseDefault && pythonRequirements(contract).length ? "check('python3', ['-m', 'pip', 'check']);" : ''}
 ${pythonDependencyQuery(pythonRequirements(contract))}
 if (${JSON.stringify(Boolean(dshVersion))}) {
+  assertDshNativePrebuilds('/opt/dsh', process.arch, { load: true });
   const version = check(process.execPath, ['/opt/dsh/apps/cli/lib/bin.js', '--version']).trim();
   if (version !== ${JSON.stringify(dshVersion ?? '')}) throw new Error('DSH CLI version: ' + version + ', expected ' + ${JSON.stringify(dshVersion ?? '')});
   check('chromium', ['--version']);

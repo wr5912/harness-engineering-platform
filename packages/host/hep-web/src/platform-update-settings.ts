@@ -5,7 +5,8 @@ import { dirname, join, resolve } from 'node:path'
 import { isDeepStrictEqual, promisify } from 'node:util'
 import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
 import { authenticatedPlatformUpdater } from '@harness-engineering-platform/hep-context/authenticated-peer'
-import { contract, controlRootMountedReadOnly, requirePlatformLayout } from '@harness-engineering-platform/hep-context/directory-layout'
+import { contract, requirePlatformLayout } from '@harness-engineering-platform/hep-context/directory-layout'
+import { insidePlatformAutostartService } from '@harness-engineering-platform/hep-context/platform-entry'
 import { installedRuntimeImage } from '@harness-engineering-platform/hep-context/installed-workspace-identity'
 import type { PlatformUpdateOptions, PlatformUpdateStatus } from '@harness-engineering-platform/hep-context/platform-rpc'
 import { platformCatalogByteLimit, platformUpdateRequirements, verifyPlatformUpdateCatalog,
@@ -83,7 +84,7 @@ async function callDeployment(data: string, command: Command, args: string[]): P
   const deployment = join(program, 'packages/tooling/hep-deploy')
   const flags = [command, '--program-root', program, '--data-root', data, ...args]
   const options = { cwd: program, encoding: 'utf8' as const, maxBuffer: 8 * 1024 * 1024 }
-  const onHost = command !== 'platform-update-status' && controlRootMountedReadOnly(dirname(program))
+  const onHost = command !== 'platform-update-status' && insidePlatformAutostartService(data)
   try {
     if (!onHost) {
       const { stdout } = await execFile(executable, [join(deployment, 'cli.mts'), ...flags], options)

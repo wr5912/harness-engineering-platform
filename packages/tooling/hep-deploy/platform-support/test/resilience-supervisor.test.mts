@@ -278,7 +278,7 @@ test('systemd 自动恢复平台，已运行 DSH 实例保持原进程', async t
   const healthMs = Math.round(performance.now() - started)
   const recoveredNative = nativeListener(recovered)
   assert.notDeepEqual(recoveredNative, previousNative, 'HTTP 须由新的实际平台进程提供')
-  // 以真实监听进程的内核出生时刻计时，外层 bwrap 和启动入口不计作恢复。
+  // 以实际监听进程的内核出生时刻和 HTTP 就绪时刻分别计时。
   const elapsedMs = Math.round(Number(recoveredNative.birth) * 1_000 / clockTicks - terminatedAt)
   assert.ok(Number.isFinite(elapsedMs) && elapsedMs >= 0)
   mark('process-recovered', elapsedMs)

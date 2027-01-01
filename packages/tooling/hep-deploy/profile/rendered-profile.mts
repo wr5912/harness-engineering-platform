@@ -24,7 +24,6 @@ interface ProfileRenderingInput {
     'pnpm-workspace.yaml': string
   }
   webserverPath: string
-  managementExecutionPlugins?: { host: string; policy: string }
   extensions: { id: string; path: string }[]
   knowledgeIndex: string | null
   manifestSource?: string | null
@@ -98,7 +97,7 @@ function yamlString(value: string): string {
     '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0'))
 }
 
-export function renderProfile({ templates, webserverPath, extensions, knowledgeIndex, manifestSource, managementExecutionPlugins }: ProfileRenderingInput) {
+export function renderProfile({ templates, webserverPath, extensions, knowledgeIndex, manifestSource }: ProfileRenderingInput) {
   const webserver = yamlString(webserverPath)
   const fill = (template: string) => template.replaceAll('{{HARNESS_PLATFORM_WEBSERVER}}', () => webserver)
   const insertions = extensions.map(({ id, path }) =>
@@ -106,47 +105,10 @@ export function renderProfile({ templates, webserverPath, extensions, knowledgeI
   const knowledge = knowledgeIndex === null ? '' :
     '\n- insert:\n    - id: harness-offline-knowledge\n      name: "@harness-engineering-platform/hep-delivery/offline-knowledge"' +
     `\n      config:\n        indexPath: ${yamlString(knowledgeIndex)}\n- id: web\n  config:\n    fetchProvider: harness-offline-knowledge\n`
-  const execution = managementExecutionPlugins ? `
-- insert:
-    - id: exec-host
-      name: ${yamlString(managementExecutionPlugins.host)}
-    - id: exec-host-policy
-      name: ${yamlString(managementExecutionPlugins.policy)}
-      config:
-        style: switch
-    - id: hep-workspace-filesystem
-      name: '@harness-engineering-platform/hep-assistant-tools/workspace-runtime'
-      inject: [execHosts]
-      isolate:
-        fs: hep-management-workspace
-      config:
-        mode: files
-    - id: hep-workspace-search
-      name: '@harness-engineering-platform/hep-assistant-tools/workspace-runtime'
-      isolate:
-        subprocess: hep-management-workspace
-      config:
-        mode: search
-    - id: subprocess
-      name: '@harness-engineering-platform/hep-assistant-tools/workspace-runtime'
-      config:
-        mode: terminal
-- id: workspace-files
-  isolate:
-    fs: hep-management-workspace
-    subprocess: hep-management-workspace
-  config:
-    nativeOpen: false
-- id: session-controller
-  isolate:
-    fs: hep-management-workspace
-- id: hep-assistant-tools
-  inject: [execHosts, execHostPolicy]
-` : ''
   const manifestTemplate = fill(templates['package.json'])
   return {
     'package.json': manifestSource === undefined ? manifestTemplate : mergeProfileManifest(manifestSource ?? manifestTemplate, manifestTemplate),
-    'harness-platform.patch.yml': fill(templates['cordis.patch.yml']) + insertions.join('') + knowledge + execution,
+    'harness-platform.patch.yml': fill(templates['cordis.patch.yml']) + insertions.join('') + knowledge,
     'pnpm-workspace.yaml': fill(templates['pnpm-workspace.yaml']),
   }
 }

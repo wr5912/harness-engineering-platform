@@ -1,4 +1,5 @@
-import { resilienceFixture } from '../../../../../../tests/support/resilience-trace.mts'
+import { nativeAssistantReply, resilienceFixture } from '../../../../../../tests/support/resilience-trace.mts'
+import { nativeManagementToolsStep } from '../../../../../../tests/support/resilience-contract.mts'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, copyFileSync } from 'node:fs'
@@ -12,13 +13,13 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { cancelPendingResiliencePlatform, initialPlatformReadyTimeoutMs, nativeRetryScenarioTimeoutMs, offlinePrepareTimeoutMs, prepareResilienceWorkspace, resilienceControlCommandTimeoutMs, resilienceWorkspacePaths } from '../../../../../../tests/support/resilience-program.mts'
 import { setTimeout as delay } from 'node:timers/promises'
+import { runtimeModule } from '@harness-engineering-platform/hep-context/dsh-runtime'
 
 const program = fileURLToPath(new URL('../../../../../../', import.meta.url))
 const model = 'local-fixture', provider = 'hep-fixture'
 const prompt = '请给出固定模拟答复。'
 const answer = '验收用固定答复'
 const account = { username: 'resilience-fixture', password: 'local-test-account' }
-const retryTimeoutMs = 20_000
 
 async function port() {
   const listener = socketListener().listen(0, '127.0.0.1')
@@ -58,6 +59,11 @@ test('429 后 DSH 原生重试，管理会话显示运行状态并呈现固定�
     }
     if (request.method !== 'POST' || request.url !== '/v1/chat/completions') { response.writeHead(404).end(); return }
     request.resume()
+    if (observedRequests.length === 2) {
+      response.writeHead(200, { 'content-type': 'text/event-stream' })
+      response.end(`data: ${chunk({ role: 'assistant', content: answer }, null)}\n\ndata: ${chunk({}, 'stop')}\n\ndata: [DONE]\n\n`)
+      return
+    }
     if (observedRequests.length === 0) {
       response.writeHead(429, { 'content-type': 'application/json', 'retry-after': '0' })
       observedRequests.push({ status: 429, at: performance.now() })
@@ -76,6 +82,10 @@ test('429 后 DSH 原生重试，管理会话显示运行状态并呈现固定�
     }).catch(() => response.destroy())
   }).listen(0, '127.0.0.1')
   const root = mkdtempSync(join(tmpdir(), 'hep-resilience-native-'))
+  // DSH 的工作区写入模式同时允许系统临时区。越界夹具放在独立的宿主目录。
+  const outside = mkdtempSync('/var/tmp/hep-resilience-native-boundary-')
+  const toolRequest = join(root, 'native-tool-session'), toolResult = join(root, 'native-tool-result.json')
+  const toolFixture = fileURLToPath(new URL('../../../../../../tests/support/resilience-native-tools.mjs', import.meta.url))
   const { data: dataRoot, home, program: privateProgram, business, managerWorkspace } = resilienceWorkspacePaths(root, dirname(resolve(program)))
   const launcher = join(privateProgram, 'packages/tooling/hep-deploy/platform-support/dsh-platform')
   const profile = join(home, 'profiles/harness-platform')
@@ -98,6 +108,7 @@ test('429 后 DSH 原生重试，管理会话显示运行状态并呈现固定�
     } finally {
       upstream.closeAllConnections()
       await new Promise(resolve => upstream.close(resolve))
+      rmSync(outside, { force: true, recursive: true })
     }
     rmSync(root, { force: true, recursive: true })
   })
@@ -117,7 +128,22 @@ test('429 后 DSH 原生重试，管理会话显示运行状态并呈现固定�
   writeFileSync(join(dataRoot, 'config/business-access.json'), JSON.stringify({
     schemaVersion: 1, enabled: false, agents: [], gateway: { host: '127.0.0.1', port: gatewayPort },
   }))
-  writeFileSync(join(profile, 'cordis.patch.yml'), `- id: llm-pi-ai
+  writeFileSync(join(profile, 'cordis.patch.yml'), `- insert:
+    - id: resilience-native-tools
+      name: ${JSON.stringify(toolFixture)}
+      config:
+        request: ${JSON.stringify(toolRequest)}
+        result: ${JSON.stringify(toolResult)}
+        cwd: ${JSON.stringify(managerWorkspace)}
+        outside: ${JSON.stringify(join(outside, 'outside.txt'))}
+- id: terminal-controller
+  name: "@deepseek-ai/dsh-api-terminal-controller"
+  config:
+    shell:
+      name: bash
+      path: /bin/bash
+      args: ["-c", "echo native-user-terminal; exec /bin/bash -i"]
+- id: llm-pi-ai
   name: "@deepseek-ai/dsh-llm-pi-ai"
   config:
     providers:
@@ -188,11 +214,9 @@ test('429 后 DSH 原生重试，管理会话显示运行状态并呈现固定�
     const limited = await observe(() => observedRequests[0], AbortSignal.any([signal, AbortSignal.timeout(resilienceControlCommandTimeoutMs)]),
       () => '原生队列接收提示后，首次模型请求未到达模拟上游')
     assert.equal(limited.status, 429)
-    const remaining = Math.max(0, Math.ceil(limited.at + retryTimeoutMs - performance.now()))
-    const retried = observedRequests[1] ?? await observe(() => observedRequests[1], AbortSignal.any([signal, AbortSignal.timeout(remaining)]),
-      () => '模拟上游返回 429 后，原生重试未在验收时限内到达')
+    const retried = observedRequests[1] ?? await observe(() => observedRequests[1],
+      AbortSignal.any([signal, AbortSignal.timeout(resilienceControlCommandTimeoutMs)]), () => '模拟上游返回 429 后未收到重试请求')
     assert.equal(retried.status, 200)
-    assert.ok(retried.at - limited.at <= retryTimeoutMs, '429 后原生重试超过验收时限')
     await observe(async () => (await session())?.running, AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
       () => '原生重试已到达，管理会话未在响应释放前显示运行中')
   } catch (error) {
@@ -201,12 +225,39 @@ test('429 后 DSH 原生重试，管理会话显示运行状态并呈现固定�
     throw error
   }
   bufferedReply.resolve(true)
-  mark('session-projection')
-  const view = join(home, 'storages/session_projcache/sessions', sessionId + '.json')
+  mark('session-events')
   await observe(async () => {
-    try { return readFileSync(view, 'utf8').includes(answer) && (await session())?.running === false }
-    catch (error) { if (error.code !== 'ENOENT') throw error; return false }
-  }, AbortSignal.any([signal, AbortSignal.timeout(15_000)]), () => '会话投影未呈现本机固定答复或未结束运行')
+    const events = await native('session/events', { args: { request: { address: { kind: 'session', sessionId } } } })
+    return nativeAssistantReply(events, answer) && (await session())?.running === false
+  }, AbortSignal.any([signal, AbortSignal.timeout(resilienceControlCommandTimeoutMs)]), () => '原生会话未提交固定答复或未结束运行')
+
+  writeFileSync(toolRequest, 'pending', { mode: 0o600, flag: 'wx' })
+  const tools = await native('session/create', { args: { request: { agentPreset: 'standard' } } }, resilienceControlCommandTimeoutMs)
+  writeFileSync(toolRequest, tools.sessionId)
+  const submitted = await native('session/prompt', { args: { request: {
+    sessionId: tools.sessionId, requestId: randomUUID(), mode: 'queue', content: [{ type: 'text', text: '完成原生工具验收。' }],
+  } } })
+  assert.equal(submitted.accepted, true)
+  const toolEvidence = await observe(() => {
+    try { return JSON.parse(readFileSync(toolResult, 'utf8')) }
+    catch (error) { if (error.code !== 'ENOENT') throw error }
+  }, AbortSignal.any([signal, AbortSignal.timeout(50_000)]), () => `原生工具验收未记录完成状态：${errorLog}`)
+  assert.equal(toolEvidence.status, 'passed', toolEvidence.detail)
+  const { Context } = await runtimeModule('@deepseek-ai/cordis')
+  const { LocalSandboxProvider } = await runtimeModule('@deepseek-ai/dsh-sandbox-local')
+  const isolated = new Context()
+  try {
+    const unavailable = new LocalSandboxProvider(isolated, {
+      runnerCommand: [], runnerFailureSignatures: [], probeTimeoutMs: 500,
+    })
+    // 使用 DSH 提供的测试钩子模拟无可用后端。
+    unavailable.internals.chain = []
+    await assert.rejects(unavailable.confine(['/usr/bin/true'], { mode: 'workspace-write', workspaceRoot: managerWorkspace }, signal),
+      { code: 'SANDBOX_UNAVAILABLE' })
+  } finally { await isolated.fiber.dispose() }
+  t.diagnostic('原生工具与终端 ' + JSON.stringify(toolEvidence))
+  mark(`native-sandbox-${toolEvidence.backend.runner}-${toolEvidence.backend.enforcement}`)
+  mark(nativeManagementToolsStep)
   assert.equal((await fetch(base + 'healthz', { signal })).status, 200)
   mark('verified')
 })

@@ -44,6 +44,9 @@ RUN --mount=type=cache,id=dsh-pnpm-store,target=/root/.local/share/pnpm/store,sh
 RUN --mount=type=bind,source=omit-dsh-mcp-test-deps.mts,target=/tmp/omit-dsh-mcp-test-deps.mts,ro \
     node /tmp/omit-dsh-mcp-test-deps.mts /opt/dsh
 
+FROM build AS native-system
+RUN pnpm --dir native/system run build:native
+
 FROM ${DSH_NODE_BASE} AS runtime
 
 ARG DSH_NPM_REGISTRY
@@ -90,11 +93,14 @@ RUN mkdir -p /opt/dsh-adapter /opt/harness-model-runtime /opt/dsh-standalone/ada
     && ln -s /var/lib/dsh/profiles/node_modules /node_modules \
     && corepack enable
 
+COPY --from=native-system --chown=node:node /opt/dsh/native/system/packages /opt/dsh/native/system/packages
 ENV HOME=/var/lib/dsh DSH_HOME=/var/lib/dsh XDG_CACHE_HOME=/var/lib/dsh/.cache
 WORKDIR /work/harness/workspace
 # 托管与独立安装沿用宿主 UID，安装文件须可由镜像默认身份以外的用户读取。
 USER 1001:1001
-RUN test -r /opt/dsh/package.json && test -r /opt/dsh/apps/cli/package.json \
+RUN --mount=type=bind,source=dsh-native-prebuilds.mjs,target=/tmp/dsh-native-prebuilds.mjs,ro \
+    node --input-type=module -e "import { assertDshNativePrebuilds } from '/tmp/dsh-native-prebuilds.mjs'; assertDshNativePrebuilds('/opt/dsh', process.arch, { load: true })" \
+    && test -r /opt/dsh/package.json && test -r /opt/dsh/apps/cli/package.json \
     && node -e "require('node:module').createRequire('/opt/dsh/apps/cli/package.json')('semver')" \
     && node /opt/dsh/apps/cli/lib/bin.js --version \
     && cd /opt/dsh-standalone/dependencies \

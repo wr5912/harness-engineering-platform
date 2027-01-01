@@ -1,24 +1,42 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { cpSync, existsSync, mkdirSync, readFileSync, symlinkSync, unlinkSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, symlinkSync, unlinkSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { assertStandardRuntimeDependencies, checkRuntimePeerDependencies } from '../agent/dependencies.mts'
 import { assertStandardRuntimeImage, runtimeDependencyProbe } from '../standard-runtime.mts'
+import { assertDshNativePrebuilds } from '../../../runtime/hep-business-runtime/adapter/dsh-native-prebuilds.mjs'
 import { prepareRuntimeImage } from '../prepare.mts'
 import { bundlePaths } from '../bundle-layout.mts'
 import { assertOfflineProgramDependencies } from '../program-dependencies.mts'
 import { releasePlan } from '../release-config.mts'
 import { pnpmLockCheck } from '../../../../scripts/check/dependency-rules.mts'
 import { pythonDependencyQuery, runtimeProbeCommand, verifyPythonDependencyObservations } from '../../../runtime/hep-business-runtime/adapter/python-dependency-probe.mts'
-import { fixture, write, catalog, command, writeRuntimeProjection } from './agent-fixture.mjs'
+import { fixture, write, catalog, command, elf, writeDshNativePrebuildFixture, writeRuntimeProjection } from './agent-fixture.mjs'
 
 const webBundle = 'dsh-home/profiles/web/harness-bundle'
 const dependencyPlugin = `${webBundle}/plugins/fixture-dependencies`
 const nativeHarness = id => JSON.stringify({ schema_version: '3.0', agent: { id },
   loadable_assets: { home: 'dsh-home', profile: 'web', preset_id: id } })
+
+test('DSH 原生制品按自身的目标架构清单验证，缺件、错误架构和权限均拒绝', t => {
+  const dsh = join(fixture(t).root, 'dsh-prebuilds')
+  for (const arch of ['amd64', 'arm64']) {
+    const directory = writeDshNativePrebuildFixture(dsh, arch)
+    const launcher = join(directory, 'bin/landlock-run')
+    const musl = join(directory, 'bin/musl/system.node')
+    assert.doesNotThrow(() => assertDshNativePrebuilds(dsh, arch))
+    chmodSync(launcher, 0o644)
+    assert.throws(() => assertDshNativePrebuilds(dsh, arch), /Landlock 启动器不可执行/)
+    chmodSync(launcher, 0o755)
+    unlinkSync(musl)
+    assert.throws(() => assertDshNativePrebuilds(dsh, arch), /缺少 DSH 原生产物.*musl/)
+    write(musl, elf(arch === 'amd64' ? 'arm64' : 'amd64'))
+    assert.throws(() => assertDshNativePrebuilds(dsh, arch), /ELF 架构不匹配.*musl/)
+  }
+})
 
 test('标准镜像按 active 清单或明确来源核对依赖，并按智能体报告', t => {
   const f = fixture(t), other = join(f.business, 'agents/beta')

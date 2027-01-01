@@ -87,7 +87,7 @@ export async function stopPlatformProcess(state: PlatformServiceState, signal: '
   const deadline = performance.now() + 30_000
   for (;;) {
     const exited = processBirth(pid) !== birth
-    // bwrap 退出后，按停机前确认的 socket 核对原生子进程是否释放监听。
+    // 进程退出后，按停机前确认的 socket 核对子进程是否释放监听。
     if (exited && (!owned.size || ![...listeningSockets(host, port)].some(socket => owned.has(socket)))) return
     const remaining = remainingReadyTime(deadline, 100)
     if (!remaining) {

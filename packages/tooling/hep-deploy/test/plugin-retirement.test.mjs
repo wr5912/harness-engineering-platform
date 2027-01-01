@@ -92,6 +92,11 @@ test('已迁移节点的旧共享输出由目录合同阻断', t => {
   writeFileSync(retiredWorker, 'retired worker with no package export')
   assert.throws(() => assertRetiredPluginArtifactsAbsent(root), /退役插件制品：lib\/agent-deployment-worker\.js/)
   rmSync(retiredWorker)
+  const retiredManager = join(root, 'packages/host/hep-assistant-tools/lib/workspace-runtime.js')
+  mkdirSync(dirname(retiredManager), { recursive: true })
+  writeFileSync(retiredManager, 'retired manager artifact with no package export')
+  assert.throws(() => assertRetiredPluginArtifactsAbsent(root), /退役插件制品：packages\/host\/hep-assistant-tools\/lib\/workspace-runtime\.js/)
+  rmSync(retiredManager)
   assert.doesNotThrow(() => assertRetiredPluginArtifactsAbsent(root))
 })
 

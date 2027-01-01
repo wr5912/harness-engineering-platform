@@ -9,13 +9,12 @@ import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
 import {
   allocateTemporaryDirectory, assertTemporaryFile, contract, ensureDirectory, initInstanceWorkspace,
-  initStandaloneWorkspace, inspectLayout, managerControlGitKey, requireLayoutIdentity, verifyManagerControlGit,
+  initStandaloneWorkspace, inspectLayout, requireLayoutIdentity,
 } from '@harness-engineering-platform/hep-context/directory-layout'
 import { scopedManagedMcpCatalog, verifyManagedMcpCatalog } from '../../../runtime/hep-business-runtime/adapter/managed-mcp-catalog.mts'
 import { allocateCommandScratch, allocateCommandTemporaryDirectory, allocateTaskTemporaryDirectory, cleanTmp,
   inspectTemporaryRegistration, releaseCommandScratchReference, trackGcDirectory } from '../layout/temporary-gc.mts'
 import { allocateDshWork } from '../dsh/scratch.mts'
-import { managerWorkspaceMount, verifyManagerWorkspaceMount } from '../manager-workspace-mount.mts'
 import { pack } from '../pack.mts'
 import { atomicWrite } from '@harness-engineering-platform/hep-assets/asset-files'
 import { ensurePublicationParent, publishStagedDirectory, publishStagedFile, withPublicationScratch,
@@ -32,8 +31,6 @@ import { initializeTestWorkspace } from '../../../../tests/support/resilience-pr
 
 const program = new URL('../../../../', import.meta.url).pathname
 const scratch = join(program, '.tmp/work')
-const managerLaunch = 'import { launchManager } from ' + JSON.stringify(new URL('../manager-workspace-mount.mts', import.meta.url).href)
-  + '; launchManager(process.argv.slice(1))'
 const errorCode = code => error => error.issues?.some(issue => issue.code === code)
 const temporaryGcCommand = (root, ...args) => spawnSync(process.execPath,
   ['--experimental-transform-types', join(program, 'apps/cli/gc.mts'), 'gc', '--tmp', '--control-root', root, ...args], { encoding: 'utf8' })
@@ -535,27 +532,7 @@ test('网关配置草稿已登记，取消时保留原配置，确认后才发�
   assert.deepEqual(readdirSync(directory), ['business-access.json'])
 })
 
-test('开发平台管理挂载隐藏控制仓 Git，并在数据仓分配暂存', t => {
-  const root = area(t), { managerWorkspace: manager } = initializeTestWorkspace(root, { split: true })
-  verifyManagerWorkspaceMount(manager)
-  const layout = new URL('../../../host/hep-context/contracts/directory-layout.ts', import.meta.url).href
-  const temporary = `${contract.splitWorkspace.data}/.tmp/work`
-  const script = `
-import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
-import { ensureDirectory } from ${JSON.stringify(layout)}
-assert.equal(existsSync(${JSON.stringify(join(root, '.git'))}), false)
-assert.equal(ensureDirectory(${JSON.stringify(root)}, ${JSON.stringify(temporary)}), ${JSON.stringify(join(root, temporary))})`
-  execFileSync(process.execPath, ['--input-type=module', '-e', managerLaunch, '--',
-    process.execPath, '--input-type=module', '-e', script], {
-    cwd: manager, env: { ...process.env, DSH_HOME: undefined, HARNESS_MANAGER_WORKSPACE_ROOT: manager,
-      HARNESS_PROGRAM_ROOT: join(root, contract.repositories.program) }, timeout: 20_000, stdio: 'pipe',
-  })
-  assert.equal(existsSync(join(root, '.git')), true)
-  assert.equal(existsSync(join(root, temporary)), true)
-})
-
-test('已安装的分离布局在管理挂载内原子发布业务资产并执行 GC', t => {
+test('已安装的管理工作区原子发布业务资产并执行 GC', t => {
   const root = workspace(t), manager = join(root, 'manager-workspace')
   const { program: programPath, business, data } = contract.repositories
   const currentData = join(root, contract.splitWorkspace.data)
@@ -586,7 +563,7 @@ import { cleanTmp } from ${JSON.stringify(gc)}
 import { copyBusinessArtifact } from ${JSON.stringify(artifacts)}
 import { withPublicationScratch } from ${JSON.stringify(migration)}
 const [root, data, target] = process.argv.slice(1)
-assert.equal(existsSync(root + '/.git'), false)
+assert.equal(existsSync(root + '/.git'), true)
 atomicWrite(data, target, 'created')
 atomicWrite(data, target, 'updated')
 assert.equal(existsSync(join(data, '.tmp/work')), false)
@@ -598,8 +575,7 @@ withPublicationScratch(data, staging => {
   copyBusinessArtifact({ path: 'fixture.txt', inline, sha256 }, source, inline, 0o644, staging, data)
 })
 assert.equal(cleanTmp(root, { apply: true, automatic: true, inspectOccupancy: () => () => false }).status, 'completed')`
-  execFileSync(process.execPath, ['--input-type=module', '-e', managerLaunch, '--', process.execPath,
-    '--input-type=module', '-e', script, root, currentData, target], {
+  execFileSync(process.execPath, ['--input-type=module', '-e', script, root, currentData, target], {
     cwd: manager, env: { ...process.env, DSH_HOME: undefined, HARNESS_MANAGER_WORKSPACE_ROOT: manager,
       HARNESS_PROGRAM_ROOT: programRoot }, timeout: 20_000, stdio: 'pipe',
   })
@@ -702,61 +678,7 @@ test('实际五仓检查严格拒绝 SDK 回执目录中的临时文件和额外
   assert.ok(inspectLayout(root).issues.some(issue => issue.path === legacy && issue.code === 'forbidden_path'))
 })
 
-test('管理进程只认可同一控制仓的暂存绑定', t => {
-  const probe = spawnSync('bwrap', ['--dev-bind', '/', '/', '--', '/usr/bin/true'])
-  if (probe.status !== 0) return t.skip('当前环境无法运行 bubblewrap')
-  const root = workspace(t), temporary = join(root, '.tmp'), wrong = area(t)
-  const controlCandidate = '.tmp/work/test-layout-sandbox-control'
-  const dataCandidate = `${contract.repositories.data}/.tmp/work/test-layout-sandbox-data`
-  const now = Date.now(), old = new Date(now - 8 * 86_400_000)
-  for (const candidate of [controlCandidate, dataCandidate]) {
-    const directory = allocateTemporaryDirectory(root, candidate)
-    writeFileSync(join(directory, 'draft'), 'fixture')
-    utimesSync(join(directory, 'draft'), old, old)
-    utimesSync(directory, old, old)
-    trackGcDirectory(root, candidate, { state: 'active', references: [], now: +old })
-    trackGcDirectory(root, candidate, { state: 'terminal', references: [], now: +old })
-  }
-  execFileSync('git', ['-C', root, 'add', '-f', '--', controlCandidate + '/draft'])
-  const control = verifyManagerControlGit(root)
-  const entries = readdirSync(root).filter(name => !['.git', '.tmp'].includes(name))
-  const module = new URL('../../../host/hep-context/contracts/directory-layout.ts', import.meta.url).href
-  const gc = new URL('../layout/temporary-gc.mts', import.meta.url).href
-  const inspect = `import { inspectLayout } from ${JSON.stringify(module)}
-    import { cleanTmp } from ${JSON.stringify(gc)}
-    const root = process.argv[1]
-    const layout = inspectLayout(root)
-    const result = layout.ok ? cleanTmp(root, { apply: true, automatic: true, now: ${now}, inspectOccupancy: () => () => false }) : undefined
-    console.log(JSON.stringify({ layout, result }))`
-  for (const [source, extra, expected] of [
-    [temporary, [], undefined],
-    [wrong, [], temporary],
-    [temporary, ['--bind', wrong, join(temporary, 'work')], join(temporary, 'work')],
-  ]) {
-    const args = ['--dev-bind', '/', '/', '--tmpfs', root,
-      ...entries.flatMap(name => ['--bind', join(root, name), join(root, name)]),
-      '--bind', source, temporary, ...extra, '--remount-ro', root,
-      '--setenv', managerControlGitKey, control,
-      '--setenv', 'HARNESS_MANAGER_WORKSPACE_ROOT', join(root, 'manager-workspace'),
-      '--setenv', 'HARNESS_PROGRAM_ROOT', join(root, contract.repositories.program), '--',
-      process.execPath, '--input-type=module', '--eval', inspect, root]
-    const { layout, result } = JSON.parse(execFileSync('bwrap', args, { encoding: 'utf8', timeout: 20_000 }))
-    assert.equal(layout.ok, expected === undefined)
-    assert.deepEqual(layout.issues.map(({ code, path }) => [code, path]), expected ? [['temporary_mount', expected]] : [])
-    if (layout.ok) {
-      assert.equal(result.skipReasons[controlCandidate], 'git_tracking_unverified')
-      assert.deepEqual(result.removed, [dataCandidate])
-    }
-  }
-  assert.equal(existsSync(join(root, controlCandidate, 'draft')), true)
-  const hostRun = cleanTmp(root, { apply: true, automatic: true, now, inspectOccupancy: () => () => false })
-  assert.equal(hostRun.skipReasons[controlCandidate], 'git_tracked')
-  assert.equal(cleanTmp(root, { apply: true, automatic: true, now }).skipped, 'today')
-})
-
-test('安装后的管理进程在业务仓所在挂载内暂存并发布检出', t => {
-  const probe = spawnSync('bwrap', ['--dev-bind', '/', '/', '--', '/usr/bin/true'])
-  if (probe.status !== 0) return t.skip('当前环境无法运行 bubblewrap')
+test('安装后的管理进程在工作区暂存并原子发布业务仓', t => {
   const root = workspace(t), manager = join(root, 'manager-workspace')
   const data = join(root, contract.splitWorkspace.data)
   renameSync(join(root, contract.repositories.data), data)
@@ -769,7 +691,6 @@ test('安装后的管理进程在业务仓所在挂载内暂存并发布检出',
     source: { programOrigin: origin, dataOrigin: origin },
     workspace: { directoryLayoutVersion: contract.splitWorkspace.version, repositories } }))
   ensureDirectory(root, '.tmp')
-  const mount = managerWorkspaceMount(manager)
   const module = new URL('../../../host/hep-assets/contracts/business-repository.ts', import.meta.url).href
   const layout = new URL('../../../host/hep-context/contracts/directory-layout.ts', import.meta.url).href
   const script = `import assert from 'node:assert/strict'
@@ -777,16 +698,15 @@ test('安装后的管理进程在业务仓所在挂载内暂存并发布检出',
     import { withBusinessCheckoutScratch } from ${JSON.stringify(module)}
     import { requireLayout } from ${JSON.stringify(layout)}
     const [root, data, target] = process.argv.slice(1)
-    assert.equal(existsSync(root + '/.git'), false)
+    assert.equal(existsSync(root + '/.git'), true)
     requireLayout(root)
     await withBusinessCheckoutScratch(data, target, async checkout => {
-      assert.ok(checkout.startsWith(root + '/manager-workspace/.tmp/'))
+      assert.ok(checkout.startsWith(root + '/.tmp/'))
       mkdirSync(checkout)
       renameSync(checkout, target)
     })`
   const target = join(manager, 'dsh-business-plugins')
-  execFileSync(mount.executable, [...mount.args, '--unsetenv', managerControlGitKey, '--',
-    process.execPath, '--experimental-transform-types', '--input-type=module', '--eval', script, root, data, target],
+  execFileSync(process.execPath, ['--experimental-transform-types', '--input-type=module', '--eval', script, root, data, target],
   { encoding: 'utf8', timeout: 20_000 })
   assert.ok(lstatSync(target).isDirectory())
 })

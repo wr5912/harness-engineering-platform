@@ -10,6 +10,20 @@ import { workspaceConfigPath, workspaceIdentity } from './workspace.ts'
 
 export type PlatformStartup = { fallback: string; publicUrl?: string; host?: string }
 type RuntimeAddress = { entry: string; host?: string }
+
+export function workspaceAutostartService(dataRoot: string) {
+  return `hep-platform-${workspaceIdentity(dataRoot).id}.service`
+}
+
+export function insideService(service: string, pid: number | 'self' = 'self'): boolean {
+  try { return readFileSync(`/proc/${pid}/cgroup`, 'utf8').split('\n').some(line => line.endsWith('/' + service)) }
+  catch { return false }
+}
+
+export function insidePlatformAutostartService(dataRoot: string) {
+  return insideService(workspaceAutostartService(dataRoot))
+}
+
 type Binding = RuntimeAddress | { workspaceId: string }
 const key = Symbol.for('harness.platform.entry-address.v3')
 const globals = globalThis as typeof globalThis & { [key]?: Map<string, Binding> }

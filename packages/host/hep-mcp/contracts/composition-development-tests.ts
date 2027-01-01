@@ -29,7 +29,7 @@ function stageFiles(directory: string, name: string, files: Source[]) {
 
 async function runPython(directory: string, signal: AbortSignal) {
   const running = execute('/usr/bin/bwrap', [
-    '--unshare-all', '--die-with-parent', '--new-session', '--clearenv', '--proc', '/proc', '--dev', '/dev',
+    '--unshare-all', '--die-with-parent', '--new-session', '--clearenv', '--dev', '/dev',
     '--ro-bind', '/usr/bin/python3', '/usr/bin/python3', '--ro-bind', '/usr/lib', '/usr/lib',
     '--ro-bind', '/lib', '/lib', '--ro-bind-try', '/lib64', '/lib64', '--ro-bind', directory, '/case',
     '--dir', '/work', '--tmpfs', '/work/.tmp', '--setenv', 'TMPDIR', '/work/.tmp', '--chdir', '/work', '--',

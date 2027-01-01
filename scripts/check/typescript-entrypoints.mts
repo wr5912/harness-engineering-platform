@@ -61,27 +61,16 @@ function checkNativeManagerHandoff(read: Context['read']): Finding[] {
   const findings: Finding[] = []
   const deploy = 'packages/tooling/hep-deploy'
   const launch = `${deploy}/manager-launch.mts`
-  const handoff = `${deploy}/manager-workspace-mount.mts`
   const launchText = read(launch)?.toString('utf8') ?? ''
-  for (const retired of ['platform/env/manager-process.mts', 'apps/cli/manager-process.mts']) {
+  for (const retired of ['platform/env/manager-process.mts', 'apps/cli/manager-process.mts', `${deploy}/manager-workspace-mount.mts`]) {
     if (read(retired)) findings.push({ path: retired, message: '管理助手由部署工具直接交接原生进程' })
     if (launchText.includes(retired)) findings.push({ path: launch, message: '管理启动引用了已退役的二次启动入口' })
   }
   const source = ts.createSourceFile(launch, launchText, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
-  const importsHandoff = source.statements.some(statement => {
-    if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)
-      || statement.moduleSpecifier.text !== './manager-workspace-mount.mts') return false
-    const bindings = statement.importClause?.namedBindings
-    return bindings && ts.isNamedImports(bindings)
-      && bindings.elements.some(binding => binding.name.text === 'launchManager' && !binding.propertyName)
-  })
-  if (!importsHandoff || !functionCalls(source, 'launchRuntime').has('launchManager')) {
-    findings.push({ path: launch, message: '管理入口须通过部署工具直接启动原生 DSH' })
-  }
-  const handoffSource = ts.createSourceFile(handoff, read(handoff)?.toString('utf8') ?? '', ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
-  const calls = functionCalls(handoffSource, 'launchManager')
-  if (['checkManagerSkillProfile', 'managerWorkspaceMount', 'verifyManagerControlGit', 'execRuntimeCommand'].some(name => !calls.has(name))) {
-    findings.push({ path: handoff, message: '原生启动须校验 Skill、管理工作区和 Git 归属后再交接进程' })
+  const calls = functionCalls(source, 'launchRuntime')
+  if (launchText.includes('manager-workspace-mount.mts')
+    || ['checkManagerSkillProfile', 'requirePlatformLayout', 'execRuntimeCommand'].some(name => !calls.has(name))) {
+    findings.push({ path: launch, message: '管理入口须校验 Skill 和工作区后直接启动原生 DSH' })
   }
   return findings
 }

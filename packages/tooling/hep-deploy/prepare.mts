@@ -19,6 +19,7 @@ import { selectedRuntimeImage } from './runtime-image.mts'
 import { copyPlatformRuntimeArchive, platformRuntimeArchive } from './runtime-image-archive.mts'
 import { deploymentBuildEnvironment } from './release-config.mts'
 import { assertStandardRuntimeImage } from './standard-runtime.mts'
+import { assertDshNativePrebuilds } from '../../runtime/hep-business-runtime/adapter/dsh-native-prebuilds.mjs'
 import { preparePlatformBusinessBuilds } from './business-build.mts'
 import { allocateDshWork } from './dsh/scratch.mts'
 import { assertOfflineManagerProfileDependencies, assertOfflineProgramDependencies, managerProfileAssets, managerProfileProject,
@@ -423,10 +424,11 @@ function verifyPlatformDependencyAssets(programRoot: string, home: string, asset
   offlineManagerSkillModules(home, assets)
 }
 
-function reusePlatformResources(programRoot: string, home: string, assets: string, receipt: () => string, hooks: AgentPackageHooks) {
+function reusePlatformResources(programRoot: string, home: string, assets: string, arch: Arch, receipt: () => string, hooks: AgentPackageHooks) {
   const ready = join(assets, 'prepared.json')
   if (!existsSync(ready) || readFileSync(ready, 'utf8') !== receipt()) return false
   try {
+    assertDshNativePrebuilds(join(assets, 'dsh'), arch, { load: true })
     verifyPlatformDependencyAssets(programRoot, home, assets)
     return true
   } catch (error) {
@@ -443,6 +445,7 @@ function verifyPreparedPlatformResources(input: PlatformResources, home: string)
     throw Error('完整平台依赖须在目标架构的打包机准备；跨架构请导入已准备的 assetsDir')
   }
   assertPackagedNativePnpm(programRoot, join(assetsDir, 'pnpm'))
+  assertDshNativePrebuilds(join(assetsDir, 'dsh'), arch)
   verifyPlatformDependencyAssets(programRoot, home, assetsDir)
   assertStandardRuntimeImage(programRoot, dataRoot, arch, { archive: imageArchive, id: imageId })
 }
@@ -516,7 +519,7 @@ export async function preparePlatformResources(input: PlatformResources, hooks: 
   const pnpmDigest = (executable: string) => sha256File(join(pnpmPackageRoot(executable), 'package.json'))
   const digest = () => JSON.stringify({ format: 4, arch: input.arch, image: image.id, python, node: process.version,
     pnpm: pnpmDigest(nativePnpm), buildPnpm: pnpmDigest(buildPnpm), contracts: contracts.map(file => sha256File(file)) })
-  if (reusePlatformResources(programRoot, home, assetsDir, digest, hooks)) return
+  if (reusePlatformResources(programRoot, home, assetsDir, input.arch, digest, hooks)) return
   mkdirSync(dirname(assetsDir), { recursive: true })
   const staging = allocateDshWork(programRoot, 'program', 'platform-resources', { destination: dirname(assetsDir) })
   try {
@@ -533,6 +536,7 @@ export async function preparePlatformResources(input: PlatformResources, hooks: 
     const container = run('docker', ['create', '--network', 'none', '--entrypoint', 'true', image.id]).trim()
     try { await agentCommand('docker', ['cp', `${container}:/opt/dsh`, join(staging, 'dsh')], { signal: hooks.signal }) }
     finally { run('docker', ['rm', container]) }
+    assertDshNativePrebuilds(join(staging, 'dsh'), input.arch, { load: true })
     await installPlatformResourcePackages({ programRoot, profile, skill, staging, buildPnpm, nativePnpm }, hooks)
     verifyPlatformDependencyAssets(programRoot, home, staging)
     writeFileSync(join(staging, 'prepared.json'), digest())

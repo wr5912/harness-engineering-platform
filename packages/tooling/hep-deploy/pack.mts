@@ -25,6 +25,7 @@ import { installedBusinessBuildDirectory } from './business-build.mts'
 import { compileProgramArtifacts } from './compiled-artifacts.mts'
 import { assertStandardRuntimeDependencies, type PackagedDependencySources } from './agent/dependencies.mts'
 import { assertStandardRuntimeImage } from './standard-runtime.mts'
+import { assertDshNativePrebuilds } from '../../runtime/hep-business-runtime/adapter/dsh-native-prebuilds.mjs'
 import { runtimeArchiveName } from './runtime-bundle.mts'
 import { bundlePaths, deployToolDirectoryForManifest, programCliLayout, programDeployLayout } from './bundle-layout.mts'
 import { copyPostgresImage } from './postgres-image.mts'
@@ -331,6 +332,7 @@ function stageOfflineRuntime(assetsDir: string, staging: string, arch: Arch): Re
 
   runtime.git = stageOfflineGit(join(assetsDir, 'git'), join(offline, 'git'), arch)
   for (const name of ['python', 'dsh']) if (!existsSync(join(offline, name))) throw new Error(`安装包缺少离线 ${name} 资源`)
+  assertDshNativePrebuilds(join(offline, 'dsh'), arch)
   if (!existsSync(join(offline, 'standard-node/node_modules'))) throw new Error('安装包缺少标准 Runtime 的 Node 依赖与类型，请通过统一打包入口重新准备')
   return runtime
 }

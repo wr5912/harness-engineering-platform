@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import fs, { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, unlinkSync, symlinkSync, writeFileSync } from 'node:fs'
+import { once } from 'node:events'
+import fs, { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync, symlinkSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
+import { createServer } from 'node:net'
 import { join } from 'node:path'
 import test from 'node:test'
 import { applyCompositionDevelopment, prepareCompositionDevelopment, verifyCompositionDevelopment } from '../../../packages/host/hep-mcp/contracts/composition-development.ts'
@@ -276,8 +278,10 @@ test('候选 Python 连同测试运行在隔离进程，成功回执绑定测试
   const files = ['test_report.py']
   const testFile = join(f.task.directory, files[0])
   const original = join(f.directory, 'src/report_tools.py')
-  const hostNetwork = readlinkSync('/proc/self/ns/net')
-  writeFileSync(testFile, `import os, tempfile, unittest
+  const listener = createServer(socket => socket.end()).listen(0, '127.0.0.1')
+  t.after(() => new Promise(resolve => listener.close(resolve)))
+  await once(listener, 'listening')
+  writeFileSync(testFile, `import socket, tempfile, unittest
 from pathlib import Path
 from report_tools import title
 
@@ -285,7 +289,8 @@ class OfflineReportTest(unittest.TestCase):
     def test_source_and_execution_scope(self):
         self.assertEqual(title, 'updated')
         self.assertFalse(Path(${JSON.stringify(original)}).exists())
-        self.assertNotEqual(os.readlink('/proc/self/ns/net'), ${JSON.stringify(hostNetwork)})
+        with self.assertRaises(OSError):
+            socket.create_connection(('127.0.0.1', ${listener.address().port}), timeout=1).close()
         self.assertEqual(tempfile.gettempdir(), '/work/.tmp')
 `)
   await assert.rejects(verifyCompositionDevelopment(f.dataRoot, f.task.receipt, f.signal, ['../outside.py']), /test_\*\.py/)

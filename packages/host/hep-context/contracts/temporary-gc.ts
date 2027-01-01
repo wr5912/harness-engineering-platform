@@ -4,7 +4,7 @@ import { chownSync, closeSync, constants, fstatSync, fsyncSync, lstatSync, openS
   readlinkSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import { allocateTemporaryDirectory, contract, controlRootMountedReadOnly, ensureDirectories, gcCandidateParents,
+import { allocateTemporaryDirectory, contract, ensureDirectories, gcCandidateParents,
   gcDirectory, requireLayout, requireLayoutIdentity, temporaryGcRulesFor, withPhysicalDirectory,
   workspaceDirectoryLayout } from './directory-layout.ts'
 import { sameDirectoryMount } from './paths.ts'
@@ -404,7 +404,6 @@ function disposableCommand(root: string, layout: string, record: RegistryRecord,
   if (target.kind !== 'private' || !target.path) return false
   const current = stat(target.path)
   if (!current?.isDirectory() || !sameIdentity(record.identity, identity(current))) return false
-  if (record.path.startsWith('.tmp/') && controlRootMountedReadOnly(root)) return false
   return !gitTracked(target.path) && !occupied(target.path)
 }
 
@@ -575,8 +574,7 @@ export function allocateCommandScratch(root: string, owner: string, layout = 'wo
       let observed: ObservedTarget | undefined
       if (!deferCollection && !references.length) {
         try {
-          const masked = layout === 'workspace' && key.startsWith('.tmp/') && controlRootMountedReadOnly(base)
-          if (!masked && !gitTracked(path) && !inspectStorageOccupancy(base, layout)(path)) observed = snapshot(path, contents)
+          if (!gitTracked(path) && !inspectStorageOccupancy(base, layout)(path)) observed = snapshot(path, contents)
         } catch { /* 宿主状态暂不可核验时，保留登记供后续清理复核。 */ }
       }
       withState(base, layout, () => { throw new Error('GC 状态正在更新，请重试') }, context => {
@@ -617,8 +615,7 @@ export function releaseCommandScratchReference(root: string, path: string, refer
       writeAtomic(context, recordName(path), { ...record, references, lease: undefined, state: 'terminal', changedAt: Math.max(Date.now(), record.changedAt) })
       return
     }
-    const masked = path.startsWith('.tmp/') && controlRootMountedReadOnly(base)
-    if (masked || gitTracked(candidate.path) || inspectStorageOccupancy(base, layout)(candidate.path)) {
+    if (gitTracked(candidate.path) || inspectStorageOccupancy(base, layout)(candidate.path)) {
       throw new Error('无法确认维护暂存已解除占用：' + path)
     }
     // 签名包中的链接作为目录条目核对和删除。
@@ -670,9 +667,6 @@ function eligible(root: string, layout: string, registry: string, path: string, 
   if (record.references.length > 0) return { reason: 'protected_reference' }
   const cutoff = now - candidate.retentionDays * dayMs
   if (record.changedAt > cutoff || entry.mtimeMs > cutoff) return { reason: 'retention' }
-  if (layout === 'workspace' && path.startsWith('.tmp/') && controlRootMountedReadOnly(root)) {
-    return { reason: 'git_tracking_unverified' }
-  }
   if (gitTracked(candidate.path)) return { reason: 'git_tracked' }
   if (occupied(candidate.path)) return { reason: 'mounted_or_in_use' }
   const observed = snapshot(candidate.path, record.contents === 'platform-package' && programPackagingScratch(root, layout, path)
@@ -782,7 +776,7 @@ export function cleanTmp(root: string, {
   const mode = automatic ? 'automatic' : 'apply'
   const at = new Date(now).toISOString()
   const day = at.slice(0, 10)
-  const checkControlGit = layout === 'workspace' && !controlRootMountedReadOnly(base)
+  const checkControlGit = layout === 'workspace'
   return withState(base, layout, () => ({ mode, skipped: 'running' }), context => {
     const recovered = recoverInterrupted(context, now)
     const dailyName = 'tmp-' + day + '.json'

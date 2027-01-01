@@ -98,7 +98,7 @@ function stageProfileProgram({ programRoot, programEntries, stage }: ProfileStag
   return program
 }
 
-export function stageUpdateProfile(options: ProfileStage, environment = process.env) {
+export function stageUpdateProfile(options: ProfileStage) {
   const { programRoot, dataRoot, declared, stage, profile, build } = options
   const entries = workspaceExtensionPaths(programRoot, dataRoot, declared)
   const staged = entries.length ? stageBuilderRoots(options) : undefined
@@ -112,7 +112,7 @@ export function stageUpdateProfile(options: ProfileStage, environment = process.
   const effective = extensions.map(({ id, target }) => ({ id, output: target }))
   const sources = staged?.programRoot ?? stageProfileProgram(options)
   const rendered = renderPreparedProfileProjection(sources, dataRoot, profile.version, outputs, effective, programRoot,
-    preparedHostPluginPins(dirname(profile.path)), environment)
+    preparedHostPluginPins(dirname(profile.path)))
   mkdirSync(join(stage, 'profile'), { mode: 0o700 })
   return {
     extensions,

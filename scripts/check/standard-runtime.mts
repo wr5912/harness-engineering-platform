@@ -11,6 +11,7 @@ const buildScript = adapter + 'build-image.sh'
 const npmLockPath = adapter + 'standalone-deps/package-lock.json'
 const deployConfig = 'config/deployment.yaml'
 const dependencyContracts = [adapter + 'standard-dependencies.mts', 'packages/tooling/hep-deploy/agent/dependencies.mts']
+const copyStage = /^(?:dsh_source|build|native-system)$/
 
 function inspectRecipe(text: string) {
   const instructions = text.split(/\r?\n/).filter(line => !/^\s*#/.test(line)).join('\n').replace(/\\\r?\n/g, ' ')
@@ -18,7 +19,7 @@ function inspectRecipe(text: string) {
   const local = new Set(['Dockerfile'])
   for (const [, line] of instructions.matchAll(/^\s*COPY\s+([^\n]+)$/gmi)) {
     const words = line.trim().split(/\s+/)
-    if (words[0] === '--from=build' || words[0] === '--from=dsh_source') continue
+    if (words[0].startsWith('--from=') && copyStage.test(words[0].slice(7))) continue
     const sources = words.slice(0, -1).filter(word => !word.startsWith('--chmod='))
     for (const name of sources) local.add(name)
   }
@@ -68,8 +69,9 @@ function checkImageRecipe(root: string, read: Context['read']): Finding[] {
   const { instructions, stages, local, mounts, inputs } = inspectRecipe(read(dockerfile)?.toString('utf8') ?? '')
   const builder = read(buildScript)?.toString('utf8') ?? ''
   const issues: Finding[] = []
-  if (stages.join('\n') !== ['${DSH_NODE_BASE} AS build', '${DSH_NODE_BASE} AS runtime'].join('\n')
-    || /^\s*(?:ADD|ONBUILD)\s|io\.hep\.runtime-role|<<|--from=(?!(?:dsh_source|build)\s)/mi.test(instructions)
+  const unknownCopyStage = [...instructions.matchAll(/--from=(\S+)/g)].some(match => !copyStage.test(match[1]))
+  if (stages.join('\n') !== ['${DSH_NODE_BASE} AS build', 'build AS native-system', '${DSH_NODE_BASE} AS runtime'].join('\n')
+    || /^\s*(?:ADD|ONBUILD)\s|io\.hep\.runtime-role|<</mi.test(instructions) || unknownCopyStage
     || mounts.some(options => options.some(value => value.startsWith('from=')))
     || inputs.some(options => !options.includes('type=bind') || !options.includes('ro'))) {
     issues.push({ path: dockerfile, message: '标准 Runtime 仅允许一个最终目标，构建输入来自锁定的 DSH 和本地依赖配方' })

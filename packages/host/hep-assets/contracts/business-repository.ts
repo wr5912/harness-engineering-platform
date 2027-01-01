@@ -2,11 +2,10 @@ import { execFile } from 'node:child_process'
 import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { promisify } from 'node:util'
-import { contract, controlRootMountedReadOnly, splitWorkspaceForData } from '../../hep-context/contracts/directory-layout.ts'
+import { contract, splitWorkspaceForData } from '../../hep-context/contracts/directory-layout.ts'
 import { allocatePublicationScratch, ensurePublicationParent, writeMigrationFile } from '../../hep-context/contracts/migration-file.ts'
 import { withWorkspaceConfigLockSync } from '../../hep-context/contracts/config-lock.ts'
 import { resolveWorkspaceLocation, sameDirectoryMount } from '../../hep-context/contracts/paths.ts'
-import { taskFiles } from '../../hep-context/contracts/manager-task-files.ts'
 import { sameRepositorySource } from '../../hep-context/contracts/repository-remotes.ts'
 import { businessPluginRepositoryId, businessPluginRepositoryPath } from '../../hep-context/contracts/business-plugin-source.ts'
 import { verifyBusinessPluginCheckout } from './business-plugin-checkout.ts'
@@ -253,22 +252,11 @@ export type PreparedBusinessCheckout = { plan: BusinessRepositoryPlan; checkout:
 /** 运行中接入的仓须在管理工作区所属挂载内暂存，核验完成后才原子就位。 */
 export async function withBusinessCheckoutScratch<T>(dataRoot: string, target: string, use: (checkout: string) => Promise<T>) {
   const { owner } = businessRepositoryLocation(dataRoot)
-  if (!controlRootMountedReadOnly(owner)) {
-    const scratch = allocatePublicationScratch(owner, { deferCollection: true })
-    try { return await use(join(scratch.path, 'checkout')) } finally { scratch.close() }
-  }
-  const task = taskFiles('open', { dataRoot })
-  const checkout = join(task.tmp, 'checkout')
-  let state = 'failed'
+  const scratch = allocatePublicationScratch(owner, { deferCollection: true })
   try {
-    if (!sameDirectoryMount(task.tmp, dirname(target))) throw new Error('业务仓与管理工作区暂存须使用同一挂载')
-    const result = await use(checkout)
-    state = 'completed'
-    return result
-  } finally {
-    rmSync(checkout, { recursive: true, force: true })
-    taskFiles('close', { dataRoot, taskId: task.task_id, state })
-  }
+    if (!sameDirectoryMount(scratch.path, dirname(target))) throw new Error('业务仓与工作区暂存须使用同一挂载')
+    return await use(join(scratch.path, 'checkout'))
+  } finally { scratch.close() }
 }
 
 type CheckoutPublication = {

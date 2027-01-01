@@ -53,6 +53,17 @@ export function exportedCompose(root) {
     '--standalone-root', root, 'up', '--dry-run'])).compose
 }
 export function elf(arch) { const bytes = Buffer.alloc(64); bytes.set([0x7f, 0x45, 0x4c, 0x46, 2, 1]); bytes.writeUInt16LE(arch === 'arm64' ? 183 : 62, 18); return bytes }
+export function writeDshNativePrebuildFixture(dsh, arch = process.arch === 'arm64' ? 'arm64' : 'amd64') {
+  const platform = arch === 'amd64' ? 'linux-x64' : 'linux-arm64'
+  const directory = join(dsh, 'native/system/packages', platform)
+  const binaries = [
+    { tool: 'landlock-run', kind: 'static-musl', path: 'bin/landlock-run' },
+    ...['glibc', 'musl'].map(libc => ({ tool: 'flock', kind: 'node-api', libc, path: `bin/${libc}/system.node`, napi: 8 })),
+  ]
+  write(join(directory, 'prebuilds.json'), JSON.stringify({ platform, binaries }))
+  for (const entry of binaries) write(join(directory, entry.path), elf(arch), entry.tool === 'landlock-run' ? 0o755 : 0o644)
+  return directory
+}
 export function writeFixtureNativeHarness({ candidate, business }, profile = 'web') {
   const home = 'dsh-home', directory = `${home}/profiles/${profile}`, bundle = `${directory}/harness-bundle`
   const name = '@hep-business/alpha'

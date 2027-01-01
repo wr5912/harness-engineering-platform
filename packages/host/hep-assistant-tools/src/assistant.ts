@@ -1,7 +1,6 @@
 import type { AssistantServices } from './assistant-services.ts'
 import { randomUUID } from 'node:crypto'
 import { assistantWorkspaceScope, programRoot, requireWritableManagementCwd, workspaceIdentity, workspaceOwnsCwd } from '@harness-engineering-platform/hep-context/workspace'
-import { isManagerTaskId } from '@harness-engineering-platform/hep-context/manager-task-files'
 import { currentRepositorySource, listRepositories, resolveRepository } from './repositories.ts'
 import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
@@ -36,7 +35,6 @@ import { agentPreviewActions, assertCompositionWriteScope, assertNoCredentials, 
 type MapValue = Record<string, any>
 type Domain = AssistantDomain
 const actions = assistantActions
-export const assistantToolNames = Object.keys(actions).map(domain => `platform_${domain}`)
 export type { AssistantServices } from './assistant-services.ts'
 
 const readActions = new Set(['research/read-reference', 'research/validate', 'decision/preview', 'tasks/capabilities', 'tasks/assembly-preview', 'list', 'detail', 'edit/read', 'edit/preview', 'cases/list', 'cases/read', 'eval/preview', 'eval/status', 'runs/index', 'runs/show', 'runs/evidence', 'runs/report', 'runs/files', 'runs/read-file', 'runs/compare', 'runs/trace', 'compute-variants/context', 'compute-variants/source', 'compute-variants/identity-preview', 'compute-variants/preview', 'compute-variants/plan-preview', 'compute-variants/build-preview', 'compute-variants/freeze-preview', 'compute-variants/compare', 'cases/create-context', 'cases/from-run', 'cases/create-preview', 'datasets/source', 'datasets/preview', 'datasets/list', 'datasets/read', 'datasets/export', 'features/read-source', 'features/preview', 'features/proposal', 'fusion/preview', 'fusion/proposal', 'url', 'logs', 'preview', 'batch-preview', 'configuration', 'test', 'resources', 'resourceTemplates', 'readResource', 'sources/list', 'sources/components', 'sources/logs', 'sources/preview', 'dryRunComposition', 'compositionRun', 'compositionArtifact', 'compositionSource'])
@@ -76,7 +74,6 @@ export function createAssistant(root: string, platform: ConnectionRpcHandler, se
     nativeSessionScope: assistant.nativeSessionScope.bind(assistant),
     nativeSessionOwner: assistant.nativeSessionOwner.bind(assistant),
     nativeSessionWrite: assistant.nativeSessionWrite.bind(assistant),
-    executionTaskId: assistant.executionTaskId.bind(assistant),
     withToolAuthorization: assistant.withToolAuthorization.bind(assistant),
     finishTurn: assistant.authority.finishTurn,
     setMcp: (mcp: AssistantServices['mcp']) => { services.mcp = mcp },
@@ -790,12 +787,6 @@ class Assistant {
         return assistant.withToolAuthorization(id, exec.signal, (_peer, signal, state) => assistant.executeAuthorizedTool(id, domain, args, exec, state, signal))
       },
     })
-  }
-
-  async executionTaskId(session: Session) {
-    const state = (await this.projectionRegistration).stateOf(session)
-    const id = state.task_context.context_id?.slice(4)
-    return isManagerTaskId(id) ? id : undefined
   }
 
   async withToolAuthorization<T>(id: string, signal: AbortSignal | undefined,

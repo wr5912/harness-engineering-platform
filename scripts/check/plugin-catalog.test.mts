@@ -49,16 +49,16 @@ test('产品 CLI 门禁只允许一个执行入口及原样转发', () => {
     ['packages/tooling/hep-deploy/package.json', read('packages/tooling/hep-deploy/package.json').toString().replace('"./bootstrap-preflight"', '"./retired-bootstrap-preflight"')],
     ['packages/tooling/hep-deploy/package.json', read('packages/tooling/hep-deploy/package.json').toString().replace('"./bootstrap-server"', '"./retired-bootstrap-server"')],
     ['packages/tooling/hep-deploy/manager-launch.mts', read('packages/tooling/hep-deploy/manager-launch.mts').toString()
-      .replace('return launchManager(plan.command, environment)', "return execRuntimeCommand(process.execPath, ['apps/cli/manager-process.mts'], environment)")],
-    ['packages/tooling/hep-deploy/manager-workspace-mount.mts', read('packages/tooling/hep-deploy/manager-workspace-mount.mts').toString()
-      .replace('checkManagerSkillProfile(environment.DSH_HOME)', 'void environment.DSH_HOME')],
+      .replace('return execRuntimeCommand(executable, args, environment)', "return execRuntimeCommand(process.execPath, ['apps/cli/manager-process.mts'], environment)")],
+    ['packages/tooling/hep-deploy/manager-launch.mts', read('packages/tooling/hep-deploy/manager-launch.mts').toString()
+      .replace('checkManagerSkillProfile(request.home)', 'void request.home')],
     ['packages/tooling/hep-deploy/manager-launch.mts', read('packages/tooling/hep-deploy/manager-launch.mts').toString().replace('apps/cli/manager-initialize.mts', 'platform/bootstrap/start.mts')],
     ['apps/cli/package.json', '{"bin":{"hep":"./another"}}'],
     ['apps/cli/package.json', read('apps/cli/package.json').toString().replace('./instance-io.mts', './retired-instance.mts')],
     ['pnpm-workspace.yaml', 'packages: ['],
   ]
   for (const [path, value] of entries) assert.ok(replacement(path, value).some(issue => issue.path === path), path)
-  for (const path of ['apps/cli/config.mts', 'apps/cli/instance-io.mts', 'apps/cli/manager-start.mts', 'packages/tooling/hep-deploy/manager-workspace-mount.mts',
+  for (const path of ['apps/cli/config.mts', 'apps/cli/instance-io.mts', 'apps/cli/manager-start.mts',
     'apps/cli/manager-initialize.mts', 'apps/cli/mcp-registry.mts', 'packages/tooling/hep-deploy/mcp-store-prepare.mts',
     'packages/tooling/hep-deploy/business-readiness.mts', 'packages/tooling/hep-deploy/bootstrap-preflight.mts',
     'packages/tooling/hep-deploy/bootstrap/server.mts', 'packages/tooling/hep-deploy/bootstrap/client.ts',

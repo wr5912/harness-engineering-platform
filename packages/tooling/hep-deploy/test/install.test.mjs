@@ -24,7 +24,7 @@ import { copyTree, run, tarCreate, tarExtract, tarList, writeZipInstaller, zipCr
 import { snapshotRepository } from '../repository.mts'
 import { collectEntries, readManifest, sha256File, verifyEntries, writeChecksums } from '../manifest.mts'
 import { findAvailableImage, inspectImageArchive, loadImageArchive, verifyImageInfo } from '../image.mts'
-import { bundlePaths, deployToolDirectory, deployToolLayout, installedDshRoot, legacyDeployToolDirectory } from '../bundle-layout.mts'
+import { bundlePaths, deployToolDirectory, deployToolLayout, legacyDeployToolDirectory } from '../bundle-layout.mts'
 import { pack } from '../pack.mts'
 import { packPlatformUpdate } from '../platform-update-pack.mts'
 import { verifyPlatformUpdateMedia } from '../platform-update-media.mts'
@@ -36,7 +36,7 @@ import { allocateCommandScratch } from '../layout/temporary-gc.mts'
 import { programDependencyProjects } from '../program-dependencies.mts'
 import { dockerResourceVersions, verifyDockerResourceFiles } from '../docker-resources.mts'
 import { assertRelocationMountOwnership, verifyRelocatedDocker } from '../installation-docker.mts'
-import { copyRuntimeInspectionModules, writePlatformPnpmFixture, writeRuntimeProjection } from './agent-fixture.mjs'
+import { copyRuntimeInspectionModules, writeDshNativePrebuildFixture, writePlatformPnpmFixture, writeRuntimeProjection } from './agent-fixture.mjs'
 import { installedBusinessBuildDirectory, preparePlatformBusinessBuilds } from '../business-build.mts'
 import { verifyWorkspaceBusinessArtifacts } from '../workspace-artifacts.mts'
 import { runtimeSource } from '@harness-engineering-platform/hep-assets/source'
@@ -50,7 +50,6 @@ import { pluginArchiveName } from '../../../host/hep-context/contracts/plugin-re
 import { setEnvironment } from '../../../host/hep-context/contracts/environment.ts'
 import { createStore, readDatabaseUrl, sql } from '../../../host/hep-persistence-postgres/contracts/postgres-store.ts'
 import { installRegistryPackages } from '../../../../tests/support/postgres-program-contracts.mjs'
-import { writeFixtureDshExecutionPackages } from '../../../../tests/support/resilience-program.mts'
 import { corePostgresPaths, initializeCorePostgres, purgeCorePostgres } from '../postgres-core.mts'
 import { scopedManagedProject } from '../../../runtime/hep-business-runtime/adapter/managed-instance-target.mts'
 
@@ -151,6 +150,7 @@ function bundle(name, deployLayout = deployToolLayout) {
   write(join(path, 'install/offline/python/bin/python3'), `#!/bin/sh\nunset PYTHONHOME\nexec ${quote(selectedPython)} -S "$@"\n`, true)
   write(join(path, 'install/offline/pnpm/bin/pnpm'), '#!/bin/sh\necho 11.28.5\n', true)
   write(join(path, 'install/offline/dsh/apps/cli/lib/bin.js'), 'console.log("0.3.0-rc.1")\n')
+  writeDshNativePrebuildFixture(join(path, 'install/offline/dsh'))
   write(join(path, 'harness-engineering-platform/packages/tooling/hep-deploy/platform-support/plugin/package.json'), JSON.stringify({peerDependencies:{'@deepseek-ai/dsh-client-connection':'0.3.0-rc.1'}}))
   write(join(path, 'harness-engineering-platform/packages/tooling/hep-deploy/platform-support/interpreters.sh'), readFileSync(new URL('../platform-support/interpreters.sh', import.meta.url), 'utf8'))
   write(join(path, 'harness-engineering-platform/packages/tooling/hep-deploy/platform-support/runtime-env.sh'), readFileSync(new URL('../platform-support/runtime-env.sh', import.meta.url), 'utf8'))
@@ -198,6 +198,17 @@ function manifest(path, image) {
 }
 const options = (path, prefix) => ({ bundleRoot: path, prefix, dataRoot: prefix + '-data', skipImage: false,
   skipPrepare: false, start: false, dryRun: false, json: false, port: 18120 })
+
+test('安装写入前拒绝缺少 DSH 原生启动器的介质', () => {
+  const media = bundle('native-prebuild-install'), prefix = join(root, 'native-prebuild-program')
+  const dsh = join(media, bundlePaths.offline, 'dsh')
+  const native = writeDshNativePrebuildFixture(dsh)
+  rmSync(join(native, 'bin/landlock-run'))
+  manifest(media)
+  assert.throws(() => install(options(media, prefix)), /缺少 DSH 原生产物.*landlock-run/)
+  assert.equal(existsSync(prefix), false)
+  assert.equal(existsSync(prefix + '-data'), false)
+})
 const splitOptions = (media, site) => ({
   ...options(media, join(site, bundlePaths.program)), dataRoot: join(site, basename(bundlePaths.data)),
 })
@@ -969,34 +980,6 @@ test('无系统 Git 时全量更新仍核对实例固定来源，预检和应用
   assert.deepEqual((await sql`select id from hep.instances where workspace_id = ${workspace}`.execute(db)).rows, [{ id: instanceId }])
 })
 
-test('管理工作区无法私有挂载时，直接安装和全量更新在修改现场前失败', async () => {
-  const media = replacementMedia('manager-mount-unavailable')
-  const fresh = join(root, 'manager-mount-fresh', 'hep-lab')
-  const current = join(root, 'manager-mount-current', 'hep-lab')
-  const target = site => ({ ...options(media, join(site, bundlePaths.program)),
-    dataRoot: join(site, basename(bundlePaths.data)), skipImage: true, start: true })
-  const installed = target(current)
-  await installDeployment({ ...installed, start: false, skipPrepare: true })
-  const descriptor = join(installed.dataRoot, 'workspace.json')
-  const original = { inode: statSync(current).ino, data: readFileSync(descriptor, 'utf8'),
-    siblings: readdirSync(dirname(current)).sort() }
-  const fixtureBin = join(root, 'manager-mount-test-bin')
-  write(join(fixtureBin, 'bwrap'), '#!/bin/sh\necho "fixture: 私有挂载不可用" >&2\nexit 1\n', true)
-  const previousPath = process.env.PATH
-  process.env.PATH = fixtureBin + ':' + previousPath
-  try {
-    const expected = /bubblewrap 无法建立管理工作区私有挂载：fixture: 私有挂载不可用/
-    for (const dryRun of [true, false]) {
-      await assert.rejects(installDeployment({ ...target(fresh), dryRun }), expected)
-      await assert.rejects(installDeployment({ ...installed, update: true, dryRun }), expected)
-    }
-  } finally { process.env.PATH = previousPath }
-  assert.equal(existsSync(dirname(fresh)), false)
-  assert.equal(statSync(current).ino, original.inode)
-  assert.equal(readFileSync(descriptor, 'utf8'), original.data)
-  assert.deepEqual(readdirSync(dirname(current)).sort(), original.siblings)
-})
-
 test('当前离线介质的预检核对全部 Git 来源，并在不一致时保护旧安装', async () => {
   const media = replacementMedia('offline-repository-identity')
   const site = join(root, 'offline-repository-identity-target')
@@ -1443,7 +1426,6 @@ function platformArtifactSource() {
   renameSync(join(source, bundlePaths.offline), assetsDir)
   rmSync(join(source, 'install'), { recursive: true })
   const pathsCli = readFileSync(join(program, 'platform/paths-cli.mts'))
-  writeFixtureDshExecutionPackages(join(assetsDir, 'dsh'), bundledDshVersion)
   rmSync(join(program, 'platform'), { recursive: true })
   write(join(program, 'apps/cli/paths.mts'), pathsCli)
   write(join(program, 'apps/cli/package.json'), '{"name":"@harness-engineering-platform/hep-cli","exports":{"./paths":"./paths.mts"}}')
@@ -1784,8 +1766,6 @@ async function checkPlatformActivation(t, roots, archive, key, signingKey, git) 
     if (newer) {
       const text = readFileSync(overlay, 'utf8')
       assert.match(text, /候选托管 Profile/u)
-      assert.ok(text.includes(join(programRoot, installedDshRoot, 'node_modules/@deepseek-ai/dsh-exec-host/index.cjs')))
-      assert.ok(text.includes(join(programRoot, installedDshRoot, 'node_modules/@deepseek-ai/dsh-exec-host-policy/index.cjs')))
       assert.equal(JSON.parse(readFileSync(projection, 'utf8')).overlaySha256, digest(text))
     } else {
       assert.equal(readFileSync(overlay, 'utf8'), oldOverlay)

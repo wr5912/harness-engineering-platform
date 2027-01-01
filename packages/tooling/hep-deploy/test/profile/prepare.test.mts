@@ -12,8 +12,7 @@ import { workspaceScratchDirectory } from '../../../../host/hep-context/contract
 import { readDshSourceLock } from '../../../../host/hep-context/contracts/source-lock.ts'
 import { lfxRuntimeDirectory } from '../../../../host/hep-mcp/contracts/lfx-runtime-layout.ts'
 import { resolveWorkspaceExtensionEntry } from '../../extensions/entries.mts'
-import { initializeTestWorkspace, prepareResilienceProgram, useInstallationFixtureIdentity, writeFixtureDshExecutionPackages } from '../../../../../tests/support/resilience-program.mts'
-import { installedDshCli, installedDshRoot } from '../../bundle-layout.mts'
+import { initializeTestWorkspace, prepareResilienceProgram, useInstallationFixtureIdentity } from '../../../../../tests/support/resilience-program.mts'
 import { dshExecutable } from '../../profile/manager-context.mts'
 import { legacyManagementHostBundle, managementHostBundle } from '../../profile/management-host-bundle.mts'
 import { readManagementProjection } from '../../profile/management-projection.mts'
@@ -217,7 +216,7 @@ test('从任意 cwd 准备原生 Profile、公开 Web 插件和空 MCP，重复�
   assert.match(entry('hep-web'), /publicUrl: !!js ctx\.webStartup\.publicUrl/)
   assert.match(entry('web-runtime'), /inject: \[webStartup, platformWeb\]/)
   assert.match(entry('skill-filesystem'), /disabled: false/)
-  assert.doesNotMatch(patch, /\{\{HARNESS_|- id: (?:hep-)?workspace-files\s|management-skills|includeDefaultRoots|customSkillDirs/)
+  assert.doesNotMatch(patch, /\{\{HARNESS_|- id: hep-workspace-files\s|management-skills|hep-management-workspace/)
   for (const path of [join(f.plugin, 'lib'), join(f.home, 'skills'), join(f.data, 'skills'), join(f.program, 'platform/skills')]) {
     assert.equal(patch.includes(path), false, path)
   }
@@ -383,22 +382,13 @@ test('待应用 Profile 按候选模板和目标路径生成一致的清单及 O
   assert.equal(existsSync(f.sources), false)
 })
 
-test('原址更新的执行依赖不得从已装 DSH 以外解析', t => {
-  const root = mkdtempSync(join(tmpdir(), 'hep-projection-dependencies-'))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
-  const { program, data } = initializeTestWorkspace(root, { split: true })
-  write(join(program, installedDshCli), 'export {}\n')
-  writeFixtureDshExecutionPackages(program, version)
-  const render = (target: string) => renderPreparedProfileProjection(programSource, data, version, [], [], target, undefined,
-    { ...process.env, HEP_DSH: join(target, installedDshCli) })
-  assert.throws(() => render(program), /管理执行依赖须位于目标已装 DSH/)
-  const complete = join(root, 'complete-program')
-  const installed = join(complete, installedDshRoot)
-  write(join(complete, installedDshCli), 'export {}\n')
-  writeFixtureDshExecutionPackages(installed, version)
-  const { overlay } = render(complete)
-  assert.ok(overlay.includes(join(installed, 'node_modules/@deepseek-ai/dsh-exec-host/index.cjs')))
-  assert.ok(overlay.includes(join(installed, 'node_modules/@deepseek-ai/dsh-exec-host-policy/index.cjs')))
+test('候选升级生成原生管理 Profile，使用 HOME 技能和工作区标记', t => {
+  const f = fixture(t)
+  const { programRoot, dataRoot } = f.context
+  const { overlay } = renderPreparedProfileProjection(programRoot, dataRoot, version, [], [])
+  assert.match(overlay, /includeDefaultRoots: false/u)
+  assert.match(overlay, /projectRootMarkers: \[\.manager-workspace, \.git\]/u)
+  assert.doesNotMatch(overlay, /exec-host-policy|workspace-runtime|hep-management-workspace/u)
 })
 
 test('原生管理 Profile 保留默认 Preset 和用户模型覆盖的优先级', t => {
@@ -444,7 +434,7 @@ test('原生管理 Profile 保留默认 Preset 和用户模型覆盖的优先级
     assert.ok(actual.has(id), id)
     assert.deepEqual(migrated.get(id), actual.get(id), id)
   }
-  assert.doesNotMatch(overlay, /includeDefaultRoots|customSkillDirs/)
+  assert.match(overlay, /includeDefaultRoots: false/u)
 })
 
 test('旧管理 HOME 的 Bundle 切换保留用户配置，拒绝选择两次或 Patch 摘要变化', t => {

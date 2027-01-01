@@ -9,7 +9,7 @@ import test from 'node:test'
 import { collectPnpm, collectPython, preparedStandardNodeResources, prepareLfxRuntime, preparePlatformResources, prepareRuntimeImage, replacePlatformResources, selectRuntimePython } from '../prepare.mts'
 import { assertAgentResourceLayout, releasePlan } from '../release-config.mts'
 import { bundledGlibcWarnings } from '../fsutil.mts'
-import { command, fixture, write } from './agent-fixture.mjs'
+import { command, fixture, write, writeDshNativePrebuildFixture } from './agent-fixture.mjs'
 import { collectEntries, sha256File } from '../manifest.mts'
 import { inspectImageArchive } from '../image.mts'
 import { collectKnowledge } from '../knowledge/index.mts'
@@ -507,6 +507,7 @@ test('跨架构复用已准备平台资产须匹配 DSH 锁定 pnpm，不运行�
   const assetsDir = join(f.root, 'cross-platform'), imageArchive = join(f.resources, 'images/dsh-runtime.tar')
   write(join(f.program, 'packages/runtime/hep-business-runtime/adapter/source.lock.json'), JSON.stringify({ package_manager: 'pnpm@11.28.5' }))
   for (const path of ['node', 'python', 'dsh', 'standard-node/node_modules']) write(join(assetsDir, path, 'fixture'), '')
+  writeDshNativePrebuildFixture(join(assetsDir, 'dsh'), arch)
   for (const directory of ['packages/tooling/hep-deploy/platform-support/plugin', 'apps/web/dsh-adapter']) {
     const source = join(f.program, directory), asset = join(assetsDir, 'program', directory)
     for (const [name, text] of [['package.json', '{"dependencies":{}}'], ['pnpm-lock.yaml', 'lockfileVersion: 9.0\n']]) {

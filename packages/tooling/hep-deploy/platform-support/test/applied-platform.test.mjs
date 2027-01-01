@@ -14,7 +14,7 @@ import { workspaceScratchDirectory } from '../../../../host/hep-context/contract
 import { publishAppliedBinding, writeAppliedPlatform } from '../../profile/applied-platform-prepare.mts'
 import { overlayName, profileSourcesName } from '../../profile/management-projection.mts'
 import { installPathsCliFixture } from '../../../../../apps/cli/tests/fixtures/paths.mts'
-import { initializeTestWorkspace, useInstallationFixtureIdentity, writeFixtureDshExecutionPackages } from '../../../../../tests/support/resilience-program.mts'
+import { initializeTestWorkspace, useInstallationFixtureIdentity } from '../../../../../tests/support/resilience-program.mts'
 import mcpMigrationLayout from '../../mcp-migration-layout.json' with { type: 'json' }
 
 const programSource = fileURLToPath(new URL('../../../../../', import.meta.url))
@@ -295,11 +295,10 @@ test('已应用预检读取原生包绑定并跳过启动器，绑定失效时�
 function prepareLauncherFixture(t) {
   const f = launcherFixture(t)
   f.probe(f.dsh, f.version)
-  writeFixtureDshExecutionPackages(dirname(f.dsh), f.version)
   f.env.HEP_OFFLINE = '0'
   for (const file of [
     'packages/tooling/hep-deploy/profile/native-store.mts', 'packages/tooling/hep-deploy/mcp-store-prepare.mts',
-    'packages/tooling/hep-deploy/manager-workspace-mount.mts', 'packages/host/hep-context/contracts/directory-layout.ts',
+    'packages/host/hep-context/contracts/directory-layout.ts',
     'packages/tooling/hep-deploy/extensions/entries.mts', 'packages/host/hep-mcp/contracts/workflow-imports.ts',
     'packages/host/hep-context/contracts/paths.ts',
     'packages/host/hep-context/contracts/workspace.ts', 'packages/host/hep-context/contracts/manager-home.ts',
@@ -426,7 +425,7 @@ test('实际启动读取已应用的管理工作区、站点和扩展绑定', as
   assert.match(rejected.stderr, /管理 Skill 发现根被覆盖/)
   assert.equal(existsSync(f.dshTrace), false)
 
-  selectSkillRoots(true)
+  writeFileSync(skillPatch, '[]\n')
   const execFailure = join(f.auxiliary, 'fail-exec.mjs')
   writeFileSync(execFailure, "process.execve = () => { throw Object.assign(new Error('临时执行失败'), { code: 'EAGAIN' }) }\n")
   f.env.NODE_OPTIONS = `--import=${pathToFileURL(execFailure).href}`
@@ -796,7 +795,7 @@ for (const [step, diagnostic, commands] of [
   assert.equal(recovered.status, 0, recovered.stderr || recovered.stdout)
   const updated = readFileSync(f.overlay, 'utf8')
   assert.ok(updated.startsWith(repairedPatch))
-  assert.match(updated, /id: exec-host-policy/u)
+  assert.doesNotMatch(updated, /exec-host-policy|workspace-runtime|hep-management-workspace/u)
   assert.notDeepEqual(readFileSync(f.sources), sources)
   assert.equal(readFileSync(f.pnpmTrace, 'utf8'), 'install --no-frozen-lockfile\nrun build\n')
 })

@@ -3,6 +3,8 @@ import { dirname, join } from 'node:path'
 import { bundledGlibcWarnings, copyTree, run } from './fsutil.mts'
 import { managerHome } from '../../host/hep-context/contracts/manager-home.ts'
 import { bundlePaths, installedDshCli, installedDshRoot, installedGitDirectory, installedToolBin } from './bundle-layout.mts'
+import { assertDshNativePrebuilds } from '../../runtime/hep-business-runtime/adapter/dsh-native-prebuilds.mjs'
+import type { Arch } from './manifest.mts'
 
 export interface InstalledRuntime {
   node: string
@@ -152,7 +154,7 @@ function installOfflinePython(offline: string, runtime: string) {
   return { python, pythonPath, warnings }
 }
 
-export function installRuntime(bundle: string, prefix: string, dataRoot: string): InstalledRuntime {
+export function installRuntime(bundle: string, prefix: string, dataRoot: string, arch: Arch = process.arch === 'arm64' ? 'arm64' : 'amd64'): InstalledRuntime {
   const offline = join(bundle, bundlePaths.offline)
   const runtime = join(prefix, '.hep/toolchain/installed')
   const bin = join(prefix, installedToolBin)
@@ -179,7 +181,10 @@ export function installRuntime(bundle: string, prefix: string, dataRoot: string)
     copyTree(join(offline, 'dsh'), destination)
     ensureDshScopeLink(destination)
     const candidate = join(prefix, installedDshCli)
-    if (existsSync(candidate)) dsh = candidate
+    if (existsSync(candidate)) {
+      assertDshNativePrebuilds(destination, arch)
+      dsh = candidate
+    }
   }
   if (!dsh) throw new Error('安装包缺少已构建的 DSH CLI')
   if (existsSync(join(offline, 'standard-node'))) copyTree(join(offline, 'standard-node'), join(runtime, 'standard-node'))

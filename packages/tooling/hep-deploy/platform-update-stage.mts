@@ -4,7 +4,6 @@ import { readAppliedPlatform } from '../../host/hep-context/contracts/applied-pl
 import { installedWorkspaceGit } from '../../host/hep-context/contracts/installed-workspace-identity.ts'
 import { dshSourceLockPath } from '../../host/hep-context/contracts/source-lock.ts'
 import { workspaceExtensionPaths } from './extensions/entries.mts'
-import { installedDshCli } from './bundle-layout.mts'
 import { assertSafeArchive, isSubpath, run, tarExtract, withInstallationGit } from './fsutil.mts'
 import { sha256File, verifyEntries, type FileEntry } from './manifest.mts'
 import { platformLayoutResource, programMigrationPath, type verifyPlatformUpdate } from './platform-update-manifest.mts'
@@ -66,10 +65,8 @@ function stageManagementProjection(programRoot: string, dataRoot: string, home: 
   const workspace = managerWorkspaceDescriptor(dataRoot)
   const extensions = workspaceExtensionPaths(programRoot, dataRoot, workspace.extensions ?? [], { records: previous.extensions })
     .flatMap(({ id, output }) => output ? [{ id, output }] : [])
-  const executable = join(programRoot, installedDshCli)
   const { overlay, sources } = renderPreparedProfileProjection(candidateProgram, dataRoot, version,
-    previous.extensions, extensions, programRoot, previous.publishedPlugins,
-    { ...process.env, HEP_DSH: executable, HARNESS_DSH_ENTRY: executable })
+    previous.extensions, extensions, programRoot, previous.publishedPlugins)
   const candidateProfile = join(candidateHome, managerProfileProject)
   mkdirSync(candidateProfile, { recursive: true })
   if (realpathSync(candidateProfile) !== candidateProfile) throw new Error('升级制品中的管理 Profile 须为实体目录')

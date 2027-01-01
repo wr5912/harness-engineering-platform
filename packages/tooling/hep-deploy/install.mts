@@ -35,12 +35,13 @@ import { inspectWorkspaceBusinessArtifacts, restoreWorkspaceBusinessArtifacts } 
 import { removeInstalledBusinessOutputCopies, restoreWorkspaceBusinessOutputs, verifyWorkspaceBusinessOutputs } from './business-build.mts'
 import { readWorkspaceDescriptor } from '../../host/hep-context/contracts/workspace.ts'
 import { assertPlatformInstallationGeneration } from '../../host/hep-context/contracts/installed-workspace-identity.ts'
+import { assertDshNativePrebuilds } from '../../runtime/hep-business-runtime/adapter/dsh-native-prebuilds.mjs'
 import { assertBundledManagerWorkspace, assertManagerWorkspaceHistory } from './manager-workspace-state.mts'
 import type { FreshDatabaseReport } from './fresh-database.mts'
 import { verifyPluginReleaseMedia } from '../../host/hep-context/contracts/plugin-release-media.ts'
 import { assertPluginReleaseHistory, retainPluginReleaseMedia } from './plugin-release-media.mts'
 import { installationRoots } from './installation-files.mts'
-import { installationDiskBudget, verifyInstallationManagerMount } from './installation-preflight.mts'
+import { installationDiskBudget } from './installation-preflight.mts'
 import { verifyDockerResourceFiles } from './docker-resources.mts'
 
 export interface InstallOptions {
@@ -141,6 +142,7 @@ export function inspectBundle(options: InstallOptions, updating = false) {
   const dataRoot = resolve(options.dataRoot)
   const manifest = readManifest(join(bundleRoot, bundlePaths.manifest))
   if (manifest.workspace) assertPlatformInstallationGeneration(manifest.installationGeneration)
+  assertDshNativePrebuilds(join(bundleRoot, bundlePaths.offline, 'dsh'), manifest.package.arch)
   verifyPluginReleaseMedia(join(bundleRoot, bundlePaths.offline), manifest.pluginMedia)
   const deployDirectory = bundledDeployDirectory(bundleRoot, manifest)
   const workspace = workspaceTargets(manifest, prefix, dataRoot)
@@ -389,7 +391,7 @@ function initializeInstallData({ bundleRoot, manifest, frozenCompositions, repor
 function installRuntimeTools({ bundleRoot, manifest, report, workspace }: InstallContext) {
   const { prefix, dataRoot, warnings } = report
   console.error('install: 正在安装随包 Node、Python、Git 和 DSH')
-  const runtime = installRuntime(bundleRoot, prefix, dataRoot)
+  const runtime = installRuntime(bundleRoot, prefix, dataRoot, manifest.package.arch)
   mkdirSync(workspaceLocalPath(prefix), { recursive: true })
   const data = manifest.data && { ...manifest.data, workspaceId: readWorkspaceDescriptor(dataRoot)?.id }
   atomicWrite(prefix, workspaceLocalPath(prefix, 'installation.json'), JSON.stringify({ ...manifest, data }) + '\n', 0o600)
@@ -571,7 +573,6 @@ export function install(options: InstallOptions): InstallReport {
   const inspection = inspectBundle(options)
   const { manifest, report } = inspection
   const { prefix, dataRoot } = report
-  verifyInstallationManagerMount(options, manifest)
   assertPluginReleaseHistory(options.preserveFrom?.dataRoot ?? dataRoot, manifest.pluginMedia)
   const bundleRoot = resolve(options.bundleRoot)
   const workspace = workspaceTargets(manifest, prefix, dataRoot)

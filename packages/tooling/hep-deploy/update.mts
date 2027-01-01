@@ -21,7 +21,7 @@ import { lfxHistoricalRuntimePath, lfxPythonModuleValidator, lfxRuntimeDirectory
 import { resolveWorkspaceExtensionEntry } from './extensions/entries.mts'
 import { historicalPluginCatalogPath, nativeManagementPackages, nativePlugins, platformSupportSources, pluginCatalogSourcePath,
   programPluginCatalogFile, programToolPackages } from '../../host/hep-context/contracts/plugin-catalog.ts'
-import { findRetiredPluginArtifacts } from '../../../packages/host/hep-context/contracts/plugin-retirement.ts'
+import { findRetiredPluginArtifacts, retiredNativePluginOutputs } from '../../../packages/host/hep-context/contracts/plugin-retirement.ts'
 import { nativeBusinessRuntimeEntry } from '../../runtime/hep-business-runtime/contracts/boot.ts'
 import { activeSecurityOperationsExtension, securityOperationsExtension } from './security-operations-extension.mts'
 import { activeWorkspaceExtension, extensionReadyTimeout, installWorkspaceExtension, planWorkspaceExtension, stageWorkspaceExtension,
@@ -33,7 +33,7 @@ import { businessMcpManagerArtifact, nativeMcpManifestSource } from '../../host/
 
 import { connectUpdateRpc, readUpdateActivity, type BusyItem } from './update-activity.mts'
 import { collectManagementArtifacts, currentPluginOutput, retiringOutputs } from './update-build-artifacts.mts'
-import { acquireUpdateLock, finishUpdate, prepareManagedUpdateRestart, verifyUpdateScratch,
+import { acquireUpdateLock, finishUpdate, verifyUpdateScratch,
   writeUpdateArtifact, type UpdateBackup } from './update-recovery.mts'
 import { checkLoadedExtension, restoreLocalUpdate, verifyNewLocalUpdate } from './update-readback.mts'
 import { businessRuntimeSha, planBusinessRuntimeProjection, runtimeProjectionMatches } from './business-runtime-projection.mts'
@@ -256,7 +256,6 @@ function sourceSnapshot(options: UpdateOptions) {
     'packages/tooling/hep-deploy/workspace-extension-artifact.mts',
     'apps/cli/manager-start.mts', 'apps/cli/manager-initialize.mts', 'apps/cli/agent-access-connector.mts',
     'packages/tooling/hep-deploy/package.json', 'packages/tooling/hep-deploy/manager-launch.mts', 'packages/tooling/hep-deploy/bootstrap-preflight.mts',
-    'packages/tooling/hep-deploy/manager-workspace-mount.mts',
     'packages/tooling/hep-deploy/platform-support/runtime-env.sh', 'platform/paths-cli.mts', 'apps/cli/paths.mts', 'apps/cli/package.json',
     'packages/tooling/hep-deploy/business-readiness.mts',
     'packages/tooling/hep-deploy/native-profile-references.mts', 'packages/tooling/hep-deploy/mcp-store-prepare.mts',
@@ -382,7 +381,7 @@ function prepareWorkspaceProfile(options: UpdateOptions, stage: string, record: 
         HARNESS_ASSET_ROOT: staged.dataRoot, HEP_DATA_ROOT: staged.dataRoot, HEP_ASSET_ROOT: staged.dataRoot,
         HARNESS_MANAGER_WORKSPACE_ROOT: dirname(staged.dataRoot), HARNESS_BUSINESS_AGENTS_ROOT: staged.businessRoot },
       log: join(record, `extension-${hash(entry).slice(0, 10)}.log`), timeout: 120_000 }).trim(),
-  }, inspection.environment)
+  })
 }
 
 /** 原生清单返回 Profile 中的模块标识，在该 Profile 中解析并核对实际更新文件。 */
@@ -655,9 +654,12 @@ async function buildLocalUpdateEntries(plan: LocalUpdatePlan, services: UpdateSe
     report.workspaceExtension = { id: candidateSecurityOperations.id, previousDigest: previousWorkspaceExtension, candidateDigest: candidateWorkspaceExtension }
   }
   if (profile) verifyUpdateExtensionCandidates(options.programRoot, options.dataRoot, profile.extensions)
-  const pluginRoot = join(options.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin')
-  const stagedTargets = entries.map(entry => relative(pluginRoot, entry.target))
-  const stale = findRetiredPluginArtifacts(path => stagedTargets.some(target => target === path || target.startsWith(path + '/')), options.programRoot)
+  const stagedTargets = entries.map(entry => relative(options.programRoot, entry.target))
+  const includesTarget = (path: string) => stagedTargets.some(target => target === path || target.startsWith(path + '/'))
+  const stale = [
+    ...findRetiredPluginArtifacts(path => includesTarget(join('packages/tooling/hep-deploy/platform-support/plugin', path)), options.programRoot),
+    ...retiredNativePluginOutputs.filter(includesTarget),
+  ]
   if (stale.length) throw new Error(`更新含退役插件制品：${stale.join('、')}`)
   if (options.managementOnly) validateManagementArtifacts(options.programRoot, stage, entries)
   if (target && entries.some(entry => entry.target !== target)) throw new Error(`仅${artifactLabel.trim()}更新包含其他目标，未应用`)
@@ -667,7 +669,7 @@ async function buildLocalUpdateEntries(plan: LocalUpdatePlan, services: UpdateSe
     writeFileSync(projectionSource, runtimeProjection.bytes, { flag: 'wx', mode: 0o600 })
     entries.push({ source: projectionSource, target: runtimeProjection.path })
   }
-  return { entries, profile, profileEntries, pluginRoot }
+  return { entries, profile, profileEntries }
 }
 
 async function stageLocalUpdate(plan: LocalUpdatePlan, services: UpdateServices, stage: string, record: string) {
@@ -752,7 +754,7 @@ async function prepareLocalUpdateSwitch(plan: LocalUpdatePlan, services: UpdateS
     verifyExtensionOnDisk(extensionPlan, 'before')
     if (extensionPlan.updates.some(item => sha(backups.find(backup => backup.target === item.path)!.path) !== hash(item.before))) throw new Error('扩展装载记录备份摘要不符，未应用')
   }
-  if (prepareManagedUpdateRestart(report.activation, observed.environment)) {
+  if (report.activation === 'managed-restart') {
     transaction.stopped = true
     await services.lifecycle('stop', options, observed)
     const actualRetiring = retiringOutputs(options)
@@ -772,11 +774,11 @@ async function prepareLocalUpdateSwitch(plan: LocalUpdatePlan, services: UpdateS
 
 async function writeLocalUpdate(plan: LocalUpdatePlan, services: UpdateServices, update: StagedLocalUpdate, record: string, transaction: LocalUpdateTransaction) {
   const { options, observed, runtimeProjection, extensionPlan } = plan
-  const { retiring, changed, pluginRoot } = update
+  const { retiring, changed } = update
   const { backups } = transaction
   transaction.applied = true
   for (const target of retiring) {
-    const backup = join(record, 'retired', relative(pluginRoot, target))
+    const backup = join(record, 'retired', relative(options.programRoot, target))
     mkdirSync(dirname(backup), { recursive: true, mode: 0o700 })
     renameSync(target, backup)
     transaction.retiredBackups.push({ target, backup })

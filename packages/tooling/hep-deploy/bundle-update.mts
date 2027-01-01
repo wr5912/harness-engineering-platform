@@ -21,7 +21,7 @@ import { installationEnvironment } from './installation-host.mts'
 import { installationReplacement, prepareInstallationReplacement } from './installation-relocation.mts'
 import { installationHome } from '../../runtime/hep-business-runtime/adapter/install-location.mts'
 import { contract, workspaceDirectoryLayout } from '../../host/hep-context/contracts/directory-layout.ts'
-import { installationDiskBudget, verifyInstallationManagerMount } from './installation-preflight.mts'
+import { installationDiskBudget } from './installation-preflight.mts'
 import { installationProgressStdio, installationStdio, withInstallationChildLeases } from './fsutil.mts'
 import { sha256File } from './manifest.mts'
 import { describeBundleTransaction, readBundleTransaction, saveBundleTransaction, type BundleUpdateTransaction } from './bundle-update-transaction.mts'
@@ -109,7 +109,6 @@ async function inspectUpdateActivity(options: UpdateOptions, source: Installatio
 
 async function inspectBundleUpdate(options: UpdateOptions, { manifest, report }: ReturnType<typeof inspectBundle>) {
   const locations = selectUpdateLocation(manifest, report)
-  verifyInstallationManagerMount(options, manifest)
   const { source, targets, previousRoot } = locations
   assertDeveloperEnrollmentComplete(source.dataRoot)
   assertPluginReleaseHistory(source.dataRoot, manifest.pluginMedia)
@@ -361,7 +360,6 @@ async function applyBundleUpdate(options: UpdateOptions, plan: BundleUpdatePlan)
   const backups = installationRootBackups(source, plan.suffix)
   const progress: SwitchProgress = { stopped: false, modifying: false, installing: false }
   let transaction: BundleUpdateTransaction | undefined
-  verifyInstallationManagerMount(options, plan.manifest)
   progress.replacement = await prepareBundleSwitch(plan, () => { if (transaction) saveBundleTransaction(transaction) })
   installationDiskBudget(plan.target.roots, options, plan.manifest, { action: '全量更新', preserveFrom: plan.preserveFrom })
   if (progress.replacement) transaction = beginBundleTransaction(options, plan, progress.replacement)

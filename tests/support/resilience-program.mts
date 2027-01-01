@@ -199,15 +199,6 @@ export function useInstallationFixtureIdentity(root: string) {
   return path
 }
 
-export function writeFixtureDshExecutionPackages(bin: string, version: string) {
-  for (const id of ['exec-host', 'exec-host-policy', 'session-store']) {
-    const name = '@deepseek-ai/dsh-' + id, directory = join(bin, 'node_modules', name)
-    mkdirSync(directory, { recursive: true })
-    writeFileSync(join(directory, 'package.json'), JSON.stringify({ name, version, main: 'index.cjs' }))
-    writeFileSync(join(directory, 'index.cjs'), 'module.exports = {}\n')
-  }
-}
-
 function linkPreparedRuntimeTools(program: string, sourceRoot: string) {
   const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
   const prepared = join('.hep/state/deploy-platform-assets', arch)

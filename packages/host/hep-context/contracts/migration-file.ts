@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { chmodSync, closeSync, fchmodSync, fchownSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, realpathSync,
   renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
-import { contract, ensureDirectory, isCoveredByLayout, isDeclaredDirectory, managerControlGitMasked, requireLayoutIdentity,
+import { contract, ensureDirectory, isCoveredByLayout, isDeclaredDirectory, requireLayoutIdentity,
   requirePlatformLayout, withPhysicalDirectory, workspaceDirectoryLayout } from './directory-layout.ts'
 import { createWorkspaceOperation, isHepLabRoot, sameDirectoryMount } from './paths.ts'
 import { allocateCommandScratch } from './temporary-gc.ts'
@@ -25,7 +25,7 @@ function workspaceForOwner(owner: string) {
   const installed = lstatSync(join(root, program, '.hep/state/installation.json'), { throwIfNoEntry: false })
   const git = lstatSync(join(root, '.git'), { throwIfNoEntry: false })
   const sourceWorkspace = git && isHepLabRoot(root)
-  if (sourceWorkspace || marked && (installed || git || managerControlGitMasked(root))) {
+  if (sourceWorkspace || marked && (installed || git)) {
     if (owner === root || Object.values(workspaceDirectoryLayout(root).repositories).some(path => join(root, path) === owner)) return root
     if (sourceWorkspace) return requirePlatformLayout(join(root, program), owner)
   }

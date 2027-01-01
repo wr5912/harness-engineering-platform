@@ -292,8 +292,7 @@ test('全量更新把旧聚合文件和业务目录移出活动根，并在启�
       assert.equal(report.activation, 'managed-restart')
       for (const path of oldPaths) {
         assert.equal(existsSync(join(f.programRoot, path)), false)
-        const relative = path.slice('packages/tooling/hep-deploy/platform-support/plugin/'.length)
-        assert.equal(readFileSync(join(report.stage, 'retired', relative), 'utf8'), 'previous-runtime')
+        assert.equal(readFileSync(join(report.stage, 'retired', path), 'utf8'), 'previous-runtime')
       }
     }
     assert.equal(readFileSync(historical, 'utf8'), 'pinned-runtime')
@@ -564,7 +563,7 @@ test('仅管理平台更新失败时恢复已存在的独立插件制品并删�
   }
 })
 
-async function checkDeclaredRetirement(t, id, newOutput, expectedRetired, relatedOutputs = []) {
+async function checkDeclaredRetirement(t, id, newOutput, expectedRetired, relatedOutputs = [], retiredNative = []) {
   const declared = readProgramPluginCatalog(sourceProgram)
   const node = declared.nodes.find(node => node.id === id)
   const directory = declared.packages[node.package]
@@ -586,7 +585,11 @@ async function checkDeclaredRetirement(t, id, newOutput, expectedRetired, relate
     writeFileSync(join(f.programRoot, manifestPath), manifest)
     const loader = join(f.programRoot, node.output)
     const installed = newOutput ? join(f.programRoot, directory, newOutput) : undefined
-    const previous = retired.map(path => ({ destination: path, file: join(f.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin', path) }))
+    const retiredPaths = [
+      ...retired.map(path => join('packages/tooling/hep-deploy/platform-support/plugin', path)),
+      ...retiredNative.map(path => join(directory, path)),
+    ]
+    const previous = retiredPaths.map(destination => ({ destination, file: join(f.programRoot, destination) }))
     writeFileSync(loader, 'old loader')
     for (const { destination, file } of previous) {
       writeFileSync(file, destination, { mode: 0o640 })
@@ -643,9 +646,9 @@ test('H10 管理更新退役两个聚合网关制品，验证失败时恢复原�
   './lib/support-gateway-services.js', './lib/business-gateway.js',
 ]))
 
-test('H11 管理更新退役聚合助手及解析器制品，验证失败时恢复原件', t => checkDeclaredRetirement(t, 'H11', 'lib/workspace-runtime.js', [
+test('H11 管理更新退役管理沙箱、聚合助手和解析器制品，验证失败时恢复原件', t => checkDeclaredRetirement(t, 'H11', undefined, [
   './lib/support-assistant-tools-services.js', './lib/document-parser.js', './lib/document-parser-worker.js',
-]))
+], [], ['lib/workspace-runtime.js']))
 
 test('H12 管理更新退役聚合 Web 宿主制品，验证失败时恢复原件', t => checkDeclaredRetirement(t, 'H12', 'lib/host-services.js', [
   './lib/support-agent-routes.js', './lib/support-host-web.js',
@@ -1544,24 +1547,6 @@ test('停止命令失败但原进程仍可核验时保持旧制品，不重复�
   f.services.lifecycle = async action => { f.events.push(action); throw Error('fixture stop failed') }
   await assert.rejects(updatePlatform(f.options, f.services), /旧制品已恢复并核验/)
   assert.equal(readFileSync(f.live, 'utf8'), 'old-code'); assert.deepEqual(f.events, ['build', 'stop', 'verify'])
-})
-
-test('源码更新需要重启时，私有挂载失败会保留原平台和已装载制品', async t => {
-  const f = fixture(t)
-  const manager = join(f.programRoot, 'manager-workspace')
-  const bin = join(f.programRoot, 'mount-test-bin')
-  mkdirSync(manager)
-  mkdirSync(join(f.programRoot, '.git'))
-  mkdirSync(bin)
-  writeFileSync(join(bin, 'bwrap'), '#!/bin/sh\necho "fixture: 私有挂载不可用" >&2\nexit 1\n', { mode: 0o700 })
-  const inspect = f.services.inspect
-  f.services.inspect = async options => {
-    const state = await inspect(options)
-    return { ...state, environment: { ...state.environment, PATH: bin, HARNESS_MANAGER_WORKSPACE_ROOT: manager } }
-  }
-  await assert.rejects(updatePlatform(f.options, f.services), /bubblewrap 无法建立管理工作区私有挂载：fixture: 私有挂载不可用/)
-  assert.deepEqual(f.events, ['build'])
-  assert.equal(readFileSync(f.live, 'utf8'), 'old-code')
 })
 
 async function activityFixture(t, responses) {

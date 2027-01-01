@@ -1,12 +1,10 @@
 import { spawnSync, type SpawnSyncOptionsWithStringEncoding } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
 import { delimiter, join, relative } from 'node:path'
 import { parseArgs } from 'node:util'
 import { writeAppliedPlatform } from './applied-platform-prepare.mts'
-import { requireLayout, requirePlatformLayout, splitWorkspaceForData } from '../../../host/hep-context/contracts/directory-layout.ts'
-import { runtimeRequire } from '../../../host/hep-context/contracts/dsh-runtime.ts'
+import { requireLayout, requirePlatformLayout } from '../../../host/hep-context/contracts/directory-layout.ts'
 import { executablePath, runtimeEnvironment, type RuntimeRequest } from '../../../host/hep-context/contracts/runtime-environment.ts'
 import { workspaceExtensionPaths, type WorkspaceExtensionPaths } from '../extensions/entries.mts'
 import { migrateNativeProfileReferences } from '../native-profile-references.mts'
@@ -19,8 +17,7 @@ import { authoredManagerRoots, dshExecutable, inspectManagementArtifacts, manage
 import { overlayName, preparedHostPluginPins, profileSourcesName } from './management-projection.mts'
 import { managementHostBundleInputs, managementHostLink } from './management-host-bundle.mts'
 import { linkProfile, linkProgramAsset } from './program-links.mts'
-import { installedDshCli, installedDshRoot, platformKnowledgeDirectory } from '../bundle-layout.mts'
-import { isSubpath } from '../fsutil.mts'
+import { platformKnowledgeDirectory } from '../bundle-layout.mts'
 import { renderProfile } from './rendered-profile.mts'
 import { runtimeDsh } from './runtime-dsh.mts'
 import type { HostPluginPins } from './published-plugin-profile.mts'
@@ -95,30 +92,12 @@ function loadTemplate(programRoot: string, name: typeof profileTemplates[number]
   catch { throw new Error(`缺少平台 Profile 模板：${file}`) }
 }
 
-function managementExecutionPlugins(programRoot: string, environment: NodeJS.ProcessEnv) {
-  const executable = dshExecutable(environment)
-  const installed = executable === join(programRoot, installedDshCli) ? realpathSync(join(programRoot, installedDshRoot)) : undefined
-  const resolve = (name: string) => {
-    const file = runtimeRequire(name, executable).resolve(name)
-    if (installed && !isSubpath(installed, realpathSync(file))) throw new Error(`管理执行依赖须位于目标已装 DSH：${name}`)
-    return file
-  }
-  const host = resolve('@deepseek-ai/dsh-exec-host')
-  const policy = resolve('@deepseek-ai/dsh-exec-host-policy')
-  const store = '@deepseek-ai/dsh-session-store'
-  if (createRequire(policy).resolve(store) !== resolve(store)) {
-    throw new Error('管理执行策略必须与原生 DSH 共用同一会话存储模块。')
-  }
-  return { host, policy }
-}
-
 function rendered(programRoot: string, dataRoot: string, extensions: ProfileExtension[], manifestPath?: string,
-  targetProgramRoot = programRoot, environment = process.env) {
+  targetProgramRoot = programRoot) {
   const templates = Object.fromEntries(profileTemplates.map(name => [name, loadTemplate(programRoot, name)])) as Record<typeof profileTemplates[number], string>
   const knowledge = join(dataRoot, platformKnowledgeDirectory, 'index.json')
   return renderProfile({ templates,
     webserverPath: join(targetProgramRoot, 'apps/web/dsh-adapter/lib/platform-webserver.mjs'),
-    managementExecutionPlugins: splitWorkspaceForData(dataRoot) && managementExecutionPlugins(targetProgramRoot, environment),
     extensions: extensions.map(({ id, output }) => ({ id, path: join(output, 'plugin.js') })),
     knowledgeIndex: isFile(knowledge) ? knowledge : null,
     manifestSource: manifestPath === undefined ? undefined : existsSync(manifestPath) ? readFileSync(manifestPath, 'utf8') : null,
@@ -129,13 +108,12 @@ export function renderPreparedProfile(programRoot: string, dataRoot: string, env
   const context = prepareContext(programRoot, dataRoot, environment)
   const { version } = verifyNativeProfileInputs(context)
   const extensions = resolvedExtensions(context, managerWorkspaceDescriptor(dataRoot))
-  return { home: context.home, overlay: rendered(programRoot, dataRoot, extensions, undefined, programRoot, environment)[overlayName], extensions, version }
+  return { home: context.home, overlay: rendered(programRoot, dataRoot, extensions)[overlayName], extensions, version }
 }
 
 export function renderPreparedProfileProjection(programRoot: string, dataRoot: string, version: string | null,
-  outputs: BuiltExtension[], extensions: ProfileExtension[], targetProgramRoot = programRoot, publishedPlugins?: HostPluginPins,
-  environment = process.env) {
-  const overlay = rendered(programRoot, dataRoot, extensions, undefined, targetProgramRoot, environment)[overlayName]
+  outputs: BuiltExtension[], extensions: ProfileExtension[], targetProgramRoot = programRoot, publishedPlugins?: HostPluginPins) {
+  const overlay = rendered(programRoot, dataRoot, extensions, undefined, targetProgramRoot)[overlayName]
   return { overlay, sources: profileSources(programRoot, version, outputs, overlay, publishedPlugins) }
 }
 
@@ -262,7 +240,7 @@ export function preparePlatform(context: PrepareContext, options: PrepareOptions
   prepareLfx(context, options.offline)
   const preserveManifest = versioned || migrated
   workspaceExtensionPaths(programRoot, dataRoot, extensionDeclaration(workspace))
-  const files = rendered(programRoot, dataRoot, [], preserveManifest ? undefined : join(profile, 'package.json'), programRoot, context.env)
+  const files = rendered(programRoot, dataRoot, [], preserveManifest ? undefined : join(profile, 'package.json'))
   prepareDependencies(context, options, versioned, migrated)
   const installation = workspaceLocalPath(programRoot, 'installation.json')
   const manifest = isFile(installation) ? readJson(installation) : {}
@@ -271,7 +249,7 @@ export function preparePlatform(context: PrepareContext, options: PrepareOptions
   const extensions = resolvedExtensions(context, workspace, selected.outputs)
   if (options.usePrebuilt) console.log('使用随包编译产物，配置平台 Profile 与链接。')
   const { overlay, sources } = renderPreparedProfileProjection(programRoot, dataRoot, version, selected.outputs, extensions, programRoot,
-    preparedHostPluginPins(profile), context.env)
+    preparedHostPluginPins(profile))
   files[overlayName] = overlay
   applyProfile(context, preserveManifest ? { [overlayName]: files[overlayName] } : files, extensions)
   writeFileSync(join(profile, profileSourcesName), sources)

@@ -41,3 +41,11 @@ export function resilienceFixture(t: TestContext) {
     },
   }
 }
+
+export function nativeAssistantReply(page: { records: Array<{ event: { type: string; data: unknown } }> }, expected: string) {
+  return page.records.some(({ event }) => {
+    if (event.type !== 'assistant/message') return false
+    const data = event.data as { message?: { content?: Array<{ type: string; text?: string }> } }
+    return data.message?.content?.filter(part => part.type === 'text').map(part => part.text).join('') === expected
+  })
+}

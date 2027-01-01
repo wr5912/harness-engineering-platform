@@ -1,4 +1,4 @@
-import { resilienceFixture } from '../../../../../tests/support/resilience-trace.mts'
+import { nativeAssistantReply, resilienceFixture } from '../../../../../tests/support/resilience-trace.mts'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -135,7 +135,7 @@ function modelReply(response: ServerResponse) {
     `data: ${stream({ role: 'assistant', content: conversationAnswer }, null)}\n\ndata: ${stream({}, 'stop')}\n\ndata: [DONE]\n\n`)
 }
 
-async function conversation(rpc: ReturnType<typeof platformRequests>, home: string, signal: AbortSignal) {
+async function conversation(rpc: ReturnType<typeof platformRequests>, signal: AbortSignal) {
   const native = async (method: string, request: object, timeout?: number) => {
     const response = await rpc(`api/${method}`, method, { args: { request } }, timeout)
     assert.equal(response.status, 200)
@@ -148,8 +148,10 @@ async function conversation(rpc: ReturnType<typeof platformRequests>, home: stri
   const accepted = await native('session/prompt', { sessionId, requestId: randomUUID(), mode: 'queue',
     content: [{ type: 'text', text: '请给出本地固定验收答复。' }] })
   assert.equal(accepted.accepted, true)
-  const file = join(home, 'storages/session_projcache/sessions', sessionId + '.json')
-  await observe(async () => existsSync(file) && readFileSync(file, 'utf8').includes(conversationAnswer), 15_000, signal)
+  await observe(async () => {
+    const events = await native('session/events', { address: { kind: 'session', sessionId } })
+    return nativeAssistantReply(events, conversationAnswer)
+  }, resilienceControlCommandTimeoutMs, signal)
 }
 
 test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理写入返回明确错误', { timeout: postgresResilienceScenarioTimeoutMs }, async t => {
@@ -331,7 +333,7 @@ test('实际停止 PostgreSQL 后核心和已投影路由继续服务，管理�
   assert.equal(readFileSync(projection, 'utf8'), projected, '停库期间使用原有路由投影')
   assert.equal(readFileSync(controlProjection, 'utf8'), projectedControl, '停库期间使用原有业务控制投影')
   mark('offline-session')
-  await conversation(await authenticate(), home, signal)
+  await conversation(await authenticate(), signal)
   t.diagnostic('实际停止 PG17 容器后平台仍能冷启动，网关沿用原投影，原生会话收到本地固定答复')
 
   mark('database-restart')

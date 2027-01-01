@@ -29,6 +29,7 @@ export const resilienceCases = {
 
 export type Scenario = keyof typeof resilienceCases
 export const scenarioIds = Object.keys(resilienceCases) as Scenario[]
+export const nativeManagementToolsStep = 'native-management-tools'
 export const resilienceSchemaVersion = 2
 
 export function targetFor(id: Scenario, quick: boolean): ScenarioDefinition {
