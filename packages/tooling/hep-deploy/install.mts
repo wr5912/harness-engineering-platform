@@ -83,6 +83,7 @@ export interface InstallReport {
   database?: { location: 'local' | 'external'; status: { state: string }; address?: string; authorities?: FreshDatabaseReport }
   prepare: 'skipped' | 'ok'
   autostart: 'skipped' | 'enabled'
+  readiness?: { pid: number; birth: string; url: string; service: string; checkedAt: string }
   pendingInstances: string[]
   sensitive: boolean
   backups?: { prefix: string; dataRoot: string; managerHome?: string; workspace?: string; database?: string }

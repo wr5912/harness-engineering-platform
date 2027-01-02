@@ -39,8 +39,10 @@ if (args[0] === 'start') process.exit(args.includes('--ready-timeout-ms') && fs.
 if (args[1] === 'enable') {
   if (process.env.FIXTURE_UNIT_FAILURE) process.exit(1)
   fs.writeFileSync(unit, '')
+  if (process.env.FIXTURE_STATE_LOST) fs.writeFileSync(${JSON.stringify(state)}, JSON.stringify({pid:0,phase:'stopped'}))
 }
-if (args[1] === 'status') console.log(JSON.stringify({ unitOwned: fs.existsSync(unit), enabled: fs.existsSync(unit) ? 'enabled' : 'not-installed',
+if (args[1] === 'status') console.log(JSON.stringify({ service:'hep-platform-fixture.service',
+  unitOwned: fs.existsSync(unit), enabled: fs.existsSync(unit) ? 'enabled' : 'not-installed',
   linger: 'Linger=yes', dataRoot: ${JSON.stringify(dataRoot)}, programRoot: ${JSON.stringify(prefix)} }))
 `, { mode: 0o700 })
   return { report: { prefix, dataRoot, warnings: [], autostart: 'skipped' }, commands: () => readFileSync(trace, 'utf8').trim().split('\n').map(JSON.parse) }
@@ -55,9 +57,18 @@ test('默认等待过后核对同一进程的就绪，自启动失败后可续�
   ])
   await startInstalledPlatform({}, report, process.env)
   assert.equal(report.autostart, 'enabled')
+  assert.equal(report.readiness.pid, process.pid)
+  assert.equal(report.readiness.service, 'hep-platform-fixture.service')
   const count = commands().length
   await startInstalledPlatform({}, report, process.env)
   assert.deepEqual(commands().slice(count).map(args => args.slice(0, 2)), [['start', '--ready-timeout-ms'], ['autostart', 'status']])
+})
+
+test('自启动启用后丢失受管进程时不发布成功回执', async t => {
+  const { report } = await site(t)
+  await assert.rejects(startInstalledPlatform({}, report, { ...process.env, FIXTURE_STATE_LOST: '1' }), /受管平台进程已退出/)
+  assert.equal(report.autostart, 'skipped')
+  assert.equal(report.readiness, undefined)
 })
 
 test('其它进程的 HTTP 端口不能完成安装', async t => {

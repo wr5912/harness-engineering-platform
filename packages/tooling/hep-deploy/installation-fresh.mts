@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, unlinkSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
@@ -12,7 +12,7 @@ import { inspectBundle, install, recordInstalledResources, type InstallCheckpoin
 import { sameDirectory, stampDirectory, type DirectoryStamp } from './installation-files.mts'
 import { acquireGuardedInstallationLease, installationOperationPath } from './installation-lock.mts'
 import { startInstalledPlatform } from './installation-start.mts'
-import { readManifest, sha256File, verifyEntries } from './manifest.mts'
+import { collectEntries, readManifest } from './manifest.mts'
 import { installedRuntimeEnvironment } from './runtime.mts'
 import { assertRealInstallationDirectory } from './workspace.mts'
 
@@ -25,6 +25,7 @@ type Transaction = {
   installationGeneration: typeof platformInstallationGeneration
   workspaceId: string
   packageSha256: string
+  mediaSha256: string
   input: Input
   root: DirectoryStamp
   git?: GitSelection
@@ -54,7 +55,8 @@ export function freshInstallationPending(root: string) {
 function verifyTransaction(transaction: Transaction, options: InstallOptions, packageSha256: string) {
   if (transaction?.schemaVersion !== 1 || transaction.kind !== kind
     || transaction.installationGeneration !== platformInstallationGeneration) throw new Error('新装事务缺失或代际不兼容')
-  if (packageSha256 !== transaction.packageSha256 || JSON.stringify(input(options)) !== JSON.stringify(transaction.input)) {
+  if (packageSha256 !== transaction.packageSha256 || JSON.stringify(input(options)) !== JSON.stringify(transaction.input)
+    || !/^[a-f0-9]{64}$/u.test(transaction.mediaSha256)) {
     throw new Error('续跑须使用同一安装介质、目标与启动参数')
   }
   const saved = transaction.checkpoint
@@ -72,6 +74,10 @@ function diskIdentity(root: string) {
   const identity = stampDirectory(root)
   if (!identity) throw new Error(`安装目录不存在：${root}`)
   return identity
+}
+
+function mediaDigest(root: string) {
+  return createHash('sha256').update(JSON.stringify(collectEntries(root))).digest('hex')
 }
 
 function resetUnpreparedDirectory(root: string, transaction: Transaction) {
@@ -131,7 +137,7 @@ async function drive(root: string, transaction: Transaction, options: InstallOpt
   await completeInstallation(options, report)
   for (const path of transaction.retained ?? []) report.warnings.push(`中断安装的文件原件保存在 ${path}`)
   const receipt = workspaceLocalPath(options.prefix, 'installation-result.json')
-  writeWorkspaceFile(options.prefix, receipt, JSON.stringify({ packageSha256: transaction.packageSha256,
+  writeWorkspaceFile(options.prefix, receipt, JSON.stringify({ packageSha256: transaction.packageSha256, mediaSha256: transaction.mediaSha256,
     installationGeneration: transaction.installationGeneration, workspaceId: transaction.workspaceId, report }) + '\n', 0o600)
   unlinkSync(installationOperationPath(root))
   if (transaction.git) {
@@ -146,9 +152,7 @@ function prepareFreshResume(root: string, options: InstallOptions, packageSha256
   verifyTransaction(transaction, options, packageSha256)
   if (transaction.checkpoint) assertPreparedIdentity(root, transaction, options)
   if (options.dryRun) return transaction
-  const manifest = readManifest(join(options.bundleRoot, bundlePaths.manifest))
-  const faults = verifyEntries(options.bundleRoot, manifest.files, [bundlePaths.manifest, 'SHA256SUMS'])
-  if (faults.length) throw new Error(`续跑介质内容不符：${faults[0]}`)
+  if (mediaDigest(options.bundleRoot) !== transaction.mediaSha256) throw new Error('续跑介质内容不符，须使用首次确认的文件与权限')
   if (!transaction.checkpoint) resetUnpreparedDirectory(root, transaction)
   return transaction
 }
@@ -156,9 +160,10 @@ function prepareFreshResume(root: string, options: InstallOptions, packageSha256
 function beginFreshInstall(root: string, options: InstallOptions, packageSha256: string, git?: GitSelection) {
   if (readOperation(root)) throw new Error('已有未完成安装事务，请使用原介质 --resume')
   assertRealInstallationDirectory(root, true)
+  const mediaSha256 = mediaDigest(options.bundleRoot)
   mkdirSync(root, { recursive: true, mode: 0o700 })
   const transaction: Transaction = { schemaVersion: 1, kind, installationGeneration: platformInstallationGeneration,
-    workspaceId: `workspace-${randomUUID()}`, packageSha256, input: input(options), root: diskIdentity(root), git }
+    workspaceId: `workspace-${randomUUID()}`, packageSha256, mediaSha256, input: input(options), root: diskIdentity(root), git }
   save(root, transaction)
   return transaction
 }
@@ -169,7 +174,8 @@ export async function transactFreshInstallation(root: string, options: InstallOp
     const { checkpoint } = prepareFreshResume(root, options, packageSha256)
     return { ...inspectBundle(options, true).report, ...checkpoint?.report, status: 'planned' as const }
   }
-  const lease = acquireGuardedInstallationLease(root, kind, resume ? 'same-operation' : false)
+  // 新装在事务发布前退出时可以接管同类失效租约，首次安装仍要求目标为空。
+  const lease = acquireGuardedInstallationLease(root, kind, 'same-operation')
   try {
     verifyStart()
     const transaction = resume ? prepareFreshResume(root, options, packageSha256) : beginFreshInstall(root, options, packageSha256, git)

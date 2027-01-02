@@ -774,7 +774,7 @@ async function freshInstallation(options: EngineOptions, root: string) {
 }
 
 function resumeInterruptedFreshInstallation(options: EngineOptions, root: string, manifestPath: string) {
-  if (options.overwrite || options.configureGit) throw new InstallUsageError('新装续跑沿用原安装的 Git 配置与目标')
+  if (options.overwrite) throw new InstallUsageError('新装续跑沿用原安装的 Git 配置与目标')
   const frozen = sha256File(manifestPath)
   const launcherRunning = installationLauncherRunning()
   return transactFreshInstallation(root, { ...options, privateZipMedia: privateZipMedia(resolve(options.bundleRoot)) }, frozen, true, () => {

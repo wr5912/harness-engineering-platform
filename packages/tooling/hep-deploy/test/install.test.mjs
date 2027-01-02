@@ -7,7 +7,7 @@ import { activateFreshDatabase } from '../fresh-database.mts'
 import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto'
 import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
-import { tmpdir } from 'node:os'
+import os, { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
 import { createServer as createHttpServer } from 'node:http'
@@ -2405,11 +2405,18 @@ test('正式新装早期中断后保留原件，续跑拒绝错参数和介质�
   const media = bundle('fresh-transaction-media')
   writeLauncher(media, 'import os, sys\nif os.path.isfile(os.environ["FIXTURE_FRESH_PAUSE"]): sys.exit(5)\n')
   freezeFixtureMedia(media)
+  write(join(media, bundlePaths.data, 'config/user.json'), '{"value":"edited-before-install"}')
   const target = { ...splitOptions(media, site), skipImage: true, json: true }
   const gate = join(root, 'fresh-transaction-gate')
   const manifestPath = join(media, bundlePaths.manifest)
   const expectedDigest = sha256File(manifestPath)
   const operation = site + '.installation-operation.json'
+  const lease = join(site + '.update-lock', 'installation-process.json')
+  const stale = { pid: 2147483647, birth: '1' }
+  write(lease, JSON.stringify({ ...stale, operation: 'overwrite' }))
+  await assert.rejects(transactFreshInstallation(site, target, expectedDigest, false, () => {}), /另有安装或升级操作/)
+  assert.equal(existsSync(operation), false)
+  write(lease, JSON.stringify({ ...stale, operation: 'fresh-install' }))
   process.env.FIXTURE_FRESH_PAUSE = gate
   t.after(() => { delete process.env.FIXTURE_FRESH_PAUSE })
   write(gate, '')
@@ -2434,11 +2441,15 @@ test('正式新装早期中断后保留原件，续跑拒绝错参数和介质�
   const final = JSON.parse(readFileSync(workspaceLocalPath(target.prefix, 'installation-result.json'), 'utf8'))
   assert.equal(final.workspaceId, identity)
   assert.equal(final.packageSha256, expectedDigest)
+  assert.equal(final.mediaSha256, JSON.parse(before).mediaSha256)
+  assert.equal(readFileSync(join(target.dataRoot, 'config/user.json'), 'utf8'), '{"value":"edited-before-install"}')
   assert.equal(JSON.parse(readFileSync(join(target.dataRoot, 'workspace.json'), 'utf8')).id, identity)
 })
 
-test('最终回执写入中断后仅完成收口，原 Git 仓、安装路径和准备结果保持', async t => {
-  const site = join(root, 'fresh-receipt-site'), media = replacementMedia('fresh-receipt-media')
+test('最终回执写入中断后保留原 Git 选择，网页配置入口可直接续跑', async t => {
+  const home = join(root, 'fresh-receipt-account')
+  const site = join(home, 'hep-lab'), media = replacementMedia('fresh-receipt-media')
+  mkdirSync(home)
   const target = { ...splitOptions(media, site), skipImage: true }
   const expectedDigest = sha256File(join(media, bundlePaths.manifest))
   const operation = site + '.installation-operation.json'
@@ -2457,7 +2468,11 @@ test('最终回执写入中断后仅完成收口，原 Git 仓、安装路径和
   const installedGit = join(target.prefix, '.git')
   const originalInode = statSync(installedGit).ino
   assert.equal(existsSync(receiptPath), false)
-  const report = await transactFreshInstallation(site, target, expectedDigest, true, () => {})
+  const account = t.mock.method(os, 'userInfo', () => ({ homedir: home }))
+  syncBuiltinESMExports()
+  let report
+  try { report = await installDeployment({ ...target, canonical: true, resume: true, configureGit: true }) }
+  finally { account.mock.restore(); syncBuiltinESMExports() }
   assert.equal(report.status, 'installed')
   assert.equal(statSync(installedGit).ino, originalInode)
   assert.equal(JSON.parse(readFileSync(receiptPath)).workspaceId, transaction.workspaceId)
