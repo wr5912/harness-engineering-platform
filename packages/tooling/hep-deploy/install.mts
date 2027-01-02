@@ -142,7 +142,9 @@ export function inspectBundle(options: InstallOptions, updating = false) {
   const dataRoot = resolve(options.dataRoot)
   const manifest = readManifest(join(bundleRoot, bundlePaths.manifest))
   if (manifest.workspace) assertPlatformInstallationGeneration(manifest.installationGeneration)
-  assertDshNativePrebuilds(join(bundleRoot, bundlePaths.offline, 'dsh'), manifest.package.arch)
+  const hostArch = process.arch === 'arm64' ? 'arm64' : 'amd64'
+  const nativeArch = !manifest.workspace && !['amd64', 'arm64'].includes(manifest.package.arch) ? hostArch : manifest.package.arch
+  assertDshNativePrebuilds(join(bundleRoot, bundlePaths.offline, 'dsh'), nativeArch)
   verifyPluginReleaseMedia(join(bundleRoot, bundlePaths.offline), manifest.pluginMedia)
   const deployDirectory = bundledDeployDirectory(bundleRoot, manifest)
   const workspace = workspaceTargets(manifest, prefix, dataRoot)
@@ -155,7 +157,7 @@ export function inspectBundle(options: InstallOptions, updating = false) {
   }
   checkInstallTarget(bundleRoot, prefix, dataRoot, options, manifest, updating)
   const warnings: string[] = []
-  if (manifest.package.arch !== (process.arch === 'arm64' ? 'arm64' : 'amd64')) warnings.push(`安装清单架构为 ${manifest.package.arch}，当前主机为 ${process.arch}；使用包内实际运行时执行`)
+  if (manifest.package.arch !== hostArch) warnings.push(`安装清单架构为 ${manifest.package.arch}，当前主机为 ${process.arch}；使用包内实际运行时执行`)
   const report: InstallReport = {
     status: options.dryRun ? 'planned' : 'installed',
     prefix,
@@ -178,7 +180,7 @@ export function inspectBundle(options: InstallOptions, updating = false) {
   }
   const managedRuntimeBundles = inspectManagedRuntimeLinks(join(bundleRoot, bundlePaths.data), manifest.managedRuntimeBundles)
   const businessArtifacts = inspectWorkspaceBusinessArtifacts(bundleRoot, manifest)
-  return { manifest, report, deployDirectory, managedRuntimeBundles, repositories, frozenCompositions: inspectFrozenCompositions(bundleRoot, manifest),
+  return { manifest, report, nativeArch, deployDirectory, managedRuntimeBundles, repositories, frozenCompositions: inspectFrozenCompositions(bundleRoot, manifest),
     businessArtifacts, businessOutputs: verifyWorkspaceBusinessOutputs(bundleRoot, manifest, businessArtifacts) }
 }
 
@@ -388,10 +390,10 @@ function initializeInstallData({ bundleRoot, manifest, frozenCompositions, repor
   report.pendingInstances = instanceNames(dataRoot)
 }
 
-function installRuntimeTools({ bundleRoot, manifest, report, workspace }: InstallContext) {
+function installRuntimeTools({ bundleRoot, manifest, nativeArch, report, workspace }: InstallContext) {
   const { prefix, dataRoot, warnings } = report
   console.error('install: 正在安装随包 Node、Python、Git 和 DSH')
-  const runtime = installRuntime(bundleRoot, prefix, dataRoot, manifest.package.arch)
+  const runtime = installRuntime(bundleRoot, prefix, dataRoot, nativeArch)
   mkdirSync(workspaceLocalPath(prefix), { recursive: true })
   const data = manifest.data && { ...manifest.data, workspaceId: readWorkspaceDescriptor(dataRoot)?.id }
   atomicWrite(prefix, workspaceLocalPath(prefix, 'installation.json'), JSON.stringify({ ...manifest, data }) + '\n', 0o600)

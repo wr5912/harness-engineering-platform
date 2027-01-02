@@ -1,5 +1,5 @@
 import { nativeAssistantReply, resilienceFixture } from '../../../../../../tests/support/resilience-trace.mts'
-import { nativeManagementToolsStep } from '../../../../../../tests/support/resilience-contract.mts'
+import { nativeManagementApprovalStep, nativeManagementToolsStep } from '../../../../../../tests/support/resilience-contract.mts'
 import { approvalDecisions, approvalTarget } from '../../../../../../tests/support/resilience-native-tools.mjs'
 import assert from 'node:assert/strict'
 import test from 'node:test'
@@ -307,7 +307,7 @@ test('429 后 DSH 原生重试，管理会话显示运行状态并呈现固定�
     AbortSignal.any([signal, AbortSignal.timeout(resilienceControlCommandTimeoutMs)]), () => `原生工具验收未记录完成状态：${errorLog}`)
   assert.equal(toolEvidence.status, 'passed', toolEvidence.detail)
   await verifyNativeApproval({ native, base, origin, cookie, signal, managerWorkspace, toolRequest, toolResult })
-  mark('native-user-approval')
+  mark(nativeManagementApprovalStep)
   const { Context } = await runtimeModule('@deepseek-ai/cordis')
   const { LocalSandboxProvider } = await runtimeModule('@deepseek-ai/dsh-sandbox-local')
   const isolated = new Context()
