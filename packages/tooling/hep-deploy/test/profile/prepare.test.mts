@@ -6,7 +6,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test, { type TestContext } from 'node:test'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { readProgramPluginCatalog } from '../../../../host/hep-context/contracts/plugin-catalog.ts'
 import { workspaceScratchDirectory } from '../../../../host/hep-context/contracts/paths.ts'
 import { readDshSourceLock } from '../../../../host/hep-context/contracts/source-lock.ts'
@@ -389,6 +389,37 @@ test('候选升级生成原生管理 Profile，使用 HOME 技能和工作区标
   assert.match(overlay, /includeDefaultRoots: false/u)
   assert.match(overlay, /projectRootMarkers: \[\.manager-workspace, \.git\]/u)
   assert.doesNotMatch(overlay, /exec-host-policy|workspace-runtime|hep-management-workspace/u)
+})
+
+test('业务 Web 和 SDK 的项目补丁通过锁定版 DSH 原生合成并保持禁用 Bash', async t => {
+  const version = readDshSourceLock(programSource).cli_version
+  const native = dshExecutable(process.env)
+  if (packagedDshVersion(native) !== version) return t.skip(`需要锁定版 DSH ${version}`)
+  const sdkRoot = join(programSource, 'packages/runtime/hep-business-runtime/adapter')
+  const workspace = process.env.HARNESS_BUSINESS_AGENTS_ROOT ?? join(programSource, '../manager-workspace/business-agents')
+  const businessBundle = join(workspace, 'agents/security-operations-expert/dsh-home/profiles/web/harness-bundle')
+  if (!existsSync(join(businessBundle, 'cordis.patch.yml'))) return t.skip('需要登记业务智能体源码')
+  const runtime = createRequire(join(dirname(realpathSync(native)), '../package.json'))
+  const { composeEntries, loadOverlayPatches } = await import(pathToFileURL(runtime.resolve('@deepseek-ai/dsh-app-boot')).href)
+  const sdk = JSON.parse(readFileSync(join(sdkRoot, 'verification-home-controls/sdk-profile.package.json'), 'utf8'))
+  const web = JSON.parse(readFileSync(join(dirname(businessBundle), 'package.json'), 'utf8'))
+  function bundleFiles(name: string) {
+    const manifest = runtime.resolve(name + '/package.json')
+    const declared: string | string[] = JSON.parse(readFileSync(manifest, 'utf8')).dsh.bundle.patch
+    return [declared].flat().map(file => join(dirname(manifest), file))
+  }
+  for (const [bundles, overlay] of [[sdk.dsh.profile.bundles, join(sdkRoot, 'sdk-profile.patch.yml')],
+    [web.dsh.profile.bundles.filter((name: string) => name.startsWith('@deepseek-ai/')), join(businessBundle, 'cordis.patch.yml')]] as const) {
+    const diagnostics: string[] = []
+    const files = [...bundles.flatMap(bundleFiles), overlay]
+    const patches = files.map((file: string) => loadOverlayPatches('dsh', file))
+    const graph = composeEntries(patches, (warning: string) => diagnostics.push(warning))
+    assert.deepEqual(diagnostics, [])
+    type Entry = { id?: string; group?: boolean; disabled?: boolean; config?: unknown }
+    const flatten = (rows: Entry[]): Entry[] => rows.flatMap(row => [row, ...(
+      row.group && Array.isArray(row.config) ? flatten(row.config) : [])])
+    assert.equal(flatten(graph).find(row => row.id === 'tool-bash')?.disabled, true, '业务宿主须在原生合成结果中禁用 Bash')
+  }
 })
 
 test('原生管理 Profile 保留默认 Preset 和用户模型覆盖的优先级', t => {

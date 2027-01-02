@@ -17,13 +17,14 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { installRuntime } from '../runtime.mts'
-import { install, writeDeploymentLocator } from '../install.mts'
+import { install, prepareInstalledFirewall, writeDeploymentLocator } from '../install.mts'
 import { updateBundle } from '../bundle-update.mts'
 import { backupInstallation, installDeployment, restoreInstallation, uninstallInstallation } from '../installation-engine.mts'
+import { transactFreshInstallation } from '../installation-fresh.mts'
 import { copyTree, run, tarCreate, tarExtract, tarList, writeZipInstaller, zipCreate, zipExtract } from '../fsutil.mts'
 import { snapshotRepository } from '../repository.mts'
 import { collectEntries, readManifest, sha256File, verifyEntries, writeChecksums } from '../manifest.mts'
-import { findAvailableImage, inspectImageArchive, loadImageArchive, verifyImageInfo } from '../image.mts'
+import { findAvailableImage, inspectImageArchive, installImageArchive, loadImageArchive, verifyImageInfo } from '../image.mts'
 import { bundlePaths, deployToolDirectory, deployToolLayout, legacyDeployToolDirectory } from '../bundle-layout.mts'
 import { pack } from '../pack.mts'
 import { packPlatformUpdate } from '../platform-update-pack.mts'
@@ -2368,43 +2369,99 @@ test('安装对 Python 附带 glibc 只提醒，真实工具执行失败保留�
   assert.ok(unknown.warnings.some(message => message.includes('incompatible-runtime')))
 })
 
-test('安装后启动放行平台和网关端口并启用自启动；防火墙失败保留目录且不启动', () => {
-  const path = bundle('start-bundle'), prefix = join(root, 'start-program'), output = join(root, 'start-arguments.json'), autostart = join(root, 'autostart-arguments.json')
-  writeLauncher(path, 'import json, os, sys\nif sys.argv[1] == "prepare":\n    config = os.path.join(os.environ["HARNESS_ASSET_ROOT"], "config")\n    os.makedirs(config, exist_ok=True)\n    open(os.path.join(config, "business-access.json"), "w").write(json.dumps({"enabled": True, "gateway": {"port": 53105}}))\nif sys.argv[1] == "start":\n    open(os.environ["HEP_TEST_START_FILE"], "w").write(json.dumps(sys.argv[2:]))\nif sys.argv[1] == "autostart":\n    open(os.environ["HEP_TEST_AUTOSTART_FILE"], "w").write(json.dumps(sys.argv[2:]))\n')
+test('安装后的防火墙同时放行平台和网关，失败时保留安装目录', () => {
+  const path = bundle('start-bundle'), prefix = join(root, 'start-program')
+  writeLauncher(path, 'import json, os, sys\nif sys.argv[1] == "prepare":\n    config = os.path.join(os.environ["HARNESS_ASSET_ROOT"], "config")\n    os.makedirs(config, exist_ok=True)\n    open(os.path.join(config, "business-access.json"), "w").write(json.dumps({"enabled": True, "gateway": {"port": 53105}}))\n')
   const fakeBin = join(root, 'start-firewall-bin'), calls = join(root, 'start-firewall-calls.jsonl')
   write(join(fakeBin, 'firewall-cmd'), `#!${process.execPath}\nconst fs=require('node:fs'),a=process.argv.slice(2);fs.appendFileSync(process.env.HEP_TEST_FIREWALL_LOG,JSON.stringify(a)+'\\n');if(a.includes('--state'))process.exit(0);if(a.some(x=>x.startsWith('--get-zone-of-interface'))){console.log('public');process.exit(0)}if(a.some(x=>x.startsWith('--query-port')))process.exit(1);process.exit(process.env.HEP_TEST_FIREWALL_DENY==='yes'?13:0);\n`, true)
   write(join(fakeBin, 'ip'), `#!${process.execPath}\nconsole.log(JSON.stringify([{ifname:'lo',addr_info:[{local:'127.0.0.1'}]},{ifname:'eth1',addr_info:[{local:'172.16.138.235'}]}]));\n`, true)
   manifest(path)
   const previousPath = process.env.PATH
   process.env.PATH = fakeBin + ':' + previousPath
-  process.env.HEP_TEST_START_FILE = output
-  process.env.HEP_TEST_AUTOSTART_FILE = autostart
   process.env.HEP_TEST_FIREWALL_LOG = calls
   try {
-    install({ ...options(path, prefix), host: '127.0.0.1', port: 18121, start: true })
-    assert.deepEqual(JSON.parse(readFileSync(output, 'utf8')), [])
+    const installed = install({ ...options(path, prefix), host: '127.0.0.1', port: 18121 })
+    prepareInstalledFirewall(installed.prefix, installed.dataRoot)
     assert.match(readFileSync(join(prefix, '.hep/state/config/hep-platform.env'), 'utf8'), /HEP_PLATFORM_HOST=127\.0\.0\.1[\s\S]*HEP_PLATFORM_PORT=18121/)
-    assert.deepEqual(JSON.parse(readFileSync(autostart, 'utf8')), ['enable'])
     const changes = readFileSync(calls, 'utf8').trim().split('\n').map(JSON.parse).filter(row => row.some(value => value.startsWith('--add-port')))
     assert.deepEqual(changes, [
       ['--zone=public', '--add-port=18121/tcp'], ['--zone=public', '--permanent', '--add-port=18121/tcp'],
       ['--zone=public', '--add-port=53105/tcp'], ['--zone=public', '--permanent', '--add-port=53105/tcp'],
     ])
-    install({ ...options(path, prefix + '-wildcard'), host: '0.0.0.0', publicUrl: 'http://172.16.138.235:18121/hep/', port: 18121, start: true })
-    assert.deepEqual(JSON.parse(readFileSync(output, 'utf8')), [])
+    install({ ...options(path, prefix + '-wildcard'), host: '0.0.0.0', publicUrl: 'http://172.16.138.235:18121/hep/', port: 18121 })
     assert.match(readFileSync(join(prefix + '-wildcard', '.hep/state/config/hep-platform.env'), 'utf8'), /HEP_PLATFORM_PUBLIC_URL=http:\/\/172\.16\.138\.235:18121\/hep\//)
-    rmSync(output)
     process.env.HEP_TEST_FIREWALL_DENY = 'yes'
-    assert.throws(() => install({ ...options(path, prefix + '-denied'), host: '127.0.0.1', start: true }), /安装目录已保留.*防火墙配置失败/)
-    assert.ok(existsSync(prefix + '-denied') && existsSync(prefix + '-denied-data'))
-    assert.equal(existsSync(output), false)
+    assert.throws(() => prepareInstalledFirewall(installed.prefix, installed.dataRoot), /防火墙配置失败/)
+    assert.ok(existsSync(installed.prefix) && existsSync(installed.dataRoot))
   } finally {
     process.env.PATH = previousPath
-    delete process.env.HEP_TEST_START_FILE
-    delete process.env.HEP_TEST_AUTOSTART_FILE
     delete process.env.HEP_TEST_FIREWALL_LOG
     delete process.env.HEP_TEST_FIREWALL_DENY
   }
+})
+
+test('正式新装早期中断后保留原件，续跑拒绝错参数和介质，按原工作区身份完成', async t => {
+  const site = join(root, 'fresh-transaction-site')
+  const media = bundle('fresh-transaction-media')
+  writeLauncher(media, 'import os, sys\nif os.path.isfile(os.environ["FIXTURE_FRESH_PAUSE"]): sys.exit(5)\n')
+  freezeFixtureMedia(media)
+  const target = { ...splitOptions(media, site), skipImage: true, json: true }
+  const gate = join(root, 'fresh-transaction-gate')
+  const manifestPath = join(media, bundlePaths.manifest)
+  const expectedDigest = sha256File(manifestPath)
+  const operation = site + '.installation-operation.json'
+  process.env.FIXTURE_FRESH_PAUSE = gate
+  t.after(() => { delete process.env.FIXTURE_FRESH_PAUSE })
+  write(gate, '')
+  await assert.rejects(transactFreshInstallation(site, target, expectedDigest, false, () => {}), /prepare 失败.*--resume/)
+  const marker = join(site, 'interrupted-file')
+  write(marker, '待核对字节')
+  const before = readFileSync(operation)
+  const identity = JSON.parse(before).workspaceId
+  await assert.rejects(transactFreshInstallation(site, { ...target, port: 12345 }, expectedDigest, true, () => {}), /同一安装介质、目标与启动参数/)
+  const extra = join(media, 'unrecorded-payload')
+  write(extra, 'wrong')
+  await assert.rejects(transactFreshInstallation(site, target, expectedDigest, true, () => {}), /续跑介质内容不符/)
+  rmSync(extra)
+  assert.deepEqual(readFileSync(operation), before)
+  assert.equal(readFileSync(marker, 'utf8'), '待核对字节')
+  rmSync(gate)
+  const report = await transactFreshInstallation(site, target, expectedDigest, true, () => {})
+  assert.equal(report.status, 'installed')
+  assert.equal(existsSync(operation), false)
+  const preserved = readdirSync(root).find(name => name.startsWith(basename(operation) + '.partial-'))
+  assert.equal(readFileSync(join(root, preserved, 'interrupted-file'), 'utf8'), '待核对字节')
+  const final = JSON.parse(readFileSync(workspaceLocalPath(target.prefix, 'installation-result.json'), 'utf8'))
+  assert.equal(final.workspaceId, identity)
+  assert.equal(final.packageSha256, expectedDigest)
+  assert.equal(JSON.parse(readFileSync(join(target.dataRoot, 'workspace.json'), 'utf8')).id, identity)
+})
+
+test('最终回执写入中断后仅完成收口，原 Git 仓、安装路径和准备结果保持', async t => {
+  const site = join(root, 'fresh-receipt-site'), media = replacementMedia('fresh-receipt-media')
+  const target = { ...splitOptions(media, site), skipImage: true }
+  const expectedDigest = sha256File(join(media, bundlePaths.manifest))
+  const operation = site + '.installation-operation.json'
+  const receiptPath = workspaceLocalPath(target.prefix, 'installation-result.json')
+  const rename = fs.renameSync
+  const fault = t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === receiptPath) throw new Error('fixture: receipt interrupted')
+    return rename(from, to)
+  })
+  syncBuiltinESMExports()
+  try {
+    await assert.rejects(transactFreshInstallation(site, target, expectedDigest, false, () => {}), /receipt interrupted/)
+  } finally { fault.mock.restore(); syncBuiltinESMExports() }
+  const transaction = JSON.parse(readFileSync(operation))
+  assert.equal(transaction.checkpoint.phase, 'database')
+  const installedGit = join(target.prefix, '.git')
+  const originalInode = statSync(installedGit).ino
+  assert.equal(existsSync(receiptPath), false)
+  const report = await transactFreshInstallation(site, target, expectedDigest, true, () => {})
+  assert.equal(report.status, 'installed')
+  assert.equal(statSync(installedGit).ino, originalInode)
+  assert.equal(JSON.parse(readFileSync(receiptPath)).workspaceId, transaction.workspaceId)
+  assert.equal(existsSync(operation), false)
 })
 
 test('包内 Git 可用时优先使用，包内和系统均不可用时明确失败', () => {
@@ -2441,6 +2498,17 @@ test('Docker 导入读取实际镜像，平台安装登记核验通过的原始�
     assert.throws(() => loadImageArchive(archive, {}), /实际加载身份不符/)
     assert.throws(() => loadImageArchive(archive, { tag: 'hep:a' }), /实际加载身份不符/)
     process.env.HEP_TEST_LOAD = 'Loaded image: hep:a'
+    let probes = 0
+    const recovered = installImageArchive(archive, { id, arch, fingerprint }, actual => {
+      assert.equal(actual, id)
+      if (++probes === 1) throw new Error('fixture: cached layers incomplete')
+    })
+    assert.equal(recovered.info.id, id)
+    assert.equal(recovered.existing, undefined)
+    assert.equal(probes, 2)
+    assert.throws(() => installImageArchive(archive, { id, arch, fingerprint }, () => {
+      throw new Error('fixture: layer recovery failed')
+    }), /layer recovery failed/)
     assert.throws(() => loadImageArchive(archive, { id: other }), /镜像 ID 不符/)
     assert.throws(() => loadImageArchive(archive, { fingerprint: 'wrong' }), /指纹不符/)
     const path = bundle('image-bundle'), prefix = join(root, 'image-program')

@@ -21,7 +21,7 @@ import { tryConfigLock } from '../../host/hep-context/contracts/config-lock.ts'
 import { ensurePublicationParent } from '../../host/hep-context/contracts/migration-file.ts'
 import { assertNoPendingPlatformSwitch, assertPlatformLaunchReady } from './platform-update-receipt.mts'
 import { hasPlatformInstallation, requireInstalledPlatformGeneration } from '../../host/hep-context/contracts/installed-workspace-identity.ts'
-import { existingHttpPhase, formatPlatformStatus, httpPhase, platformStartPreflightTimeoutMs, preflightSummary, printReady, ReadyTimeoutError, remainingReadyTime, startupDiagnostic,
+import { defaultReadyTimeoutMs, existingHttpPhase, formatPlatformStatus, httpPhase, platformStartPreflightTimeoutMs, preflightSummary, printReady, ReadyTimeoutError, remainingReadyTime, startupDiagnostic,
   stripLauncherPrefix, waitForDirectHttp, waitForPlatformHttp, waitForPlatformModules } from './platform-readiness.mts'
 
 import { managedState, ownsPort, stopPlatformProcess, type PlatformServiceState as State } from './platform-service-state.mts'
@@ -36,7 +36,6 @@ export { systemdUserEnvironment } from '../../host/hep-context/contracts/runtime
 
 const programRoot = defaultProgramRoot()
 const execute = promisify(execFile)
-const defaultReadyTimeoutMs = 60_000
 const json = (path: string) => JSON.parse(readFileSync(path, 'utf8'))
 const layoutCommands = new Set(['prepare', 'start', 'restart', 'stop', 'autostart'])
 

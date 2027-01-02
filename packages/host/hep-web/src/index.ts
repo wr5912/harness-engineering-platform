@@ -11,6 +11,7 @@ import platformLogo from '../assets/harness-logo.svg'
 import { applyAuthentication } from './auth.ts'
 import { bindConversationWorkspace, relocateManagementSession } from './conversation-workspace.ts'
 import { registerShell } from './register-shell.ts'
+import { managedWebRequiredModules } from './host-services.ts'
 
 export { background, createInventoryHandler, createPlatformHandler, inventory } from '@harness-engineering-platform/hep-web/host-services'
 export { registerShell }
@@ -39,7 +40,7 @@ export async function apply(ctx: Context, config: Config) {
     .replace('</head>', `${icon}</head>`)))
   const fallback = new URL(ctx.webServer.publicPath('/'), ctx.webServer.getOrigin()).href
   const startup = { publicUrl: config.publicUrl, host: ctx.webServer.host, fallback }
-  registerShell(ctx, assetRoot, startup)
+  registerShell(ctx, assetRoot, startup, managedWebRequiredModules)
   ctx.inject(['webApp'], child => {
     finishPlatformBootstrap(assetRoot, child.webApp.getAdvertisedUrl())
   })

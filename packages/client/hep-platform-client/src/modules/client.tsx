@@ -5,7 +5,7 @@ function moduleLabel(row: ModuleStatus) {
   return row.label ?? (typeof fallback === 'string' ? fallback : row.id)
 }
 const states: Record<PlatformModuleState, string> = {
-  ok: '已就绪', degraded: '功能受限', failed: '启动失败', disabled: '未启用',
+  ok: '已就绪', loading: '正在启动', degraded: '功能受限', failed: '启动失败', disabled: '未启用',
 }
 
 export function ModuleStatusPage({ rows, error, failure }: { rows?: ModuleStatus[]; error?: string; failure?: ModuleStatus }) {

@@ -98,11 +98,18 @@ export function loadImageArchive(archive: string, expected: { tag?: string; id?:
   return loadVerifiedArchive(archive, original, expected)
 }
 
-export function installImageArchive(archive: string, expected: Parameters<typeof verifiedImageArchive>[1]) {
+export function installImageArchive(archive: string, expected: Parameters<typeof verifiedImageArchive>[1], probe?: (id: string) => void) {
   const original = verifiedImageArchive(archive, expected)
   const cached = findAvailableImage({ ...expected, id: original.id })
-  const existing = cached && !verifyImageInfo(cached, { ...expected, id: original.id }).length ? cached : undefined
-  return { existing, info: existing ?? loadVerifiedArchive(archive, original, expected) }
+  if (cached && !verifyImageInfo(cached, { ...expected, id: original.id }).length) {
+    try {
+      probe?.(cached.id)
+      return { existing: cached, info: cached }
+    } catch { console.warn('本机镜像未通过运行探测，尝试从已核验的同一归档恢复。') }
+  }
+  const info = loadVerifiedArchive(archive, original, expected)
+  probe?.(info.id)
+  return { existing: undefined, info }
 }
 
 function loadVerifiedArchive(archive: string, original: ImageInfo, expected: Parameters<typeof verifiedImageArchive>[1]) {

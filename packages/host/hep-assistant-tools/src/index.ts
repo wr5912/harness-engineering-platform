@@ -59,14 +59,11 @@ export async function apply(ctx: Context) {
     })
   })
   modules.register(ctx, 'assistant', assistant.handler)
-  ctx.effect(() => {
-    const controller = new AbortController()
-    const work = background(ctx, 'assistant', '助手历史投影准备', async () => {
-      const summary = await prepareAssistantHistory(assetRoot, ctx, controller.signal, rememberHistory)
-      ctx.logger.info('助手历史投影准备：%o', summary)
-    }, controller.signal)
-    return async () => { controller.abort(); await work }
-  })
+  const signal = ctx.fiber.signal
+  ctx.fiber.task(() => background(ctx, 'assistant', '助手历史投影准备', async () => {
+    const summary = await prepareAssistantHistory(assetRoot, ctx, signal, rememberHistory)
+    ctx.logger.info('助手历史投影准备：%o', summary)
+  }, signal)).catch(() => ctx.logger.warn('助手历史投影任务未能报告结果'))
   assistant.registerTools(services.tools)
   ctx.effect(() => () => assistant.dispose())
   ctx.on('session/event' as any, ((session: any, event: any) => {

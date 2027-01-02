@@ -15,7 +15,7 @@ export const platformModuleLabels: Record<PlatformModuleId, string> = {
   assistant: '助手工具',
 }
 
-export type PlatformModuleState = 'ok' | 'degraded' | 'failed' | 'disabled'
+export type PlatformModuleState = 'ok' | 'loading' | 'degraded' | 'failed' | 'disabled'
 export interface ModuleStatus {
   id: string
   label?: string

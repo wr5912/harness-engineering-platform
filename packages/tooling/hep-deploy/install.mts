@@ -9,7 +9,7 @@ import { spawnSync } from 'node:child_process'
 import { copyTree, installationProgressStdio, installationStdio, run, safeRelative } from './fsutil.mts'
 import { readManifest } from './manifest.mts'
 import { rewriteKnownPaths, scanKnownOldPaths } from './paths.mts'
-import { installRuntime } from './runtime.mts'
+import { installedRuntimeEnvironment, installRuntime } from './runtime.mts'
 import { dockerAvailable, installImageArchive } from './image.mts'
 import { retainBundledPlatformArchive } from './runtime-image-archive.mts'
 import { inspectDataRoot } from './data.mts'
@@ -43,6 +43,7 @@ import { assertPluginReleaseHistory, retainPluginReleaseMedia } from './plugin-r
 import { installationRoots } from './installation-files.mts'
 import { installationDiskBudget } from './installation-preflight.mts'
 import { verifyDockerResourceFiles } from './docker-resources.mts'
+import { runDockerProbe } from '../../host/hep-context/contracts/docker-probe.ts'
 
 export interface InstallOptions {
   bundleRoot: string
@@ -90,6 +91,9 @@ export interface InstallReport {
   pluginRelease?: string
   storage?: ReturnType<typeof installationDiskBudget>
 }
+
+export type InstallCheckpoint = { phase: 'prepared' | 'database'; report: InstallReport; postgresImage?: string }
+export type InstallProgress = { completed?: InstallCheckpoint; save(checkpoint: InstallCheckpoint): void }
 
 function instanceNames(dataRoot: string): string[] {
   const root = workspaceLocalPath(dataRoot, 'instances')
@@ -242,7 +246,7 @@ function installBundledRuntime({ bundleRoot, manifest, options, report, deployDi
   console.error('install: 正在导入或复用随包标准 Runtime 镜像')
   ensureInstallDocker(bundleRoot, join(prefix, deployDirectory))
   const archive = join(bundleRoot, safeRelative(entry.archive))
-  const { info, existing } = installImageArchive(archive, entry)
+  const { info, existing } = installImageArchive(archive, entry, manifest.workspace ? installImageProbe(dataRoot, runtime.env) : undefined)
   retainBundledPlatformArchive(dataRoot, archive, entry, manifest.files, options.privateZipMedia)
   const tag = info.repoTags?.find(tag => tag === entry.tag) ?? info.repoTags?.[0] ?? info.id
   if (entry.tag && tag !== entry.tag) warnings.push(`清单镜像标签 ${entry.tag} 与实际所选 ${tag} 不同；使用实际镜像 ${info.id}`)
@@ -258,9 +262,14 @@ function installBundledRuntime({ bundleRoot, manifest, options, report, deployDi
   }
 }
 
+function installImageProbe(dataRoot: string, env: NodeJS.ProcessEnv) {
+  return (id: string) => runDockerProbe(dataRoot, ['--pull', 'never', '--network', 'none', '--read-only',
+    '--entrypoint', '/bin/true', id], args => run('docker', args, { env, timeout: 30_000 }), env)
+}
+
 function installBundleImages(context: InstallContext, runtime: ReturnType<typeof installRuntime>) {
   const { bundleRoot, manifest, report, options } = context
-  const { prefix, warnings } = report
+  const { prefix, dataRoot, warnings } = report
   const skipImage = options.skipImage
   let postgresImage: string | undefined
   if (manifest.image && !skipImage) {
@@ -277,7 +286,7 @@ function installBundleImages(context: InstallContext, runtime: ReturnType<typeof
       throw new Error('PostgreSQL 镜像清单缺少与安装包架构一致的身份')
     }
     const archive = join(bundleRoot, safeRelative(entry.archive))
-    const { info: image } = installImageArchive(archive, entry)
+    const { info: image } = installImageArchive(archive, entry, manifest.workspace ? installImageProbe(dataRoot, runtime.env) : undefined)
     if (image.id !== entry.id || image.arch !== entry.arch) throw new Error('PostgreSQL 离线镜像身份与清单不符')
     postgresImage = image.id
   }
@@ -510,25 +519,7 @@ function initializeInstallDatabase({ options, deployDirectory, report, manifest 
   }
 }
 
-function startInstalledPlatform({ options, report }: InstallContext, env: NodeJS.ProcessEnv) {
-  const { prefix, dataRoot, warnings } = report
-  console.error('install: 正在启动平台并启用自启动')
-  if (options.host) {
-    try {
-      warnings.push(...prepareInstalledFirewall(prefix, dataRoot))
-    } catch (error) {
-      throw new Error(`安装目录已保留；${error instanceof Error ? error.message : '防火墙配置失败'}`)
-    }
-  }
-  const stdio = installationProgressStdio()
-  const started = spawnSync(join(prefix, 'packages/tooling/hep-deploy/platform-support', 'dsh-platform'), ['start'], { cwd: prefix, env, stdio })
-  if (started.status !== 0) throw new Error(`平台启动失败（退出码 ${started.status}）；安装目录已保留，可重试 ${prefix}/packages/tooling/hep-deploy/platform-support/dsh-platform start`)
-  const autostart = spawnSync(join(prefix, 'packages/tooling/hep-deploy/platform-support', 'dsh-platform'), ['autostart', 'enable'], { cwd: prefix, env, stdio })
-  if (autostart.status !== 0) throw new Error(`平台已启动，但自启动配置失败（退出码 ${autostart.status}）；安装目录已保留，可重试 ${prefix}/packages/tooling/hep-deploy/platform-support/dsh-platform autostart enable`)
-  report.autostart = 'enabled'
-}
-
-function recordInstalledResources({ options, report }: InstallContext) {
+export function recordInstalledResources(options: InstallOptions, report: InstallReport) {
   const { prefix, dataRoot } = report
   const installed = inspectDataRoot(dataRoot)
   if (!installed.workspaceId) return
@@ -570,23 +561,11 @@ function prepareInstallation(context: InstallContext, runtime: ReturnType<typeof
   return postgresImage
 }
 
-export function install(options: InstallOptions): InstallReport {
-  console.error('install: 正在核对安装包文件与目标架构')
-  const inspection = inspectBundle(options)
-  const { manifest, report } = inspection
+function prepareInstallationFiles(context: InstallContext, storage: InstallReport['storage']) {
+  const { options, workspace, report } = context
   const { prefix, dataRoot } = report
-  assertPluginReleaseHistory(options.preserveFrom?.dataRoot ?? dataRoot, manifest.pluginMedia)
-  const bundleRoot = resolve(options.bundleRoot)
-  const workspace = workspaceTargets(manifest, prefix, dataRoot)
-  report.storage = installationDiskBudget(installationRoots(prefix, dataRoot, workspace?.root), { ...options, bundleRoot }, manifest,
-    { preserveFrom: options.preserveFrom })
-  if (options.dryRun) return report
-
+  report.storage = storage
   const targets = (workspace ? [workspace.root] : [prefix, dataRoot]).map(path => ({ path, existed: existsSync(path) }))
-  const previousMappings = previousInstallationPaths(options, report, workspace)
-  const context = { ...inspection, options, bundleRoot, workspace, previousMappings }
-  let env: NodeJS.ProcessEnv
-  let postgresImage: string | undefined
   try {
     copyDeploymentSources(context)
     const data = prepareBundledData(context)
@@ -594,8 +573,8 @@ export function install(options: InstallOptions): InstallReport {
     restorePreservedState(context)
     initializeInstallData(context)
     const runtime = installRuntimeTools(context)
-    env = runtime.env
-    postgresImage = withInstalledTools(env, () => prepareInstallation(context, runtime, data?.workspaceId))
+    const postgresImage = withInstalledTools(runtime.env, () => prepareInstallation(context, runtime, data?.workspaceId))
+    return { env: runtime.env, postgresImage }
   } catch (error) {
     if (options.deferTargetCleanup) throw error
     for (const target of targets) {
@@ -604,10 +583,37 @@ export function install(options: InstallOptions): InstallReport {
     }
     throw error
   }
-  return withInstalledTools(env, () => {
-    if (postgresImage) initializeInstallDatabase(context, env, postgresImage)
-    if (options.start) startInstalledPlatform(context, env)
-    if (manifest.data) recordInstalledResources(context)
-    return report
-  })
+}
+
+export function install(options: InstallOptions, progress?: InstallProgress): InstallReport {
+  console.error('install: 正在核对安装包文件与目标架构')
+  const completed = progress?.completed
+  const inspection = inspectBundle(options, Boolean(completed))
+  const { manifest, report } = inspection
+  const { prefix, dataRoot } = report
+  assertPluginReleaseHistory(options.preserveFrom?.dataRoot ?? dataRoot, manifest.pluginMedia)
+  const bundleRoot = resolve(options.bundleRoot)
+  const workspace = workspaceTargets(manifest, prefix, dataRoot)
+  if (!completed) {
+    report.storage = installationDiskBudget(installationRoots(prefix, dataRoot, workspace?.root), { ...options, bundleRoot }, manifest,
+      { preserveFrom: options.preserveFrom })
+  } else {
+    Object.assign(report, structuredClone(completed.report))
+    if (options.dryRun) report.status = 'planned'
+  }
+  if (options.dryRun) return report
+  const previousMappings = previousInstallationPaths(options, report, workspace)
+  const context = { ...inspection, options, bundleRoot, workspace, previousMappings }
+  const { env, postgresImage } = completed ? {
+    env: installedRuntimeEnvironment(prefix, dataRoot),
+    postgresImage: completed.postgresImage,
+  } : prepareInstallationFiles(context, report.storage)
+  if (workspace) env.HARNESS_BUSINESS_AGENTS_ROOT = workspace.business
+  if (!completed) progress?.save({ phase: 'prepared', report, postgresImage })
+  if (completed?.phase !== 'database') {
+    if (postgresImage) withInstalledTools(env, () => initializeInstallDatabase(context, env, postgresImage))
+    progress?.save({ phase: 'database', report, postgresImage })
+  }
+  if (manifest.data && !options.start) recordInstalledResources(options, report)
+  return report
 }

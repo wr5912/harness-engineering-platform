@@ -193,9 +193,32 @@ export function installRuntime(bundle: string, prefix: string, dataRoot: string,
   if (!dsh) throw new Error('安装包缺少已构建的 DSH CLI')
   if (existsSync(join(offline, 'standard-node'))) copyTree(join(offline, 'standard-node'), join(runtime, 'standard-node'))
 
-  const { python, pythonPath, warnings: pythonWarnings } = installOfflinePython(offline, runtime)
+  const { python, warnings: pythonWarnings } = installOfflinePython(offline, runtime)
   warnings.push(...pythonWarnings)
+  const env = installedRuntimeEnvironment(prefix, dataRoot)
+  writeInstalledRuntimeWrappers(bin, prefix, dataRoot, env.HARNESS_MANAGER_DSH_HOME!)
+  const versions: Record<string, string> = {
+    node: toolVersion(node, ['--version'], undefined, warnings),
+    python: toolVersion(python, ['--version'], env, warnings),
+  }
+  if (pnpm) versions.pnpm = toolVersion(pnpm, ['--version'], env, warnings)
+  versions.git = gitVersion
+  if (dsh) versions.dsh = toolVersion(node, [dsh, '--version'], env, warnings)
+  return { node, pnpm, git, dsh, python, versions, warnings, env }
+}
 
+export function installedRuntimeEnvironment(prefix: string, dataRoot: string): NodeJS.ProcessEnv {
+  const runtime = join(prefix, '.hep/toolchain/installed')
+  const bin = join(prefix, installedToolBin)
+  const node = join(runtime, 'node/bin/node')
+  const pnpm = join(runtime, 'pnpm/bin/pnpm')
+  const git = join(prefix, installedGitDirectory, 'git')
+  const dsh = join(prefix, installedDshCli)
+  const python = join(runtime, 'python/bin/python3')
+  const pythonPath = join(runtime, 'python-site')
+  for (const path of [node, pnpm, git, dsh, python]) {
+    if (!existsSync(path)) throw new Error(`随包运行时文件不存在：${path}`)
+  }
   const pathParts = [dirname(node), dirname(pnpm), dirname(git), dirname(python), bin]
   const env: NodeJS.ProcessEnv = {
     ...process.env,
@@ -215,16 +238,7 @@ export function installRuntime(bundle: string, prefix: string, dataRoot: string,
     LD_LIBRARY_PATH: [join(runtime, 'python', 'lib'), process.env.LD_LIBRARY_PATH].filter(Boolean).join(':'),
     PATH: [...pathParts, process.env.PATH || ''].join(':'),
   }
-  if (dsh) env.HEP_DSH = dsh
-  if (pythonPath) env.PYTHONPATH = [pythonPath, process.env.PYTHONPATH].filter(Boolean).join(':')
-  writeInstalledRuntimeWrappers(bin, prefix, dataRoot, env.HARNESS_MANAGER_DSH_HOME!)
-
-  const versions: Record<string, string> = {
-    node: toolVersion(node, ['--version'], undefined, warnings),
-    python: toolVersion(python, ['--version'], env, warnings),
-  }
-  if (pnpm) versions.pnpm = toolVersion(pnpm, ['--version'], env, warnings)
-  versions.git = gitVersion
-  if (dsh) versions.dsh = toolVersion(node, [dsh, '--version'], env, warnings)
-  return { node, pnpm, git, dsh, python, versions, warnings, env }
+  env.HEP_DSH = dsh
+  env.PYTHONPATH = [pythonPath, process.env.PYTHONPATH].filter(Boolean).join(':')
+  return env
 }

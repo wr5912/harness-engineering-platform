@@ -20,7 +20,7 @@ import { redactText } from '../../../host/hep-context/contracts/redaction.ts'
 import { composeProcessEnvironment } from '../../../host/hep-context/contracts/docker-process-environment.ts'
 import { installationHome, standaloneInstallRoot } from './install-location.mts'
 import { compose, execute, ExecutionError, followCompose, startSdk, startWeb, type ComposeTarget } from './instance-execution.mts'
-import { taskTemporaryEnvironment } from './instance-compose.mts'
+import { instanceComposeStartTimeoutMs, taskTemporaryEnvironment } from './instance-compose.mts'
 import { parseSdkPromptInput, readSdkInput } from './sdk-input.mts'
 import { requireNativeStandaloneManifest, verifyStandaloneRuntimeAdapter } from './standalone-runtime-adapter.mts'
 import { assertRuntimeReplacementSettled, recoverInterruptedStandaloneRuntime } from './standalone/runtime-replacement.mts'
@@ -562,7 +562,7 @@ function runInit(launch: Launch) {
   const scratch = standaloneScratch(launch, true)
   try {
     const init = bootstrapTarget(launch, 'home-init', scratch.path)
-    compose(init.descriptor, ['run', '--rm', '-T', 'home-init'], { timeout: 360_000 })
+    compose(init.descriptor, ['run', '--rm', '-T', 'home-init'], { timeout: instanceComposeStartTimeoutMs })
     init.publish()
   }
   finally { scratch.close() }
@@ -581,7 +581,7 @@ async function bootstrap(launch: Launch, args: string[], options: { input?: stri
       if (code === 0) operation.publish()
       return code
     }
-    const result = compose(operation.descriptor, command, { input: options.input, timeout: 360_000 })
+    const result = compose(operation.descriptor, command, { input: options.input, timeout: instanceComposeStartTimeoutMs })
     operation.publish()
     if (!options.quiet) process.stdout.write(redactText(result.stdout))
     return 0

@@ -2,7 +2,7 @@ import { execFile, spawn, spawnSync, type SpawnOptions } from 'node:child_proces
 import { createInterface } from 'node:readline'
 import { promisify } from 'node:util'
 import { composeProcessEnvironment } from '../../../host/hep-context/contracts/docker-process-environment.ts'
-import { dshCliPath, sdkComposeArgs, webComposeArgs, webComposeStartTimeoutMs } from './instance-compose.mts'
+import { dshCliPath, sdkComposeArgs, webComposeArgs, instanceComposeStartTimeoutMs } from './instance-compose.mts'
 import { redactText } from '../../../host/hep-context/contracts/redaction.ts'
 
 export class ExecutionError extends Error {
@@ -93,7 +93,7 @@ export function captureCompose(target: ComposeTarget, args: string[], options: {
 }
 
 export function startWeb(target: ComposeTarget, options: Parameters<typeof webComposeArgs>[0] = {}) {
-  return compose(target, webComposeArgs(options), { timeout: webComposeStartTimeoutMs })
+  return compose(target, webComposeArgs(options), { timeout: instanceComposeStartTimeoutMs })
 }
 
 export function followCompose(target: ComposeTarget, args: string[], { interactive = false, jsonEvents = false, secrets = [] as string[] } = {}): Promise<number> {

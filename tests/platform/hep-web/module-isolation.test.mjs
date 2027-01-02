@@ -30,7 +30,7 @@ const { background: workflowBackground } = await import('@harness-engineering-pl
 const { workflowRuns } = await import('@harness-engineering-platform/hep-mcp/workflow-runs')
 const databaseBrowser = await import('@harness-engineering-platform/hep-database-browser')
 
-async function createShell(t, extensions) {
+async function createShell(t, extensions, requiredModules = []) {
   const root = new Context()
   const assetRoot = mkdtempSync(join(tmpdir(), 'hep-module-isolation-'))
   const fixturePaths = {
@@ -74,7 +74,7 @@ async function createShell(t, extensions) {
   } })
   root.loader.builtins.shell = {
     inject: ['connection', 'webServer'],
-    apply(ctx) { registerShell(ctx, assetRoot, { fallback: new URL('/hep/', root.webServer.getOrigin()).href }) },
+    apply(ctx) { registerShell(ctx, assetRoot, { fallback: new URL('/hep/', root.webServer.getOrigin()).href }, requiredModules) },
   }
   await root.loader.create({ id: 'web-runtime', name: 'cordis:shell' })
   root.provide('platformContext', { describe: () => ({ programRoot: fileURLToPath(programRoot) }) })
@@ -150,6 +150,33 @@ test('业务管理的就绪状态随智能体和实例路由的装卸变化', as
   assert.equal((await call('agents/business/list')).error.code, 'unavailable')
   await assertReadiness(503, 'degraded')
   assert.equal((await call('instances/list')).ok, true)
+})
+
+test('管理 Profile 缺失或禁用必需条目时拒绝就绪，可选关闭仍被允许', async t => {
+  const { root, url } = await createShell(t, [], ['assistant'])
+  const probe = async (ok, state) => {
+    const response = await fetch(url + '/readyz', { headers: { authorization: 'Bearer fixture' } })
+    const { modules } = await response.json()
+    assert.equal(response.status, ok ? 200 : 503, JSON.stringify(modules))
+    assert.equal(modules.find(row => row.id === 'assistant').state, state)
+    assert.equal(modules.find(row => row.id === 'gateway').state, 'disabled')
+    assert.equal((await fetch(url + '/healthz')).status, 200)
+  }
+  await root.loader.await()
+  await probe(false, 'failed')
+  root.loader.builtins.assistantReady = { inject: ['platformWeb'], apply(ctx) {
+    ctx.platformWeb.register(ctx, 'assistant', async () => ({ ok: true }))
+  } }
+  const id = await root.loader.create({ id: platformModuleEntries.assistant, name: 'cordis:assistantReady', disabled: true })
+  await root.loader.await()
+  await probe(false, 'failed')
+  root.loader.remove(id)
+  const active = await root.loader.create({ id, name: 'cordis:assistantReady' })
+  await root.loader.await()
+  await probe(true, 'ok')
+  root.loader.remove(active)
+  await root.loader.await()
+  await probe(false, 'failed')
 })
 
 for (const [id, entryId] of Object.entries(platformModuleEntries)) {

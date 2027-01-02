@@ -6,6 +6,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import { Readable } from 'node:stream'
 import { inspectBundle, install, type InstallOptions, type InstallReport } from './install.mts'
+import { completeInstallation, freshInstallationPending, transactFreshInstallation } from './installation-fresh.mts'
 import { updateBundle } from './bundle-update.mts'
 import { assertDeveloperEnrollmentComplete, platformDeveloper, withPlatformAccountChangesPaused } from '../../host/hep-context/contracts/platform-account-store.ts'
 import { readUpdateActivity } from './update.mts'
@@ -26,7 +27,7 @@ import { installationDiskBudget, verifyRequestedPorts } from './installation-pre
 import { assertNoUnboundPersonalWorktrees } from './installation-repositories.mts'
 import { assertPluginReleaseHistory } from './plugin-release-media.mts'
 import { loadEnvironment } from '../../host/hep-context/contracts/environment.ts'
-import { readInstallationRepositoryDraft, retireBootstrapRepositoryDraft } from './bootstrap/repository-draft.ts'
+import { readInstallationRepositoryDraft } from './bootstrap/repository-draft.ts'
 import { DEFAULT_PLATFORM_PORT } from '../../host/hep-context/contracts/environment-schema.ts'
 import { processBirth } from '../../host/hep-context/contracts/platform-entry.ts'
 
@@ -486,7 +487,10 @@ async function applyReplacement(transaction: Transaction, path: string, installa
     const workspaceId = `workspace-${randomUUID()}`
     transaction.replacement = { stamp: requiredDirectoryStamp(root), workspaceId }
     checkpoint(transaction, path, 'installing')
-    try { transaction.installed = install({ ...installation, deferTargetCleanup: true, freshWorkspaceId: workspaceId }) }
+    try {
+      transaction.installed = await completeInstallation(installation,
+        install({ ...installation, deferTargetCleanup: true, freshWorkspaceId: workspaceId }))
+    }
     catch (error) {
       const retained = preserveUnrecordedReplacement(transaction, path, installation)
       if (retained) throw new Error(`${error}；未登记的替换文件已保留在 ${retained}`, { cause: error })
@@ -747,27 +751,47 @@ async function freshInstallation(options: EngineOptions, root: string) {
     if (options.canonical) readInstallationRepositoryDraft()
     return install(options)
   }
-  const { manifest } = inspectBundle(options)
+  inspectBundle(options)
   const manifestPath = join(options.bundleRoot, bundlePaths.manifest)
   const frozen = sha256File(manifestPath)
   const launcherRunning = installationLauncherRunning()
   const draft = await selectFreshInstallationRepositories(options, launcherRunning)
   if (!launcherRunning()) throw new Error('离线安装入口已退出，未执行安装')
   mkdirSync(dirname(root), { recursive: true })
-  return lock(root, false, async () => {
+  const inputs = { ...options, privateZipMedia: privateZipMedia(resolve(options.bundleRoot)) }
+  const verify = () => {
     if (existsSync(path) || existsSync(installationRecord(options.prefix)) || sha256File(manifestPath) !== frozen
       || draft && readInstallationRepositoryDraft().revision !== draft.revision) {
       throw new Error('新装目标、介质或 Git 仓库配置已变化，请重新执行安装')
     }
     if (!launcherRunning()) throw new Error('离线安装入口已退出，未执行安装')
-    const report = install({ ...options, initialRepositories: draft?.repositories,
-      privateZipMedia: privateZipMedia(resolve(options.bundleRoot)) })
-    if (draft?.revision) {
-      try { retireBootstrapRepositoryDraft(draft.revision) }
-      catch { console.warn('安装已完成，Git 仓库配置草稿无法清理，请检查文件权限。') }
-    }
-    return report
+  }
+  if (!options.canonical) return lock(root, false, async () => {
+    verify()
+    return completeInstallation(inputs, install(inputs))
   })
+  return transactFreshInstallation(root, inputs, frozen, false, verify, draft?.revision && draft.repositories ? draft : undefined)
+}
+
+function resumeInterruptedFreshInstallation(options: EngineOptions, root: string, manifestPath: string) {
+  if (options.overwrite || options.configureGit) throw new InstallUsageError('新装续跑沿用原安装的 Git 配置与目标')
+  const frozen = sha256File(manifestPath)
+  const launcherRunning = installationLauncherRunning()
+  return transactFreshInstallation(root, { ...options, privateZipMedia: privateZipMedia(resolve(options.bundleRoot)) }, frozen, true, () => {
+    if (!launcherRunning()) throw new Error('离线安装入口已退出，未执行安装')
+    if (sha256File(manifestPath) !== frozen) throw new Error('安装介质在续跑前变化')
+  })
+}
+
+async function existingInstallation(options: EngineOptions, root: string, manifestPath: string) {
+  const prompt = process.stdin.isTTY && process.stdout.isTTY
+  const confirmed = options.overwrite && options.overwrite !== 'ask' && options.yes
+  if (!options.resume && !options.dryRun && !prompt && !confirmed) throw new InstallUsageError('已有安装；非交互环境须指定 --overwrite backup|purge --yes')
+  if (!options.resume) requireInstalledPlatformGeneration(resolve(options.prefix), resolve(options.dataRoot))
+  const verified = verifyMedia(options)
+  return options.resume
+    ? resumeOverwrite(options, root, sha256File(manifestPath), verified.report)
+    : overwriteInstallation(options, root, sha256File(manifestPath), verified)
 }
 
 export async function installDeployment(options: EngineOptions) {
@@ -778,19 +802,16 @@ export async function installDeployment(options: EngineOptions) {
     assertFullOfflineManifest(incoming)
   }
   const root = workspaceTargets(incoming, options.prefix, options.dataRoot)?.root ?? options.prefix
+  if (options.resume && !options.update && freshInstallationPending(root)) {
+    return resumeInterruptedFreshInstallation(options, root, manifestPath)
+  }
   const fresh = !options.update && !options.resume && !existsSync(installationRecord(options.prefix))
   if (options.configureGit && (!options.canonical || !fresh)) throw new InstallUsageError('--configure-git 适用于离线介质全新安装')
   if (options.update) {
     if (options.overwrite) throw new InstallUsageError('--update 与 --overwrite 分开使用')
     return updateBundle(options)
   }
-  if (fresh) return freshInstallation(options, root)
-  const prompt = process.stdin.isTTY && process.stdout.isTTY
-  const confirmed = options.overwrite && options.overwrite !== 'ask' && options.yes
-  if (!options.resume && !options.dryRun && !prompt && !confirmed) throw new InstallUsageError('已有安装；非交互环境须指定 --overwrite backup|purge --yes')
-  if (!options.resume) requireInstalledPlatformGeneration(resolve(options.prefix), resolve(options.dataRoot))
-  const verified = verifyMedia(options), packageSha256 = sha256File(manifestPath)
-  return options.resume ? resumeOverwrite(options, root, packageSha256, verified.report) : overwriteInstallation(options, root, packageSha256, verified)
+  return fresh ? freshInstallation(options, root) : existingInstallation(options, root, manifestPath)
 }
 
 type DeploymentInstallReport = Awaited<ReturnType<typeof installDeployment>>

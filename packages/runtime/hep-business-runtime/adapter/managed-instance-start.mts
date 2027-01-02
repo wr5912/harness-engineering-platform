@@ -4,7 +4,7 @@ import { redactText } from '../../../host/hep-context/contracts/redaction.ts'
 import { registerStartedBusinessInstance } from './business.ts'
 import { InstanceRegistry } from './evaluation-workspace.mts'
 import { composeProcessEnvironment } from '../../../host/hep-context/contracts/docker-process-environment.ts'
-import { webComposeArgs, webComposeStartTimeoutMs } from './instance-compose.mts'
+import { webComposeArgs, instanceComposeStartTimeoutMs } from './instance-compose.mts'
 import { composeArguments, ExecutionError } from './instance-execution.mts'
 import startupPolicy from './instance-startup.json' with { type: 'json' }
 import { runManagedInstanceWorker, type ManagedInstanceWorkerRequest } from './managed-instance-cli.mts'
@@ -55,7 +55,7 @@ function failLaunch(report: Json, message: string): never {
 }
 
 async function startCompose(target: SwitchTarget, environment: NodeJS.ProcessEnv, signal: AbortSignal) {
-  const commands = [{ args: ['config', '--quiet'], timeout: 120 }, { args: webComposeArgs(), timeout: webComposeStartTimeoutMs / 1000 }]
+  const commands = [{ args: ['config', '--quiet'], timeout: 120 }, { args: webComposeArgs(), timeout: instanceComposeStartTimeoutMs / 1000 }]
   const env = composeProcessEnvironment(environment)
   for (const { args, timeout } of commands) {
     const result = await runCancellableProcess(['docker', ...composeArguments(target, args)], { signal, env, timeout })

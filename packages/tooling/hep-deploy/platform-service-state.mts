@@ -99,10 +99,15 @@ export async function stopPlatformProcess(state: PlatformServiceState, signal: '
   }
 }
 
-export function waitForPlatformModuleReadiness(state: PlatformServiceState, timeoutMs?: number): Promise<void> {
+export function waitForPlatformModuleReadiness(state: PlatformServiceState, timeoutMs?: number, options?: { waitForListener: boolean }): Promise<void> {
   return waitForPlatformModules(state.url, () => {
     const current = managedState(state.dataRoot, state.programRoot)
-    if (current?.pid !== state.pid || current.birth !== state.birth || current.url !== state.url
-      || !ownsPort(state.pid, state.host, state.port)) throw new Error('核对模块就绪时受管平台进程或监听地址已变化')
+    if (current?.pid !== state.pid || current.birth !== state.birth || current.url !== state.url) {
+      throw new Error('核对模块就绪时受管平台进程已退出或地址已变化')
+    }
+    const listeners = listeningSockets(state.host, state.port)
+    if ([...listenerOwners(state.pid, state.birth, listeners)].length) return
+    if (options?.waitForListener && !listeners.size) return false
+    throw new Error('核对模块就绪时监听不属于当前平台进程')
   }, timeoutMs)
 }
