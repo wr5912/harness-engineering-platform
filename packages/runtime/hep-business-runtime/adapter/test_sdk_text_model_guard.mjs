@@ -131,7 +131,7 @@ function localControlRoot(root) {
 
 async function controlledSdkFixture(t, native, { registeredKind, configuredKind } = {}) {
   const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
-  const anchor = fileURLToPath(new URL(`../../../.hep/state/deploy-platform-assets/${arch}/dsh/apps/cli/package.json`, import.meta.url))
+  const anchor = fileURLToPath(new URL(`../../../../.hep/state/deploy-platform-assets/${arch}/dsh/apps/cli/package.json`, import.meta.url))
   const dshBin = resolve(anchor, '../lib/bin.js')
   if (!existsSync(dshBin)) { t.skip('工作区缺少锁定 DSH'); return }
   const root = mkdtempSync(join(tmpdir(), 'hep-sdk-model-guard-'))
@@ -162,10 +162,9 @@ async function controlledSdkFixture(t, native, { registeredKind, configuredKind 
   const basePatch = fileURLToPath(new URL('./sdk-profile.patch.yml', import.meta.url))
   const presetId = 'fixture-sdk'
   writeFileSync(patch, JSON.stringify([
+    { id: 'agent-preset-registry', config: { default: presetId } },
     { insert: [
-      { id: 'preset-fixture-sdk', name: '@deepseek-ai/dsh-agent-preset', config: { id: presetId, plugins: [
-        { id: 'agent-instructions', name: '@deepseek-ai/dsh-agent-instructions', config: { maxBytes: 65_536 } },
-      ] } },
+      { id: 'preset-fixture-sdk', name: '@deepseek-ai/dsh-agent-preset', config: { id: presetId, plugins: [] } },
       { id: 'harness-sdk-preset', name: new URL('./sdk-preset.mts', import.meta.url).href, config: { presetId } },
     ] },
     { id: 'llm-deepseek', config: { baseURL: `http://127.0.0.1:${model.address().port}`, apiKeyEnv: 'DEEPSEEK_API_KEY' } },

@@ -11,7 +11,7 @@ import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { nativeImagePlatform } from '../../../../runtime/hep-business-runtime/adapter/image-identity.mts'
-import { webComposeStartTimeoutMs } from '../../../../runtime/hep-business-runtime/adapter/instance-compose.mts'
+import { instanceComposeStartTimeoutMs } from '../../../../runtime/hep-business-runtime/adapter/instance-compose.mts'
 import { expectedImage, inspectImage, verifySharedRuntimeImage } from '../../image.mts'
 import { platformEnvPath, setEnvironment } from '../../../../host/hep-context/contracts/environment.ts'
 import { checkSystemdStartup, insideService, managedState, ownsPort, systemdUserEnvironment, workspaceAutostartService } from '../../platform-lifecycle.mts'
@@ -182,7 +182,7 @@ test('systemd 自动恢复平台，已运行 DSH 实例保持原进程', async t
     }
   `], waitMs + 15_000), '核对隔离 DSH 就绪')
   const instanceStarted = performance.now()
-  requireInstanceReady(webComposeStartTimeoutMs)
+  requireInstanceReady(instanceComposeStartTimeoutMs)
   t.diagnostic(`隔离 DSH 首次就绪 ${Math.round(performance.now() - instanceStarted)} ms`)
   const before = instanceState()
   assert.equal(before.Running, true)
