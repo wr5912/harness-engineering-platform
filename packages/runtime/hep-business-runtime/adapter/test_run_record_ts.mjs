@@ -6,19 +6,18 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
 import { pathToFileURL } from 'node:url'
-import { currentHarnessContractPath } from '../../../host/hep-assets/contracts/business-asset-contract.ts'
-import { declaredBusinessAgentsRoot } from '../../../host/hep-context/contracts/workspace.ts'
+import { writeNativeHarnessFixture } from '../../../../tests/support/business-workspace.mjs'
 import { candidateDigest, digest, externalTreeDigest, sortedJson, validateEvidenceRef } from './run-record-files.mts'
 import { assertDirectModelAvailable, modelPolicy } from './run-record-policy.mts'
 
 const program = resolve(import.meta.dirname, '../../../..')
 const cli = join(import.meta.dirname, 'run-record.mts')
-const adjacentData = join(program, '../manager-workspace/harness-engineering-platform-data')
-const business = declaredBusinessAgentsRoot(process.env.HARNESS_ASSET_ROOT ?? adjacentData) ?? join(adjacentData, '../business-agents')
-const nativeHarnessSchema = join(business, currentHarnessContractPath)
 const read = path => JSON.parse(readFileSync(path, 'utf8'))
 const runId = () => 'run-' + randomUUID()
-const source = 'business:zz-test-run'
+const agentId = 'zz-test-run'
+const source = `business:${agentId}`
+const profile = 'web'
+const pluginDirectory = `dsh-home/profiles/${profile}/harness-bundle/plugins`
 const caseId = 'U-BASIC-001'
 const init = ['init', '--source', source, '--case', caseId, '--executor', 'browser', '--review-mode', 'none']
 
@@ -39,13 +38,13 @@ function commitFixture(root) {
   git(root, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture')
 }
 
-function fixture(t) {
+function fixture(t, { withPlugins = true } = {}) {
   const temporary = mkdtempSync(join(tmpdir(), 'hep-run-record-'))
   t.after(() => rmSync(temporary, { recursive: true, force: true }))
   const data = join(temporary, 'data'), business = join(temporary, 'business-agents'), service = join(temporary, 'service')
-  const agent = join(business, 'agents', 'zz-test-run')
+  const agent = join(business, 'agents', agentId)
   mkdirSync(service)
-  for (const child of ['platform', 'runtime', 'node_modules']) symlinkSync(join(program, child), join(service, child), 'dir')
+  symlinkSync(join(program, 'node_modules'), join(service, 'node_modules'), 'dir')
   for (const child of ['package.json', 'evaluation-io.mts', 'instance-io.mts']) {
     const name = 'apps/cli/' + child
     write(service, name, readFileSync(join(program, name)))
@@ -53,15 +52,11 @@ function fixture(t) {
   write(data, 'workspace.json', JSON.stringify({ schemaVersion: 1, id: 'workspace-' + randomUUID() }))
   write(data, '.gitignore', '.hep/state/\nevolution/runs/\n')
   write(data, 'config/repositories.json', JSON.stringify({ repositories: [{ id: 'business-agents', path: business }] }))
-  write(business, 'manifest.yaml', 'agents:\n- agent_id: zz-test-run\n  path: agents/zz-test-run\n  status: active\n')
+  write(business, 'manifest.yaml', `agents:\n- agent_id: ${agentId}\n  path: agents/${agentId}\n  status: active\n`)
   write(agent, 'evaluation.md', '# 评测\n\n#### U-BASIC-001 固定输入\n\n**用户输入**\n\n> 原始问题\n\n**预期**\n\n原始回答\n')
-  write(agent, 'harness.yaml', "schema_version: '1.0'\nagent:\n  id: zz-test-run\nloadable_assets:\n  workspace: dsh/workspace\n  preset_root: dsh/presets\n  managed_root: dsh/managed\n  preset_id: zz-test-run\n  preset_file: zz-test-run/agent.cordis.yml\n  profile_patch: dsh/managed/agent.patch.yml\ncredential_environment_keys: []\nrole_instructions:\n  zz-test-run: dsh/workspace/AGENTS.md\n")
-  write(agent, 'dsh/workspace/AGENTS.md', '测试来源说明。\n')
-  write(agent, 'dsh/workspace/.env', '# DSH Bootstrap environment is supplied only by the invoking container environment.\n')
-  write(agent, 'dsh/presets/zz-test-run/agent.cordis.yml', '[]\n')
-  write(agent, 'dsh/managed/agent.patch.yml', '[]\n')
+  writeNativeHarnessFixture(business, agent, agentId, { profile, credentialEnvironmentKeys: [] })
   const role = '# 原始本地声明\r\nruntime_capabilities:\r\n  local_tools: []\r\n  local_model_routes: []\r\n'
-  write(agent, 'dsh/managed/role-tool-matrix.yaml', role)
+  if (withPlugins) write(agent, join(pluginDirectory, 'role-tool-matrix.yaml'), role)
   commitFixture(data)
   commitFixture(business)
   const environment = { ...process.env, HEP_ROOT: program, HARNESS_PROGRAM_ROOT: program, HEP_DATA_ROOT: data, HARNESS_ASSET_ROOT: data,
@@ -200,7 +195,7 @@ test('Run CLI freezes original bytes, validates evidence, serializes repeated tr
     assert.equal(Object.hasOwn(frozen.evaluation_implementation, file), false, file)
   }
   assert.equal(frozen.candidate_sha256, candidateDigest(fx.agent, ['variants']))
-  assert.deepEqual(frozen.harness_trees.managed, externalTreeDigest(join(fx.agent, 'dsh/managed')))
+  assert.deepEqual(frozen.harness_trees.managed, externalTreeDigest(join(fx.agent, pluginDirectory)))
   assert.match(fx.call(['record', '--run', id, '-'], JSON.stringify(trial(id))).stderr, /material evidence/)
   write(run, 'evidence/receipt.txt', '固定业务证据\n')
   const attempts = await Promise.all(Array.from({ length: 2 }, () => fx.parallel(['record', '--run', id, '-'], JSON.stringify(trial(id)))))
@@ -219,22 +214,8 @@ test('Run CLI freezes original bytes, validates evidence, serializes repeated tr
   assert.match(fx.call(['record', '--run', id, '-'], JSON.stringify(trial(id, { trial_id: 'later' }))).stderr, /finalized Run/)
 })
 
-test('原生 Harness 可省略项目种子及自定义插件，Run 仍冻结实际来源和外部输入',
-  { skip: !existsSync(nativeHarnessSchema) && '该跨仓回归需要检出业务仓资产合同' }, t => {
-  const fx = fixture(t), id = runId(), run = fx.directory(id)
-  const profile = 'dsh-home/profiles/web', bundle = profile + '/harness-bundle'
-  rmSync(join(fx.agent, 'dsh'), { recursive: true })
-  write(dirname(dirname(fx.agent)), currentHarnessContractPath, readFileSync(nativeHarnessSchema))
-  write(fx.agent, 'harness.yaml', "schema_version: '3.0'\nagent: {id: zz-test-run}\nloadable_assets: {home: dsh-home, profile: web, preset_id: zz-test-run}\n")
-  write(fx.agent, 'dsh-home/AGENTS.md', '原生评测。\n')
-  const name = 'zz-test-run-bundle'
-  write(fx.agent, profile + '/package.json', JSON.stringify({ dependencies: { [name]: 'link:./harness-bundle' },
-    dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', name] } } }))
-  write(fx.agent, bundle + '/package.json', JSON.stringify({ name, dsh: { bundle: { patch: './cordis.patch.yml' } } }))
-  write(fx.agent, bundle + '/cordis.patch.yml', '- insert:\n    - id: preset-run\n      name: "@deepseek-ai/dsh-agent-preset"\n      config: {id: zz-test-run}\n')
-  for (const path of [profile + '/cordis.patch.yml', bundle + '/presets/zz-test-run/agent.cordis.yml']) {
-    write(fx.agent, path, '[]\n')
-  }
+test('原生 Harness 可省略项目种子及自定义插件，Run 仍冻结实际来源和外部输入', t => {
+  const fx = fixture(t, { withPlugins: false }), id = runId(), run = fx.directory(id)
   const withoutPlugins = runId(), emptyRun = fx.directory(withoutPlugins)
   assert.equal(fx.ok(...init, '--run-id', withoutPlugins), withoutPlugins)
   const empty = read(join(emptyRun, 'inputs.lock.json')).harness_trees
@@ -243,9 +224,9 @@ test('原生 Harness 可省略项目种子及自定义插件，Run 仍冻结实�
   assert.equal(fx.ok('finalize', '--run', withoutPlugins, '--status', 'failed'), withoutPlugins)
   assert.equal(read(join(emptyRun, 'summary.json')).source_verification.status, 'matched')
 
-  write(fx.agent, bundle + '/plugins/role-tool-matrix.yaml', fx.role)
+  write(fx.agent, join(pluginDirectory, 'role-tool-matrix.yaml'), fx.role)
   const fixtureBytes = '{"mode":"mock-replay"}\n'
-  write(fx.agent, bundle + '/plugins/compute-workflow/fixtures.json', fixtureBytes)
+  write(fx.agent, join(pluginDirectory, 'compute-workflow/fixtures.json'), fixtureBytes)
 
   assert.equal(fx.ok(...init, '--run-id', id), id)
   const frozen = read(join(run, 'inputs.lock.json'))
@@ -301,7 +282,7 @@ test('preallocated identity and source mutation never overwrite or falsely pass 
   assert.match(attempts.find(result => result.status !== 0).error, /EEXIST/)
   write(run, 'evidence/receipt.txt', '开始执行时的证据\n')
   assert.equal(fx.call(['record', '--run', id, '-'], JSON.stringify(trial(id))).status, 0)
-  write(fx.agent, 'dsh/workspace/AGENTS.md', '来源在执行期间变化。\n')
+  write(fx.agent, 'dsh-home/AGENTS.md', '来源在执行期间变化。\n')
   assert.equal(fx.ok('finalize', '--run', id, '--status', 'completed'), id)
   assert.equal(JSON.parse(fx.ok('show', '--run', id)).manifest.status, 'failed')
   assert.equal(read(join(run, 'summary.json')).effective_verdict, 'inconclusive')
@@ -345,8 +326,8 @@ test('API Run freezes an independent model policy and rejects stale preview hash
 
 test('Run 初始化使用本批 H05 冷入口冻结受控构建审读证据', t => {
   const fx = fixture(t)
-  const entry = 'dsh/managed/review-fixture.ts', output = 'dsh/managed/review-fixture.mjs'
-  const otherEntry = 'dsh/managed/review-other.ts'
+  const entry = join(pluginDirectory, 'review-fixture.ts'), output = join(pluginDirectory, 'review-fixture.mjs')
+  const otherEntry = join(pluginDirectory, 'review-other.ts')
   const sourceText = 'export const reviewFixture: string = "固定审读正文"\n'
   write(fx.agent, entry, sourceText)
   write(fx.agent, otherEntry, 'export const otherFixture: number = 42\n')
@@ -408,7 +389,7 @@ test('Run 初始化使用本批 H05 冷入口冻结受控构建审读证据', t 
     assert.equal(existsSync(fx.directory(bad)), false)
   }
   const harness = readFileSync(join(fx.agent, 'harness.yaml'), 'utf8')
-  write(fx.agent, 'harness.yaml', harness.replace(`  ${entry}:`, '  dsh/managed/misnamed.ts:'))
+  write(fx.agent, 'harness.yaml', harness.replace(`  ${entry}:`, `  ${join(pluginDirectory, 'misnamed.ts')}:`))
   reject(/受控构建审读声明格式无效/)
   write(fx.agent, 'harness.yaml', harness)
   write(fx.agent, output, 'export const stale = true\n')
