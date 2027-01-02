@@ -1,8 +1,9 @@
 import { existsSync, lstatSync, readFileSync, readdirSync, readlinkSync, realpathSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { workspaceLocalPath } from '@harness-engineering-platform/hep-context/paths'
+import { postgresRunReferences } from '@harness-engineering-platform/hep-persistence-postgres/evaluation-references'
 
-export { postgresRunReferences } from '@harness-engineering-platform/hep-persistence-postgres/evaluation-references'
+export { postgresRunReferences }
 
 const runMetadata = /^(?:run|manifest|summary|artifacts|execution|inputs\.lock)\.(?:json|ya?ml)$/
 const isDirectory = (path: string) => existsSync(path) && realpathSync(path) === path && lstatSync(path).isDirectory()
@@ -68,6 +69,10 @@ export function releaseLocks(programRoot: string, controlRoot?: string) {
   return paths.map(lockText).filter((source): source is string => source !== undefined)
 }
 
+export async function releaseAndRunReferences(programRoot: string, dataRoot: string, controlRoot?: string) {
+  return [...releaseLocks(programRoot, controlRoot), ...runReferences(dataRoot), ...await postgresRunReferences(programRoot, dataRoot)]
+}
+
 export function runtimeSelections(dataRoot: string) {
   const text = lockText(workspaceLocalPath(dataRoot, 'artifacts', 'runtime-images', 'registry.json'))
   if (!text) return []
@@ -79,4 +84,8 @@ export function runtimeSelections(dataRoot: string) {
 
 export function mentions(documents: string[], identifiers: string[]) {
   return identifiers.some(id => id && documents.some(document => document.includes(id) || document.includes(encodeURI(id))))
+}
+
+export function mentionsImage(documents: string[], id: string, tags: string[] = [], digests: string[] = []) {
+  return mentions(documents, [id, id.replace(/^sha256:/, ''), ...tags, ...digests])
 }

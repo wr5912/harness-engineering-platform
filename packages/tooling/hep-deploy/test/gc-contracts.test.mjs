@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import childProcess, { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync,
+import fs, { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync,
   symlinkSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -38,6 +38,52 @@ function gcRecordPath(root, key) {
   return join(root, workspaceDirectoryLayout(root).gc.receiptDirectories.workspace,
     'record-' + createHash('sha256').update(key).digest('hex') + '.json')
 }
+
+test('临时回收不锁住其他暂存分配，删除前重验后加的保留引用', t => {
+  const { controlRoot: root } = fixture(t)
+  const removable = allocateCommandTemporaryDirectory(root, root, process.pid)
+  const retained = allocateCommandTemporaryDirectory(root, root, process.pid)
+  for (const path of [removable, retained]) trackGcDirectory(root, relative(root, path), { state: 'terminal', references: [] })
+  const now = Date.now() + 30 * 86_400_000
+  let created, scans = 0
+  const result = cleanTmp(root, { apply: true, now, inspectOccupancy: () => {
+    if (++scans === 1) {
+      assert.equal(cleanTmp(root, { apply: true, now }).skipped, 'running')
+      created = allocateCommandTemporaryDirectory(root, root, process.pid)
+    }
+    if (scans === 2) trackGcDirectory(root, relative(root, retained), { state: 'active', references: ['retained'] })
+    return () => false
+  } })
+  assert.deepEqual(result.failed, [])
+  assert.deepEqual(result.removed, [relative(root, removable)])
+  assert.ok(existsSync(created) && existsSync(retained))
+  assert.ok(result.skipped.includes(relative(root, retained)))
+})
+
+test('GC 重试临时不可读的进程句柄，持续无法核实时停止', t => {
+  const { controlRoot: root } = fixture(t)
+  const list = fs.readdirSync
+  const descriptorPath = `/proc/${process.pid}/fd`
+  let attempts = 0, persistent = false
+  const mock = t.mock.method(fs, 'readdirSync', (path, ...args) => {
+    if (path === descriptorPath && (++attempts === 1 || persistent)) {
+      throw Object.assign(Error('无法读进程句柄'), { code: 'EACCES' })
+    }
+    return list(path, ...args)
+  })
+  syncBuiltinESMExports()
+  try {
+    const inspect = () => inspectStorageReferences(root, 'workspace', { docker: () => '' })
+    assert.doesNotThrow(inspect)
+    assert.equal(attempts, 2)
+    persistent = true
+    assert.throws(inspect, { code: 'EACCES' })
+    assert.equal(attempts, 5)
+  } finally {
+    mock.mock.restore()
+    syncBuiltinESMExports()
+  }
+})
 
 function relocatedTask(t) {
   const { controlRoot: root, dataRoot } = fixture(t)

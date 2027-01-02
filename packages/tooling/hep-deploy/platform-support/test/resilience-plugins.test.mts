@@ -106,7 +106,7 @@ test('私有业务实例停用缺依赖的可选插件，保留其余插件及�
         if (registration) {
           assert.equal(registration.workspace_id, workspace)
           assert.match(registration.instance_id, /^[a-f0-9]{32}$/)
-          checked(instance(['delete', target, '--evaluation-cleanup', '--expected-instance-id', registration.instance_id], 125_000), '清理隔离实例及派生卷')
+          checked(instance(['delete', target, '--evaluation-cleanup', '--expected-instance-id', registration.instance_id]), '清理隔离实例及派生卷')
         }
         assert.equal(scopedContainers(target), '', '本次容器必须已清理')
       }

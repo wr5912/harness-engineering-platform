@@ -4,9 +4,9 @@ import { createRequire } from 'node:module'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { BUSINESS_RUNTIME_STATE_DIRECTORY, BUSINESS_TRANSPORT_HEADER, BUSINESS_TRANSPORT_VERSION, isUnrestrictedBusinessAccess, type BusinessAccessProtocol, type BusinessGatewayConfig, type BusinessGatewayInstance, type InstanceProviderBindings, type OperationRule } from '../../../host/hep-business-control/contracts/contract.ts'
-import { gatewayHttps, gatewayInstanceAccessUrl, validAccessProtocol } from '../../../host/hep-business-control/contracts/gateway-https.ts'
+import { gatewayHttps, gatewayInstanceAccessUrl, instanceAccessProtocol } from '../../../host/hep-business-control/contracts/gateway-https.ts'
 import { createBusinessRuntimePatch } from '../contracts/boot.ts'
-import { businessProviderBindingDigest } from '../../../host/hep-business-control/contracts/configuration.ts'
+import { businessProviderBindingDigest, validateCoordinatorOrigin } from '../../../host/hep-business-control/contracts/configuration.ts'
 import { platformGroupUrl } from '../../../host/hep-mcp/contracts/platform-links.ts'
 import { businessGatewayEntry, effectiveBusinessAccess } from '@harness-engineering-platform/hep-instances/business-access'
 import { platformEntryProjectionPath, preparePlatformEntryProjection } from '../../../host/hep-context/contracts/platform-entry.ts'
@@ -226,13 +226,13 @@ export function businessSourceDigest({ optionalManaged, ...paths }: BusinessSour
 
 /** 启动配置只定位程序、事实源和受信通道，不复制授权规则或连接清单。 */
 export function readBusinessLaunchConfig(file: string, target?: BusinessTarget): BusinessLaunchConfig {
-  const saved = effectiveBusinessAccess(dirname(dirname(file)), JSON.parse(readFileSync(file, 'utf8'))) as BusinessLaunchConfig & { gateway?: { publicOrigin?: string; sharedSecretFile?: string } }
+  const saved = effectiveBusinessAccess(dirname(dirname(file)), JSON.parse(readFileSync(file, 'utf8'))) as BusinessLaunchConfig & { gateway?: Partial<BusinessGatewayConfig> }
   // 平台以业务访问配置作为唯一可编辑来源；历史独立 launch 文件仍可用于既有实例。
   const assetRoot = dirname(dirname(file)), secretFile = saved.gateway?.sharedSecretFile
   const config: BusinessLaunchConfig = saved.gateway ? {
     assetRoot,
     sharedSecretFile: typeof secretFile === 'string' && !isAbsolute(secretFile) ? resolve(assetRoot, secretFile) : secretFile!,
-    coordinatorOrigin: saved.gateway.publicOrigin!, pluginRoot: join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin'),
+    coordinatorOrigin: saved.gateway.coordinatorOrigin ?? saved.gateway.publicOrigin!, pluginRoot: join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin'),
   } : saved
   for (const key of ['assetRoot'] as const) {
     const path = config[key]
@@ -245,9 +245,7 @@ export function readBusinessLaunchConfig(file: string, target?: BusinessTarget):
   const unrestricted = isUnrestrictedBusinessAccess(modes)
   if (!access.enabled && (!unrestricted || modes.accessMode !== 'anonymous')) throw new Error('业务访问配置尚未启用')
   if (!unrestricted) validateSigningKey(config)
-  const origin = new URL(config.coordinatorOrigin)
-  if (!['http:', 'https:'].includes(origin.protocol) || origin.username || origin.password || origin.pathname !== '/' || origin.search || origin.hash) throw new Error('协调器必须使用不含路径和凭据的 HTTP 来源地址')
-  if (['127.0.0.1', 'localhost', '[::1]'].includes(origin.hostname)) throw new Error('bridge 容器不能使用宿主回环地址访问协调器；请配置可达宿主地址')
+  validateCoordinatorOrigin(config.coordinatorOrigin)
   const pluginRoot = config.pluginRoot ?? join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin')
   if (!isAbsolute(pluginRoot) || !existsSync(pluginRoot) || !statSync(pluginRoot).isDirectory() || realpathSync(pluginRoot) !== pluginRoot) throw new Error('业务插件根路径无效')
   const fixed = verifiedRuntimeBundleRoot(config.assetRoot, target?.runtimeBundle)
@@ -306,11 +304,7 @@ function assertLaunchMode(previous: string | undefined, desired: string | undefi
 }
 
 function launchAccessProtocol(gateway?: Partial<BusinessGatewayConfig>, selected?: BusinessGatewayInstance, target?: Partial<BusinessTarget>) {
-  const saved = (selected || target?.startupModes) ? selected?.accessProtocol ?? target?.startupModes?.access_protocol ?? 'http' : undefined
-  const protocol = saved ?? target?.accessProtocol ?? 'http'
-  if (!validAccessProtocol(protocol) || target?.accessProtocol && protocol !== target.accessProtocol) {
-    throw new Error('既有业务实例不能切换访问协议')
-  }
+  const protocol = instanceAccessProtocol(selected, target?.startupModes, target?.accessProtocol)
   if (protocol === 'https-only' && !gatewayHttps(gateway?.https)) throw new Error('业务网关未配置固定 IP 和 HTTPS 签发方式')
   return protocol
 }
@@ -338,7 +332,7 @@ function businessLaunchModes(access: any, target?: Partial<BusinessTarget>) {
 
 function readRuntimeBusinessAccess(assetRoot: string) {
   const config = JSON.parse(readFileSync(join(assetRoot, 'config/business-access.json'), 'utf8'))
-  return postgresInstanceRegistry(defaultProgramRoot()) ? effectiveBusinessAccess(assetRoot, config) : config
+  return effectiveBusinessAccess(assetRoot, config, { recoverInstances: postgresInstanceRegistry(defaultProgramRoot()) })
 }
 
 /** 只修改受控启动文件中的提供方绑定、运行代次和启动认证挂载。 */
@@ -621,9 +615,9 @@ function projectBusinessMcpLinks(assetRoot: string, value: any): any {
 }
 
 function businessWebUrl(config: BusinessLaunchConfig, input: BusinessRenderInput, gateway: Partial<BusinessGatewayConfig> | undefined,
-  protocol: BusinessAccessProtocol, basePath: string) {
-  if (protocol === 'http') return new URL(basePath, config.coordinatorOrigin).href
-  return gatewayInstanceAccessUrl({ ...gateway, publicOrigin: config.coordinatorOrigin },
+  protocol: BusinessAccessProtocol) {
+  if (gateway?.coordinatorOrigin && !gateway.publicOrigin) throw new Error('业务网关缺少浏览器公开来源')
+  return gatewayInstanceAccessUrl({ publicOrigin: gateway?.publicOrigin ?? config.coordinatorOrigin, https: gateway?.https },
     { agentId: input.agentId, instanceId: input.name, accessProtocol: protocol })
 }
 
@@ -678,7 +672,7 @@ export function renderBusinessInstance(config: BusinessLaunchConfig, input: Busi
   const patch = [
     { id: 'webserver', config: { host: '0.0.0.0', port: input.port, compression: 'gzip', compressionLevel: 1, compressionThresholdBytes: 1024 } },
     ...connectionPatches,
-    { id: 'web-runtime', config: { publicUrl: businessWebUrl(config, input, access.gateway, modes.accessProtocol, businessBasePath) } },
+    { id: 'web-runtime', config: { publicUrl: businessWebUrl(config, input, access.gateway, modes.accessProtocol) } },
     ...(manager ? [{ id: manager.id, disabled: true }] : []),
     ...createBusinessRuntimePatch(runtimeConfig, `${containerPlugin}/${runtimeEntry}`,
       needsCompatibilityManager ? `${containerPlugin}/business/mcp-manager.js` : undefined, managerConfig),

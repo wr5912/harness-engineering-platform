@@ -293,9 +293,11 @@ function gatewayOrigins(assetRoot: string, config: BusinessGatewayConfig) {
 
 const cookieValue = (req: IncomingMessage, name: string) => req.headers.cookie?.split(';').map(part => part.trim()).find(part => part.startsWith(`${name}=`))?.slice(name.length + 1)
 const sessionBase = (selected?: BusinessGatewayInstance) => selected && namedLogin(selected) ? `/agents/${selected.agentId}/instances/${selected.instanceId}/` : '/'
-const sessionCookie = (base: string) => base === '/' ? 'harness-business' : 'harness-business-instance'
-const browserSessionId = (req: IncomingMessage, selected?: BusinessGatewayInstance) => cookieValue(req, sessionCookie(sessionBase(selected)))
-const requestScheme = (req: IncomingMessage, forwarded: 'http' | 'https' | undefined) => forwarded ?? ((req.socket as TLSSocket).encrypted ? 'https' : 'http')
+function sessionCookie(base: string, origin: URL) {
+  const name = base === '/' ? 'harness-business' : 'harness-business-instance'
+  if (origin.protocol !== 'https:') return name
+  return (base === '/' ? '__Host-' : '__Secure-') + name
+}
 
 type GatewayRequestOptions = ReturnType<typeof gatewayOrigins> & ReturnType<typeof gatewayRouteReader> & {
   assetRoot: string
@@ -307,7 +309,7 @@ type GatewayRequestOptions = ReturnType<typeof gatewayOrigins> & ReturnType<type
   compositionResults?: () => ReadCompositionResult | undefined
 }
 
-type GatewayBrowserSession = { headers: Record<string, string | undefined>; expiresAt: number; base: string; revision: string }
+type GatewayBrowserSession = { headers: Record<string, string | undefined>; expiresAt: number; base: string; origin: string; revision: string }
 
 class GatewayRequests {
   private readonly options: GatewayRequestOptions
@@ -316,7 +318,6 @@ class GatewayRequests {
   private readonly controlNonces = new Map<string, number>()
   private readonly machineAccess
   private readonly externalAccess
-  challenge?: Awaited<ReturnType<typeof listenBusinessGateway>>['challenge']
 
   constructor(options: GatewayRequestOptions) {
     this.options = options
@@ -337,34 +338,45 @@ class GatewayRequests {
   private readonly instanceLink = (item: BusinessGatewayInstance) => item.accessProtocol === 'https-only'
     ? gatewayInstanceAccessUrl(this.options.config, item) : `/agents/${item.agentId}/instances/${item.instanceId}/`
 
+  private browserSession(req: IncomingMessage, selected?: BusinessGatewayInstance) {
+    const origin = this.requestOrigin(req)
+    if (!origin) return
+    const base = sessionBase(selected)
+    const id = cookieValue(req, sessionCookie(base, origin))
+    if (!id) return
+    const session = this.sessions.get(id)
+    if (session?.base === base && session.origin === origin.origin) return { id, session }
+  }
+
   private credentialForIdentity(req: IncomingMessage, selected?: BusinessGatewayInstance): { headers: Record<string, string | undefined>; revision?: string } {
     if (req.headers.authorization) return { headers: businessRequestHeaders(req) }
-    const key = browserSessionId(req, selected)
-    const session = key ? this.sessions.get(key) : undefined
-    if (!session || session.base !== sessionBase(selected) || session.expiresAt <= Date.now()) return { headers: {} }
-    return session
+    const session = this.browserSession(req, selected)?.session
+    return session && session.expiresAt > Date.now() ? session : { headers: {} }
   }
 
-  private requestOrigin(req: IncomingMessage): URL | undefined {
+  private requestOrigin(req: IncomingMessage, selected?: BusinessGatewayInstance): URL | undefined {
     const { forwardedScheme, origin, proxyOrigin, tlsOrigin } = this.options
-    const forwarded = forwardedScheme(req)
-    const protocol = requestScheme(req, forwarded) + ':'
-    const options = [forwarded ? proxyOrigin : undefined, tlsOrigin, origin]
-    return options.find(expected => expected && expected.protocol === protocol
-      && (req.headers.host === expected.host || expected === proxyOrigin && req.headers.host === expected.hostname)
-      && (!req.headers.origin || req.headers.origin === expected.origin))
+    const encrypted = (req.socket as TLSSocket).encrypted === true
+    const forwarded = encrypted ? undefined : forwardedScheme(req)
+    const expected = forwarded ? proxyOrigin : encrypted && tlsOrigin ? tlsOrigin : origin
+    const protocol = forwarded ?? (encrypted ? 'https' : 'http')
+    if (selected?.accessProtocol === 'https-only' && (!tlsOrigin || protocol !== 'https')) throw businessHttpsError()
+    if (!expected || expected.protocol !== protocol + ':') return
+    if (req.headers.host !== expected.host && !(forwarded && req.headers.host === expected.hostname)) return
+    if (!req.headers.origin || req.headers.origin === expected.origin) return expected
   }
 
-  private enforceProtocol(req: IncomingMessage, instance?: BusinessGatewayInstance) {
-    const { tlsSettings, forwardedScheme } = this.options
-    if (instance?.accessProtocol === 'https-only' && (!tlsSettings || requestScheme(req, forwardedScheme(req)) !== 'https')) throw businessHttpsError()
-    if (instance?.accessProtocol === 'https-only') this.assertOrigin(req)
-  }
-
-  private assertOrigin(req: IncomingMessage): URL {
-    const expected = this.requestOrigin(req)
+  private assertOrigin(req: IncomingMessage, selected?: BusinessGatewayInstance): URL {
+    const expected = this.requestOrigin(req, selected)
     if (!expected) throw new Error('业务请求来源无效')
     return expected
+  }
+
+  private instanceRequestOrigin(req: IncomingMessage, selected: BusinessGatewayInstance, route: string) {
+    if (selected.accessMode === 'anonymous' && selected.accessProtocol !== 'https-only' && route !== businessFeedbackPath) {
+      return this.requestOrigin(req)
+    }
+    return this.assertOrigin(req, selected)
   }
 
   private async admit(req: IncomingMessage, transport: 'http' | 'websocket', selected?: BusinessGatewayInstance, expectedRevision?: string) {
@@ -390,16 +402,14 @@ class GatewayRequests {
     if (trace) trace.stage = 'gateway-registration'
     const selected = currentInstances().find(instance => instance.agentId === match[1] && instance.instanceId === match[2])
     if (!selected) throw new Error('业务实例未开放')
-    this.enforceProtocol(req, selected)
-    const verifiedOrigin = selected.accessMode === 'anonymous' ? this.requestOrigin(req) : this.assertOrigin(req)
+    const route = match[3] || '/'
+    const verifiedOrigin = this.instanceRequestOrigin(req, selected, route)
     if (trace) trace.stage = 'gateway-instance'
     const instance = await resolveSelected(selected)
-    const route = match[3] || '/'
-    if (route === businessFeedbackPath) this.assertOrigin(req)
     if (!allowedBusinessPath(route, req.method || 'GET', transport)) throw new Error('业务路径未开放')
     if (trace) trace.stage = 'gateway-access'
     const identity = selected.accessMode === 'anonymous' ? sharedInstanceIdentity(instance.binding) : await this.admit(req, transport, selected)
-    const sessionId = selected.accessMode === 'anonymous' || req.headers.authorization ? undefined : browserSessionId(req, selected)
+    const sessionId = selected.accessMode === 'anonymous' || req.headers.authorization ? undefined : this.browserSession(req, selected)?.id
     control.registerInstance(instance.binding)
     const context = control.createContext(identity, trace ? { ...instance.binding, requestId: trace.id } : instance.binding)
     control.assert(context, 'agent:access', [{ kind: 'agent', id: selected.agentId }])
@@ -494,7 +504,7 @@ class GatewayRequests {
     if (!instances.some(item => item.accessMode === 'anonymous')) this.assertOrigin(req)
     let pageStatus = 200, authenticationMessage = ''
     let identity: Awaited<ReturnType<typeof control.authenticate>> | undefined
-    if (req.headers.authorization || browserSessionId(req)) {
+    if (req.headers.authorization || this.browserSession(req)) {
       try { identity = await this.admit(req, 'http') } catch (error) { pageStatus = (error as { httpStatus?: number }).httpStatus || 403; authenticationMessage = '当前身份不可用，请重新登录。' }
     }
     const { available, resolved, unavailableCount } = await this.listGatewayEntries(instances, identity, true)
@@ -513,14 +523,13 @@ class GatewayRequests {
   private async changeBrowserSession(req: IncomingMessage, res: ServerResponse, login: RegExpExecArray | null) {
     const { control, currentInstances } = this.options
     const selected = login ? currentInstances().find(item => item.agentId === login[1] && item.instanceId === login[2]) : undefined
-    this.enforceProtocol(req, selected)
-    const origin = this.assertOrigin(req)
+    const origin = this.assertOrigin(req, selected)
     if (login && (!selected || selected.accessMode === 'anonymous' || !namedLogin(selected))) return json(res, 404, { error: '实例未开放单独登录' })
-    const base = sessionBase(selected), key = browserSessionId(req, selected)
-    const cookie = `${sessionCookie(base)}=`
+    const base = sessionBase(selected), key = this.browserSession(req, selected)?.id
+    const cookie = `${sessionCookie(base, origin)}=`
     const attributes = `; HttpOnly; SameSite=Strict; Path=${base}${origin.protocol === 'https:' ? '; Secure' : ''}`
     const clear = () => {
-      if (!key || this.sessions.get(key)?.base !== base) return
+      if (!key) return
       this.sessions.delete(key)
       for (const socket of this.browserConnections.get(key) || []) socket.destroy()
       this.browserConnections.delete(key)
@@ -536,7 +545,7 @@ class GatewayRequests {
     if (control.authenticationRevision(selected) !== revision) return json(res, 409, { error: '登录配置已变化，请重试' })
     clear()
     const id = randomBytes(32).toString('base64url')
-    this.sessions.set(id, { headers: businessRequestHeaders(req), expiresAt: Date.parse(identity.expiresAt), base, revision })
+    this.sessions.set(id, { headers: businessRequestHeaders(req), expiresAt: Date.parse(identity.expiresAt), base, origin: origin.origin, revision })
     res.setHeader('set-cookie', cookie + id + attributes)
     return json(res, 200, { subject: identity.subject, expiresAt: identity.expiresAt })
   }
@@ -547,7 +556,7 @@ class GatewayRequests {
     const hasAnonymous = candidates.some(item => item.accessMode === 'anonymous')
     if (!hasAnonymous) this.assertOrigin(req)
     let identity: AuthenticatedIdentity | undefined
-    if (req.headers.authorization || browserSessionId(req)) {
+    if (req.headers.authorization || this.browserSession(req)) {
       try { identity = await this.admit(req, 'http') }
       catch (error) { if (!hasAnonymous) throw error }
     }
@@ -698,7 +707,6 @@ class GatewayRequests {
     const trace = action ? { id: randomUUID(), action, stage: 'gateway-route' } : undefined
     if (trace) res.setHeader(BUSINESS_REQUEST_ID_HEADER, trace.id)
     try {
-      if (this.challenge?.(req, res)) return
       if (await this.machineAccess(req, res) || await this.externalAccess(req, res)) return
       if (req.url === '/' && req.method === 'GET') return await this.openGatewayDirectory(req, res)
       const login = /^\/agents\/([a-z0-9-]+)\/instances\/([a-z0-9-]+)\/session$/.exec(req.url || '')
@@ -783,9 +791,8 @@ export async function startBusinessGateway(assetRoot: string, config: BusinessGa
   try {
     listeners = await listenBusinessGateway(assetRoot, config, origins.tlsSettings, {
       handle: requests.handleHttpRequest, upgrade: requests.upgrade,
-      assertCurrent: () => { reader.currentInstances() }, onUnexpected, tlsTiming,
+      currentInstances: reader.currentInstances, onUnexpected, tlsTiming,
     })
-    requests.challenge = listeners.challenge
   } catch (error) {
     requests.close()
     try { proxy.close() } catch {   }

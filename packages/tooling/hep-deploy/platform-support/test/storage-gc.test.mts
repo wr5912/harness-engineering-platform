@@ -38,7 +38,7 @@ function put(path: string, text: string) {
   return path
 }
 
-test('Docker 回收在枚举资源和登记回执前校验五仓目录', async t => {
+test('Docker 回收在枚举资源和登记回执前校验工作区目录合同', async t => {
   const roots = fixture(t)
   mkdirSync(join(roots.dataRoot, 'unexpected'))
   await assert.rejects(runGc({ ...roots, apply: true }), /unexpected.*目录未在合同登记/)
@@ -98,16 +98,16 @@ test('探针客户端超时清理已创建的容器，遗留容器进入工作�
 
   const orphan = runDockerProbe(dataRoot, args, create)
   const plan = { dataRoot, workspace, registrations: new Set<string>(), references: [], now: Date.now() }
-  assert.deepEqual(planDocker(plan), [])
+  assert.deepEqual(planDocker(plan).candidates, [])
   plan.now += 2 * 86_400_000
-  assert.deepEqual(planDocker({ ...plan, references: [orphan] }), [])
-  const candidates = planDocker(plan)
+  assert.deepEqual(planDocker({ ...plan, references: [orphan] }).candidates, [])
+  const { candidates } = planDocker(plan)
   assert.deepEqual(candidates.map(({ kind, id }) => [kind, id]), [['container', orphan]])
   removeDocker(candidates[0], workspace)
   assert.notEqual(inspect(orphan).status, 0)
 })
 
-test('GC 保留停止容器引用的无端点网络', t => {
+test('GC 展示未归属容器和共享镜像，保留停止容器引用的镜像和网络', t => {
   const roots = fixture(t)
   const created = '2026-01-01T00:00:00.000Z'
   const label = { 'io.hep.workspace': roots.workspace, 'io.hep.retention': 'ephemeral' }
@@ -120,27 +120,40 @@ test('GC 保留停止容器引用的无端点网络', t => {
   const byMode = network('by-mode', '1')
   const networks = [byId, byName, detached, pinned, postgres, byMode]
   const stopped = 'f'.repeat(64)
+  const usedImage = { id: 'sha256:' + '8'.repeat(64), created, labels: label, tags: null, digests: null }
+  const sharedImage = { ...usedImage, id: 'sha256:' + '9'.repeat(64), labels: null,
+    tags: ['hep-runtime-reference:test-' + '9'.repeat(64)] }
+  const expiredImage = { ...usedImage, id: 'sha256:' + 'a'.repeat(64) }
+  const images = [usedImage, sharedImage, expiredImage]
   const mock = t.mock.method(childProcess, 'execFileSync', (file: string, args: string[]) => {
     assert.equal(file, 'docker')
     const [kind, command, ...options] = args
     if (command === 'ls' && kind === 'network') return networks.map(row => row.id).join('\n')
+    if (command === 'ls' && kind === 'image') {
+      assert.ok(!options.includes('--filter'))
+      return images.map(row => row.id).join('\n')
+    }
     if (command === 'ls' && kind === 'container' && !options.includes('--filter')) {
       assert.ok(options.includes('--all'))
       return stopped
     }
     if (command === 'ls') return ''
     if (kind === 'network' && command === 'inspect') return networks.map(row => JSON.stringify(row)).join('\n')
+    if (kind === 'image' && command === 'inspect') return images.map(row => JSON.stringify(row)).join('\n')
     if (kind === 'container' && command === 'inspect' && options.includes(stopped)) {
-      return JSON.stringify({ image: 'sha256:fixture', networkMode: byMode.id,
+      return JSON.stringify({ id: stopped, name: '/stopped', image: usedImage.id, created, finished: created, labels: null, state: 'exited', networkMode: byMode.id,
         networks: { renamed: { NetworkID: byId.id }, 'by-name': { NetworkID: '' } } })
     }
     assert.fail(`unexpected Docker call: ${args.join(' ')}`)
   })
   syncBuiltinESMExports()
   try {
-    const candidates = planDocker({ workspace: roots.workspace, dataRoot: roots.dataRoot, registrations: new Set(), references: [],
+    const { candidates, retained } = planDocker({ workspace: roots.workspace, dataRoot: roots.dataRoot, registrations: new Set(), references: [],
       now: Date.parse('2026-01-10T00:00:00.000Z') })
-    assert.deepEqual(candidates.map(row => [row.kind, row.id]), [['network', detached.id]])
+    assert.deepEqual(candidates.map(row => [row.kind, row.id]), [['network', detached.id], ['image', expiredImage.id]])
+    assert.deepEqual(retained.map(({ id, reason }) => [id, reason]), [
+      [stopped, '未登记工作区归属'], [usedImage.id, '仍被运行或已停止的容器引用'], [sharedImage.id, '仍有 Runtime 工作区引用标签'],
+    ])
   } finally {
     mock.mock.restore()
     syncBuiltinESMExports()

@@ -143,6 +143,21 @@ function recordProcessPaths(processRoot: string, occupied: string[]) {
   if (temporary && isAbsolute(temporary.slice(7))) occupied.push(temporary.slice(7))
 }
 
+function inspectProcessHandles(processRoot: string, inspect: () => void, knownExternal: () => boolean) {
+  for (let attempt = 1; ; attempt++) {
+    try { inspect(); return }
+    catch (error) {
+      const code = errorCode(error)
+      if (['ENOENT', 'ESRCH'].includes(code)) return
+      if (!['EACCES', 'EPERM'].includes(code)) throw error
+      if (!stat(processRoot) || knownExternal()) return
+      if (attempt === 3) throw error
+      // 进程启动或退出时句柄可能短时不可读。持久不可读取时仍拒绝回收。
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50)
+    }
+  }
+}
+
 function occupiedProcessPaths(root: string, platformPid: number | undefined) {
   const occupied: string[] = []
   const uid = process.getuid?.()
@@ -150,12 +165,8 @@ function occupiedProcessPaths(root: string, platformPid: number | undefined) {
     const processRoot = join('/proc', pid)
     const info = stat(processRoot)
     if (!info || (uid !== 0 && info.uid !== uid)) continue
-    try {
-      recordProcessPaths(processRoot, occupied)
-    } catch (error) {
-      if (['EACCES', 'EPERM'].includes(errorCode(error)) && isExternalProtectedProcess(processRoot, root, uid, platformPid)) continue
-      if (!['ENOENT', 'ESRCH'].includes(errorCode(error))) throw error
-    }
+    inspectProcessHandles(processRoot, () => recordProcessPaths(processRoot, occupied),
+      () => isExternalProtectedProcess(processRoot, root, uid, platformPid))
   }
   return occupied
 }
@@ -264,6 +275,14 @@ function gcLayout(root: string, layout: string) {
   return layout === 'workspace' ? workspaceDirectoryLayout(root).gc : contract.gc
 }
 
+function acquireGcLock(fd: number, wait = false) {
+  const lock = spawnSync('flock', [...(wait ? ['-w', '5'] : ['-n']), '-E', '75', '3'],
+    { stdio: ['ignore', 'ignore', 'pipe', fd], timeout: wait ? 6000 : 5000 })
+  if (lock.status === 75) return false
+  if (lock.error || lock.status !== 0) throw new Error('无法获取 GC 互斥锁', { cause: lock.error })
+  return true
+}
+
 /** Linux flock 绑定打开的目录。子进程退出后由父进程持有，父进程退出即释放。 */
 function withState<T, U>(root: string, layout: string, busy: () => U, action: (context: GcContext) => T, wait = false): T | U {
   const gc = gcLayout(root, layout)
@@ -272,10 +291,7 @@ function withState<T, U>(root: string, layout: string, busy: () => U, action: (c
   const fd = openSync(directory, directoryFlags)
   const anchor = fdPath(fd)
   try {
-    const lock = spawnSync('flock', [...(wait ? ['-w', '5'] : ['-n']), '-E', '75', '3'],
-      { stdio: ['ignore', 'ignore', 'pipe', fd], timeout: wait ? 6000 : 5000 })
-    if (lock.status === 75) return busy()
-    if (lock.error || lock.status !== 0) throw new Error('无法获取 GC 互斥锁', { cause: lock.error })
+    if (!acquireGcLock(fd, wait)) return busy()
     if (!sameDirectory(initial, fstatSync(fd)) || realpathSync(anchor) !== directory) {
       throw new Error('GC 状态目录已变化')
     }
@@ -295,6 +311,22 @@ function withState<T, U>(root: string, layout: string, busy: () => U, action: (c
   } finally {
     closeSync(fd)
   }
+}
+
+/** 串行化回收回执，暂存分配继续使用短时登记锁。 */
+function withCollection<T, U>(root: string, layout: string, busy: () => U, action: () => T): T | U {
+  const [directory] = ensureDirectories(root, [gcLayout(root, layout).receiptDirectories[layout]], layout)
+  privateDirectory(directory)
+  return withPhysicalDirectory(directory, anchor => {
+    const fd = openSync(join(anchor, 'collect.lock'), constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW, 0o600)
+    try {
+      const entry = fstatSync(fd)
+      if (!entry.isFile() || entry.nlink !== 1 || entry.uid !== process.getuid?.() || (entry.mode & 0o077) !== 0) {
+        throw Error('GC 执行锁身份不符')
+      }
+      return acquireGcLock(fd) ? action() : busy()
+    } finally { closeSync(fd) }
+  })
 }
 
 const recordName = (path: string) => 'record-' + hash(path) + '.json'
@@ -699,16 +731,13 @@ function* candidatePaths(root: string, layout: string, repository?: string) {
 }
 
 function plan(root: string, layout: string, registry: string, now: number, inspectOccupancy: () => Occupancy,
-  repository?: GcOptions['repository'], context?: GcContext) {
+  repository?: GcOptions['repository'], commandEnded?: (record: RegistryRecord) => void) {
   const result = newResult()
   let occupied: Occupancy | undefined
   for (const path of candidatePaths(root, layout)) {
     if (!belongsToRepository(root, path, repository)) continue
     try {
-      const checked = eligible(root, layout, registry, path, now, target => (occupied ??= inspectOccupancy())(target),
-        context && (record => writeAtomic(context, recordName(path), {
-          ...record, state: 'terminal', lease: undefined, changedAt: Math.max(now, record.changedAt),
-        })))
+      const checked = eligible(root, layout, registry, path, now, target => (occupied ??= inspectOccupancy())(target), commandEnded)
       if ('reason' in checked) skip(result, path, checked.reason)
       else result.candidates.push({ path, ...checked.observation })
     } catch (error) {
@@ -727,11 +756,12 @@ function recoverInterrupted(context: GcContext, now: number) {
     }
     if (report.status !== 'running') continue
     // 已删除项按实际路径核对，尚存项由本次重新判断，回执不能作为删除授权。
-    const missing = report.candidates.filter(item => !gcDirectory(context.root, item.path, context.layout).path).map(item => item.path)
-    for (const path of missing) {
-      const record = readRecord(context.anchor, path)
-      const item = report.candidates.find(item => item.path === path)
-      if (record && item && sameIdentity(record.identity, item)) unlinkSync(join(context.anchor, recordName(path)))
+    const missing = []
+    for (const item of report.candidates) {
+      if (gcDirectory(context.root, item.path, context.layout).path) continue
+      const record = readRecord(context.anchor, item.path)
+      if (record && sameIdentity(record.identity, item)) unlinkSync(join(context.anchor, recordName(item.path)))
+      missing.push(item.path)
     }
     writeAtomic(context, name, { ...report, status: 'interrupted', missing, recoveredAt: new Date(now).toISOString() })
     recovered.push(name)
@@ -739,24 +769,50 @@ function recoverInterrupted(context: GcContext, now: number) {
   return recovered
 }
 
-function applyPlan(context: GcContext, now: number, result: Plan, update: () => void, inspectOccupancy: () => Occupancy) {
+function markCommandEnded(root: string, layout: string, record: RegistryRecord, now: number) {
+  withState(root, layout, () => undefined, context => {
+    if (!isDeepStrictEqual(readRecord(context.anchor, record.path), record)) return
+    if (record.lease && commandRunning(record.lease)) return
+    writeAtomic(context, recordName(record.path), {
+      ...record, state: 'terminal', lease: undefined, changedAt: Math.max(now, record.changedAt),
+    })
+  })
+}
+
+function applyPlan(root: string, layout: string, registry: string, now: number, result: Plan, inspectOccupancy: () => Occupancy) {
   for (const target of result.candidates) {
     try {
-      const checked = eligible(context.root, context.layout, context.anchor, target.path, now, path => inspectOccupancy()(path))
+      const record = readRecord(registry, target.path)
+      const checked = eligible(root, layout, registry, target.path, now, path => inspectOccupancy()(path))
       if ('reason' in checked) {
         skip(result, target.path, checked.reason)
       } else if (target.digest !== checked.observation.digest || !sameIdentity(target, checked.observation)) {
         skip(result, target.path, 'identity_or_contents_changed')
       } else {
-        removeTemporaryDirectory(checked.path, checked.tree)
-        result.removed.push(target.path)
-        unlinkSync(join(context.anchor, recordName(target.path)))
+        const remove = (context: GcContext) => {
+          if (!record || !isDeepStrictEqual(record, readRecord(context.anchor, target.path))) {
+            skip(result, target.path, 'registration_changed')
+            return
+          }
+          removeTemporaryDirectory(checked.path, checked.tree)
+          result.removed.push(target.path)
+          unlinkSync(join(context.anchor, recordName(target.path)))
+        }
+        withState(root, layout, () => skip(result, target.path, 'registry_busy'), remove)
       }
     } catch (error) {
       result.failed.push({ path: target.path, message: message(error) })
     }
-    update()
   }
+}
+
+function alreadyCollected(context: GcContext, day: string, controlGitChecked: boolean) {
+  const daily = readJson<DailyReceipt>(join(context.anchor, 'tmp-' + day + '.json'))
+  if (daily?.version !== 1 || daily.status !== 'completed' || daily.day !== day
+    || !journalName.test(daily.journal) || controlGitChecked && daily.controlGitChecked !== true) return false
+  const report = readJson<Journal>(join(context.anchor, daily.journal))
+  return report?.status === 'completed' && report.layout === context.layout && report.at.startsWith(day)
+    && report.mode === 'automatic' && report.failed?.length === 0
 }
 
 export function cleanTmp(root: string, {
@@ -777,27 +833,28 @@ export function cleanTmp(root: string, {
   const at = new Date(now).toISOString()
   const day = at.slice(0, 10)
   const checkControlGit = layout === 'workspace'
-  return withState(base, layout, () => ({ mode, skipped: 'running' }), context => {
-    const recovered = recoverInterrupted(context, now)
-    const dailyName = 'tmp-' + day + '.json'
-    const daily = automatic ? readJson<DailyReceipt>(join(context.anchor, dailyName)) : undefined
-    if (daily?.version === 1 && daily.status === 'completed' && daily.day === day && daily.layout === layout
-      && journalName.test(daily.journal) && (!checkControlGit || daily.controlGitChecked === true)) {
-      const previous = readJson<Journal>(join(context.anchor, daily.journal))
-      if (previous?.status === 'completed' && previous.layout === layout && previous.at.startsWith(day)
-        && previous.mode === 'automatic' && previous.failed?.length === 0) return { mode, skipped: 'today' }
-    }
+  const busy = () => ({ mode, skipped: 'running' as const })
+  return withCollection(base, layout, busy, () => {
+    const start = withState(base, layout, busy, context => ({
+      recovered: recoverInterrupted(context, now),
+      done: automatic && alreadyCollected(context, day, checkControlGit),
+    }))
+    if ('skipped' in start) return start
+    if (start.done) return { mode, skipped: 'today' }
     const journal = 'run-' + randomUUID() + '.json'
-    const result = plan(base, layout, context.anchor, now, readOccupancy, repository, context)
-    const report: Journal = { version: 1, mode, layout, at, recovered, status: 'running', ...result }
-    const update = () => writeAtomic(context, journal, report)
-    update()
-    applyPlan(context, now, result, update, readOccupancy)
+    const result = plan(base, layout, registry, now, readOccupancy, repository, record => markCommandEnded(base, layout, record, now))
+    const report: Journal = { version: 1, mode, layout, at, recovered: start.recovered, status: 'running', ...result }
+    const started = withState(base, layout, busy, context => { writeAtomic(context, journal, report); return true as const }, true)
+    if (started !== true) return started
+    // 中断后按回执中的计划和实体目录恢复，无需逐项重写整份回执。
+    applyPlan(base, layout, registry, now, result, readOccupancy)
     report.status = result.failed.length ? 'failed' : 'completed'
-    update()
-    if (automatic && report.status === 'completed') {
-      writeAtomic(context, dailyName, { version: 1, status: 'completed', layout, day, journal, controlGitChecked: checkControlGit })
-    }
+    withState(base, layout, () => { throw Error('GC 状态正在更新，请重试读取回收结果') }, context => {
+      writeAtomic(context, journal, report)
+      if (automatic && report.status === 'completed' && !Object.values(result.skipReasons).includes('registry_busy')) {
+        writeAtomic(context, 'tmp-' + day + '.json', { version: 1, status: 'completed', layout, day, journal, controlGitChecked: checkControlGit })
+      }
+    }, true)
     return { ...report, receipt: relative(base, join(registry, journal)) }
   })
 }

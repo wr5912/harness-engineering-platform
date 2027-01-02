@@ -33,9 +33,11 @@ for (const [definition, name, invalid] of [
   ['releaseManifest', 'release-manifest-invalid-path.yaml', /include/],
 ]) {
   test(`消费业务合同样例 ${name}`, () => {
-    const contract = readBusinessAssetContract(provider, null, definition === 'harness' ? 3 : 1)
+    const fixture = load(sample(name))
+    const major = definition === 'harness' && fixture.schema_version === '3.0' ? 3 : 1
+    const contract = readBusinessAssetContract(provider, null, major)
     assert.ok(contract, '业务合同必须由业务仓提供')
-    const validate = () => validateBusinessAsset(contract, definition, load(sample(name)), name)
+    const validate = () => validateBusinessAsset(contract, definition, fixture, name)
     if (invalid) assert.throws(validate, invalid)
     else assert.doesNotThrow(validate)
   })
@@ -153,18 +155,20 @@ test('旧工作树和固定 v2 统一拒绝，版本目录只列原生候选', a
 
 test('仅修改业务仓扩展兼容字段，固定提交继承自己的合同', t => {
   const f = workspace(t)
+  writeNativeHarnessFixture(f.business, f.agent, 'sample-agent')
+  const schemaPath = join(f.business, currentHarnessContractPath)
+  const harness = load(sample('harness.yaml'))
+  writeFileSync(f.harness, dump(harness))
   f.git(['add', '.'])
   f.git(['commit', '-m', '引入资产合同'])
   const pinned = f.git(['rev-parse', 'HEAD'])
-  const harnessSchema = join(f.business, currentHarnessContractPath)
-  const schema = JSON.parse(readFileSync(harnessSchema, 'utf8'))
+  const schema = JSON.parse(readFileSync(schemaPath, 'utf8'))
   const current = readBusinessAssetContract(f.business, null, 3).version
   const [major, minor] = current.split('.')
   const compatible = `${major}.${Number(minor) + 1}.0`
   schema.$id = schema.$id.replace(`/${current}/`, `/${compatible}/`)
   schema.$defs.agent.properties.display_hint = { type: 'string' }
-  writeFileSync(harnessSchema, JSON.stringify(schema))
-  const harness = load(readFileSync(f.harness, 'utf8'))
+  writeFileSync(schemaPath, JSON.stringify(schema))
   harness.agent.display_hint = '业务仓新增的展示信息'
   writeFileSync(f.harness, dump(harness))
   assert.equal(businessDetail(f.root, f.source).harness.agent.display_hint, harness.agent.display_hint)
@@ -173,9 +177,9 @@ test('仅修改业务仓扩展兼容字段，固定提交继承自己的合同',
   assert.equal(businessSource(f.root, `${f.source}@${f.commit}`).source_commit, f.commit)
 
   schema.$id = schema.$id.replace(`/${compatible}/`, `/${Number(major) + 1}.0.0/`)
-  writeFileSync(harnessSchema, JSON.stringify(schema))
+  writeFileSync(schemaPath, JSON.stringify(schema))
   assert.throws(() => businessSource(f.root, f.source), /合同版本不兼容/)
   assert.equal(businessDetail(f.root, `${f.source}@${pinned}`).name, '示例助手')
-  rmSync(harnessSchema)
+  rmSync(schemaPath)
   assert.throws(() => businessSource(f.root, f.source), /合同在工作树中缺失/)
 })

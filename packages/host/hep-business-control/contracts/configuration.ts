@@ -57,6 +57,16 @@ export function businessProviderBindingDigest(bindings: InstanceProviderBindings
   return `sha256:${createHash('sha256').update(JSON.stringify(entries)).digest('hex')}`
 }
 
+export function validateCoordinatorOrigin(value: string) {
+  const origin = new URL(value)
+  if (!['http:', 'https:'].includes(origin.protocol) || origin.username || origin.password || origin.href !== origin.origin + '/') {
+    throw new Error('协调器必须使用不含路径和凭据的 HTTP(S) 来源地址')
+  }
+  if (['127.0.0.1', 'localhost', '[::1]', '0.0.0.0', '[::]'].includes(origin.hostname)) {
+    throw new Error('bridge 容器不能使用宿主回环地址或通配地址访问协调器；请配置可达宿主地址')
+  }
+}
+
 export function validateBusinessGateway(value: unknown): asserts value is BusinessGatewayConfig {
   const gateway = value as BusinessGatewayConfig | undefined
   if (!gateway || typeof gateway !== 'object' || Array.isArray(gateway) || typeof gateway.host !== 'string' || !gateway.host || !Number.isSafeInteger(gateway.port)
@@ -72,6 +82,7 @@ export function validateBusinessGateway(value: unknown): asserts value is Busine
   if (!['http:', 'https:'].includes(origin.protocol) || origin.username || origin.password || origin.href !== `${origin.origin}/`) {
     throw new Error('业务网关 publicOrigin 必须是无路径和凭据的 HTTP(S) 地址')
   }
+  if (gateway.coordinatorOrigin !== undefined) validateCoordinatorOrigin(gateway.coordinatorOrigin)
   const https = gatewayHttps(gateway.https)
   if (https && (https.listenPort === gateway.port || origin.protocol !== 'http:')) {
     throw new Error('启用 IP HTTPS 时，业务网关须保留独立的 HTTP publicOrigin 和监听端口')

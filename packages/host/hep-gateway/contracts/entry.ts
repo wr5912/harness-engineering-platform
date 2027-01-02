@@ -1,12 +1,10 @@
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
-import { businessGatewayEntry, effectiveBusinessAccess } from '../../hep-instances/contracts/business-access.ts'
+import { businessGatewayEntry, businessGatewayTarget } from '../../hep-instances/contracts/business-access.ts'
 import { BUSINESS_TRANSPORT_HEADER, BUSINESS_TRANSPORT_VERSION } from '../../hep-business-control/contracts/contract.ts'
 import { background } from '../../hep-context/contracts/background.ts'
 import { resolveBusinessInstance } from '../../hep-instances/contracts/business-instance.ts'
-import { gatewayTlsDirectory } from '../../hep-business-control/contracts/gateway-https-control.ts'
+import { gatewayClientCa } from '../../hep-business-control/contracts/gateway-https-control.ts'
 import type { BusinessGatewayInstance } from '../../hep-business-control/contracts/contract.ts'
 
 export { businessGatewayEntry }
@@ -68,14 +66,11 @@ function failedConnection(url: string, checkedUrl: string, stage: string, error:
 
 export async function checkBusinessGatewayEntry(assetRoot: string, agentId: string, instanceId: string, signal?: AbortSignal): Promise<BusinessEntryCheck> {
   signal?.throwIfAborted()
-  const url = await businessGatewayEntry(assetRoot, agentId, instanceId)
-  const access = effectiveBusinessAccess(assetRoot, JSON.parse(readFileSync(join(assetRoot, 'config/business-access.json'), 'utf8')))
-  const selected = access.gateway.instances.find((item: { agentId: string; instanceId: string }) => item.agentId === agentId && item.instanceId === instanceId)
+  const { url, selected, https } = await businessGatewayTarget(assetRoot, agentId, instanceId)
   let stage = '业务网关'
   let checkedUrl = url
   try {
-    const ca = selected.accessProtocol === 'https-only' && access.gateway.https?.issuer.kind === 'internal'
-      ? readFileSync(join(gatewayTlsDirectory(assetRoot), 'ca.crt')) : undefined
+    const ca = selected.accessProtocol === 'https-only' ? gatewayClientCa(assetRoot, https) : undefined
     const entry = await entryResponse(url, ca, signal)
     const anonymous = selected.accessMode === 'anonymous'
     if (entry.status !== (anonymous ? 200 : 401)) return declinedEntry(assetRoot, selected, url, entry, signal)

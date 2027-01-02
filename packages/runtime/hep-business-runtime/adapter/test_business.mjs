@@ -348,7 +348,7 @@ test('运行中同步旧 IP 后，新实例装配使用当前协调器，不改�
   assert.equal(readFileSync(file, 'utf8'), saved)
 })
 
-test('隔离程序的受管启用、登记及网页入口沿用平台服务的 PostgreSQL 和投影', t => {
+for (const secure of [false, true]) test(`隔离程序的受管启用、登记及 ${secure ? 'HTTPS' : 'HTTP'} 入口沿用平台服务的 PostgreSQL 和投影`, t => {
   const f = fixture(t)
   const authority = join(f.root, 'service'), authorityAlias = join(f.root, 'service-alias'), data = f.config.assetRoot
   const urlFile = join(authority, 'postgres.url')
@@ -362,7 +362,7 @@ test('隔离程序的受管启用、登记及网页入口沿用平台服务的 P
   const record = { name, agent_id: agentId, source_id: `business:${agentId}`, asset_root: data, web_base_path: basePath,
     business_control: { source_digest: 'sha256:' + 'a'.repeat(64), runtime_generation: 'fixture-generation',
       access_mode: 'anonymous', identity_mode: 'development', origin: 'http://127.0.0.1:53191',
-      provider_bindings: { riskAssessment: null } } }
+      ...(secure ? { access_protocol: 'https-only' } : {}), provider_bindings: { riskAssessment: null } } }
   writeFileSync(join(authority, 'packages/tooling/hep-deploy/platform-support/store/instances.mts'), `export async function listInstances(root, url, name) {
     if (${JSON.stringify(data)} !== root || ${JSON.stringify(urlFile)} !== url || ${JSON.stringify(name)} !== name) {
       throw new Error('没有读取平台服务的登记')
@@ -376,6 +376,7 @@ test('隔离程序的受管启用、登记及网页入口沿用平台服务的 P
     birth: processBirth(process.pid), phase: 'running', host: '172.16.138.228', publicUrl: 'http://172.16.138.228:18121/hep/' }))
   const file = join(data, 'config/business-access.json')
   const content = JSON.stringify({ schemaVersion: 1, enabled: true, gateway: { port: 53106, publicOriginMode: 'auto',
+    ...(secure ? { https: { ip: '192.0.2.55', issuer: { kind: 'internal' } } } : {}),
     instances: [{ agentId, instanceId: name, accessMode: 'authenticated', identityMode: 'published' }] } })
   writeFileSync(file, content)
   const run = (args, input) => JSON.parse(execFileSync(process.execPath, [new URL('./business.ts', import.meta.url).pathname, ...args],
@@ -394,7 +395,8 @@ test('隔离程序的受管启用、登记及网页入口沿用平台服务的 P
   const volumes = yaml.load(rendered.compose).services.dsh.volumes
   assert.ok(volumes.some(volume => volume.source === join(data, '.hep/state/artifacts/managed-runtime', rendered.registration.runtime_bundle) && volume.target === '/opt/harness-platform' && volume.read_only))
   assert.ok(volumes.some(volume => volume.source === dirname(platformEntryProjectionPath(data)) && volume.read_only))
-  const entry = `http://172.16.138.228:53106${basePath}`
+  const entry = secure ? `https://192.0.2.55${basePath}` : `http://172.16.138.228:53106${basePath}`
+  assert.equal(rendered.registration.access_protocol ?? 'http', secure ? 'https-only' : 'http')
   assert.deepEqual(run(['--register', data, name]), { url: entry })
   assert.deepEqual(run(['--entry', data, agentId, name]), { url: entry, accessMode: 'anonymous' })
   assert.equal(readFileSync(file, 'utf8'), content)
@@ -792,4 +794,31 @@ test('受管实例只迁移已显式选择且全部操作均已登记为读取�
   const legacy = entries.find(row => row.id === 'business-mcp-manager')
   assert.deepEqual(runtime.config.nativeMcpGroupIds, ['pilot-read'])
   assert.deepEqual(legacy.config.servers.map(row => row.id), names.slice(1))
+})
+
+test('内部协调器与两种浏览器入口独立，登记、恢复和预览禁止切换协议', t => {
+  const { config, input } = fixture(t)
+  const file = join(config.assetRoot, 'config/business-access.json')
+  const gateway = { publicOrigin: 'http://192.0.2.20:53105', coordinatorOrigin: 'http://host.docker.internal:53105',
+    sharedSecretFile: config.sharedSecretFile, instances: [], https: { ip: '2001:db8::1', listenPort: 5443, publicPort: 443, issuer: { kind: 'internal' } } }
+  const save = () => writeFileSync(file, JSON.stringify({ schemaVersion: 1, enabled: true, gateway }))
+  save()
+  for (const [protocol, origin] of [['http', gateway.publicOrigin], ['https-only', 'https://[2001:db8::1]']]) {
+    const launch = readBusinessLaunchConfig(file, { ...input, accessProtocol: protocol })
+    assert.equal(launch.coordinatorOrigin, gateway.coordinatorOrigin)
+    const rendered = renderBusinessInstance({ ...launch, pluginRoot: config.pluginRoot }, { ...input, accessProtocol: protocol })
+    assert.equal(rendered.runtimeConfig.coordinatorOrigin, gateway.coordinatorOrigin)
+    assert.equal(rendered.registration.access_protocol, protocol)
+    const web = yaml.load(rendered.patch).find(item => item.id === 'web-runtime')
+    assert.equal(web.config.publicUrl, origin + '/agents/soc/instances/business-test/')
+  }
+  gateway.instances.push({ agentId: input.agentId, instanceId: input.name, accessProtocol: 'https-only' })
+  save()
+  assert.equal(renderBusinessInstance(config, input).registration.access_protocol, 'https-only')
+  assert.throws(() => renderBusinessInstance(config, { ...input, accessProtocol: 'http' }), /不能切换访问协议/)
+  assert.throws(() => renderBusinessInstance(config, { ...input, startupModes: { access_protocol: 'http' } }), /访问协议不一致/)
+  delete gateway.instances[0].accessProtocol
+  save()
+  assert.equal(renderBusinessInstance(config, input).registration.access_protocol, 'http')
+  assert.throws(() => renderBusinessInstance(config, { ...input, accessProtocol: 'https-only' }), /不能切换访问协议/)
 })
