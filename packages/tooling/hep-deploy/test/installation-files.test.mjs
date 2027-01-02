@@ -110,6 +110,7 @@ test('归档摘要不符时预检中止，恢复目标保持原状', t => {
   const archives = f.location.roots.map(root => archiveDirectory(root.id, root.path, f.backup))
   for (const root of f.location.roots) rmSync(root.path, { recursive: true })
   mkdirSync(f.installed, { mode: 0o711 })
+  chmodSync(f.installed, 0o711)
   archives[0].sha256 = '0'.repeat(64)
   assert.throws(() => restoreDirectories(f.location, f.backup, archives), /摘要或大小不符/)
   assert.equal(lstatSync(f.installed).mode & 0o777, 0o711)
@@ -188,6 +189,7 @@ test('归档大小回执不符时不改动恢复目标', t => {
   archives[0].bytes++
   for (const root of f.location.roots) rmSync(root.path, { recursive: true })
   mkdirSync(f.installed, { mode: 0o711 })
+  chmodSync(f.installed, 0o711)
   assert.throws(() => restoreDirectories(f.location, f.backup, archives), /摘要或大小不符/)
   assert.equal(lstatSync(f.installed).mode & 0o777, 0o711)
   assert.deepEqual(readdirSync(f.installed), [])
