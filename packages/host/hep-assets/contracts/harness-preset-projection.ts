@@ -25,7 +25,8 @@ export function projectHarnessPresets(candidate: string, destination: string, ru
   modelBindingPath = MODEL_BINDING_CONTAINER): void {
   const harness = readHarnessDeclaration(readFileSync(assertCandidatePath(candidate, 'harness.yaml'), 'utf8'))
   const home = nativeHarnessHome(harness.schema_version)
-  const presetsRoot = home ? nativeHarnessBundle(harness.loadable_assets?.profile, home) + '/presets' : 'dsh/presets'
+  if (!home || harness.loadable_assets?.home !== home) throw new Error('Preset 投影要求使用 dsh-home 的 Harness v3')
+  const presetsRoot = nativeHarnessBundle(harness.loadable_assets.profile, home) + '/presets'
   const source = assertCandidatePath(candidate, presetsRoot, true)
   assertPlainTree(source)
   if (existsSync(destination)) throw new Error('Preset 投影目标已存在')
@@ -42,7 +43,7 @@ export function projectHarnessPresets(candidate: string, destination: string, ru
       if (value.group === true && Array.isArray(config)) return { ...value, config: projectRows(config) }
       if (config?.harnessModelRole !== undefined) {
         const role = config.harnessModelRole
-        if (typeof value.name !== 'string' || !/^(?:file:\/\/)?\/opt\/dsh-managed\/[a-zA-Z0-9_./-]+\.mjs$/.test(value.name)
+        if (typeof value.name !== 'string' || !/^(?:file:\/\/)?\/var\/lib\/dsh\/profiles\/(?:web|sdk)\/harness-bundle\/plugins\/[a-zA-Z0-9_./-]+\.mjs$/.test(value.name)
           || value.name.split('/').includes('..') || typeof role !== 'string' || !Object.hasOwn(allBindings, role)) throw new Error('Managed 委派插件必须引用已声明的 harnessModelRole')
         if (config.agentPreset !== undefined && config.agentPreset !== role) throw new Error('委派 Preset 与 harnessModelRole 不一致')
         const options = config.agentOptions ?? {}

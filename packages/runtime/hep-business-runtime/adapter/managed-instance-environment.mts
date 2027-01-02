@@ -1,7 +1,6 @@
 import { readFileSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
-import { sitesConfig } from './evaluation-workspace.mts'
 import { composeProcessEnvironment } from '../../../host/hep-context/contracts/docker-process-environment.ts'
 import { fallbackOriginField, harnessWorkspacePath, legacyComposeFallbackOrigin, projectWorkspacePath } from './instance-compose.mts'
 import { captureCompose, ExecutionError } from './instance-execution.mts'
@@ -23,11 +22,11 @@ export type LaunchComposeRequest = {
   imageId?: string; analysis?: string; pluginModules?: string; patchDirectory?: string; resolvedEnvironment: boolean;
 }
 
-function runtimeOwner(home: unknown) {
+export function managedRuntimeOwner(home: unknown) {
   const info = typeof home === 'string' ? statSync(home, { throwIfNoEntry: false }) : undefined
   const directory = info?.isDirectory() ? info : undefined
   const uid = directory?.uid ?? process.geteuid?.()
-  return { DSH_RUNTIME_UID: String(uid || 1000), DSH_RUNTIME_GID: String(uid ? directory?.gid ?? process.getegid?.() ?? 1000 : 1000) }
+  return { uid: uid || 1000, gid: uid ? directory?.gid ?? process.getegid?.() ?? 1000 : 1000 }
 }
 
 function fallbackVolume(file: string, project: string, imageId: string) {
@@ -64,8 +63,10 @@ export function managedInstanceEnvironment(program: string, target: { directory:
   const reference = context.filter(value => value?.container === '/work/reference' && typeof value.host === 'string').at(-1)
   const imageId = typeof manifest.image_id === 'string' && imageIdPattern.test(manifest.image_id) ? manifest.image_id : undefined
   const profileManifest = manifest.web_profile_manifest
+  const { uid, gid } = managedRuntimeOwner(manifest.home_directory)
   return stringsOnly({
-    ...runtimeOwner(manifest.home_directory),
+    DSH_RUNTIME_UID: String(uid),
+    DSH_RUNTIME_GID: String(gid),
     DSH_IMAGE_TAG: imageId ?? manifest.image_tag,
     DSH_FALLBACK_VOLUME: imageId && fallbackVolume(file, project, imageId),
     DSH_ADAPTER_HOST: manifest.adapter_root || join(program, 'packages/runtime/hep-business-runtime/adapter'),
@@ -128,7 +129,7 @@ export function managedLaunchComposeEnvironment(request: LaunchComposeRequest): 
   const manifest = {
     ...launchWorkspaceMounts(contract, analysis, pluginModules), ...launchProfiles(adapter, contract, analysis),
     adapter_root: adapter, home_directory: contract.reload_manifest?.home_directory || join(directory, 'dsh-home'),
-    sites_config_file: sitesConfig(repository), web_adapter_root: join(program, 'apps/web/dsh-adapter'),
+    web_adapter_root: join(program, 'apps/web/dsh-adapter'),
     model_policy: true, image_id: imageId || contract.image.image_id, image_tag: contract.image.local_image_tag,
     target_preset: preset, evaluation_patch: contract.evaluation_patch, business_control: contract.business_control,
   }

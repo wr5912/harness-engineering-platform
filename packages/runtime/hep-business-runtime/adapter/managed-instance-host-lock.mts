@@ -1,8 +1,9 @@
-import { closeSync, constants, fchmodSync, fstatSync, lstatSync, openSync } from 'node:fs'
-import { join } from 'node:path'
+import { closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync } from 'node:fs'
+import { basename, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { openConfigLock, tryConfigLock } from '../../../host/hep-context/contracts/config-lock.ts'
 import { businessPolicyLockFile } from '../../../host/hep-context/contracts/business-default.ts'
+import { workspaceLocalPath } from '../../../host/hep-context/contracts/paths.ts'
 
 const instanceStartupLock = '/run/lock/harness-engineering-platform-dsh-dev-startup.lock'
 const readOnlyLock = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
@@ -45,6 +46,31 @@ export function acquireManagedInstanceLock(wait: number, signal: AbortSignal, pa
   return waitForLock(openLock(path), wait, signal, '等待其它实例完成启动超时；未分配端口或更改实例，请稍后重试')
 }
 
+export function acquireManagedInstanceLifecycleLock(dataRoot: string, instanceDirectory: string, wait: number, signal: AbortSignal) {
+  signal.throwIfAborted()
+  // 实例目录重建时继续使用工作区中的同一锁文件。
+  const directory = workspaceLocalPath(dataRoot, 'config-locks', 'instance-lifecycle')
+  mkdirSync(directory, { recursive: true, mode: 0o700 })
+  const name = basename(instanceDirectory)
+  return waitForLock(openConfigLock(join(directory, name + '.lock')), wait, signal,
+    `实例 ${name} 正在启动或执行 Compose 生命周期操作，请稍后重试`)
+}
+
+export async function acquireManagedInstanceMutationLock(dataRoot: string, instanceDirectory: string, wait: number, signal: AbortSignal,
+  hostPath = instanceStartupLock) {
+  const releaseHost = await acquireManagedInstanceLock(wait, signal, hostPath)
+  try {
+    const releaseInstance = await acquireManagedInstanceLifecycleLock(dataRoot, instanceDirectory, 0, signal)
+    return () => {
+      try { releaseInstance() }
+      finally { releaseHost() }
+    }
+  } catch (error) {
+    releaseHost()
+    throw error
+  }
+}
+
 export function acquireExistingManagedSdkLock(directory: string) {
   const path = join(directory, 'sdk.lock')
   const marker = lstatSync(path, { throwIfNoEntry: false })
@@ -69,7 +95,7 @@ export function acquireManagedModelPolicyLock(repository: string, wait: number, 
 }
 
 export async function withManagedLaunchLocks<T>(repository: string, options: {
-  signal: AbortSignal; policyWait?: number; hostWait: number; queueWait?: number;
+  signal: AbortSignal; policyWait?: number; hostWait: number; queueWait?: number; instanceDirectory?: string;
   stage?: (stage: 'model-policy-lock' | 'host-startup-lock') => void;
 }, run: (descriptor: number) => Promise<T>) {
   const { signal, policyWait, hostWait, queueWait, stage } = options
@@ -83,7 +109,13 @@ export async function withManagedLaunchLocks<T>(repository: string, options: {
   try {
     stage?.('host-startup-lock')
     const releaseHost = await acquireManagedInstanceLock(remaining(hostWait), signal)
-    try { return await run(releaseHost.descriptor) }
+    try {
+      const releaseInstance = options.instanceDirectory
+        ? await acquireManagedInstanceLifecycleLock(repository, options.instanceDirectory, 0, signal)
+        : undefined
+      try { return await run(releaseHost.descriptor) }
+      finally { releaseInstance?.() }
+    }
     finally { releaseHost() }
   } finally { releasePolicy?.() }
 }

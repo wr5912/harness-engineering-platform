@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
-import { existsSync, lstatSync, linkSync, mkdirSync, readFileSync, readlinkSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { HasModifiers, Node, SourceFile } from '../../platform-support/plugin/node_modules/typescript/lib/typescript.js'
 
@@ -102,45 +101,4 @@ export function projectStandaloneBoundary(source: string, programRoot: string): 
   let content = source
   for (const edit of edits.sort((a, b) => b.start - a.start)) content = content.slice(0, edit.start) + edit.content + content.slice(edit.end)
   return { content, changed: content !== source }
-}
-
-export function stageManagedProjections(staging: string, programRoot: string) {
-  const managed = join(staging, 'assets/managed'), projected = join(staging, 'runtime/projections/managed')
-  const changes: Array<{ path: string; content: string; sourceSha256: string; exportSha256: string }> = []
-  function inspect(directory: string, rel = '') {
-    for (const entry of readdirSync(directory, { withFileTypes: true })) {
-      const name = rel ? `${rel}/${entry.name}` : entry.name
-      if (entry.isDirectory()) { if (entry.name !== 'node_modules') inspect(join(directory, entry.name), name) }
-      else if (entry.isFile() && /\.[mc]?js$/.test(entry.name)) {
-        const bytes = readFileSync(join(directory, entry.name))
-        const result = projectStandaloneBoundary(bytes.toString('utf8'), programRoot)
-        if (result.changed) changes.push({ path: name, content: result.content, sourceSha256: sha(bytes), exportSha256: sha(result.content) })
-      }
-    }
-  }
-  inspect(managed)
-  rmSync(projected, { recursive: true, force: true })
-  if (!changes.length) {
-    rmSync(join(staging, 'runtime/managed-projection.json'), { force: true })
-    return []
-  }
-  function linkTree(source: string, target: string) {
-    mkdirSync(target, { recursive: true })
-    for (const entry of readdirSync(source, { withFileTypes: true })) {
-      const from = join(source, entry.name), to = join(target, entry.name)
-      if (entry.isDirectory()) linkTree(from, to)
-      else if (entry.isSymbolicLink()) symlinkSync(readlinkSync(from), to)
-      else if (entry.isFile()) linkSync(from, to)
-      else throw new Error('部署投影只支持普通文件与依赖符号链接')
-    }
-  }
-  linkTree(managed, projected)
-  for (const change of changes) {
-    const target = join(projected, change.path), temporary = `${target}.projection-${process.pid}`
-    writeFileSync(temporary, change.content, { mode: lstatSync(join(managed, change.path)).mode & 0o777 })
-    renameSync(temporary, target) // 原子替换打断硬链接，冻结原件不被改写。
-  }
-  const records = changes.map(({ content: _content, ...value }) => ({ ...value, sourcePath: `assets/managed/${value.path}`, projectedPath: `runtime/projections/managed/${value.path}` }))
-  writeFileSync(join(staging, 'runtime/managed-projection.json'), JSON.stringify({ schemaVersion: 1, rule: 'standalone-deployment-boundary-v1', files: records }, null, 2) + '\n')
-  return records
 }

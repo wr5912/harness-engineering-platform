@@ -6,7 +6,7 @@ import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
 import { businessIdentity, businessSelector, readBusinessIdentity } from '@harness-engineering-platform/hep-assets/business-identity'
 import { runtimeSource } from '@harness-engineering-platform/hep-assets/source'
 import { businessProviderBindingDigest } from '@harness-engineering-platform/hep-business-control/configuration'
-import { gatewayHttps, validAccessProtocol } from '@harness-engineering-platform/hep-business-control/gateway-https'
+import { gatewayHttps, instanceAccessProtocol } from '@harness-engineering-platform/hep-business-control/gateway-https'
 import { prepareGatewayHttps } from '@harness-engineering-platform/hep-business-control/gateway-https-control'
 import { instanceModelSelection } from '@harness-engineering-platform/hep-context/business-default'
 import { instanceStateRoot } from '@harness-engineering-platform/hep-context/paths'
@@ -209,8 +209,7 @@ function launchAccessIdentity(request: InstanceActionRequest, manifest: Record<s
   const recordedModes = recordedLaunchModes(manifest, registered, recordedBusiness)
   const accessMode = request.access_mode ?? recordedModes.accessMode
   const identityMode = request.identity_mode ?? recordedModes.identityMode
-  const accessProtocol = request.access_protocol ?? registered?.accessProtocol ?? recordedBusiness?.access_protocol ?? 'http'
-  if (!validAccessProtocol(accessProtocol)) throw new Error('业务实例登记的访问协议无效')
+  const accessProtocol = instanceAccessProtocol(registered, recordedBusiness, request.access_protocol)
   if (accessProtocol === 'https-only' && !gatewayHttps(access?.gateway.https)) throw new Error('业务网关未配置固定 IP 和 HTTPS 签发方式')
   if (request.feedback_mode && identityMode !== 'development') throw new Error('评测反馈模式仅用于开发调试实例')
   if (businessControl && access?.enabled !== true && accessMode !== 'anonymous') throw new Error('需要登录的实例尚未启用业务访问')

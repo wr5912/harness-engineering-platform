@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, symlinkSync, writeFileSync } from 'node:fs'
 import { delimiter, dirname, join, resolve } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -81,7 +82,7 @@ console.error('Receiving objects: 100%');`,
   return { result, calls }
 }
 
-test('镜像按统一入口提供的 TMPDIR 暂存并在源码获取失败后只清理本批', t => {
+function runBuild(t: TestContext, stage: 'fetch' | 'build') {
   const directory = fixture(t), program = join(directory, 'program'), adapter = join(program, 'packages/runtime/hep-business-runtime/adapter')
   mkdirSync(adapter, { recursive: true })
   const script = join(adapter, 'build-image.sh')
@@ -92,35 +93,66 @@ test('镜像按统一入口提供的 TMPDIR 暂存并在源码获取失败后只
   writeFileSync(join(platform, 'tool-env.sh'), 'HEP_NODE="$FIXTURE_TOOL"\nHEP_APT_MIRROR=http://deb.debian.org/debian\n'
     + 'HEP_NPM_REGISTRY=https://npm.example/\nHEP_PIP_INDEX_URL=https://pip.example/simple/\n'
     + 'hep_command_storage() { TMPDIR=$(cd -- "$TMPDIR" && pwd -P); export TMPDIR; }\n')
+  const upstream = repository(join(directory, 'upstream'), 'source')
+  const cli = join(upstream.directory, 'apps', 'cli'), lock = 'lockfileVersion: 9.0\n'
+  mkdirSync(cli, { recursive: true })
+  writeFileSync(join(upstream.directory, 'pnpm-lock.yaml'), lock)
+  writeFileSync(join(cli, 'executable'), '#!/bin/sh\n')
+  chmodSync(join(cli, 'executable'), 0o755)
+  git(upstream.directory, 'add', '.')
+  const commit = commitAsset(upstream.directory, 'locked runtime')
+  const metadata = { repository: upstream.url, commit, tree: git(upstream.directory, 'rev-parse', 'HEAD^{tree}'),
+    pnpm_lock_sha256: createHash('sha256').update(lock).digest('hex'), package_manager: 'pnpm@10',
+    node_base: 'node:fixture', platform: 'linux/amd64', cli_version: 'fixture',
+    local_image_tag: 'runtime:fixture', build_fingerprint: 'fixture', image_input_digests: {} }
   const tool = join(binary, 'fixture-tool')
   writeFileSync(tool, String.raw`#!/bin/bash
 set -eu
 case "$1" in
   */apps/cli/dsh.mts|*/scripts/check/runner.mts) ;;
-  buildx) test "$2" = version ;;
+  buildx)
+    case "$2" in
+      version) ;;
+      build)
+        source_path=$(tail -n 1 -- "$FIXTURE_CONTEXTS")
+        test ! -e "$source_path/.git"
+        stat -c '%a' "$(dirname "$source_path")" "$source_path" "$source_path/apps/cli" \
+          "$source_path/pnpm-lock.yaml" "$source_path/apps/cli/executable" > "$FIXTURE_MODES"
+        exit 43 ;;
+      *) exit 2 ;;
+    esac ;;
   */image-identity.mts)
     case "$2" in
-      --image-metadata) test -d "$4"; printf '%s\n' "$4" >> "$FIXTURE_CONTEXTS"; printf '%s\n' '{"repository":"file:///fixture","commit":"fixture","tree":"fixture","pnpm_lock_sha256":"fixture","package_manager":"pnpm@10","node_base":"node:fixture","platform":"linux/amd64","cli_version":"fixture","local_image_tag":"runtime:fixture","build_fingerprint":"fixture","image_input_digests":{}}' ;;
-      --image-input-digests) printf '{}\n' ;;
+      --image-metadata) test -d "$4"; printf '%s\n' "$4" >> "$FIXTURE_CONTEXTS"; printf '%s\n' "$FIXTURE_METADATA" ;;
       *) exit 1 ;;
     esac ;;
   -e|-pe) exec "$FIXTURE_NODE" "$@" ;;
   --input-type=module)
     test -d "$4/.git"
     printf '%s\n' "$4" >> "$FIXTURE_CONTEXTS"
-    printf 'fixture fetch failure\n' >&2
-    exit 37 ;;
+    if [[ "$FIXTURE_STAGE" == fetch ]]; then
+      printf 'fixture fetch failure\n' >&2
+      exit 37
+    fi
+    git -C "$4" fetch --quiet --depth=1 --no-tags -- "$5" "$6" ;;
   *) exit 2 ;;
 esac
 `, { mode: 0o755 })
   symlinkSync(tool, join(binary, 'docker'))
-  const parent = join(directory, 'selected scratch'), contexts = join(directory, 'contexts')
+  const parent = join(directory, 'selected scratch'), contexts = join(directory, 'contexts'), modes = join(directory, 'modes')
   mkdirSync(parent)
   writeFileSync(join(parent, 'keep'), 'unrelated')
-  const result = spawnSync('bash', [script, '--evidence-output', join(directory, 'receipt.json'), '--build-network', 'host'], {
+  const result = spawnSync('bash', ['-c', 'umask 077; exec bash "$@"', 'runtime-fixture',
+    script, '--evidence-output', join(directory, 'receipt.json'), '--build-network', 'host'], {
     cwd: directory, encoding: 'utf8', timeout: 10_000, env: { ...process.env, PATH: binary + delimiter + process.env.PATH,
-      TMPDIR: 'selected scratch', HARNESS_ASSET_ROOT: join(directory, 'asset'), FIXTURE_TOOL: tool, FIXTURE_CONTEXTS: contexts, FIXTURE_NODE: process.execPath },
+      TMPDIR: 'selected scratch', HARNESS_ASSET_ROOT: join(directory, 'asset'), FIXTURE_TOOL: tool, FIXTURE_CONTEXTS: contexts,
+      FIXTURE_NODE: process.execPath, FIXTURE_STAGE: stage, FIXTURE_METADATA: JSON.stringify(metadata), FIXTURE_MODES: modes },
   })
+  return { parent, contexts, modes, result }
+}
+
+test('镜像按统一入口提供的 TMPDIR 暂存并在源码获取失败后只清理本批', t => {
+  const { parent, contexts, result } = runBuild(t, 'fetch')
   assert.equal(result.status, 37, result.stderr)
   assert.match(result.stderr, /fixture fetch failure/)
   const [runtime, source] = readFileSync(contexts, 'utf8').trim().split('\n')
@@ -131,6 +163,13 @@ esac
   assert.ok(!existsSync(staging))
   assert.deepEqual(readdirSync(parent), ['keep'])
   assert.equal(readFileSync(join(parent, 'keep'), 'utf8'), 'unrelated')
+})
+
+test('严格 umask 下通过正式入口检出可供容器读取的源码', t => {
+  const { parent, modes, result } = runBuild(t, 'build')
+  assert.equal(result.status, 43, result.stderr)
+  assert.deepEqual(readFileSync(modes, 'utf8').trim().split('\n'), ['700', '755', '755', '644', '755'])
+  assert.deepEqual(readdirSync(parent), ['keep'])
 })
 
 test('GitHub 优先 SSH，HTTPS 临时故障重试同一固定提交', t => {

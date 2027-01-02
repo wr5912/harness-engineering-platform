@@ -4,30 +4,37 @@ import { dataPath } from '../../host/hep-assets/contracts/asset-files.ts'
 import { businessSource } from '@harness-engineering-platform/hep-assets/source'
 import { businessVariantDeclarations } from '../../host/hep-compute-variants/contracts/declarations.ts'
 import { withPublicationScratch } from '../../host/hep-context/contracts/migration-file.ts'
-import { businessArtifactDeclaration, businessArtifactObject, businessArtifactStoreDirectory, copyBusinessArtifact,
+import { businessArtifactObject, copyBusinessArtifact,
   inspectBusinessArtifact, readBusinessArtifactLocks, type BusinessArtifact, type LockedBusinessArtifact } from './agent/artifact-groups.mts'
 import { bundlePaths } from './bundle-layout.mts'
 import { run } from './fsutil.mts'
 import { sha256File, verifyEntries, type FileEntry, type Manifest } from './manifest.mts'
 
-const mediaDirectory = `${bundlePaths.offline}/business-artifacts`
+export const businessArtifactMediaDirectory = `${bundlePaths.offline}/business-artifacts`
 const variantMediaDirectory = `${bundlePaths.offline}/business-variant-artifacts`
-const declarationsInAgent = [businessArtifactDeclaration, ...['dsh-home', 'dsh'].flatMap(home => ['web', 'sdk']
-  .map(profile => `${home}/profiles/${profile}/harness-bundle/plugins/artifacts.json`))]
+const currentArtifactDeclarations = ['web', 'sdk'].map(profile => `dsh-home/profiles/${profile}/harness-bundle/plugins/artifacts.json`)
+const retiredArtifactDeclarations = ['dsh/managed/artifacts.json', ...currentArtifactDeclarations.map(path => path.replace(/^dsh-home\//, 'dsh/'))]
+const artifactDeclarations = [...currentArtifactDeclarations, ...retiredArtifactDeclarations]
 
-function workspaceLocks(business: string, indexedDeclarations: string[] = [], includedFiles?: ReadonlySet<string>) {
-  const declarations = new Set([...declarationsInAgent.flatMap(path => globSync(`agents/*/${path}`, { cwd: business })), ...indexedDeclarations])
+function workspaceLocks(business: string, indexedDeclarations: string[] = [], includedFiles?: ReadonlySet<string>,
+  candidates: readonly string[] = ['agents/*']) {
+  const declarations = new Set([...candidates.flatMap(candidate =>
+    artifactDeclarations.flatMap(path => globSync(`${candidate}/${path}`, { cwd: business }))), ...indexedDeclarations])
   return [...declarations].sort().filter(path => !includedFiles || includedFiles.has(path)).map(path => {
+    const relative = path.split('/').slice(2).join('/')
+    if (retiredArtifactDeclarations.includes(relative)) throw new Error(`旧业务制品声明已退役：${path}`)
     const candidate = path.split('/').slice(0, 2).join('/')
     const metadata = new Map<string, BusinessArtifact>()
     const artifacts = readBusinessArtifactLocks(dataPath(business, candidate), metadata)
-    if (!artifacts.length || !metadata.has(path.split('/').slice(2).join('/'))) throw new Error(`业务制品声明与所选 Profile 不一致：${path}`)
+    if (!artifacts.length || !metadata.has(relative)) throw new Error(`业务制品声明与所选 Profile 不一致：${path}`)
     return { candidate, artifacts, metadata }
   })
 }
 
-function* workspaceArtifactObjects(business: string, dataRoot: string, includedFiles?: ReadonlySet<string>) {
-  for (const group of workspaceLocks(business, [], includedFiles)) {
+type WorkspaceArtifactSelection = { includedFiles?: ReadonlySet<string>; candidates?: readonly string[] }
+
+function* workspaceArtifactObjects(business: string, dataRoot: string, { includedFiles, candidates }: WorkspaceArtifactSelection = {}) {
+  for (const group of workspaceLocks(business, [], includedFiles, candidates)) {
     for (const artifact of group.artifacts) {
       if ((!includedFiles || includedFiles.has(`${group.candidate}/${artifact.path}`)) && inspectBusinessArtifact(artifact.inline, artifact)) continue
       const source = businessArtifactObject(dataRoot, artifact)
@@ -60,7 +67,7 @@ function variantArtifactObject(dataRoot: string, artifact: LockedBusinessArtifac
 /** 按将进包的 Git 文件和数据仓对象库检查实际制品。 */
 export function verifyWorkspaceBusinessArtifacts(business: string, dataRoot: string): void {
   const includedFiles = new Set(run('git', ['-C', business, 'ls-files', '-z', '--cached', '--others', '--exclude-standard']).split('\0').filter(Boolean))
-  for (const _object of workspaceArtifactObjects(business, dataRoot, includedFiles)) {
+  for (const _object of workspaceArtifactObjects(business, dataRoot, { includedFiles })) {
     // 枚举时核对摘要，保持对象库只读。
   }
   const provided = new Set(workspaceLocks(business, [], includedFiles).flatMap(group => group.artifacts.map(artifact => artifact.sha256)))
@@ -69,11 +76,25 @@ export function verifyWorkspaceBusinessArtifacts(business: string, dataRoot: str
   }
 }
 
-/** 旧 Git 快照继续携带原位文件；缺失的冻结字节按摘要单独写入介质。 */
+export function materializeWorkspaceBusinessArtifacts(staging: string, dataRoot: string, candidates?: readonly string[]): string[] {
+  const business = dataPath(staging, bundlePaths.business)
+  const missing = [...workspaceArtifactObjects(business, dataRoot, { candidates })]
+  for (const { artifact } of missing) {
+    if (lstatSync(artifact.inline, { throwIfNoEntry: false })) {
+      throw new Error(`业务快照内的制品与来源摘要不一致：${artifact.path}`)
+    }
+  }
+  return missing.map(({ artifact, source }) => {
+    copyBusinessArtifact(artifact, source, artifact.inline, 0o644, staging)
+    return artifact.inline
+  })
+}
+
+/** 原位文件随业务快照交付，缺失的冻结字节按摘要写入离线制品目录。 */
 export function packWorkspaceBusinessArtifacts(staging: string, dataRoot: string, repository?: string): void {
   const business = dataPath(staging, bundlePaths.business)
   for (const { artifact, source } of workspaceArtifactObjects(business, dataRoot)) {
-    copyBusinessArtifact(artifact, source, dataPath(staging, `${mediaDirectory}/${artifact.sha256}`), 0o400, staging)
+    copyBusinessArtifact(artifact, source, dataPath(staging, `${businessArtifactMediaDirectory}/${artifact.sha256}`), 0o400, staging)
   }
   if (!repository) return
   const provided = new Set(workspaceLocks(business).flatMap(group => group.artifacts.map(artifact => artifact.sha256)))
@@ -90,17 +111,51 @@ function verifyIndexedFile(files: Map<string, FileEntry>, path: string, sha256: 
   return entry
 }
 
+function inspectWorkspaceArtifact(root: string, files: Map<string, FileEntry>, path: string, lock: LockedBusinessArtifact) {
+  const inline = `${bundlePaths.business}/${path}`
+  const offline = `${businessArtifactMediaDirectory}/${lock.sha256}`
+  const entryPath = files.has(inline) || lstatSync(lock.inline, { throwIfNoEntry: false }) ? inline : offline
+  const entry = verifyIndexedFile(files, entryPath, lock.sha256)
+  const source = dataPath(root, entryPath)
+  if (!inspectBusinessArtifact(source, lock)) throw new Error(`安装介质业务制品缺失：${entryPath}`)
+  return { artifact: { path, source, lock }, offlineEntry: entryPath === offline ? entry : undefined }
+}
+
 interface VerifiedWorkspaceArtifacts {
   metadata: Array<{ path: string; sha256: string }>
   artifacts: Array<{ path: string; source: string; lock: LockedBusinessArtifact }>
   variantObjects: Map<string, string>
 }
 
+function verifyFrozenVariantObjects(root: string, files: FileEntry[]) {
+  const directory = dataPath(root, variantMediaDirectory)
+  const objects = new Map<string, string>()
+  for (const entry of files) {
+    const hash = entry.path.slice(variantMediaDirectory.length + 1)
+    if (!/^[a-f0-9]{64}$/.test(hash) || entry.type !== 'file' || entry.sha256 !== hash) throw new Error('固定变体离线制品摘要无效')
+    objects.set(hash, dataPath(directory, hash))
+  }
+  if (lstatSync(directory, { throwIfNoEntry: false })) {
+    const problems = verifyEntries(directory, files.map(entry => ({ ...entry, path: basename(entry.path) })))
+    if (problems.length) throw new Error(`固定变体离线制品校验失败：${problems.join('、')}`)
+  } else if (files.length) throw new Error('固定变体离线制品目录缺失')
+  return objects
+}
+
+function verifyWorkspaceArtifactStore(directory: string, count: number, expected: Map<string, FileEntry>) {
+  const store = lstatSync(directory, { throwIfNoEntry: false })
+  if (count !== expected.size || (store && !store.isDirectory())
+    || (!store && expected.size)) throw new Error('安装介质业务制品离线目录与文件清单不符')
+  if (!store) return
+  const problems = verifyEntries(directory, [...expected.values()])
+  if (problems.length) throw new Error(`业务制品离线目录校验失败：${problems.join('、')}`)
+}
+
 /** 安装前同时核验同一 Git 快照锁、介质文件清单和实体字节。 */
 export function inspectWorkspaceBusinessArtifacts(root: string, manifest: Manifest): VerifiedWorkspaceArtifacts {
   const result: VerifiedWorkspaceArtifacts = { metadata: [], artifacts: [], variantObjects: new Map() }
-  const media = dataPath(root, mediaDirectory)
-  const mediaFiles = manifest.files.filter(entry => entry.path.startsWith(mediaDirectory + '/'))
+  const media = dataPath(root, businessArtifactMediaDirectory)
+  const mediaFiles = manifest.files.filter(entry => entry.path.startsWith(businessArtifactMediaDirectory + '/'))
   const variantFiles = manifest.files.filter(entry => entry.path.startsWith(variantMediaDirectory + '/'))
   if (!manifest.workspace?.repositories.some(repository => repository.name === 'business')) {
     if (mediaFiles.length || variantFiles.length || lstatSync(media, { throwIfNoEntry: false })) throw new Error('业务制品离线目录缺少对应的业务 Git 快照')
@@ -111,7 +166,7 @@ export function inspectWorkspaceBusinessArtifacts(root: string, manifest: Manife
   const prefix = bundlePaths.business + '/'
   const declared = manifest.files.map(file => file.path).filter(path => path.startsWith(prefix))
     .map(path => path.slice(prefix.length))
-    .filter(path => /^agents\/[^/]+\//.test(path) && declarationsInAgent.includes(path.split('/').slice(2).join('/')))
+    .filter(path => /^agents\/[^/]+\//.test(path) && artifactDeclarations.includes(path.split('/').slice(2).join('/')))
   const expected = new Map<string, FileEntry>()
   for (const { candidate, artifacts, metadata } of workspaceLocks(business, declared)) {
     for (const [path, file] of metadata) {
@@ -119,36 +174,13 @@ export function inspectWorkspaceBusinessArtifacts(root: string, manifest: Manife
       result.metadata.push({ path: `${candidate}/${path}`, sha256: file.sha256 })
     }
     for (const lock of artifacts) {
-      const path = `${candidate}/${lock.path}`
-      const offline = `${mediaDirectory}/${lock.sha256}`
-      const legacy = `${bundlePaths.data}/${businessArtifactStoreDirectory}/${lock.sha256}`
-      const inline = prefix + path
-      const entryPath = manifestFiles.has(inline) || lstatSync(lock.inline, { throwIfNoEntry: false }) ? inline
-        : manifestFiles.has(offline) ? offline : legacy
-      const entry = verifyIndexedFile(manifestFiles, entryPath, lock.sha256)
-      if (entryPath === offline) expected.set(offline, { ...entry, path: basename(offline) })
-      const source = dataPath(root, entryPath)
-      if (!inspectBusinessArtifact(source, lock)) throw new Error(`安装介质业务制品缺失：${entryPath}`)
-      result.artifacts.push({ path, source, lock })
+      const { artifact, offlineEntry } = inspectWorkspaceArtifact(root, manifestFiles, `${candidate}/${lock.path}`, lock)
+      if (offlineEntry) expected.set(offlineEntry.path, { ...offlineEntry, path: basename(offlineEntry.path) })
+      result.artifacts.push(artifact)
     }
   }
-  const store = lstatSync(media, { throwIfNoEntry: false })
-  if (mediaFiles.length !== expected.size || (store && !store.isDirectory())
-    || (!store && expected.size)) throw new Error('安装介质业务制品离线目录与文件清单不符')
-  if (store) {
-    const problems = verifyEntries(media, [...expected.values()])
-    if (problems.length) throw new Error(`业务制品离线目录校验失败：${problems.join('、')}`)
-  }
-  const variantStore = dataPath(root, variantMediaDirectory)
-  for (const entry of variantFiles) {
-    const hash = entry.path.slice(variantMediaDirectory.length + 1)
-    if (!/^[a-f0-9]{64}$/.test(hash) || entry.type !== 'file' || entry.sha256 !== hash) throw new Error('固定变体离线制品摘要无效')
-    result.variantObjects.set(hash, dataPath(variantStore, hash))
-  }
-  if (lstatSync(variantStore, { throwIfNoEntry: false })) {
-    const problems = verifyEntries(variantStore, variantFiles.map(entry => ({ ...entry, path: basename(entry.path) })))
-    if (problems.length) throw new Error(`固定变体离线制品校验失败：${problems.join('、')}`)
-  } else if (variantFiles.length) throw new Error('固定变体离线制品目录缺失')
+  verifyWorkspaceArtifactStore(media, mediaFiles.length, expected)
+  result.variantObjects = verifyFrozenVariantObjects(root, variantFiles)
   return result
 }
 

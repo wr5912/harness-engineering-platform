@@ -6,7 +6,8 @@ import { composeProcessEnvironment } from '../../../host/hep-context/contracts/d
 import { followCompose } from './instance-execution.mts'
 import { managedInstanceCommandArgs, runManagedInstanceCli } from './managed-instance-cli.mts'
 import { managedInstanceEnvironment } from './managed-instance-environment.mts'
-import { managedInstanceTarget, ownedComposeRows } from './managed-instance-target.mts'
+import { acquireExistingManagedSdkLock, acquireManagedInstanceLifecycleLock } from './managed-instance-host-lock.mts'
+import { managedInstanceDirectory, managedInstanceTarget, ownedComposeRows } from './managed-instance-target.mts'
 import { runCancellableProcess } from './scenario-analysis-process.mts'
 import { readDshSourceLock } from '../../../host/hep-context/contracts/source-lock.ts'
 
@@ -15,6 +16,7 @@ const program = resolve(import.meta.dirname, '../../../..')
 const help = '用法：hep instance compose <实例> -- <Compose 子命令和参数>'
 const launches = new Set(['up', 'run', 'create', 'watch'])
 const existing = new Set(['start', 'restart', 'up', 'watch'])
+const lifecycle = new Set([...launches, ...existing, 'down', 'kill', 'pause', 'rm', 'scale', 'stop', 'unpause'])
 const immutableImage = /^sha256:[0-9a-f]{64}$/
 const ownershipFormat = '{"ID":{{json .ID}},"ConfigFiles":{{json (.Label "com.docker.compose.project.config_files")}},"WorkingDir":{{json (.Label "com.docker.compose.project.working_dir")}}}'
 const scopeOptions = new Set(['--file', '--project-name', '--project-directory', '--env-file',
@@ -93,11 +95,7 @@ async function verifyVersion(imageId: string, signal: AbortSignal) {
   }
 }
 
-async function composeInstance(dataRoot: string, name: string, argv: string[], signal: AbortSignal) {
-  const [action, ...args] = argv
-  if (!action || !/^[a-z][a-z-]*$/.test(action)) throw new Error(help)
-  validateArguments(action, args)
-  const target = await managedInstanceTarget(program, dataRoot, name, signal)
+async function dispatchCompose(target: Target, action: string, argv: string[], signal: AbortSignal) {
   const environment = managedInstanceEnvironment(program, target)
   if (launches.has(action)) {
     const imageId = await selectedImage(environment.DSH_IMAGE_TAG, signal)
@@ -110,6 +108,21 @@ async function composeInstance(dataRoot: string, name: string, argv: string[], s
   }
   signal.throwIfAborted()
   return followCompose({ ...target, environment }, argv, { interactive: true })
+}
+
+async function composeInstance(dataRoot: string, name: string, argv: string[], signal: AbortSignal) {
+  const [action, ...args] = argv
+  if (!action || !/^[a-z][a-z-]*$/.test(action)) throw new Error(help)
+  validateArguments(action, args)
+  const release = lifecycle.has(action)
+    ? await acquireManagedInstanceLifecycleLock(dataRoot, managedInstanceDirectory(dataRoot, name), 120_000, signal)
+    : undefined
+  try {
+    const target = await managedInstanceTarget(program, dataRoot, name, signal)
+    const releaseSdk = release && target.manifest.profile === 'sdk' ? acquireExistingManagedSdkLock(target.directory) : undefined
+    try { return await dispatchCompose(target, action, argv, signal) }
+    finally { releaseSdk?.() }
+  } finally { release?.() }
 }
 
 function composeArguments(argv: string[]) {

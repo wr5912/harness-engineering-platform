@@ -19,12 +19,12 @@ import { parseHarnessRuntime } from '../../../host/hep-assets/contracts/harness-
 import { redactText } from '../../../host/hep-context/contracts/redaction.ts'
 import { composeProcessEnvironment } from '../../../host/hep-context/contracts/docker-process-environment.ts'
 import { installationHome, standaloneInstallRoot } from './install-location.mts'
-import { initializeWorkspace } from './instance-workspace.mts'
 import { compose, execute, ExecutionError, followCompose, startSdk, startWeb, type ComposeTarget } from './instance-execution.mts'
-import { taskTemporaryEnvironment } from './instance-compose.mts'
+import { instanceComposeStartTimeoutMs, taskTemporaryEnvironment } from './instance-compose.mts'
 import { parseSdkPromptInput, readSdkInput } from './sdk-input.mts'
-import { verifyStandaloneRuntimeAdapter } from './standalone-runtime-adapter.mts'
-import { standaloneBootstrap, standaloneCompose, standaloneHostHome, standaloneHostProfile, standaloneHostWorkspace, standaloneUrl, type StandaloneLaunch } from './standalone-compose.mts'
+import { requireNativeStandaloneManifest, verifyStandaloneRuntimeAdapter } from './standalone-runtime-adapter.mts'
+import { assertRuntimeReplacementSettled, recoverInterruptedStandaloneRuntime } from './standalone/runtime-replacement.mts'
+import { standaloneBootstrap, standaloneCompose, standaloneHostHome, standaloneHostProfile, standaloneUrl, type StandaloneLaunch } from './standalone-compose.mts'
 import { standaloneSdkAdapterPath, verifyStandaloneSdkAdapter, type StandaloneSdkAdapterRecord } from './standalone-sdk-adapter.mts'
 import { getVerifiedStandaloneSdkRegistration } from './standalone-sdk-registration.mts'
 import { allocateCommandScratch, autoClean } from '../../../tooling/hep-deploy/layout/temporary-gc.mts'
@@ -43,7 +43,7 @@ const actionOptions = {
 const flags = new Set(['replace', 'dry-run', 'all', 'follow', 'read-only'])
 type Action = keyof typeof actionOptions
 type Args = Record<string, boolean | string | undefined>
-type Launch = StandaloneLaunch & StandaloneImageLaunch & { name: string; seed?: string; sdkControlMode?: string;
+type Launch = StandaloneLaunch & StandaloneImageLaunch & { nativeHome: NativeStandalonePaths; name: string; seed?: string; sdkControlMode?: string;
   pluginSource?: StandalonePluginSource; pluginSelectionCleared?: boolean; pluginHarnessSha256?: string }
 type WebStartup = 'pending' | 'failed' | 'ready'
 type WebSwitchStage = 'prepare' | 'initialize' | 'start'
@@ -74,14 +74,22 @@ function runtimeUser(config: Record<string, string>) {
   }
 }
 
-function resolveHarnessLaunch(harness: string, profile: 'web' | 'sdk') {
+function currentHarnessProfile(harness: string, profile: 'web' | 'sdk') {
   const definition = readFileSync(assertCandidatePath(harness, 'harness.yaml'), 'utf8')
   const nativeHome = readNativeStandalonePaths(definition, profile)
-  if (nativeHome) nativeStandaloneProfile(harness, nativeHome)
-  const directories = nativeHome
-    ? ['skills', 'references'].map(name => `${nativeHome.home}/${name}`).filter(path => existsSync(join(harness, path)))
-    : ['dsh/workspace', 'dsh/managed', 'dsh/presets']
-  for (const path of directories) assertCandidatePath(harness, path, true)
+  if (lstatSync(join(harness, 'dsh'), { throwIfNoEntry: false })) {
+    throw new Error('当前独立包只能运行使用 dsh-home 的 Harness v3')
+  }
+  return { definition, nativeHome }
+}
+
+function resolveHarnessLaunch(harness: string, profile: 'web' | 'sdk') {
+  const { definition, nativeHome } = currentHarnessProfile(harness, profile)
+  nativeStandaloneProfile(harness, nativeHome)
+  for (const name of ['skills', 'references']) {
+    const path = `${nativeHome.home}/${name}`
+    if (existsSync(join(harness, path))) assertCandidatePath(harness, path, true)
+  }
   const seed = parseHarnessRuntime(definition)?.project_workspace?.path
   if (seed) assertCandidatePath(harness, seed, true)
   return { nativeHome, seed }
@@ -107,7 +115,6 @@ function readLaunch(root: string, args: Args): Launch & { sdkAdapterRecord?: unk
   if (config.AGENT_PROFILE !== 'web' && config.AGENT_PROFILE !== 'sdk') throw new Error('AGENT_PROFILE 必须是 web 或 sdk')
   const localHarness = option(args, 'harness-root')
   const harness = realpathSync(localHarness ? resolve(localHarness) : resolve(root, config.AGENT_HARNESS_ROOT || 'harness'))
-  const { nativeHome, seed } = resolveHarnessLaunch(harness, config.AGENT_PROFILE)
   const owner = createHash('sha256').update(root).digest('hex')
   const project = config.COMPOSE_PROJECT_NAME || 'hep-agent-' + name + '-' + owner.slice(0, 12)
   if (!/^[a-z0-9][a-z0-9_-]*$/.test(project)) throw new Error('COMPOSE_PROJECT_NAME 无效')
@@ -117,19 +124,20 @@ function readLaunch(root: string, args: Args): Launch & { sdkAdapterRecord?: unk
   const image = config.IMAGE_ID || config.IMAGE_TAG
   if (!image || /\s/.test(image)) throw Error('安装配置缺少有效的 Runtime 镜像')
   const manifest = readRuntimeManifest(root, config, image)
+  requireNativeStandaloneManifest(manifest)
   const profile = config.AGENT_PROFILE
+  const { nativeHome, seed } = resolveHarnessLaunch(harness, profile)
   const seedConfiguration = join(root, 'config/seed/standalone.json')
   const offlineKnowledge = profile === 'sdk' && existsSync(seedConfiguration)
     && Boolean(JSON.parse(readFileSync(seedConfiguration, 'utf8')).offlineKnowledge?.indexPath)
   const arch = config.AGENT_ARCH
   if (arch !== undefined && arch !== 'amd64' && arch !== 'arm64') throw new Error('独立安装的运行架构无效')
   const workspaceMode = config.AGENT_WORKSPACE_MODE
-  if (workspaceMode !== undefined && (profile !== 'web' || nativeHome?.home !== 'dsh-home'
+  if (workspaceMode !== undefined && (profile !== 'web'
     || !['workspace-write', 'read-only'].includes(workspaceMode))) {
     throw new Error('AGENT_WORKSPACE_MODE 仅支持 v4.4 Web 实例的 workspace-write 或 read-only')
   }
-  const writable = profile === 'web'
-    ? workspaceMode !== 'read-only' : nativeHome?.home === 'dsh-home' ? config.SDK_CONTROL_MODE !== 'local' : Boolean(seed)
+  const writable = profile === 'web' ? workspaceMode !== 'read-only' : config.SDK_CONTROL_MODE !== 'local'
   return { root, name, harness, project, image, arch, owner, host, profile, nativeHome, writable, seed, offlineKnowledge,
     ...readPluginProfile({ root, name, harness, profile, image, nativeHome }, args, manifest),
     archiveSha256: manifest?.image?.archiveSha256, imageFingerprint: manifest?.image?.fingerprint,
@@ -249,20 +257,10 @@ function initializeState(launch: Launch) {
   makeStateDirectory(home, launch)
   for (const directory of ['standalone', 'profiles', 'profiles/node_modules']) makeStateDirectory(join(home, directory), launch)
   const seed = launch.seed ? join(launch.harness, launch.seed) : undefined
-  const native = launch.nativeHome
-  if (native?.home === 'dsh-home') {
-    makeStateDirectory(join(home, 'standalone/native-bundle'), launch)
-    const { created, projectWorkspace } = initStandaloneWorkspace(launch.root, { seed })
-    if (created && process.getuid?.() === 0) setInstallationOwner(projectWorkspace, launch)
-    stageNativeProfile(launch, native)
-    return
-  }
-  const directories = native
-    ? ['standalone/native-bundle', `profiles/${launch.profile}`, `profiles/${launch.profile}/node_modules`]
-    : ['standalone/managed', 'standalone/presets']
-  for (const directory of directories) makeStateDirectory(join(home, directory), launch)
-  if (!launch.writable && !launch.nativeHome) return
-  initializeWorkspace(standaloneHostWorkspace(launch), seed, launch, join(launch.root, 'state'))
+  makeStateDirectory(join(home, 'standalone/native-bundle'), launch)
+  const { created, projectWorkspace } = initStandaloneWorkspace(launch.root, { seed })
+  if (created && process.getuid?.() === 0) setInstallationOwner(projectWorkspace, launch)
+  stageNativeProfile(launch, launch.nativeHome)
 }
 
 function setInstallationOwner(path: string, launch: Launch) {
@@ -284,6 +282,7 @@ function withLock<T>(root: string, name: string, action: () => T): T {
   const fd = lockInstance(root, name)
   try {
     if (!tryConfigLock(fd)) throw new Error('当前实例正在执行运维操作')
+    assertRuntimeReplacementSettled(root)
     return action()
   } finally { closeSync(fd) }
 }
@@ -563,7 +562,7 @@ function runInit(launch: Launch) {
   const scratch = standaloneScratch(launch, true)
   try {
     const init = bootstrapTarget(launch, 'home-init', scratch.path)
-    compose(init.descriptor, ['run', '--rm', '-T', 'home-init'], { timeout: 360_000 })
+    compose(init.descriptor, ['run', '--rm', '-T', 'home-init'], { timeout: instanceComposeStartTimeoutMs })
     init.publish()
   }
   finally { scratch.close() }
@@ -582,7 +581,7 @@ async function bootstrap(launch: Launch, args: string[], options: { input?: stri
       if (code === 0) operation.publish()
       return code
     }
-    const result = compose(operation.descriptor, command, { input: options.input, timeout: 360_000 })
+    const result = compose(operation.descriptor, command, { input: options.input, timeout: instanceComposeStartTimeoutMs })
     operation.publish()
     if (!options.quiet) process.stdout.write(redactText(result.stdout))
     return 0
@@ -591,22 +590,26 @@ async function bootstrap(launch: Launch, args: string[], options: { input?: stri
 
 function installationTarget(root: string) {
   const manifest = JSON.parse(readFileSync(assertCandidatePath(root, 'manifest.json'), 'utf8'))
-  const agentId = manifest?.source?.agentId
-  if (manifest?.schemaVersion !== 3 || manifest?.kind !== 'standalone-agent' || typeof agentId !== 'string') {
-    throw new Error('安装需要 v3 独立智能体 manifest.json')
-  }
+  requireNativeStandaloneManifest(manifest)
+  const { agentId, profile = 'web' } = manifest.source
+  if (typeof agentId !== 'string' || profile !== 'web' && profile !== 'sdk') throw new Error('独立包清单缺少智能体身份或 Profile')
+  currentHarnessProfile(assertCandidatePath(root, 'harness', true), profile)
   const home = installationHome()
   const destination = standaloneInstallRoot(agentId, home)
   const deployment = parseEnv(readFileSync(assertCandidatePath(root, deploymentFile), 'utf8'))
   if (deployment.AGENT_ID !== agentId) throw new Error('安装配置 AGENT_ID 与 manifest.json 的 source.agentId 不一致')
-  if (deployment.AGENT_PROFILE !== (manifest.source.profile ?? 'web')) throw new Error('安装配置 AGENT_PROFILE 与 manifest.json 的 source.profile 不一致')
+  if (deployment.AGENT_PROFILE !== profile) throw new Error('安装配置 AGENT_PROFILE 与 manifest.json 的 source.profile 不一致')
   verifyPluginReleaseMedia(join(root, 'runtime'), manifest.pluginMedia, agentId)
   if (realpathSync(home) !== home) throw new Error('安装账户主目录必须为实体路径：' + home)
   return destination
 }
 
 function assertInstalled(root: string) {
-  if (!existsSync(join(root, recordFile)) && root !== installationTarget(root)) {
+  if (existsSync(join(root, recordFile))) {
+    requireNativeStandaloneManifest(JSON.parse(readFileSync(assertCandidatePath(root, 'manifest.json'), 'utf8')))
+    return
+  }
+  if (root !== installationTarget(root)) {
     throw new Error('当前目录尚未安装，请执行 ./dsh-dev install')
   }
 }
@@ -706,8 +709,6 @@ async function sdk(root: string, action: Action, args: Args, input?: string) {
       const previous = saved(root)
       assertLaunchIdentity(selected, previous)
       assertPluginProfileSwitch(selected, previous)
-      const native = selected.nativeHome?.home === 'dsh-home'
-      if (readOnly && !native) throw new Error('--read-only 需要 v4.4 的独立 SDK 实例')
       const mode = selected.sdkControlMode
       if (mode !== undefined && mode !== 'local') throw new Error('独立 SDK 控制模式无效')
       const enrollment = getVerifiedStandaloneSdkRegistration(root, {
@@ -715,7 +716,7 @@ async function sdk(root: string, action: Action, args: Args, input?: string) {
         sdkAdapterPath: selected.sdkAdapterPath, image: selected.image, uid: selected.uid, gid: selected.gid,
       })
       if (mode === 'local' && !enrollment) throw new Error('独立 SDK 启动要求宿主受控安装登记')
-      if (native && enrollment) selected.writable = false
+      if (enrollment) selected.writable = false
       return { launch: selected, enrollment }
     })
     const initialize = () => withLock(root, 'instance', () => {
@@ -811,6 +812,7 @@ export async function runStandaloneInstance(root: string, argv: string[]) {
   if (positionals.length > 1) throw new Error('sdk-example 只接受一个输入文本')
   const args = values as Args
   root = realpathSync(root)
+  recoverInterruptedStandaloneRuntime(root, { reloadEntrypoint: true })
   if (action === 'install') return runInstall(root, args)
   if (action === 'up') {
     if (!args['dry-run']) assertInstalled(root)
@@ -826,6 +828,10 @@ export async function runStandaloneInstance(root: string, argv: string[]) {
     // 分开 SDK 任务锁与生命周期锁，使 stop 能终止正在执行的任务。
     return sdk(root, action, args, positionals[0])
   }
+  return runSavedStandaloneAction(root, action, args)
+}
+
+function runSavedStandaloneAction(root: string, action: Action, args: Args) {
   const launch = requireSaved(root)
   if (action === 'url') {
     if (launch.profile === 'sdk') throw new Error('SDK 实例没有 Web 地址')

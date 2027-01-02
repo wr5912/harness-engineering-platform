@@ -1,6 +1,5 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { parseEnv } from 'node:util'
 import { withoutPlatformInjectedModelCredential } from '../../../host/hep-context/contracts/model-credential.ts'
 import { mcpConfigurationSchemaVersion } from '@harness-engineering-platform/hep-mcp/configuration-store'
 import { readPlatformMcpSharedToken as readMcpSharedToken } from '@harness-engineering-platform/hep-mcp/mcp-configuration-scope'
@@ -39,7 +38,7 @@ function seedToken(assetRoot: string, separate: boolean, groups: number, needsSo
   const configuration = workspaceConfigPath(assetRoot, 'mcp-manager.json')
   if (!existsSync(configuration)) return ''
   if (mcpConfigurationSchemaVersion(configuration) !== 2) {
-    notices.push('平台 MCP 配置待迁移，未复制旧凭据。已保留公开连接，可在运行 hep mcp migrate 后重新导出授权。')
+    notices.push('已保留公开连接。请使用当前 MCP v2 配置重新导出授权。')
     return ''
   }
   try { return readMcpSharedToken(assetRoot) }
@@ -106,13 +105,11 @@ export function createDeploymentSeed(assetRoot: string, modelProjection: ModelPr
     const candidate = join(source.repository_root, source.candidate_root)
     const native = standalonePathsForSource(source)
     const environment: Record<string, string> = {}
-    const envFile = join(candidate, 'workspace/.env')
-    if (!native && existsSync(envFile)) Object.assign(environment, parseEnv(readFileSync(envFile, 'utf8')))
     const ambient = withoutPlatformInjectedModelCredential()
     for (const name of source.optional_env_names ?? []) if (ambient[name] !== undefined) environment[name] = ambient[name]!
     const notices: string[] = []
     const projected = await projectModel(code, input.agent_id, candidate, modelProjection, environment, notices, signal)
-    const mcp = mcpConnectionsFromPatches(standaloneSourcePatches(join(candidate, '..'), join(candidate, 'managed'), source.patch, native))
+    const mcp = mcpConnectionsFromPatches(standaloneSourcePatches(join(candidate, '..'), native))
     bindSeedMcp(mcp, assetRoot, options.programRoot, options.targetEntry, platformGroupUrl, notices)
     signal.throwIfAborted()
     return { seed: { agentId: input.agent_id, experimentId: input.experiment_id,

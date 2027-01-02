@@ -9,7 +9,7 @@ import { test } from 'node:test'
 import { createBusinessRepository, isolateBusinessEnvironment } from '../../../../tests/support/business-workspace.mjs'
 import { readRunManifest } from './run-record.mts'
 
-isolateBusinessEnvironment(test)
+isolateBusinessEnvironment(test, { workspaceDependencies: true })
 const adapter = import.meta.dirname
 
 function readJson(path) { return JSON.parse(readFileSync(path, 'utf8')) }
@@ -39,16 +39,14 @@ async function probe(t, mode, waitForMarker, cancelDuringCleanup = false) {
   const runId = 'run-' + randomUUID(), run = join(repo, 'evolution/runs', runId)
   const write = (name, value) => writeFileSync(join(repo, name), value)
   write('workspace.json', JSON.stringify({ schemaVersion: 1, id: 'workspace-fixture' }))
-  write('config/business-model-default.json', JSON.stringify({ schema_version: '1.2', default: { provider: 'fixture-direct', model: 'fixture-model', reasoningEffort: 'off' } }))
+  write('config/business-model-default.json', JSON.stringify({ schema_version: '1.2', default: {
+    provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'off',
+  } }))
   writeFileSync(join(agent, 'evaluation.md'), '# 评测\n\n#### U-BASIC-001 核对\n\n**用户输入**\n\n> 核对固定材料。\n\n**预期**\n\n回读固定记录。\n')
-  writeFileSync(join(agent, 'dsh/managed/main.patch.yml'), [
-    '- id: agent-default-model', '  config:', '    provider: fixture-direct', '    model: fixture-model',
-    '- id: llm-pi-ai', '  config:', '    providers:', '      fixture-direct:', '        models:', '          - id: fixture-model', '',
-  ].join('\n'))
   writeFileSync(join(repo, 'docker'), '#!/bin/sh\ncase "$1" in ps|network|volume) exit 0;; *) exit 9;; esac\n', { mode: 0o755 })
   const child = spawn(process.execPath, [join(adapter, 'fixtures/evaluation-cancellation.mjs'), repo, mode, runId], {
-    cwd: repo, env: { ...process.env, HEP_ROOT: join(adapter, '../../../..'), HEP_TEST_INSTANCE_REGISTRY: 'file',
-      HARNESS_PLATFORM_SERVICE_ROOT: process.env.HARNESS_PROGRAM_ROOT,
+    cwd: repo, env: { ...process.env, HEP_ROOT: join(adapter, '../../../..'),
+      HARNESS_PLATFORM_SERVICE_ROOT: process.env.HARNESS_PROGRAM_ROOT, DEEPSEEK_API_KEY: 'fixture-credential',
       HARNESS_EVAL_DEADLINE_AT: new Date(Date.now() + 20_000).toISOString(), PATH: `${repo}:${process.env.PATH}`,
       HEP_PYTHON: '/unavailable/python' }, stdio: ['ignore', 'pipe', 'pipe'],
   })

@@ -1,11 +1,11 @@
-import type { InputHTMLAttributes, MouseEventHandler, ReactNode } from 'react'
+import type { InputHTMLAttributes } from 'react'
 import { copyText } from '../../contracts/clipboard.ts'
 import { inspectOpenApiTemplate, templateSchemaSignature } from '../../contracts/resource-address.ts'
 import { isRecord } from '../../contracts/configuration-shape.ts'
 import type { Schema } from '../../contracts/parameter-schema.ts'
 import type { McpGroup } from '../client-configuration.ts'
 import { managerStyles as styles } from './manager-styles.ts'
-import { contractLabels, contractStages, renderServiceList } from './service-list-view.tsx'
+import { contractLabels, contractStages, renderContractChange, renderServiceList } from './service-list-view.tsx'
 import { renderServiceConnection } from './service-connection-view.tsx'
 import { renderTemplateReview } from './template-review-view.tsx'
 import { incompleteService, verifyTemplateAdoptions } from './service-draft.ts'
@@ -14,8 +14,8 @@ import { discoverySummary, projectGroupNameConflicts, reconcileGroupSelections }
 import { useDiagnosticDraft } from './diagnostic-draft.ts'
 import { renderDiagnosticTarget, renderDiagnosticCapabilities, renderDiagnosticParameters, renderDiagnosticReceipt, renderLegacyDiagnostics, renderOpenApiDiagnostics } from './diagnostic-view.tsx'
 import { createDiagnosticRequests, postManagerRequest, runDiagnosticCall } from './diagnostic-requests.ts'
-import { selectionFields } from './manager-types.ts'
-import type { Capability, Resource, ResourceTemplate, ManagerServer, ConfigurationValue, Draft, SelectProps, ManagerProps, Discovery, DiscoveryRecord, ServiceCheck, Batch, LegacySources, ReviewedTemplate, TemplateReview, TemplateChange, SelectionField } from './manager-types.ts'
+import { selectionFields, type Capability, type Resource, type ResourceTemplate, type ManagerServer, type ConfigurationValue, type Draft, type SelectProps, type ManagerProps, type Discovery, type DiscoveryRecord, type ServiceCheck, type Batch, type LegacySources, type ReviewedTemplate, type TemplateReview, type TemplateChange, type SelectionField } from './manager-types.ts'
+import { createManagerButton } from './manager-actions.tsx'
 import { createParameterEditor, parameterErrors, templateParameterSchema } from './debug-parameters.tsx'
 
 function configurationReceipt(response: unknown) {
@@ -50,7 +50,6 @@ function renderManager(React: typeof import('react'), ParameterEditor: ReturnTyp
     const emptyGroup = (): McpGroup => ({ id: '', members: [] })
     const duplicateMemberIds = (members: McpGroup['members']) => [...new Set(members.map(member => member.serverId)
       .filter((serverId, index, ids) => ids.indexOf(serverId) !== index))]
-    const button = (label: ReactNode, action: MouseEventHandler<HTMLButtonElement>, disabled = false) => <button type="button" onClick={action} disabled={disabled}>{label}</button>
       const state = form?.state
       const input = (value: InputHTMLAttributes<HTMLInputElement>['value'], change: (value: string) => void, props: InputHTMLAttributes<HTMLInputElement> = {}) => props.type === 'password' && !props.readOnly && PasswordInput
         ? <PasswordInput value={value ?? ''} onChange={event => change(event.target.value)} {...props} />
@@ -69,6 +68,7 @@ function renderManager(React: typeof import('react'), ParameterEditor: ReturnTyp
       const [specUrl, setSpecUrl] = useState('')
       const [catalog, setCatalog] = useState<DiscoveryRecord | null>(null)
       const [status, setStatus] = useState('')
+      const button = createManagerButton(React, setStatus)
       const [copyNotice, setCopyNotice] = useState<{ key: string; value: string; message: string; manual?: boolean } | null>(null)
       const [checks, setChecks] = useState<Record<string, ServiceCheck>>({})
       const [batch, setBatch] = useState<Batch | null>(null)
@@ -632,7 +632,7 @@ function renderManager(React: typeof import('react'), ParameterEditor: ReturnTyp
                     {currentCheck && !currentCheck.pending && !currentCheck.failed && <article><small>资源与模板</small><strong>{currentCheck.resources ?? '未知'} 个资源 · {currentCheck.templates ?? '未知'} 个模板</strong></article>}
                   </div>
                   <p className="mcp-service-scope">{checks[editingServer.id]?.at ? `最近检查 ${checks[editingServer.id].at}。${!currentCheck ? '配置已变化，旧结果已过期，请重新检查。' : ''}` : ''}{serverDraftChanged(editingServer) ? '当前配置未保存，连接测试使用已保存配置；保存后可检查新配置。' : '连接检查只确认接口读取与工具枚举；实际调用和业务结果待验证。'}{currentCheck?.reason && <span role="alert">{currentCheck.reason}</span>}</p>
-                  {renderOpenApiDiagnostics(React, currentCheck?.openapiDiscovery)}
+                  {renderOpenApiDiagnostics(React, currentCheck?.openapiDiscovery)}{renderContractChange(React, currentContract, state.contractImpacts?.[editingServer.id])}
                   {currentContract && (contractLabels[currentContract.state] || currentContract.drift?.length > 0) && <div>
                     <p role="status">{currentContract.state === 'ready' && currentContract.drift?.length ? '合同已确认' : contractLabels[currentContract.state]}
                       {currentContract.drift?.length > 0 && <> · {currentContract.state === 'ready' ? '已移除工具' : '待复核工具'} {currentContract.drift.join('、')}</>}

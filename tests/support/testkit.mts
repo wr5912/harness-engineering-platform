@@ -6,7 +6,7 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { contract } from '../../packages/host/hep-context/contracts/directory-layout.ts'
+import { contract, temporaryGcRulesFor } from '../../packages/host/hep-context/contracts/directory-layout.ts'
 import { cleanTmp, inspectTemporaryRegistration } from '../../packages/host/hep-context/contracts/temporary-gc.ts'
 
 type Cleanup = { after(callback: () => void | Promise<void>): unknown }
@@ -36,7 +36,7 @@ export function assertFixtureScratchCollected(root: string, work: string, alloca
     assert.equal(inspectTemporaryRegistration(root, path)?.state, 'terminal')
   }
   if (remaining.length) {
-    const rule = contract.gc.temporary.find(rule => rule.layout === 'workspace' && rule.directory === relative(root, work) + '/<scratch-id>')
+    const rule = temporaryGcRulesFor(root, 'workspace').find(rule => rule.matches(remaining[0]))
     assert.ok(rule)
     const now = Date.now() + (rule.retentionDays + 1) * 86_400_000
     // 宿主暂时无法确认占用时，发布结束后保留回执，由定期 GC 复核。

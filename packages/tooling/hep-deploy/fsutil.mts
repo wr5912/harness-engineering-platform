@@ -6,7 +6,15 @@ import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { createWorkspaceOperation, sameDirectoryMount } from '../../host/hep-context/contracts/paths.ts'
 
-const installationChildContext = new AsyncLocalStorage<{ leases?: number[]; jsonOutput?: boolean }>()
+const installationChildContext = new AsyncLocalStorage<{ leases?: number[]; jsonOutput?: boolean; git?: string }>()
+
+export function withInstallationGit<T>(git: string, work: () => T): T {
+  return installationChildContext.run({ ...installationChildContext.getStore(), git }, work)
+}
+
+export function installationGitCommand() {
+  return installationChildContext.getStore()?.git ?? 'git'
+}
 
 export function withInstallationChildLeases<T>(fds: number[], work: () => T) {
   return installationChildContext.run({ ...installationChildContext.getStore(), leases: fds }, work)
@@ -31,7 +39,7 @@ export function installationStdio(stdio: ('inherit' | 'ignore' | 'pipe' | number
 }
 
 export function run(command: string, args: string[], options: { cwd?: string; env?: NodeJS.ProcessEnv; input?: string; timeout?: number } = {}): string {
-  const result = spawnSync(command, args, {
+  const result = spawnSync(command === 'git' ? installationGitCommand() : command, args, {
     cwd: options.cwd,
     env: options.env ?? process.env,
     input: options.input,
@@ -206,7 +214,8 @@ if [ -z "$temporary_parent" ]; then
   done
 fi
 scratch=$(mktemp -d -- "$temporary_parent/bootstrap-zip-XXXXXXXX")
-trap 'rm -rf -- "$scratch"' EXIT
+installer_cleanup() { rm -rf -- "$scratch"; }
+installer_traps
 scratch=$(realpath -- "$scratch")
 export TMPDIR="$scratch" TMP="$scratch" TEMP="$scratch"
 `
@@ -227,6 +236,7 @@ export function writeZipInstaller(directory: string, kind: 'platform' | 'agent',
   }
   const nodeEntry = kind === 'platform' ? 'install/offline/node/bin/node' : 'runtime/node/bin/node'
   const install = kind === 'platform' ? '"$media/install/install.sh" "$@"' : '"$media/dsh-dev" install "$@"'
+  const installerProcess = readFileSync(new URL('./install-process.sh', import.meta.url), 'utf8')
   const platformNodeArchive = kind === 'platform' ? `elif zip_member 'install/offline/node/*.tar.xz' "$scratch/node.tar.xz" \\
   && tar -xJOf "$scratch/node.tar.xz" --wildcards '*/bin/node' > "$bundled" && [ -s "$bundled" ]; then
   chmod 700 "$bundled"; node="$bundled"
@@ -238,6 +248,7 @@ if [ "\${1:-}" != --archive ] || [ -z "\${2:-}" ]; then
 fi
 archive=$(realpath -- "$2"); shift 2
 case "$archive" in *.zip) ;; *) echo '安装介质须为ZIP文件' >&2; exit 2 ;; esac
+${installerProcess}
 ${zipExtractionScratch(kind)}media="$scratch/media"
 bundled="$scratch/node"
 zip_member() {
@@ -275,8 +286,9 @@ fi
 cat > "$scratch/zip.mjs" <<'HEP_ZIP_CODE'
 ${zipBootstrap}HEP_ZIP_CODE
 echo 'install: 正在解压ZIP安装介质' >&2
-"$node" "$scratch/zip.mjs" extract "$archive" "$media"
-${install}
+installer_run_child "$node" "$scratch/zip.mjs" extract "$archive" "$media"
+export HEP_INSTALL_LAUNCHER_PID="$$"
+installer_run_child ${install}
 `, { mode: 0o755 })
   chmodSync(join(directory, 'install.sh'), 0o755)
 }

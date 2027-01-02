@@ -6,7 +6,7 @@
   "description": "业务与管理资产操作",
   "hepAssetContract": "^1.0.0",
   "hepAssetContractPath": "contract/asset-contract.v1.schema.json",
-  "hepHarnessAssetContract": "^2.0.0 || ^3.0.0",
+  "hepHarnessAssetContract": "^3.0.0",
   "hepHarnessAssetContractPath": "contract/asset-contract.v3.schema.json",
   "engines": {
     "node": "^24.22.3 || >=26.13.1"
@@ -34,7 +34,6 @@
     "./harness-preset-projection": "./contracts/harness-preset-projection.ts",
     "./local-capabilities": "./contracts/local-capabilities.ts",
     "./version-id": "./contracts/version-id.ts",
-    "./version-source": "./contracts/version-source.ts",
     "./package.json": "./package.json"
   },
   "dependencies": {

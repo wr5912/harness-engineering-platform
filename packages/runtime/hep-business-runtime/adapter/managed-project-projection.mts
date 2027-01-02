@@ -1,10 +1,12 @@
 import { lstatSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { atomicWrite } from '../../../host/hep-assets/contracts/asset-files.ts'
+import { assertCandidatePath } from '../../../host/hep-assets/contracts/candidate-path.ts'
+import { initInstanceWorkspace, type InstanceProjectOrigin } from '../../../host/hep-context/contracts/directory-layout.ts'
 import { readStrictJson } from '../../../host/hep-context/contracts/strict-json.ts'
 import { InstanceRegistry } from './evaluation-workspace.mts'
-import { initializeManagedWorkspace } from './instance-workspace.mts'
+import { initializeManagedWorkspace, normalizeHomeOwner } from './instance-workspace.mts'
 import { prepareManagedLaunchPresets } from './managed-launch-presets.mts'
 import type { JsonMap } from './run-record-files.mts'
 
@@ -44,7 +46,7 @@ export function usesManagedProjectWorkspace(contract: JsonMap) {
   return contract.harness_runtime?.project_workspace?.path != null
 }
 
-export function managedProjectOrigin(registry: InstanceRegistry, directory: string, contract: JsonMap): JsonMap | null {
+export function managedProjectOrigin(registry: InstanceRegistry, directory: string, contract: JsonMap): InstanceProjectOrigin | null {
   const path = contract.harness_runtime?.project_workspace?.path ?? null
   const business = Boolean(contract.business_control), web = contract.profile === 'web' || business
   const writable = usesManagedProjectWorkspace(contract)
@@ -64,6 +66,19 @@ export function managedProjectOrigin(registry: InstanceRegistry, directory: stri
     if (writable && workspace) return retained
   } else if (workspace) throw new Error('保留的业务工作副本缺少来源回执，请先核对其归属；原文件已保留')
   return writable ? { agent_id: agent, candidate_source_root: contract.candidate_source_root ?? null, project_path: path } : null
+}
+
+export function initializeManagedProject(registry: InstanceRegistry, root: string, name: string, directory: string, contract: JsonMap) {
+  const origin = managedProjectOrigin(registry, directory, contract)
+  const candidate = origin?.candidate_source_root ?? ''
+  let seed: string | undefined
+  if (origin?.project_path) {
+    if (!isAbsolute(candidate)) throw new Error('业务工作副本种子缺少有效的固定来源')
+    seed = assertCandidatePath(candidate, origin.project_path, true)
+  }
+  const { created, projectWorkspace } = initInstanceWorkspace(root, name, { seed, projectOrigin: origin ?? undefined })
+  if (created && process.geteuid?.() === 0) normalizeHomeOwner(projectWorkspace)
+  return { origin, projectWorkspace }
 }
 
 export function prepareManagedProjectProjection(program: string, dataRoot: string, directory: string,

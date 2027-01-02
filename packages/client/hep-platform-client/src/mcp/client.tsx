@@ -15,7 +15,9 @@ import { PasswordInput } from './components.tsx'
 import { CHANNEL, type PlatformNavigation, type PlatformPageProps } from '@harness-engineering-platform/hep-context/platform-rpc'
 import { navigationHash } from '@harness-engineering-platform/hep-web/navigation'
 import type { CompositionConfig, CompositionEntry } from '@harness-engineering-platform/hep-mcp/composition-catalog'
-import type { ContractStatus } from '@harness-engineering-platform/hep-mcp/contract-catalog'
+import { publicationStorageKey, savedPublications, recoverPublications, readPublicationPreview, requestPublication, confirmedReceipt, renderPublicationVersion,
+  type PublicationReceipt, type PublicationReceipts, type PublicationPreview } from './publication.tsx'
+import { serviceContracts, renderCompositionTitle, renderCompositionImpact, type ServiceContracts, type ImpactView } from './contract-changes.tsx'
 import { compositionQueries } from '@harness-engineering-platform/hep-mcp/composition-queries'
 import type { McpConfigurationView } from '@harness-engineering-platform/hep-mcp/configuration-shape'
 import type { PlatformUpdates } from '@harness-engineering-platform/hep-web/realtime'
@@ -27,65 +29,14 @@ import { withUiRequestTimeout } from '../ui-request.ts'
 type LivePageProps = { updates?: PlatformUpdates; onContext?(context: Record<string, unknown>): void }
 type NavigationProps = { target?: PlatformNavigation; onNavigate?(target: PlatformNavigation): void; active?: boolean }
 type CompositionAttempt = { execution_id: string; selection_key: string; asset: string; payload: any; state: 'running' | 'unknown' | 'responded'; run_ids?: string[]; message?: string }
-type PublicationReceipt = { versionId: string; revision: string; state: 'pending' | 'confirmed' | 'observed'; reviewable?: boolean }
-type PublicationReceipts = Record<string, PublicationReceipt>
-type PublicationPreview = { candidateVersionId: string; candidateDigest: string; version: { implementationDigest: string } }
 type ConfigurationState = { status: 'loading' | 'unavailable' | 'ready'; revision?: string; value?: McpConfigurationView['value']; error?: string }
 const runQueryTools = compositionQueries.filter(tool => tool.toolName === 'get_composition_run' || tool.toolName === 'get_composition_artifact')
 const showAllMcpIds = () => true
 const hideJourneyTestIds = (id?: string) => !id?.startsWith('journey-test-')
 const compositionTestExample = { scope: { assetIds: [123] } }
-const versionDigest = /^[0-9a-f]{64}$/
-
 function defaultCompositionVersion(entry: CompositionEntry) {
   if (entry.draft) return { version: 'draft' as const, versionId: undefined, config: entry.draft }
   if (entry.published) return { version: 'published' as const, versionId: entry.publishedVersionId, config: entry.published }
-}
-
-function publicationStorageKey(value: { workspace_id?: string }) {
-  return `hep:mcp-publications:${document.baseURI}:${value.workspace_id ?? 'legacy'}`
-}
-
-function savedPublications(key: string): PublicationReceipts {
-  try {
-    const values = JSON.parse(sessionStorage.getItem(key) ?? '{}')
-    return Object.fromEntries(Object.entries(values as PublicationReceipts).filter(([id, item]) =>
-      /^[a-z0-9-]{1,80}$/.test(id) && item && versionDigest.test(item.versionId) && typeof item.revision === 'string'
-      && ['pending', 'confirmed', 'observed'].includes(item.state)))
-  } catch { return {} }
-}
-
-function recoverPublications(receipts: PublicationReceipts, entries: CompositionEntry[], checked: boolean) {
-  const recovered: PublicationReceipts = {}
-  for (const [id, receipt] of Object.entries(receipts)) {
-    if (receipt.state !== 'pending') continue
-    const entry = entries.find(item => item.id === id)
-    if (entry?.publishedVersionId === receipt.versionId) {
-      recovered[id] = { ...receipt, state: 'observed' }
-      continue
-    }
-    const reviewable = Boolean(entry?.draft && checked)
-    if (reviewable !== Boolean(receipt.reviewable)) recovered[id] = { ...receipt, reviewable }
-  }
-  return Object.keys(recovered).length ? { ...receipts, ...recovered } : receipts
-}
-
-async function readPublicationPreview(rpc: PlatformPageProps['rpc'], payload: Record<string, unknown>, current: any): Promise<PublicationPreview> {
-  let dry = current
-  if (dry?.mode !== 'dry' || dry.previewRevision !== payload.revision || !dry.candidateVersionId) {
-    const preview = await withUiRequestTimeout(rpc.call(CHANNEL, 'mcp/dryRunComposition', payload), '候选发布版本读取')
-    if (!preview.ok) throw new Error(preview.error.message)
-    dry = preview.value
-  }
-  if (!versionDigest.test(dry?.candidateVersionId) || !versionDigest.test(dry?.candidateDigest)
-    || !versionDigest.test(dry?.version?.implementationDigest)) throw new Error('未取得完整的候选发布版本，请刷新后重新预览。')
-  return dry
-}
-
-async function requestPublication(rpc: PlatformPageProps['rpc'], payload: Record<string, unknown>) {
-  const response = await rpc.call(CHANNEL, 'mcp/publishComposition', payload)
-  if (!response.ok && ['aborted', 'module_request_failed'].includes(response.error.code)) throw new Error(response.error.message)
-  return response
 }
 
 function transportDetail(error: unknown) {
@@ -107,10 +58,10 @@ export function McpPage({ rpc, updates, onContext, target, onNavigate, active = 
   const [toolbarTarget, setToolbarTarget] = useState<HTMLDivElement | null>(null)
   const [connectionTestTarget, setConnectionTestTarget] = useState<HTMLDivElement | null>(null)
   const [publishedService, setPublishedService] = useState<any>(null)
-  const [contractStatuses, setContractStatuses] = useState<Record<string, ContractStatus>>({})
-  const updateCatalog = (value: { publishedService?: unknown; connections?: { id: string; contract?: ContractStatus }[] }) => {
+  const [details, setDetails] = useState<ServiceContracts>({})
+  const updateCatalog = (value: ServiceContracts & { publishedService?: unknown }) => {
     setPublishedService(value.publishedService ?? null)
-    setContractStatuses(Object.fromEntries((value.connections ?? []).flatMap(({ id, contract }) => contract ? [[id, contract]] : [])))
+    setDetails(value)
     setServiceError('')
   }
   const [serviceError, setServiceError] = useState('')
@@ -222,7 +173,7 @@ export function McpPage({ rpc, updates, onContext, target, onNavigate, active = 
         const detail = managerRoot.current?.querySelector<HTMLElement>('.mcp-layout > .mcp-card:not(.mcp-sidebar)')
         if (detail) { detail.tabIndex = -1; detail.scrollIntoView({ block: 'start' }); detail.focus() }
       })
-    }} toolbarTarget={page === 'composition' ? null : toolbarTarget} form={{ state: { ...state, contractStatuses }, acceptContract: async (serverId, digest) => {
+    }} toolbarTarget={page === 'composition' ? null : toolbarTarget} form={{ state: { ...state, ...serviceContracts(details, isVisibleMcpId, onNavigate) }, acceptContract: async (serverId, digest) => {
       const response = await rpc.call(CHANNEL, 'mcp/acceptContract', { serverId, digest })
       await refreshConfiguration()
       if (response.ok) updates?.invalidate(['mcp'])
@@ -284,7 +235,7 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
   const [moreOpen, setMoreOpen] = useState(false)
   const locatedComposition = useRef('')
   type SchemaView = { inputSchema?: Record<string, unknown>; bindingError?: string }
-  const allEntries: (Omit<CompositionEntry, 'versions'> & SchemaView & {
+  const allEntries: (Omit<CompositionEntry, 'versions'> & SchemaView & ImpactView & {
     draftInputSchema?: Record<string, unknown>; draftBindingError?: string; reviewTools?: { service: string; tool: string }[] })[] = data?.compositions ?? []
   const entries = allEntries.filter(item => isVisibleMcpId(item.id))
   const listItems = entries.flatMap(item => {
@@ -592,7 +543,7 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
         background('mcp/client/refreshCatalog', refreshCatalog)
         return
       }
-      storePublications(key, { ...publicationBook.current.receipts, [compositionId]: { ...receipt, state: 'confirmed' } })
+      storePublications(key, { ...publicationBook.current.receipts, [compositionId]: confirmedReceipt(receipt, value.publication) })
       readPublishedCatalog(value, catalogRequest)
       if (id === actionId.current) setResult(value.dry)
       updates?.invalidate(['mcp'])
@@ -698,7 +649,7 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
       <section aria-label="全部编排"><h3>{data ? `全部编排（${listItems.length}）` : '全部编排'}</h3>
         {!data ? null : listItems.length ? <ul>{listItems.map(({ item, config: value, version, versionId }) =>
           <li key={item.id}><button type="button" disabled={busy || !!editorDraft} aria-current={selection?.id === item.id ? 'true' : undefined} onClick={() => select(item, version, versionId)}>
-            <span>{value.title}</span><small>{value.toolName}</small>
+            {renderCompositionTitle(value, item.contractImpacts?.[version])}
             <span className="harness-composition-status">{item.published && <span data-state="published">已发布</span>}{item.draft && <span data-state="draft">有草稿</span>}</span>
           </button></li>
         )}</ul> : <p>暂无编排</p>}
@@ -721,14 +672,14 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
         </>}
         <button type="button" className="harness-composition-fullscreen-toggle" aria-pressed={fullscreen} onClick={() => setFullscreen(!fullscreen)}>{fullscreen ? '退出全屏' : '全屏'}</button>
       </div>
-      {error && !hiddenSelection && !hiddenEditor && <p role="alert">{error}</p>}
+      {renderCompositionImpact({ error, config, hiddenEditor, hiddenSelection, editing: !!editor, impacts: entry?.contractImpacts, viewingDraft, onNavigate })}
       {staleRelease && entry?.published && <p role="status">所选版本已被替换。<button type="button" disabled={busy} onClick={() => select(entry, 'published', entry.publishedVersionId)}>查看当前发布</button></p>}
       {!config && !editor && !hiddenSelection && executionReceipt}
       {catalogError && <p role="alert">读取编排目录失败：{catalogError}。{data && '当前显示上次读取的目录。'} <button type="button" disabled={catalogLoading} onClick={() => { background('mcp/client/refreshCatalog', refreshCatalog) }}>重新读取目录</button></p>}
       {notice && !hiddenSelection && !hiddenEditor && <p role="status">{notice}</p>}
       {!hiddenSelection && publication && selection && <section className="harness-composition-recovery" aria-label="编排发布回执">
         <p role="status">{checkingPublication ? busy && pendingAction === 'publishComposition' ? '正在发布…' : '发布结果待核对' : publication.state === 'confirmed' ? '编排已发布' : '已核对到发布版本'} · <code>{selection.id}</code></p>
-        <p>版本 ID：<code>{publication.versionId}</code></p>
+        {renderPublicationVersion(publication)}
         {checkingPublication
           ? <div className="harness-mcp-actions"><button type="button" disabled={busy || catalogLoading} onClick={() => { background('mcp/client/refreshCatalog', refreshCatalog) }}>核对发布版本</button>
             {canPreparePublication && <button type="button" onClick={repreparePublication}>按当前草稿重新准备</button>}</div>
@@ -809,7 +760,7 @@ function CompositionPage({ rpc, configuration, onCatalogChange, updates, onConte
             {!asset && <p>从上一阶段的实际结果选择“继续”，即可自动带入同一运行；也可按已知运行恢复。</p>}
           </> : <label>{threat ? '事件 ID' : '查询资产'}<input aria-label={threat ? '组合事件 ID' : '组合查询资产'} disabled={busy} value={asset} onChange={event => { if (busy) return; actionId.current++; setAsset(event.target.value); setResult(null) }} placeholder={threat ? 'INC-20261015-000001' : config?.flow ? '资产 ID，如 9106' : '资产 ID、主机名或 IP'} /></label>}
           <div className="harness-mcp-actions"><button type="button" disabled={busy || !asset.trim() || Boolean(inputError)} onClick={() => { background('mcp/client/action', () => action('dryRunComposition', selectedPayload)) }}>测试（dry）</button>
-            {selection?.version === 'draft' && <button type="button" disabled={busy || checkingPublication || Boolean(catalogError) || !asset.trim() || Boolean(inputError) || reviewTools.length > 0} onClick={() => { background('mcp/client/publish', publish) }}>发布工具</button>}
+            {selection?.version === 'draft' && <button type="button" disabled={busy || checkingPublication || Boolean(catalogError) || !asset.trim() || Boolean(inputError) || entry?.contractImpacts?.draft.some(item => item.state === 'unverified') || reviewTools.length > 0} onClick={() => { background('mcp/client/publish', publish) }}>发布工具</button>}
             <button type="button" disabled={busy || Boolean(unresolved) || !asset.trim() || Boolean(inputError) || !upstream || !entry?.published && selection?.version === 'published'} onClick={() => { background('mcp/client/execute', execute) }}>实际执行组合工具</button></div>
           {reviewTools.length > 0 && <p role="status">上游工具合同需复核 · {reviewTools.map(item => item.service + '/' + item.tool).join('、')}</p>}
           {executionReceipt}

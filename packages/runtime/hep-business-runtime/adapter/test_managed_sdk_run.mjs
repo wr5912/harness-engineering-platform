@@ -1,23 +1,26 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, closeSync, constants, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, constants, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { once } from 'node:events'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { createBusinessRepository, isolateBusinessEnvironment } from '../../../../tests/support/business-workspace.mjs'
 import { installPathsCliFixture } from '../../../../apps/cli/tests/fixtures/paths.mts'
 import { createSdkWorkspaceLayout } from '../../../../tests/support/sdk-workspace.mjs'
-import { allocateCommandScratch } from '../../../tooling/hep-deploy/layout/temporary-gc.mts'
+import { allocateCommandScratch, inspectTemporaryRegistration } from '../../../tooling/hep-deploy/layout/temporary-gc.mts'
 import { sdkOperationPath } from '../../../host/hep-instances/contracts/sdk-operation-paths.ts'
 import { businessSourceDigest } from './business.ts'
+import { IMAGE_LABEL_KEY } from './source-contract.mts'
 
 isolateBusinessEnvironment(test)
 
 const adapter = import.meta.dirname, sourceProgram = resolve(adapter, '../../../..')
 const imageId = 'sha256:' + 'a'.repeat(64)
+const fingerprint = 'sha256:' + 'd'.repeat(64)
+const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
 const version = JSON.parse(readFileSync(join(adapter, 'source.lock.json'), 'utf8')).cli_version
 const name = 'fixture-sdk', source = 'business:' + name
 const readJson = path => JSON.parse(readFileSync(path, 'utf8'))
@@ -27,22 +30,32 @@ function write(path, contents, mode = 0o644) {
   writeFileSync(path, contents, { mode })
 }
 
-function stageCli(program, root) {
-  for (const folder of ['apps/cli', 'packages/tooling/hep-deploy/platform-support/store', 'packages/runtime/hep-business-runtime/adapter']) {
-    mkdirSync(join(program, folder), { recursive: true })
-  }
-  for (const path of ['apps/cli/hep', 'apps/cli/hep.mts', 'apps/cli/package.json', 'apps/cli/retired-instance.mts',
-    'packages/tooling/hep-deploy/platform-support/hep', 'packages/tooling/hep-deploy/platform-support/tool-env.sh', 'packages/tooling/hep-deploy/platform-support/interpreters.sh', 'packages/tooling/hep-deploy/platform-support/runtime-env.sh']) {
-    copyFileSync(join(sourceProgram, path), join(program, path))
-  }
-  const copiedBranches = {
-    packages: ['runtime', 'tooling'],
+function cliFixtureBranches(pg) {
+  const branches = {
+    packages: ['runtime', 'tooling', ...(pg ? ['host'] : [])],
     'packages/runtime': ['hep-business-runtime'],
     'packages/runtime/hep-business-runtime': ['adapter'],
     'packages/tooling': ['hep-deploy'],
     'packages/tooling/hep-deploy': ['platform-support'],
   }
-  for (const [directory, children] of Object.entries(copiedBranches)) {
+  if (pg) Object.assign(branches, {
+    'packages/host': ['hep-persistence-postgres'],
+    'packages/host/hep-persistence-postgres': ['contracts', 'package.json'],
+    'packages/host/hep-persistence-postgres/contracts': ['instance-database.ts'],
+  })
+  return branches
+}
+
+function stageCli(program, root, pg) {
+  for (const folder of ['apps/cli', 'packages/tooling/hep-deploy/platform-support/store', 'packages/runtime/hep-business-runtime/adapter']) {
+    mkdirSync(join(program, folder), { recursive: true })
+  }
+  for (const path of ['apps/cli/hep', 'apps/cli/hep.mts', 'apps/cli/package.json', 'apps/cli/instance-io.mts', 'apps/cli/retired-instance.mts',
+    'packages/tooling/hep-deploy/platform-support/hep', 'packages/tooling/hep-deploy/platform-support/tool-env.sh', 'packages/tooling/hep-deploy/platform-support/interpreters.sh', 'packages/tooling/hep-deploy/platform-support/runtime-env.sh']) {
+    copyFileSync(join(sourceProgram, path), join(program, path))
+  }
+  for (const [directory, children] of Object.entries(cliFixtureBranches(pg))) {
+    mkdirSync(join(program, directory), { recursive: true })
     for (const name of readdirSync(join(sourceProgram, directory))) {
       if (!children.includes(name)) symlinkSync(join(sourceProgram, directory, name), join(program, directory, name))
     }
@@ -59,8 +72,9 @@ function stageCli(program, root) {
   const lock = join(root, 'startup.lock')
   const shim = join(root, 'lock.mts')
   const extension = join(root, 'lock-hook.mjs')
-  write(shim, `import { acquireManagedInstanceLock as acquire } from ${JSON.stringify(join(adapter, 'managed-instance-host-lock.mts'))}
-export const acquireManagedInstanceLock = (wait, signal) => acquire(wait, signal, ${JSON.stringify(lock)})
+  write(shim, `import { acquireManagedInstanceMutationLock as acquire } from ${JSON.stringify(join(adapter, 'managed-instance-host-lock.mts'))}
+export const acquireManagedInstanceMutationLock = (dataRoot, directory, wait, signal) =>
+  acquire(dataRoot, directory, wait, signal, ${JSON.stringify(lock)})
 `)
   write(extension, `import { registerHooks } from 'node:module'
 import { pathToFileURL } from 'node:url'
@@ -82,12 +96,21 @@ if (args[0] === 'ps') {
   if (fs.existsSync(${JSON.stringify(join(root, 'foreign-name'))})) console.log('foreign-container')
 } else if (args[0] === 'image' && args[1] === 'inspect') {
   if (fs.existsSync(${JSON.stringify(join(root, 'cancel-image'))})) fs.writeFileSync(${JSON.stringify(marker)}, '')
-  console.log(JSON.stringify([{ Id: ${JSON.stringify(imageId)}, Os: 'linux', Architecture: 'amd64', Config: { Labels: {} } }]))
+  console.log(JSON.stringify([{ Id: ${JSON.stringify(imageId)}, Os: 'linux', Architecture: ${JSON.stringify(arch)},
+    Config: { Labels: { [${JSON.stringify(IMAGE_LABEL_KEY)}]: ${JSON.stringify(fingerprint)} } } }]))
 } else if (args[0] === 'run') {
   console.log(${JSON.stringify(version)})
 } else if (args[0] === 'compose') {
   if (!fs.existsSync(${JSON.stringify(registration)})) process.exit(92)
   const registered = JSON.parse(fs.readFileSync(${JSON.stringify(registration)}, 'utf8'))
+  const compose = JSON.parse(fs.readFileSync(args[args.indexOf('-f') + 1], 'utf8'))
+  const environmentFile = compose.secrets.hep_runtime_environment.file
+  const environment = JSON.parse(fs.readFileSync(environmentFile, 'utf8'))
+  const environmentMode = fs.statSync(environmentFile).mode & 0o777
+  const controlFile = compose.services.dsh.volumes.find(volume => volume.target === '/opt/harness-sdk/control.patch.json')?.source
+  const controlPatch = controlFile && JSON.parse(fs.readFileSync(controlFile, 'utf8'))
+  fs.writeFileSync(${JSON.stringify(join(root, 'runtime-observation.json'))},
+    JSON.stringify({ environmentFile, environment, environmentMode, controlPatch }), { mode: 0o600 })
   if (registered.business_control) {
     console.log(JSON.stringify({ type: 'sdk-control-ack', sdk_operation_id: registered.sdk_operation_id, runtime_generation: registered.sdk_operation_id,
       binding_digest: 'sha256:' + 'b'.repeat(64), private_marker: 'fixture-private-output' }))
@@ -100,16 +123,57 @@ if (args[0] === 'ps') {
   return () => existsSync(calls) ? readFileSync(calls, 'utf8').trim().split('\n').map(JSON.parse) : []
 }
 
+function stagePostgresFixture(root, program, data, database, pgCalls) {
+  const url = join(root, 'database.url')
+  write(url, 'postgresql://fixture@127.0.0.1/fixture\n', 0o600)
+  write(join(program, '.hep/state/config/hep-platform.env'), [
+    'HEP_INSTANCE_PG_ENABLED=true', 'HEP_BUSINESS_CONTROL_PG_ENABLED=true', 'HEP_EVALUATION_PG_ENABLED=true',
+    'HEP_DATABASE_URL_FILE=' + url, '',
+  ].join('\n'))
+  const persistence = 'packages/host/hep-persistence-postgres'
+  write(join(program, persistence, 'package.json'), readFileSync(join(sourceProgram, persistence, 'package.json')))
+  write(join(program, persistence, 'contracts/instance-database.ts'), `import assert from 'node:assert/strict'
+import { existsSync, readFileSync } from 'node:fs'
+export async function listInstances(dataRoot: string, config: string, name?: string) {
+  assert.equal(dataRoot, ${JSON.stringify(data)})
+  assert.equal(config, ${JSON.stringify(url)})
+  const path = ${JSON.stringify(database)}
+  if (!existsSync(path)) return []
+  const payload = JSON.parse(readFileSync(path, 'utf8'))
+  return !name || name === payload.name ? [{ payload }] : []
+}
+`)
+  write(join(program, 'apps/cli/instance-io.mts'), `import assert from 'node:assert/strict'
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
+const [operation, program, data, name, generation] = process.argv.slice(2)
+assert.equal(program, ${JSON.stringify(program)})
+assert.equal(data, ${JSON.stringify(data)})
+const row = ${JSON.stringify(database)}
+if (operation !== 'authority') assert.equal(name, ${JSON.stringify(name)})
+appendFileSync(${JSON.stringify(pgCalls)}, JSON.stringify({ operation, generation }) + '\\n')
+if (operation === 'authority') console.log('{"enabled":true}')
+else if (operation === 'read') console.log(existsSync(row) ? readFileSync(row, 'utf8') : 'null')
+else {
+  assert.ok(['create', 'write'].includes(operation))
+  if (generation) assert.equal(readFileSync(row, 'utf8').includes(generation), true)
+  writeFileSync(row, readFileSync(0), { flag: operation === 'create' ? 'wx' : 'w' })
+  console.log('{}')
+}
+`)
+}
+
 function fixture(t, { sdk = true, pg = false, frozen = false, publishedGroups = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'hep-managed-sdk-run-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const { data, program } = createSdkWorkspaceLayout(root)
-  const { agent, git } = createBusinessRepository(data, { id: name })
+  const { data, program, business, home: managerHome } = createSdkWorkspaceLayout(root, { installed: pg })
+  const profile = sdk ? 'sdk' : 'web'
+  const { agent, git } = createBusinessRepository(data, { id: name, profile, business, managerHome })
   const harness = join(agent, 'harness.yaml')
-  write(harness, readFileSync(harness, 'utf8').replace('loadable_assets:\n', 'loadable_assets:\n  profile: ' + (sdk ? 'sdk' : 'web') + '\n'))
-  write(join(agent, 'dsh/workspace/deployment.env.example'), 'SERVICE_URL=https://fixture.invalid\nOPTIONAL_MODEL=\n')
+  write(harness, readFileSync(harness, 'utf8') + 'project_workspace: {path: project}\n')
+  write(join(agent, 'project/AGENTS.md'), '固定 SDK 项目\n')
+  write(join(agent, 'deployment.env.example'), 'SERVICE_URL=https://fixture.invalid\nOPTIONAL_MODEL=\n')
   if (publishedGroups) {
-    write(join(agent, 'dsh/managed/web-profile.seed.patch.yml'), JSON.stringify([{ insert: [{ id: 'mcp-session-manager',
+    write(join(agent, 'dsh-home/profiles', profile, 'cordis.patch.yml'), JSON.stringify([{ insert: [{ id: 'mcp-session-manager',
       name: 'file:///opt/harness-native-mcp/index.mjs', config: { servers: [{ id: 'inventory', url: '/mcp/groups/inventory/v2', nativeBusiness: true }], groups: [] } }] }]))
     write(join(data, '.hep/state/mcp/cache/host/manager.json'), JSON.stringify({ schemaVersion: 'runtime', publicationAuth: { bearerToken: 'fixture' },
       servers: [{ id: 'local-inventory', enabled: true, url: 'http://127.0.0.1:18087/mcp/' }],
@@ -123,40 +187,24 @@ function fixture(t, { sdk = true, pg = false, frozen = false, publishedGroups = 
   if (frozen) {
     mkdirSync(variant, { recursive: true })
     copyFileSync(harness, join(variant, 'harness.yaml'))
-    cpSync(join(agent, 'dsh'), join(variant, 'dsh'), { recursive: true })
+    for (const directory of ['dsh-home', 'project']) cpSync(join(agent, directory), join(variant, directory), { recursive: true })
+    copyFileSync(join(agent, 'deployment.env.example'), join(variant, 'deployment.env.example'))
     git(['add', '.']); git(['commit', '-m', '固定 SDK 变体'])
     commit = git(['rev-parse', 'HEAD'])
     selectedSource = `${source}/variants/${variantId}@${commit}`
   }
-  write(join(data, 'workspace.json'), '{"schemaVersion":1,"id":"workspace-fixture-sdk"}\n')
   write(join(data, 'config/business-model-default.json'), JSON.stringify({ schema_version: '1.2',
     default: { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'off' } }))
-  const hook = stageCli(program, root)
+  write(join(data, '.hep/state/artifacts/runtime-images/registry.json'), JSON.stringify({
+    schemaVersion: 1, selected: { id: imageId, arch, fingerprint },
+  }))
+  const hook = stageCli(program, root, pg)
   const target = join(data, '.hep/state/instances', name)
   const registration = join(target, 'instance.json'), database = join(root, 'database.json')
   const marker = join(root, 'stop-requested')
   const commands = fakeDocker(root, marker, pg ? database : registration)
   const pgCalls = join(root, 'pg.jsonl')
-  if (pg) {
-    write(join(program, '.hep/state/config/hep-platform.env'), 'HEP_INSTANCE_PG_ENABLED=true\n')
-    write(join(program, 'apps/cli/instance-io.mts'), `import assert from 'node:assert/strict'
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
-const [operation, program, data, name, generation] = process.argv.slice(2)
-assert.equal(program, ${JSON.stringify(program)})
-assert.equal(data, ${JSON.stringify(data)})
-const row = ${JSON.stringify(database)}
-if (operation !== 'authority') assert.equal(name, ${JSON.stringify(name)})
-appendFileSync(${JSON.stringify(pgCalls)}, JSON.stringify({ operation, generation }) + '\\n')
-if (operation === 'authority') console.log('{"enabled":true}')
-else if (operation === 'read') console.log(existsSync(row) ? readFileSync(row, 'utf8') : 'null')
-else {
-  assert.equal(operation, 'write')
-  if (generation) assert.equal(readFileSync(row, 'utf8').includes(generation), true)
-  writeFileSync(row, readFileSync(0))
-  console.log('{}')
-}
-`)
-  }
+  if (pg) stagePostgresFixture(root, program, data, database, pgCalls)
   const input = join(root, 'input.json')
   write(input, '{"input":"neutral fixture"}\n')
   const env = { ...process.env, PATH: join(root, 'bin') + ':' + process.env.PATH, HEP_NODE: process.execPath,
@@ -183,8 +231,15 @@ test('正式托管 SDK CLI 复用现有 Node 执行器，保持空环境、文�
     assert.equal(saved.status, 'completed')
     assert.equal(saved.port, null)
     assert.equal(Object.hasOwn(readJson(join(fx.target, 'compose.yaml')).services.dsh, 'ports'), false)
-    assert.deepEqual(readJson(join(fx.target, 'sdk-runtime/runtime-environment.secret.json')),
+    const { environment, environmentFile, environmentMode } = readJson(join(fx.root, 'runtime-observation.json'))
+    assert.deepEqual(environment,
       { SERVICE_URL: pg ? 'https://deployment.fixture.invalid' : '', OPTIONAL_MODEL: '' })
+    assert.equal(environmentMode, 0o600)
+    assert.ok(environmentFile.startsWith(join(fx.data, '.tmp/work') + '/'))
+    if (existsSync(environmentFile)) {
+      const scratch = inspectTemporaryRegistration(fx.root, relative(fx.root, dirname(environmentFile)))
+      assert.equal(scratch?.state, 'terminal', '宿主尚未回收时须解除本次运行的暂存租约')
+    }
     if (pg) {
       assert.equal(existsSync(fx.registration), false)
       const writes = readFileSync(fx.pgCalls, 'utf8').trim().split('\n').map(JSON.parse).filter(item => item.operation === 'write')
@@ -204,7 +259,7 @@ test('托管 SDK 连续两次运行同一冻结变体，保持来源和已登记
     const workspaceFile = 'AGENTS.md'
     const frozenText = readFileSync(join(initial.mounts.workspace, workspaceFile), 'utf8')
     write(marker, '保留已登记 HOME')
-    write(join(fx.variant, 'dsh/workspace', workspaceFile), '本次本地修改不能进入已冻结 SDK')
+    write(join(fx.variant, 'project', workspaceFile), '本次本地修改不能进入已冻结 SDK')
 
     const second = fx.run([], 'fixture-sdk-next-operation')
     assert.equal(second.status, 0, second.error?.message ?? second.stderr)
@@ -272,15 +327,13 @@ async function attachSdkControlFixture(t, fx, operation) {
   return opaqueToken
 }
 
-function assertNativeSdkProfile(target) {
-  const patch = readJson(join(target, 'sdk-runtime', 'control.patch.json'))
+function assertNativeSdkProfile(patch) {
   assert.equal(patch.find(row => row.id === 'tool-registry-native')?.disabled, false)
   assert.equal(patch.find(row => row.id === 'tool-registry-ptc')?.disabled, true)
   assert.equal(patch.flatMap(row => row.insert ?? []).find(row => row.id === 'hep-sdk-control')?.config.nativeTools, true)
 }
 
-test('受控 SDK 从空名登记后使用同一固定来源装配 R02，并阻止未授权终态与输出', async t => {
-  const fx = fixture(t, { frozen: true, publishedGroups: true })
+function registerNativeSdkFixture(fx) {
   const register = (...args) => spawnSync(process.execPath,
     [join(fx.program, 'packages/runtime/hep-business-runtime/adapter/managed-instance-sdk-register.mts'), '--repo', fx.data,
       'sdk-register', '--instance', name, '--source', fx.selectedSource, ...args],
@@ -294,8 +347,8 @@ test('受控 SDK 从空名登记后使用同一固定来源装配 R02，并阻�
     nativeMcpGroupIds: ['inventory'] }
   assert.equal(preview.source_ref, 'git:' + fx.commit)
   assert.deepEqual(preview.native_mcp_group_ids, ['inventory'])
-  assert.deepEqual(fx.commands(), [])
-  assert.equal(existsSync(fx.registration), false)
+  assert.ok(fx.commands().every(args => args[0] === 'ps'), '预览仅允许核对现有容器')
+  assert.equal(existsSync(fx.database), false)
   const wrong = register('--registration', JSON.stringify({ ...binding, sourceDigest: 'sha256:' + 'f'.repeat(64) }))
   assert.match(wrong.stderr, /来源摘要已变化/)
   const { accessAuthorization: _policyProvider, ...withoutPolicy } = binding
@@ -309,39 +362,56 @@ test('受控 SDK 从空名登记后使用同一固定来源装配 R02，并阻�
   write(policy, JSON.stringify({ ...readAccess, operations: readAccess.operations.map(value => ({ ...value, kind: 'write' })) }))
   assert.match(register('--registration', JSON.stringify(binding)).stderr, /发布组/)
   write(policy, JSON.stringify(readAccess))
-  assert.deepEqual(fx.commands(), [])
+  assert.ok(fx.commands().every(args => args[0] === 'ps'), '拒绝的登记没有启动容器')
   const created = register('--registration', JSON.stringify(binding))
   assert.equal(created.status, 0, created.stderr)
-  const prior = readJson(fx.registration)
-  const control = prior.business_control, { workspace, presets, managed } = prior.mounts
+  const prior = readJson(fx.database)
+  const control = prior.business_control
+  const { workspace, presets, managed } = prior.mounts
   assert.equal(prior.status, 'stopped')
   assert.equal(prior.sdk_registration_pending, true)
   assert.equal(prior.sdk_operation_id, undefined)
   assert.deepEqual(JSON.parse(created.stdout).native_mcp_group_ids, ['inventory'])
-  assert.equal(existsSync(prior.home_directory), false)
+  assert.ok(existsSync(join(prior.home_directory, 'profiles', 'sdk')))
+  assert.equal(existsSync(join(prior.home_directory, 'sessions')), false, '登记尚未创建原生会话')
   assert.equal(existsSync(join(fx.target, 'compose.yaml')), false)
-  assert.equal(control.source_digest, businessSourceDigest({ workspace, presets, managed }))
+  const project = join(fx.target, 'project-workspace')
+  const originFile = join(fx.target, 'project-workspace-source.json')
+  const origin = readJson(originFile)
+  assert.equal(origin.agent_id, name)
+  assert.equal(origin.project_path, 'project')
+  assert.equal(readFileSync(join(project, 'AGENTS.md'), 'utf8'), '固定 SDK 项目\n')
+  write(join(project, 'local.txt'), '保留工作副本')
+  assert.equal(control.source_digest, businessSourceDigest({ workspace, presets, managed, optionalManaged: true }))
   assert.equal(control.sdk_provider_binding_revision, revision)
   assert.deepEqual(control.native_mcp_group_ids, ['inventory'])
   assert.ok(fx.commands().every(args => args[0] === 'ps'))
   const duplicate = register('--registration', JSON.stringify(binding))
   assert.match(duplicate.stderr, /已有登记/)
-  assert.deepEqual(readJson(fx.registration), prior)
+  assert.deepEqual(readJson(fx.database), prior)
+  assert.equal(existsSync(fx.registration), false)
+  return { prior, revision, project, originFile, origin }
+}
+
+test('受控 SDK 从空名登记后使用同一固定来源装配 R02，并阻止未授权终态与输出', async t => {
+  const fx = fixture(t, { frozen: true, publishedGroups: true, pg: true })
+  const { prior, revision, project, originFile, origin } = registerNativeSdkFixture(fx)
+  const control = prior.business_control
   const operation = 'controlled-fixture-operation'
   const opaqueToken = await attachSdkControlFixture(t, fx, operation)
-  write(fx.registration, JSON.stringify({ ...prior, business_control: { ...control, source_digest: 'sha256:' + 'f'.repeat(64) } }))
+  write(fx.database, JSON.stringify({ ...prior, business_control: { ...control, source_digest: 'sha256:' + 'f'.repeat(64) } }))
   assert.match(fx.run([], operation).stderr, /装载资产摘要与已登记来源不一致/)
-  write(fx.registration, JSON.stringify({ ...prior, business_control: control }))
+  write(fx.database, JSON.stringify({ ...prior, business_control: control }))
   const result = fx.run([], operation)
   assert.equal(result.status, 1, result.error?.message ?? result.stderr)
   const events = result.stdout.trim().split('\n').map(JSON.parse)
-  assert.deepEqual(events.map(event => event.type), ['launching', 'sdk-control-ack', 'result'])
+  assert.deepEqual(events.map(event => event.type), ['launching', 'sdk-control-ack', 'result'], result.stderr || JSON.stringify(events.at(-1)))
   assert.deepEqual(events[1], { type: 'sdk-control-ack', name, sdk_operation_id: operation, runtime_generation: operation,
     binding_digest: 'sha256:' + 'b'.repeat(64) })
   assert.equal(events[2].status, 'failed')
   assert.equal(events[2].final_response, '')
   assert.doesNotMatch(result.stdout + result.stderr, /fixture-private-output|fixture-response/)
-  const saved = readJson(fx.registration)
+  const saved = readJson(fx.database)
   assert.equal(saved.sdk_registration_pending, undefined)
   assert.equal(saved.instance_id, prior.instance_id)
   assert.equal(saved.business_control.sdk_provider_binding_revision, revision)
@@ -350,7 +420,9 @@ test('受控 SDK 从空名登记后使用同一固定来源装配 R02，并阻�
   assert.deepEqual(saved.business_control.native_mcp_group_ids, ['inventory'])
   assert.equal(saved.web_base_path, null)
   const compose = readJson(join(fx.target, 'compose.yaml')).services.dsh
-  assertNativeSdkProfile(fx.target)
+  assertNativeSdkProfile(readJson(join(fx.root, 'runtime-observation.json')).controlPatch)
+  assert.deepEqual(readJson(originFile), origin)
+  assert.equal(readFileSync(join(project, 'local.txt'), 'utf8'), '保留工作副本')
   for (const target of ['/opt/hep-sdk-r02', '/opt/harness-sdk-control/control.sock', '/opt/harness-sdk-control/capability', '/opt/harness-sdk/control.patch.json']) {
     assert.equal(compose.volumes.find(volume => volume.target === target)?.read_only, true)
   }
@@ -360,7 +432,7 @@ test('受控 SDK 从空名登记后使用同一固定来源装配 R02，并阻�
 })
 
 test('H07 登记 RPC 用预览锁定固定 Harness 发布组，拒绝调用者另选', t => {
-  const fx = fixture(t, { frozen: true, publishedGroups: true })
+  const fx = fixture(t, { frozen: true, publishedGroups: true, pg: true })
   const script = `import assert from 'node:assert/strict';
 import { sdkEnrollmentHandler } from ${JSON.stringify(new URL('../../../host/hep-instances/src/sdk-enrollment.ts', import.meta.url).href)};
 const [root, name, source] = process.argv.slice(1);
@@ -379,7 +451,8 @@ assert.deepEqual(saved.native_mcp_group_ids, ['inventory']);
   const result = spawnSync(process.execPath, ['--experimental-transform-types', '--input-type=module', '-e', script,
     fx.data, name, fx.selectedSource], { cwd: fx.root, env: fx.env, encoding: 'utf8', timeout: 20_000 })
   assert.equal(result.status, 0, result.stderr)
-  assert.deepEqual(readJson(fx.registration).business_control.native_mcp_group_ids, ['inventory'])
+  assert.deepEqual(readJson(fx.database).business_control.native_mcp_group_ids, ['inventory'])
+  assert.equal(existsSync(fx.registration), false)
 })
 
 test('SDK 公开入口在无效 Profile、输入、已有取消时先拒绝，未读取 Docker', t => {
@@ -403,28 +476,34 @@ test('SDK 公开入口在无效 Profile、输入、已有取消时先拒绝，�
 
 test('SDK 准备取消保留原实例，缺 HOME 和 Docker 同名归属也会拒绝', t => {
   const fx = fixture(t)
+  const first = fx.run([], 'old-completed')
+  assert.equal(first.status, 0, first.stderr)
   const home = join(fx.target, 'dsh-home')
-  const old = { profile: 'sdk', mode: 'verification', name, home_directory: home, asset_root: fx.data, source_id: source,
-    workspace_id: 'workspace-fixture-sdk', sdk_operation_id: 'old-completed', status: 'completed' }
-  const bytes = JSON.stringify(old) + '\n'
-  write(fx.registration, bytes)
+  const bytes = readFileSync(fx.registration, 'utf8')
+  const callsBefore = fx.commands()
+  const foreignHome = join(fx.root, 'foreign-home')
+  renameSync(home, foreignHome)
   const missingHome = fx.run()
   assert.equal(missingHome.status, 1)
   assert.match(missingHome.stderr, /HOME/)
-  assert.deepEqual(fx.commands(), [])
-  const foreignHome = join(fx.root, 'foreign-home')
-  mkdirSync(foreignHome)
+  assert.deepEqual(fx.commands(), callsBefore)
   symlinkSync(foreignHome, home)
   assert.match(fx.run().stderr, /HOME/)
-  assert.deepEqual(fx.commands(), [])
+  assert.deepEqual(fx.commands(), callsBefore)
   unlinkSync(home)
-  mkdirSync(home)
+  renameSync(foreignHome, home)
   write(join(fx.root, 'cancel-image'), '')
   const cancelled = fx.run()
   assert.equal(cancelled.status, 1)
   assert.equal(JSON.parse(cancelled.stdout).status, 'stopped')
   assert.equal(readFileSync(fx.registration, 'utf8'), bytes)
-  assert.equal(fx.commands().some(args => args[0] === 'compose'), false)
+  assert.equal(fx.commands().slice(callsBefore.length).some(args => args[0] === 'compose'), false)
+  const unowned = fixture(t)
+  const unownedFile = join(unowned.target, 'project-workspace', 'local.txt')
+  write(unownedFile, '保留无归属文件')
+  assert.match(unowned.run().stderr, /保留的业务工作副本缺少来源回执/)
+  assert.equal(readFileSync(unownedFile, 'utf8'), '保留无归属文件')
+  assert.equal(existsSync(join(unowned.target, 'project-workspace-source.json')), false)
   const foreign = fixture(t)
   write(join(foreign.root, 'foreign-name'), '')
   assert.match(foreign.run().stderr, /Docker 中已存在同名/u)
@@ -432,7 +511,7 @@ test('SDK 准备取消保留原实例，缺 HOME 和 Docker 同名归属也会�
 })
 
 test('H09 包的管理 Worker 通过默认 SDK Node 入口运行并记录终态', t => {
-  const fx = fixture(t)
+  const fx = fixture(t, { pg: true })
   const worker = fileURLToPath(new URL('./worker.js', import.meta.resolve('@harness-engineering-platform/hep-sdk/operations')))
   const operation = sdkOperationPath(fx.data, 'fixture-worker-operation')
   const scratch = allocateCommandScratch(fx.root, fx.data)
@@ -445,7 +524,7 @@ test('H09 包的管理 Worker 通过默认 SDK Node 入口运行并记录终态'
   const receipt = readJson(join(operation, 'operation.json'))
   assert.equal(receipt.status, 'completed', JSON.stringify(receipt))
   assert.equal(receipt.final_response, 'fixture-response')
-  assert.equal(readJson(fx.registration).sdk_operation_id, 'fixture-worker-operation')
+  assert.equal(readJson(fx.database).sdk_operation_id, 'fixture-worker-operation')
   assert.equal(existsSync(join(scratch.path, 'input.json')), false)
   assert.equal(existsSync(join(operation, 'worker.json')), false)
 })

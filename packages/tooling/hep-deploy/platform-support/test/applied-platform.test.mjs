@@ -8,6 +8,7 @@ import { dirname, join, relative } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { appliedPlatformPath, readAppliedPlatform } from '../../../../host/hep-context/contracts/applied-platform.ts'
+import { contract as directoryContract } from '../../../../host/hep-context/contracts/directory-layout.ts'
 import { readProgramPluginCatalog } from '../../../../host/hep-context/contracts/plugin-catalog.ts'
 import { workspaceScratchDirectory } from '../../../../host/hep-context/contracts/paths.ts'
 import { publishAppliedBinding, writeAppliedPlatform } from '../../profile/applied-platform-prepare.mts'
@@ -26,7 +27,7 @@ const legacyHostDirectory = 'packages/tooling/hep-deploy/platform-support/plugin
 function fixture(t) {
   const root = mkdtempSync(join(workspaceScratchDirectory(programSource, 'work'), 'test-applied-platform-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const { program, data, home, managerWorkspace: managerRoot, business: businessRoot } = initializeTestWorkspace(root)
+  const { program, data, home, managerWorkspace: managerRoot, business: businessRoot } = initializeTestWorkspace(root, { split: true })
   const auxiliary = join(root, '.tmp/work/test-launcher-inputs')
   mkdirSync(auxiliary, { recursive: true })
   const path = appliedPlatformPath(program)
@@ -35,7 +36,7 @@ function fixture(t) {
   const write = (file, value) => writeFileSync(join(data, file), JSON.stringify(value))
   write('workspace.json', { schemaVersion: 1, id: 'workspace-test', legacyRoots: ['/original-data'] })
   write('config/sites.json', { platform: '/hep/', assistant: '/assistant/' })
-  const scope = { workspaceRoot: '..', defaultRepositoryId: 'manager-workspace', label: '保留范围' }
+  const scope = { workspaceRoot: '../manager-workspace', defaultRepositoryId: 'manager-workspace', label: '保留范围' }
   write('config/assistant-workspace.json', scope)
   const extension = { id: 'fixture-extension', output: join(data, '.hep/state/build-cache/fixture') }
   const binding = { managerRoot, businessRoot, extensions: [extension], generation: 'Frozen-release-01' }
@@ -48,7 +49,8 @@ test('离线准备生成可读取的已应用启动记录，并保留扩展世�
   const binding = writeAppliedPlatform(f.program, f.data, f.binding)
   const original = readFileSync(f.path)
   assert.deepEqual(binding, {
-    schemaVersion: 1, dataRoot: f.data, managerWorkspaceRoot: f.binding.managerRoot, businessRoot: f.binding.businessRoot,
+    schemaVersion: 1, directoryLayoutVersion: directoryContract.splitWorkspace.version,
+    dataRoot: f.data, managerWorkspaceRoot: f.binding.managerRoot, businessRoot: f.binding.businessRoot,
     platform: '/hep/', assistant: '/assistant/',
     workspace: { schemaVersion: 1, id: 'workspace-test', legacyRoots: ['/original-data'] },
     assistantWorkspace: f.scope,
@@ -105,7 +107,6 @@ test('并行创建、替换和链接冲突保留现有记录并回收暂存文�
 
 function launcherFixture(t) {
   const f = fixture(t)
-  useInstallationFixtureIdentity(f.root)
   const bin = join(f.auxiliary, 'bin'), cwd = join(f.auxiliary, '任意工作目录')
   const lock = join(f.program, sourceLock), manifest = join(f.program, 'packages/tooling/hep-deploy/platform-support/plugin/package.json')
   const locked = readFileSync(join(programSource, sourceLock))
@@ -148,8 +149,6 @@ exit "$FIXTURE_DSH_EXIT"
   const start = (...args) => run('apps/cli/manager-start.mts', args)
   return { ...f, version, peer, home, dsh, dshTrace, pnpm, pnpmTrace, env, locked, lock, writePeer, probe, run,
     prepare: (...args) => run('packages/tooling/hep-deploy/profile/prepare.mts', ['prepare', ...args]), start,
-    migrateMcp: (...args) => run('apps/cli/hep.mts', ['mcp', 'migrate', '--program-root', f.program, '--data-root', f.data, ...args],
-      { HARNESS_PROGRAM_ROOT: f.program, HARNESS_ASSET_ROOT: f.data, HARNESS_MANAGER_DSH_HOME: home }),
     preview: (...args) => start('--host', '127.0.0.1', '--port', '19293', '--dry-run', ...args) }
 }
 
@@ -162,19 +161,6 @@ test('首次准备找不到 DSH 时保留空白 HOME 且不执行 pnpm', t => {
   assert.equal(existsSync(join(f.home, 'profiles/harness-platform')), false)
   assert.equal(existsSync(f.dshTrace), false)
   assert.equal(existsSync(f.pnpmTrace), false)
-})
-
-test('MCP 迁移预演拒绝经过链接的回执目录', t => {
-  const f = withNativeMcpMigration(prepareLauncherFixture(t))
-  const outside = join(f.auxiliary, 'outside-migration'), receipts = join(f.data, '.hep/state/mcp-migrations')
-  mkdirSync(outside)
-  mkdirSync(dirname(receipts), { recursive: true })
-  symlinkSync(outside, receipts)
-  const result = f.migrateMcp('--dry-run')
-  assert.notEqual(result.status, 0, result.stderr || result.stdout)
-  assert.match(result.stderr, /mcp-migrations.*登记目录须为实体目录/u)
-  assert.equal(readlinkSync(receipts), outside)
-  assert.deepEqual(readdirSync(outside), [])
 })
 
 test('空白 HOME 上的启动预检报告真实缺件并保留只读', t => {
@@ -312,7 +298,7 @@ function prepareLauncherFixture(t) {
   f.env.HEP_OFFLINE = '0'
   for (const file of [
     'packages/tooling/hep-deploy/profile/native-store.mts', 'packages/tooling/hep-deploy/mcp-store-prepare.mts',
-    'packages/tooling/hep-deploy/manager-workspace-mount.mts', 'packages/host/hep-context/contracts/directory-layout.ts',
+    'packages/host/hep-context/contracts/directory-layout.ts',
     'packages/tooling/hep-deploy/extensions/entries.mts', 'packages/host/hep-mcp/contracts/workflow-imports.ts',
     'packages/host/hep-context/contracts/paths.ts',
     'packages/host/hep-context/contracts/workspace.ts', 'packages/host/hep-context/contracts/manager-home.ts',
@@ -337,7 +323,15 @@ function prepareLauncherFixture(t) {
   const web = join(f.program, 'apps/web/dsh-adapter/lib/platform-webserver.mjs')
   mkdirSync(dirname(web), { recursive: true })
   writeFileSync(web, 'export {}\n')
+  const profile = join(f.home, 'profiles/harness-platform')
+  mkdirSync(profile, { recursive: true })
+  copyFileSync(join(f.program, 'packages/tooling/hep-deploy/platform-support/profile/package.json'), join(profile, 'package.json'))
+  f.env.FIXTURE_PROFILE = profile
   writeFileSync(f.pnpm, `#!/bin/sh
+if [ "$PWD" = "$FIXTURE_PROFILE" ]; then
+  printf '%s\\n' "$*" >> "$FIXTURE_PNPM_PROBE.profile"
+  exit 0
+fi
 printf '%s\\n' "$*" >> "$FIXTURE_PNPM_PROBE"
 if [ "$*" = 'install --no-frozen-lockfile' ] || [ "$*" = 'install --frozen-lockfile' ]; then
   [ "$FIXTURE_PNPM_FAILURE" != install ]
@@ -354,7 +348,6 @@ else
   exit 92
 fi
 `, { mode: 0o700 })
-  const profile = join(f.home, 'profiles/harness-platform')
   return { ...f, web, profile, overlay: join(profile, 'harness-platform.patch.yml'), sources: join(profile, 'harness-platform.sources.json'),
     buildEnv: f.pnpmTrace + '.build-env' }
 }
@@ -363,6 +356,7 @@ function preparedLauncher(t) {
   const f = prepareLauncherFixture(t)
   const result = f.prepare()
   assert.equal(result.status, 0, result.stderr || result.stdout)
+  assert.equal(readFileSync(f.pnpmTrace + '.profile', 'utf8'), 'install --no-frozen-lockfile\n')
   assert.equal(readFileSync(f.pnpmTrace, 'utf8'), 'install --no-frozen-lockfile\nrun build\n')
   rmSync(f.pnpmTrace)
   rmSync(f.dshTrace)
@@ -371,11 +365,6 @@ function preparedLauncher(t) {
 }
 
 function captureNativeStart(f) {
-  for (const file of ['apps/cli/manager-process.mts', 'packages/tooling/hep-deploy/manager-skill-profile.mts']) {
-    const destination = join(f.program, file)
-    mkdirSync(dirname(destination), { recursive: true })
-    copyFileSync(join(programSource, file), destination)
-  }
   symlinkSync(join(programSource, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'), join(f.program, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'))
   writeFileSync(f.dsh, `#!${process.execPath}
 import { appendFileSync } from 'node:fs'
@@ -396,11 +385,12 @@ async function freeLaunchPort() {
   return String(port)
 }
 
-test('安装后实际启动使用冻结的管理工作区、站点和扩展绑定', async t => {
+test('实际启动读取已应用的管理工作区、站点和扩展绑定', async t => {
   const f = prepareLauncherFixture(t)
   const { managerRoot, businessRoot } = f.binding
   const prepared = f.prepare()
   assert.equal(prepared.status, 0, prepared.stderr || prepared.stdout)
+  writeAppliedPlatform(f.program, f.data, { managerRoot, businessRoot, extensions: [] })
   const original = readFileSync(f.path), snapshot = JSON.parse(original)
   assert.equal(snapshot.managerWorkspaceRoot, managerRoot)
   assert.equal(snapshot.platform, '/hep/')
@@ -420,7 +410,7 @@ test('安装后实际启动使用冻结的管理工作区、站点和扩展绑�
   renameSync(businessRoot, withheld)
   const missing = f.start(...flags, '--dry-run')
   assert.equal(missing.status, 78, missing.stderr || missing.stdout)
-  assert.match(missing.stderr, /缺少仓库根/)
+  assert.match(missing.stderr, /无法读取已准备的平台启动记录/)
   renameSync(withheld, businessRoot)
   const preview = f.start(...flags, '--dry-run')
   assert.equal(preview.status, 0, preview.stderr || preview.stdout)
@@ -431,11 +421,20 @@ test('安装后实际启动使用冻结的管理工作区、站点和扩展绑�
   const selectSkillRoots = defaults => writeFileSync(skillPatch, `- insert:\n    - id: skill-filesystem\n      config: { includeDefaultRoots: ${defaults}, customSkillDirs: [] }\n`)
   selectSkillRoots(false)
   const rejected = f.start(...flags)
-  assert.equal(rejected.status, 1, rejected.stderr || rejected.stdout)
+  assert.equal(rejected.status, 78, rejected.stderr || rejected.stdout)
   assert.match(rejected.stderr, /管理 Skill 发现根被覆盖/)
   assert.equal(existsSync(f.dshTrace), false)
 
-  selectSkillRoots(true)
+  writeFileSync(skillPatch, '[]\n')
+  const execFailure = join(f.auxiliary, 'fail-exec.mjs')
+  writeFileSync(execFailure, "process.execve = () => { throw Object.assign(new Error('临时执行失败'), { code: 'EAGAIN' }) }\n")
+  f.env.NODE_OPTIONS = `--import=${pathToFileURL(execFailure).href}`
+  const retryable = f.start(...flags)
+  assert.equal(retryable.status, 126, retryable.stderr || retryable.stdout)
+  assert.match(retryable.stderr, /EAGAIN/u)
+  assert.equal(existsSync(f.dshTrace), false)
+  delete f.env.NODE_OPTIONS
+
   f.env.HARNESS_DATA_EXTENSION_GENERATION = 'stale'
   f.env.HEP_PYTHON = process.execPath
   const launched = f.start(...flags)
@@ -517,6 +516,7 @@ test('准备把旧 Bundle 选择换成独立 Host Bundle，保持插件和原样
   assert.equal(preview.status, 0, preview.stderr || preview.stdout)
   assert.equal(readFileSync(path, 'utf8'), original)
 
+  useInstallationFixtureIdentity(f.root)
   const prepared = f.prepare()
   assert.equal(prepared.status, 0, prepared.stderr || prepared.stdout)
   const text = readFileSync(path, 'utf8'), restored = JSON.parse(text)
@@ -535,11 +535,15 @@ for (const [label, bytes] of [
   const f = preparedLauncher(t), path = join(f.profile, 'package.json')
   writeFileSync(path, bytes)
   const original = [path, f.overlay, f.sources].map(file => [file, readFileSync(file)])
+  const profileInstall = f.pnpmTrace + '.profile'
+  const installCommands = readFileSync(profileInstall)
 
   const prepared = f.prepare()
   assert.equal(prepared.status, 78, prepared.stderr || prepared.stdout)
-  assert.match(prepared.stderr, /保留原配置/u)
+  assert.match(prepared.stderr, /管理 Profile.*(?:格式无效|Host Bundle|字符串列表)/u)
   assert.doesNotMatch(prepared.stderr, /Traceback/u)
+  assert.deepEqual(readFileSync(profileInstall), installCommands)
+  assert.equal(existsSync(f.pnpmTrace), false)
   for (const [file, saved] of original) assert.deepEqual(readFileSync(file), saved, file)
 
   const preview = f.preview()
@@ -603,42 +607,6 @@ function savedFileIdentity(path) {
 }
 
 const nativeMcpSource = 'http://127.0.0.1:58001/openapi.json'
-const nativeMcpSentinel = 'fixture-private'
-for (const [name, config, diagnostic] of [
-  ['在地址中携带凭据', `servers: [{id: fixture, enabled: true, tools: {mode: all, names: []}, specUrl: '${nativeMcpSource}?api_key=${nativeMcpSentinel}'}]\n    groups: []`, /地址含凭据/u],
-  ['未知字段', `servers: [{id: fixture, specUrl: '${nativeMcpSource}', futureCredential: ${nativeMcpSentinel}}]\n    groups: []`, /未知字段/u],
-  ['缺少插件身份', 'servers: []\n    groups: []', /缺少 name/u],
-  ['重复 YAML 键', 'servers: []\n    servers: []\n    groups: []', /重复/u],
-  ['缺少工具默认值', `servers: [{id: fixture, enabled: true, specUrl: '${nativeMcpSource}'}]\n    groups: []`, /enabled\/tools/u],
-  ['缺少分组成员', 'servers: []\n    groups: [{id: fixture}]', /分组/u],
-  ['缺少成员工具名单', 'servers: []\n    groups: [{id: fixture, members: [{serverId: fixture}]}]', /分组成员/u],
-]) test(`原生 MCP 迁移拒绝${name}并保留原件`, t => {
-  const f = launcherFixture(t)
-  delete f.env.HEP_DSH
-  for (const command of ['bash', 'dirname', 'uname']) symlinkSync(`/usr/bin/${command}`, join(dirname(f.dsh), command))
-  installPathsCliFixture(f.program)
-  const profile = join(f.home, 'profiles/harness-platform')
-  mkdirSync(profile, { recursive: true })
-  const patch = join(profile, 'cordis.patch.yml')
-  const legacy = pathToFileURL(join(profile, 'node_modules/@harness-engineering-platform/harness-platform/lib/mcp.js')).href
-  const identity = name === '缺少插件身份' ? '' : `  name: ${JSON.stringify(legacy)}\n`
-  const original = Buffer.from(`- id: mcp-session-manager\n${identity}  config:\n    ${config}\n`)
-  writeFileSync(patch, original)
-
-  const result = f.migrateMcp()
-  assert.equal(result.status, 1, result.error?.message ?? result.stderr)
-  assert.match(result.stderr, diagnostic)
-  assert.ok(!`${result.stdout}${result.stderr}`.includes(nativeMcpSentinel))
-  assert.deepEqual(readFileSync(patch), original)
-  assert.deepEqual(readdirSync(profile), ['cordis.patch.yml'])
-  for (const path of ['config/mcp-manager.json', 'mcp/manager.json', '.hep/state/mcp/cache/host/manager.json',
-    '.hep/state/credentials/mcp-manager.json', '.hep/state/mcp-migration.lock', '.hep/state/mcp-migrations']) {
-    assert.equal(existsSync(join(f.data, path)), false, path)
-  }
-  assert.equal(existsSync(f.dshTrace), false)
-  assert.equal(existsSync(f.pnpmTrace), false)
-})
-
 for (const dangling of [false, true]) {
   test(`仅有旧 MCP ${dangling ? '凭据断链' : '凭据文件'}时拒绝首次离线准备并保留原件`, t => {
     const f = prepareLauncherFixture(t)
@@ -666,163 +634,6 @@ for (const dangling of [false, true]) {
   })
 }
 
-test('缺少旧私有凭据时显式迁移保留禁用服务，平台随后可预检', async t => {
-  const f = nativeMcpIdentityFixture(t)
-  rmSync(f.manager)
-  const legacyPath = join(f.data, 'config/mcp-manager.json')
-  const compositions = join(f.data, 'config/mcp-compositions.json')
-  const privatePath = join(f.data, '.hep/state/credentials/mcp-manager/credentials.json')
-  const server = { id: 'saved', enabled: false, tools: { mode: 'all', names: [] } }
-  const legacy = JSON.stringify({ schemaVersion: 1, servers: [server], groups: [] })
-  writeFileSync(legacyPath, legacy)
-  writeFileSync(compositions, '{"schema_version":"1.0","compositions":[]}\n')
-
-  const refused = f.prepare()
-  assert.equal(refused.status, 78, refused.stderr || refused.stdout)
-  assert.match(refused.stderr, /hep mcp migrate/)
-  assert.equal(readFileSync(legacyPath, 'utf8'), legacy)
-  assert.equal(existsSync(f.manager), false)
-  assert.equal(existsSync(privatePath), false)
-
-  rmSync(compositions)
-  const result = f.migrateMcp()
-  assert.equal(result.status, 0, result.stderr || result.stdout)
-  assert.equal(JSON.parse(result.stdout).status, 'applied')
-  const manager = JSON.parse(readFileSync(f.manager, 'utf8'))
-  assert.equal(manager.schemaVersion, 2)
-  assert.equal(manager.publicationAuth.bearerToken, '')
-  assert.deepEqual(manager.servers, [{ ...server, auth: { type: 'none' } }])
-  assert.equal(existsSync(legacyPath), false)
-  assert.equal(existsSync(privatePath), false)
-  const startup = f.preview('--port', await freeLaunchPort())
-  assert.equal(startup.status, 0, startup.stderr || startup.stdout)
-})
-
-test('移动 HOME 的原生 MCP 身份可显式迁移，保留其他设置与私有原件', async t => {
-  const f = nativeMcpIdentityFixture(t)
-  rmSync(f.manager)
-  const oldBundle = join(f.auxiliary, '旧 HOME/profiles/harness-platform/node_modules/@harness-engineering-platform/harness-platform')
-  const legacyArtifact = join(f.plugin, 'lib/mcp-manager.js')
-  mkdirSync(dirname(legacyArtifact), { recursive: true })
-  writeFileSync(legacyArtifact, 'export {}\n')
-  mkdirSync(dirname(oldBundle), { recursive: true })
-  symlinkSync(f.plugin, oldBundle)
-  const kept = '- id: ui-settings-general\n  name: stable-package-name\n  config:\n    welcomeNoticeVersion: 1\n'
-  const credential = 'fixture-private-value', token = '0'.repeat(64)
-  const legacy = [kept.trimEnd(), '- id: mcp-session-manager', `  name: ${JSON.stringify(pathToFileURL(join(oldBundle, 'lib/mcp-manager.js')).href)}`,
-    '  config:', '    servers:', '      - id: fixture-api', `        apiKey: ${credential}`, '        enabled: true',
-    '        tools: {mode: all, names: []}', '        specUrl: http://127.0.0.1:58001/openapi.json', '    groups:',
-    '      - id: fixture-group', '        members:', '          - serverId: fixture-api', '            names: [basic_status]',
-    `    sharedToken: '${token}'`, ''].join('\n')
-  const original = Buffer.from(legacy)
-  writeFileSync(f.patch, original)
-
-  const preview = f.preview('--port', await freeLaunchPort())
-  assert.equal(preview.status, 0, preview.stderr || preview.stdout)
-  assert.ok(!preview.stderr.includes(credential))
-  assert.deepEqual(readFileSync(f.patch), original)
-  const ordinary = f.prepare()
-  assert.equal(ordinary.status, 78, ordinary.stderr || ordinary.stdout)
-  assert.match(ordinary.stderr, /hep mcp migrate/)
-  assert.deepEqual(readFileSync(f.patch), original)
-  assert.equal(existsSync(f.manager), false)
-  const plan = f.migrateMcp('--dry-run')
-  assert.equal(plan.status, 0, plan.stderr || plan.stdout)
-  assert.equal(JSON.parse(plan.stdout).status, 'planned')
-  assert.deepEqual(readFileSync(f.patch), original)
-  assert.equal(existsSync(f.manager), false)
-
-  const migrated = f.migrateMcp()
-  assert.equal(migrated.status, 0, migrated.stderr || migrated.stdout)
-  const receipt = JSON.parse(migrated.stdout)
-  assert.equal(receipt.status, 'applied')
-  assert.equal(readFileSync(f.patch, 'utf8'), kept)
-  const manager = JSON.parse(readFileSync(f.manager, 'utf8'))
-  assert.deepEqual(manager.servers.map(server => server.id), ['fixture-api'])
-  assert.deepEqual(manager.groups.map(group => group.id), ['fixture-group'])
-  assert.deepEqual(manager.servers[0].auth, { type: 'openapiSecurity', credential })
-  assert.equal(manager.publicationAuth.bearerToken, token)
-  assert.equal(lstatSync(f.manager).mode & 0o777, 0o600)
-  assert.ok(!readFileSync(join(f.data, '.hep/state/mcp/cache/host/manager.json'), 'utf8').includes(credential))
-  const backup = join(receipt.receipt, 'cordis.patch.yml')
-  assert.deepEqual(readFileSync(backup), original)
-  assert.equal(lstatSync(backup).mode & 0o777, 0o600)
-  const prepared = f.prepare()
-  assert.equal(prepared.status, 0, prepared.stderr || prepared.stdout)
-  assert.equal(readFileSync(f.patch, 'utf8'), kept)
-  const restored = f.preview('--port', await freeLaunchPort())
-  assert.equal(restored.status, 0, restored.stderr || restored.stdout)
-})
-
-for (const [label, newline] of [['LF', '\n'], ['CRLF', '\r\n']]) {
-  test(`原生 MCP 折行名称可迁移并按字节保留相邻配置（${label}）`, async t => {
-    const f = nativeMcpIdentityFixture(t)
-    rmSync(f.manager)
-    const name = pathToFileURL(join(f.bundle, 'lib/mcp-manager.js')).href
-    const folded = [name.slice(0, 60), name.slice(60, 120), name.slice(120)].join(`\\${newline}    `)
-    const token = 'f'.repeat(64)
-    const comment = '# 保留原生用户配置'
-    const model = ['- id: agent-default-model', '  config: {reasoningEffort: max}', '']
-    const original = Buffer.from([comment, '- id: mcp-session-manager', `  name: "${folded}" # 保留同行说明`,
-      '  config:', `    sharedToken: '${token}'`, '    groups: [{id: existing-group, members: []}]', ...model].join(newline))
-    const expected = Buffer.from([comment, ...model].join(newline))
-    writeFileSync(f.patch, original)
-
-    const ordinary = f.prepare('--offline')
-    assert.equal(ordinary.status, 78, ordinary.stderr || ordinary.stdout)
-    assert.match(ordinary.stderr, /hep mcp migrate/u)
-    assert.deepEqual(readFileSync(f.patch), original)
-    assert.equal(existsSync(f.manager), false)
-
-    const result = f.migrateMcp()
-    assert.equal(result.status, 0, result.stderr || result.stdout)
-    const receipt = JSON.parse(result.stdout)
-    assert.equal(receipt.status, 'applied')
-    assert.deepEqual(readFileSync(join(receipt.receipt, 'cordis.patch.yml')), original)
-    assert.deepEqual(readFileSync(f.patch), expected)
-    const manager = JSON.parse(readFileSync(f.manager, 'utf8'))
-    assert.equal(manager.publicationAuth.bearerToken, token)
-    assert.deepEqual(manager.groups, [{ id: 'existing-group', members: [] }])
-
-    const preview = f.preview('--port', await freeLaunchPort())
-    assert.equal(preview.status, 0, preview.stderr || preview.stdout)
-    assert.ok(!`${preview.stdout}${preview.stderr}`.includes(token))
-    assert.deepEqual(readFileSync(f.patch), expected)
-  })
-}
-
-test('原生 MCP 旧 HOME 的折行名称在 id 前时仍可迁移，保留相邻配置', async t => {
-  const f = nativeMcpIdentityFixture(t)
-  rmSync(f.manager)
-  const oldBundle = join(f.auxiliary, 'old missing home/profiles/harness-platform/node_modules/@harness-engineering-platform/harness-platform')
-  const name = pathToFileURL(join(oldBundle, 'lib/mcp-manager.js')).href
-  const folded = [name.slice(0, 70), name.slice(70)].join('\\\n    ')
-  const credential = 'fixture-private-value'
-  const kept = '- id: other-plugin\n  config: {name: preserved}\n'
-  const original = Buffer.from([`- name: "${folded}" # 原路径`, '  id: mcp-session-manager', '  config:',
-    `    servers: [{id: fixture-api, apiKey: ${credential}, enabled: true, tools: {mode: all, names: []}, specUrl: '${nativeMcpSource}'}]`,
-    '    groups: [{id: fixture-group, members: [{serverId: fixture-api, names: [lookup]}]}]', kept].join('\n'))
-  writeFileSync(f.patch, original)
-  assert.equal(existsSync(oldBundle), false)
-
-  const preview = f.preview('--port', await freeLaunchPort())
-  assert.equal(preview.status, 0, preview.stderr || preview.stdout)
-  assert.ok(!`${preview.stdout}${preview.stderr}`.includes(credential))
-  assert.deepEqual(readFileSync(f.patch), original)
-  assert.equal(existsSync(f.manager), false)
-
-  const result = f.migrateMcp()
-  assert.equal(result.status, 0, result.stderr || result.stdout)
-  assert.equal(JSON.parse(result.stdout).status, 'applied')
-  assert.equal(readFileSync(f.patch, 'utf8'), kept)
-  const manager = JSON.parse(readFileSync(f.manager, 'utf8'))
-  assert.deepEqual(manager.servers[0].auth, { type: 'openapiSecurity', credential })
-  assert.ok(!readFileSync(join(f.data, '.hep/state/mcp/cache/host/manager.json'), 'utf8').includes(credential))
-  const restored = f.preview('--port', await freeLaunchPort())
-  assert.equal(restored.status, 0, restored.stderr || restored.stdout)
-  assert.equal(readFileSync(f.patch, 'utf8'), kept)
-})
-
 test('已有 v2 MCP 配置的版本化 HOME 离线准备保留退役凭据链接和配置原件', t => {
   const f = prepareLauncherFixture(t)
   versionedProfile(f)
@@ -849,7 +660,7 @@ test('已有 v2 MCP 配置的版本化 HOME 离线准备保留退役凭据链接
 
 for (const publicLocation of ['config/mcp-manager.json', 'mcp/manager.json']) {
   for (const [mode, flags] of [['普通', []], ['离线', ['--offline']], ['离线预构建', ['--offline', '--use-prebuilt']]]) {
-    test(`版本化 HOME 保留 ${publicLocation} 原件，迁移后可${mode}准备`, t => {
+    test(`版本化 HOME 保留 ${publicLocation} 原件，以${mode}准备拒绝旧版本`, t => {
       const f = withNativeMcpMigration(prepareLauncherFixture(t))
       const { manifest } = versionedProfile(f)
       const source = join(f.data, publicLocation)
@@ -868,141 +679,15 @@ for (const publicLocation of ['config/mcp-manager.json', 'mcp/manager.json']) {
 
       const refused = f.prepare(...flags)
       assert.equal(refused.status, 78, refused.stderr || refused.stdout)
-      assert.match(refused.stderr, /hep mcp migrate/u)
+      assert.match(refused.stderr, /MCP.*(?:旧|v2|保全)/u)
       assert.deepEqual(savedFileIdentity(source), before)
       for (const [path, original] of preserved) assert.deepEqual(savedFileIdentity(path), original, path)
 
-      const result = f.migrateMcp()
-      assert.equal(result.status, 0, result.stderr || result.stdout)
-      const receipt = JSON.parse(result.stdout)
-      assert.equal(receipt.status, 'applied')
-      const archived = join(receipt.receipt, publicLocation)
-      assert.deepEqual(readFileSync(archived), before.bytes)
-      assert.equal(lstatSync(archived).mode & 0o777, 0o600)
-      const prepared = f.prepare()
-      assert.equal(prepared.status, 0, prepared.stderr || prepared.stdout)
-      for (const old of ['config/mcp-manager.json', '.hep/state/mcp/credentials/credentials.json',
-        '.hep/state/credentials/mcp-manager/credentials.json']) assert.equal(existsSync(join(f.data, old)), false, old)
-      const manager = JSON.parse(readFileSync(f.manager, 'utf8'))
-      assert.equal(manager.schemaVersion, 2)
-      assert.deepEqual(manager.servers, [{ ...server, auth: { type: 'none' } }])
-      assert.equal(lstatSync(f.manager).mode & 0o777, 0o600)
-      assert.equal(JSON.parse(readFileSync(join(f.data, '.hep/state/mcp/cache/host/manager.json'), 'utf8')).schemaVersion, 'runtime')
-      manager.publicationAuth.bearerToken = 'fixture-group-token'
-      writeFileSync(f.manager, JSON.stringify(manager) + '\n')
-      preserved.push([f.manager, savedFileIdentity(f.manager)])
-
-      const repeated = f.prepare(...flags)
-      assert.equal(repeated.status, 0, repeated.stderr || repeated.stdout)
-      for (const [path, original] of preserved) assert.deepEqual(savedFileIdentity(path), original, path)
     })
   }
 }
 
-test('程序和数据迁往新根后迁移 MCP，保留原根和新根的用户设置及会话', async t => {
-  const f = nativeMcpIdentityFixture(t)
-  rmSync(f.manager)
-  const name = pathToFileURL(join(f.bundle, 'lib/mcp-manager.js')).href
-  const credential = 'fixture-private-value'
-  const model = '- id: agent-default-model\n  config: {reasoningEffort: max}\n'
-  const comment = '# 保留全部用户配置\n'
-  const original = comment + `- id: mcp-session-manager\n  name: ${JSON.stringify(name)}\n  config:\n` +
-    `    servers: [{id: retained, apiKey: ${credential}, enabled: true, tools: {mode: all, names: []}, specUrl: '${nativeMcpSource}'}]\n` +
-    '    groups: [{id: retained-group, members: []}]\n' + model
-  writeFileSync(f.patch, original)
-  const session = join(f.home, 'sessions/retained-session')
-  mkdirSync(dirname(session), { recursive: true })
-  writeFileSync(session, 'unchanged history')
-  const kept = [f.patch, session].map(path => [path, savedFileIdentity(path)])
-
-  const recovered = join(f.auxiliary, 'recovered workspace')
-  const { program, data, home } = initializeTestWorkspace(recovered)
-  useInstallationFixtureIdentity(recovered)
-  copyFileSync(join(programSource, 'packages/tooling/hep-deploy/platform-support/dsh-platform'), join(f.program, 'packages/tooling/hep-deploy/platform-support/dsh-platform'))
-  const copyOptions = { recursive: true, verbatimSymlinks: true, filter: path => !path.endsWith('/.git') }
-  cpSync(f.program, program, copyOptions)
-  cpSync(f.data, data, copyOptions)
-  cpSync(f.home, home, copyOptions)
-  const profile = join(home, 'profiles/harness-platform')
-  const roots = { HEP_ROOT: program, HEP_DATA_ROOT: data, HARNESS_PROGRAM_ROOT: program, HARNESS_ASSET_ROOT: data }
-  const oldLink = readlinkSync(f.bundle)
-  const oldLinkInode = lstatSync(f.bundle, { bigint: true }).ino
-  const recoveredLegacyBundle = join(profile, 'node_modules', legacyHostPackage)
-  const recoveredHostBundle = join(profile, 'node_modules', managementHostPackage)
-  const recoveredSession = join(home, 'sessions/retained-session')
-  assert.equal(readlinkSync(recoveredLegacyBundle), oldLink)
-  assert.equal(readlinkSync(recoveredHostBundle), join(f.program, managementHostDirectory))
-  const recoveredSessionIdentity = savedFileIdentity(recoveredSession)
-  const result = f.run('apps/cli/hep.mts', ['mcp', 'migrate', '--program-root', program, '--data-root', data],
-    { ...roots, HARNESS_MANAGER_DSH_HOME: home })
-  assert.equal(result.status, 0, result.stderr || result.stdout)
-  assert.equal(JSON.parse(result.stdout).status, 'applied')
-  const prepare = () => f.run('packages/tooling/hep-deploy/profile/prepare.mts', ['prepare'], roots)
-  const prepared = prepare()
-  assert.equal(prepared.status, 0, prepared.stderr || prepared.stdout)
-  assert.equal(readFileSync(join(profile, 'cordis.patch.yml'), 'utf8'), comment + model)
-  const manager = JSON.parse(readFileSync(join(data, 'mcp/manager.json'), 'utf8'))
-  assert.deepEqual(manager.servers.map(server => server.id), ['retained'])
-  assert.deepEqual(manager.groups.map(group => group.id), ['retained-group'])
-  assert.deepEqual(manager.servers[0].auth, { type: 'openapiSecurity', credential })
-  assert.ok(!readFileSync(join(data, '.hep/state/mcp/cache/host/manager.json'), 'utf8').includes(credential))
-  assert.equal(readlinkSync(recoveredLegacyBundle), oldLink)
-  assert.equal(readlinkSync(recoveredHostBundle), join(program, managementHostDirectory))
-  const overlay = readFileSync(join(profile, 'harness-platform.patch.yml'), 'utf8')
-  assert.doesNotMatch(overlay, /customSkillDirs|management-skills/u)
-  for (const directory of [join(home, 'skills'), join(data, 'skills')]) assert.ok(!overlay.includes(directory))
-  assert.equal(existsSync(join(data, '.hep/state/build-cache/management-skills')), false)
-
-  const repeated = prepare()
-  assert.equal(repeated.status, 0, repeated.stderr || repeated.stdout)
-  const preview = f.run('apps/cli/manager-start.mts', ['--dry-run', '--host', '127.0.0.1', '--port', await freeLaunchPort()], roots)
-  assert.equal(preview.status, 0, preview.stderr || preview.stdout)
-  const plan = JSON.parse(preview.stdout)
-  assert.equal(plan.repository, program)
-  assert.equal(plan.asset_root, data)
-  assert.equal(plan.profile, profile)
-  assert.deepEqual(savedFileIdentity(recoveredSession), recoveredSessionIdentity)
-  for (const [path, identity] of kept) assert.deepEqual(savedFileIdentity(path), identity, path)
-  assert.equal(readlinkSync(f.bundle), oldLink)
-  assert.equal(lstatSync(f.bundle, { bigint: true }).ino, oldLinkInode)
-  assert.equal(existsSync(f.manager), false)
-})
-
-test('迁移的私有 MCP Header 在重建管理 Profile 后仍由原配置提供', async t => {
-  const f = nativeMcpIdentityFixture(t)
-  rmSync(f.manager)
-  const name = pathToFileURL(join(f.bundle, 'lib/mcp-manager.js')).href
-  const header = { name: 'Authorization', value: 'Bearer fixture-private-header' }
-  const retained = '- id: ui-settings-general\n  config: {welcomeNoticeVersion: 1}\n'
-  const token = 'a'.repeat(64)
-  writeFileSync(f.patch, [`- id: mcp-session-manager\n  name: ${JSON.stringify(name)}`, '  config:',
-    '    servers:', '      - id: fixture-http', '        enabled: true', '        tools: {mode: all, names: []}',
-    '        url: http://127.0.0.1:58001/mcp', `        headers: [${JSON.stringify(header)}]`,
-    '    groups: [{id: fixture-group, members: [{serverId: fixture-http, names: [lookup]}]}]', `    sharedToken: '${token}'`, retained].join('\n'))
-  const result = f.migrateMcp()
-  assert.equal(result.status, 0, result.stderr || result.stdout)
-  assert.equal(JSON.parse(result.stdout).status, 'applied')
-  const manager = savedFileIdentity(f.manager)
-  assert.deepEqual(JSON.parse(manager.bytes).servers[0].headers, [header])
-  assert.ok(!readFileSync(join(f.data, '.hep/state/mcp/cache/host/manager.json'), 'utf8').includes(header.value))
-  assert.equal(existsSync(join(f.data, '.hep/state/credentials/mcp-manager.json')), false)
-  assert.equal(readFileSync(f.patch, 'utf8'), retained)
-
-  const savedHome = join(f.auxiliary, 'saved-manager-profile')
-  const savedPatch = savedFileIdentity(f.patch)
-  mkdirSync(savedHome)
-  renameSync(join(f.home, 'profiles'), join(savedHome, 'profiles'))
-  const prepared = f.prepare()
-  assert.equal(prepared.status, 0, prepared.stderr || prepared.stdout)
-  assert.equal(readFileSync(f.patch, 'utf8'), '[]\n')
-  assert.deepEqual(savedFileIdentity(f.manager), manager)
-  assert.deepEqual(savedFileIdentity(join(savedHome, 'profiles/harness-platform/cordis.patch.yml')), savedPatch)
-  const preview = f.preview('--port', await freeLaunchPort())
-  assert.equal(preview.status, 0, preview.stderr || preview.stdout)
-  assert.equal(JSON.parse(preview.stdout).home, f.home)
-})
-
-test('现行 MCP v2 与原生旧 Patch 冲突时，准备和迁移均保留两份原件', t => {
+test('现行 MCP v2 与原生旧 Patch 冲突时，准备保留两份原件', t => {
   const f = nativeMcpIdentityFixture(t)
   const name = pathToFileURL(join(f.bundle, 'lib/mcp-manager.js')).href
   writeFileSync(f.patch, `- id: mcp-session-manager\n  name: ${JSON.stringify(name)}\n` +
@@ -1011,38 +696,11 @@ test('现行 MCP v2 与原生旧 Patch 冲突时，准备和迁移均保留两�
     .map(path => [path, savedFileIdentity(path)])
   const prepared = f.prepare()
   assert.equal(prepared.status, 78, prepared.stderr || prepared.stdout)
-  assert.match(prepared.stderr, /hep mcp migrate/u)
+  assert.match(prepared.stderr, /MCP.*(?:旧|v2|保全)/u)
   for (const [path, identity] of preserved) assert.deepEqual(savedFileIdentity(path), identity, path)
 
-  const migrated = f.migrateMcp()
-  assert.equal(migrated.status, 1, migrated.stderr || migrated.stdout)
-  assert.match(migrated.stderr, /并存/u)
-  for (const [path, identity] of preserved) assert.deepEqual(savedFileIdentity(path), identity, path)
   assert.equal(existsSync(join(f.data, '.hep/state/mcp-migration.lock')), false)
   assert.equal(existsSync(join(f.data, '.hep/state/mcp-migrations')), false)
-})
-
-for (const [label, sameName, diagnostic] of [
-  ['未登记地址', false, /不属于已知平台 bundle/], ['另一份程序的同名文件', true, /另一份程序/],
-]) test(`原生 MCP 移交拒绝${label}，保持原 Patch 和当前聚合链接`, t => {
-  const f = nativeMcpIdentityFixture(t)
-  const foreign = sameName
-    ? join(f.auxiliary, '无关 HOME/profiles/harness-platform/node_modules/@harness-engineering-platform/harness-platform/lib/mcp-manager.js')
-    : join(f.auxiliary, '无关文件/plugin.js')
-  mkdirSync(dirname(foreign), { recursive: true })
-  writeFileSync(foreign, 'foreign fixture\n')
-  const original = Buffer.from(`- id: mcp-session-manager\n  name: ${JSON.stringify(pathToFileURL(foreign).href)}\n  config: {servers: []}\n`)
-  writeFileSync(f.patch, original)
-  const link = readlinkSync(f.bundle)
-  const prepared = f.prepare()
-  assert.equal(prepared.status, 78, prepared.stderr || prepared.stdout)
-  assert.match(prepared.stderr, /hep mcp migrate/)
-  const migration = f.migrateMcp('--dry-run')
-  assert.notEqual(migration.status, 0, migration.stderr || migration.stdout)
-  assert.match(migration.stderr, diagnostic)
-  assert.deepEqual(readFileSync(f.patch), original)
-  assert.equal(readlinkSync(f.bundle), link)
-  assert.equal(readFileSync(foreign, 'utf8'), 'foreign fixture\n')
 })
 
 test('离线预制准备拒绝缺少 C01，保留原 Profile 且不触发重建', t => {
@@ -1060,7 +718,6 @@ test('离线预制准备拒绝缺少 C01，保留原 Profile 且不触发重建'
 
 test('没有 Python 也可执行引导预检和 MCP 配置准备', t => {
   const f = launcherFixture(t)
-  initializeTestWorkspace(f.root)
   f.probe(f.dsh, f.version)
   f.env.PATH += ':/usr/bin:/bin'
   f.env.HEP_PYTHON = join(f.root, 'missing-python')
@@ -1068,7 +725,8 @@ test('没有 Python 也可执行引导预检和 MCP 配置准备', t => {
   const account = join(f.data, '.hep/state/credentials/admin.json')
   mkdirSync(dirname(account), { recursive: true })
   writeFileSync(account, '{"username":"fixture","password":"fixture-account"}\n', { mode: 0o600 })
-  f.write('config/mcp-compositions.json', { schema_version: '1.0', compositions: [] })
+  mkdirSync(join(f.data, 'mcp'), { recursive: true })
+  f.write('mcp/compositions.json', { schema_version: '2.0', compositions: [] })
   const entry = new URL('../../bootstrap-preflight.mts', import.meta.url).href
   const preflight = spawnSync(process.execPath, ['--input-type=module', '-e',
     `import { bootstrapPreflight } from ${JSON.stringify(entry)};
@@ -1086,7 +744,7 @@ test('没有 Python 也可执行引导预检和 MCP 配置准备', t => {
     { cwd: f.root, env: f.env, encoding: 'utf8', timeout: 5000 })
   const rejected = prepareMcp()
   assert.equal(rejected.status, 1, rejected.stderr || rejected.stdout)
-  assert.match(rejected.stderr, /hep mcp migrate/u)
+  assert.match(rejected.stderr, /MCP.*(?:旧|v2|保全)/u)
   assert.equal(readFileSync(patch, 'utf8'), legacy)
   assert.equal(existsSync(manager), false)
 
@@ -1119,7 +777,8 @@ for (const [step, diagnostic, commands] of [
 ]) test(`源码 ${step} 失败保留旧 Profile 与来源回执，重试可应用已修复版本`, t => {
   const f = preparedLauncher(t)
   const overlay = readFileSync(f.overlay), sources = readFileSync(f.sources)
-  writeFileSync(join(f.program, 'packages/tooling/hep-deploy/platform-support/profile/cordis.patch.yml'), '[]\n')
+  const repairedPatch = '- id: fixture-repaired-patch\n  disabled: true\n'
+  writeFileSync(join(f.program, 'packages/tooling/hep-deploy/platform-support/profile/cordis.patch.yml'), repairedPatch)
   f.env.FIXTURE_PNPM_FAILURE = step
   const failed = f.prepare()
   assert.equal(failed.status, 78, failed.stderr || failed.stdout)
@@ -1134,7 +793,9 @@ for (const [step, diagnostic, commands] of [
   rmSync(f.pnpmTrace)
   const recovered = f.prepare()
   assert.equal(recovered.status, 0, recovered.stderr || recovered.stdout)
-  assert.equal(readFileSync(f.overlay, 'utf8'), '[]\n')
+  const updated = readFileSync(f.overlay, 'utf8')
+  assert.ok(updated.startsWith(repairedPatch))
+  assert.doesNotMatch(updated, /exec-host-policy|workspace-runtime|hep-management-workspace/u)
   assert.notDeepEqual(readFileSync(f.sources), sources)
   assert.equal(readFileSync(f.pnpmTrace, 'utf8'), 'install --no-frozen-lockfile\nrun build\n')
 })
@@ -1306,6 +967,7 @@ for (const [label, content, diagnostic] of [
   ['非字符串密钥', '{"DEEPSEEK_API_KEY":123}', '本地模型凭据字段 DEEPSEEK_API_KEY 必须是非空字符串。'],
 ]) test(`准备拒绝模型凭据中的${label}，保留原件且跳过 DSH 和 pnpm`, t => {
   const f = modelCredentialFixture(t, content)
+  rmSync(f.profile, { recursive: true })
   const result = f.prepare('--offline')
   assert.equal(result.status, 78, result.stderr || result.stdout)
   assert.ok(result.stderr.includes(diagnostic), result.stderr)

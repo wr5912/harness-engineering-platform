@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
-import { tmpdir } from 'node:os'
+import { networkInterfaces, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import test from 'node:test'
@@ -12,7 +12,7 @@ import {
   authenticatedBrowserGrant, authenticatedManagementUser, authenticatedUser, canReadExistingManagementHistory,
 } from '../../../packages/host/hep-context/contracts/authenticated-peer.ts'
 import { registerManagement } from '../../../packages/host/hep-mcp/src/management-dispatch.ts'
-import { newPlatformAccountFile, recoverPlatformAdministrator } from '../../../packages/host/hep-context/contracts/platform-account-store.ts'
+import { changePlatformPassword, newPlatformAccountFile, recoverPlatformAdministrator } from '../../../packages/host/hep-context/contracts/platform-account-store.ts'
 
 const webAssets = registerWebSourceAssets()
 test.after(() => webAssets.deregister())
@@ -40,14 +40,37 @@ async function browserHost(t, account) {
   return { root, assetRoot, accountPath, configure, installAuth, origin, loginUrl: origin + root.webServer.publicPath('/login') }
 }
 
-test('新部署初始化两位管理员，邀请注册、本人改密及成员重置通过真实 HTTP 并撤销原登录', async t => {
+test('本机维护账号可从另一块本机网卡登录', async t => {
+  const source = Object.values(networkInterfaces()).flat().find(entry => entry.family === 'IPv4' && !entry.internal)
+  if (!source) { t.skip('需要第二个本机 IPv4 地址'); return }
+  const account = newPlatformAccountFile()
+  const { root, installAuth, origin, loginUrl } = await browserHost(t, account)
+  root.provide('settingsController', { describe: () => ({ namespaces: [] }) })
+  await installAuth()
+  const status = await new Promise((resolve, reject) => {
+    const request = httpRequest(loginUrl, {
+      localAddress: source.address, method: 'POST', headers: { origin, 'content-type': 'application/x-www-form-urlencoded' },
+    }, response => {
+      response.resume()
+      response.on('end', () => resolve(response.statusCode))
+    })
+    request.on('error', reject)
+    request.end(new URLSearchParams({ username: account.username, password: account.password }).toString())
+  })
+  assert.equal(status, 303)
+})
+
+test('初始化两位管理员，邀请凭据、已有成员改密及重置使用真实 HTTP', async t => {
   const initial = newPlatformAccountFile()
   const adminPassword = 'Fixture admin password 1'
   const reviewerPassword = 'Fixture reviewer password 2'
   const firstPassword = 'Fixture member password 3'
   const changedPassword = 'qZ4!7n'
   const resetPassword = 'p8!Z4q'
+  const previousPassword = 'Fixture existing member password'
+  initial.accounts.push(...['alice-test', 'bob-test'].map(username => ({ username, role: 'member', legacyPassword: previousPassword })))
   const { root, assetRoot, accountPath, installAuth, origin, loginUrl } = await browserHost(t, initial)
+  for (const username of ['alice-test', 'bob-test']) changePlatformPassword(assetRoot, username, previousPassword, firstPassword)
   const audit = []
   const requestRecorded = Promise.withResolvers(), continueIssue = Promise.withResolvers()
   const conversation = '@deepseek-ai/dsh-client-ui-conversation'
@@ -108,13 +131,19 @@ test('新部署初始化两位管理员，邀请注册、本人改密及成员�
   const delegated = `${grant.name}=${grant.value}`
   const { currentAccount } = await import('../../../packages/host/hep-web/src/account.ts')
   assert.equal(currentAccount(admit(delegated)), undefined)
+  const admitMedia = session => root.connection.admit({ method: 'GET', url: root.webServer.publicPath('/api/file') + '?url=fixture',
+    headers: { host: new URL(origin).host, cookie: session } }).peer
+  assert.ok(authenticatedUser(admitMedia(cookie(admin))))
+  for (const denied of [delegated, cookie(superadmin), cookie(operator)]) {
+    assert.equal(authenticatedUser(admitMedia(denied)), undefined)
+  }
   assert.equal((await openAccount(delegated)).status, 401)
   assert.equal((await post(accountUrl, { action: 'issue', username: 'delegated-test', purpose: 'invite' }, delegated)).status, 401)
   assert.equal((await post(accountUrl, { action: 'issue', username: firstPassword, purpose: 'invite' }, cookie(admin))).status, 400)
   assert.equal(audit.length, 0)
 
   const toRevoke = cookie(await login('admin', adminPassword))
-  const pending = post(accountUrl, { action: 'issue', username: 'revoked-test', purpose: 'invite' }, toRevoke)
+  const pending = post(accountUrl, { action: 'issue', username: 'revoked-test', purpose: 'invite', githubLogin: 'revoked-test' }, toRevoke)
   try {
     await Promise.race([requestRecorded.promise, pending.then(() => assert.fail('操作没有先登记审计'))])
     assert.equal((await post(origin + root.webServer.publicPath('/logout'), {}, toRevoke)).status, 303)
@@ -124,16 +153,13 @@ test('新部署初始化两位管理员，邀请注册、本人改密及成员�
   assert.ok(!JSON.parse(readFileSync(accountPath, 'utf8')).codes.some(row => row.username === 'revoked-test'))
 
   const issue = async (username, purpose, session = cookie(admin)) => {
-    const response = await post(accountUrl, { action: 'issue', purpose, username }, session)
+    const response = await post(accountUrl, { action: 'issue', purpose, username, ...(purpose === 'invite' && { githubLogin: username }) }, session)
     const body = await response.text()
     assert.equal(response.status, 200, body)
     return body.match(/<code>([A-Za-z0-9_-]{43})<\/code>/)[1]
   }
   const redeem = (username, code, password) => post(enrollmentUrl, { username, code, newPassword: password, confirmation: password })
-  const [aliceInvite, bobInvite] = await Promise.all([issue('alice-test', 'invite'), issue('bob-test', 'invite')])
-  const competing = await Promise.all([redeem('alice-test', aliceInvite, firstPassword), redeem('alice-test', aliceInvite, firstPassword)])
-  assert.deepEqual(competing.map(item => item.status).sort(), [303, 400])
-  assert.equal((await redeem('bob-test', bobInvite, firstPassword)).status, 303)
+  assert.equal((await post(accountUrl, { action: 'issue', purpose: 'invite', username: 'missing-git' }, cookie(admin))).status, 400)
   const expiry = await issue('expired-test', 'invite')
   const expiredReset = await issue('alice-test', 'reset')
   const stored = JSON.parse(readFileSync(accountPath, 'utf8'))
@@ -147,6 +173,7 @@ test('新部署初始化两位管理员，邀请注册、本人改密及成员�
   ])
   for (const signedIn of [alice, second, bob]) assert.equal(signedIn.status, 303)
   const [alicePeer, secondPeer, bobPeer] = [alice, second, bob].map(session => admit(cookie(session)))
+  assert.equal(authenticatedUser(admitMedia(cookie(alice))), undefined)
   const bootFor = peer => root.webServer.collectIndexInjections(peer).find(row => row.name === '__DSH_BOOT__').value
   const memberBoot = bootFor(alicePeer)
   assert.deepEqual(memberBoot.entries.map(({ id }) => id), [conversation])
@@ -193,7 +220,7 @@ test('新部署初始化两位管理员，邀请注册、本人改密及成员�
   assert.equal((await login('admin', recovered)).status, 303)
   assert.equal((await openAccount(cookie(superadmin))).status, 200)
   assert.ok(audit.some(row => row.action === 'account/password-change' && row.actor === 'platform-account:alice-test' && row.outcome === 'completed'))
-  for (const secret of [firstPassword, changedPassword, resetPassword, aliceInvite, bobInvite, reset, recovered]) {
+  for (const secret of [previousPassword, firstPassword, changedPassword, resetPassword, expiry, expiredReset, reset, recovered]) {
     assert.equal(JSON.stringify(audit).includes(secret), false)
     assert.equal(readFileSync(accountPath, 'utf8').includes(secret), false)
   }

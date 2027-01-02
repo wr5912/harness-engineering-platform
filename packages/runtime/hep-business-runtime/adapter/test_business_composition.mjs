@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { bindPlatformEntry } from '../../../host/hep-context/contracts/platform-entry.ts'
@@ -21,7 +21,8 @@ test('原生组合选择从当前只读证明生成部署登记，缺证和旧�
   const catalog = JSON.parse(readFileSync(projection, 'utf8'))
   catalog.groups = [{ id: 'composition', members: [{ serverId: 'platform-compositions', names: ['read_sample'] }] }]
   writeFileSync(projection, JSON.stringify(catalog))
-  const compositionPath = join(f.config.assetRoot, 'config/mcp-compositions.json')
+  mkdirSync(join(f.config.assetRoot, 'mcp'), { recursive: true })
+  const compositionPath = join(f.config.assetRoot, 'mcp/compositions.json')
   const entry = { id: 'read-sample' }, implementation = '1'.repeat(64)
   const config = { toolName: 'read_sample', title: '固定只读样本', description: '', connectionId: 'soc', implementation }
   const leaves = [{ operationId: 'get_asset', target: 'http://127.0.0.1/notes/{asset}', queryParameters: [] },

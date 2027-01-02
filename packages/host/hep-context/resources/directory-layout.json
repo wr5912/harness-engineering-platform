@@ -111,20 +111,18 @@
         "packages/provider",
         "packages/client",
         "packages/runtime",
-        ".codex",
-        ".hep/state/platform-updates/update.lock"
+        ".codex"
       ],
       "strictFiles": [
         ".codex",
-        ".hep/state/platform-updates",
-        ".hep/state/platform-updates/update.lock"
+        ".hep/state/platform-updates"
       ],
       "forbiddenChildren": {
         ".hep/state": ["sdk-control"]
       },
       "files": [
         ".codex/config.toml",
-        ".hep/state/platform-updates/update.lock/owner.json"
+        ".hep/state/platform-updates/update.lock"
       ]
     },
     "managerHome": {
@@ -170,6 +168,7 @@
         ".hep/state/artifacts/standard-node/<digest>/node_modules": "宿主 Profile 按标准 Runtime Image ID 共用的 Node 依赖",
         ".hep/state/artifacts/managed-plugin-profiles/<plugin-profile-id>/node_modules": "托管 Profile 按摘要安装的发布依赖",
         ".hep/state/backups/postgres": "PostgreSQL 备份与恢复回执",
+        ".hep/state/browser-inspections/<UUID>": "管理助手页面核验证据",
         ".hep/state/business-control": "业务控制的本机运行资料",
         ".hep/state/config-locks": "配置保存互斥锁",
         ".hep/state/evaluation-staging/<run-id>": "评测 Run 封存前的可恢复记录",
@@ -200,7 +199,6 @@
         ".hep/state/artifacts/standard-node",
         ".hep/state/artifacts/standard-node/<digest>",
         ".hep/state/artifacts/managed-plugin-profiles/<plugin-profile-id>/archives",
-        ".hep/state/backups/instance-adoptions/<UUID>",
         ".hep/state/evaluation-jobs",
         ".hep/state/evaluation-staging",
         ".hep/state/gc-runs",
@@ -213,7 +211,6 @@
         ".hep/state/mcp/executions",
         ".hep/state/platform-service",
         ".hep/state/platform-service/public",
-        ".hep/state/platform-service/operation.lock",
         ".hep/state/platform-service/tls-control",
         ".hep/state/gateway-tls"
       ],
@@ -226,8 +223,6 @@
         ".hep/state/artifacts/managed-plugin-profiles",
         ".hep/state/artifacts/managed-plugin-profiles/<plugin-profile-id>",
         ".hep/state/artifacts/managed-plugin-profiles/<plugin-profile-id>/archives",
-        ".hep/state/backups/instance-adoptions",
-        ".hep/state/backups/instance-adoptions/<UUID>",
         ".hep/state/evaluation-jobs",
         ".hep/state/evaluation-staging",
         ".hep/state/instance-operations",
@@ -241,7 +236,6 @@
         ".hep/state/mcp/executions",
         ".hep/state/platform-service",
         ".hep/state/platform-service/public",
-        ".hep/state/platform-service/operation.lock",
         ".hep/state/platform-service/tls-control",
         ".hep/state/gateway-tls"
       ],
@@ -256,8 +250,6 @@
         ".hep/state/artifacts/managed-plugin-profiles/<plugin-profile-id>/package.json",
         ".hep/state/artifacts/managed-plugin-profiles/<plugin-profile-id>/release.json",
         ".hep/state/artifacts/managed-plugin-profiles/<plugin-profile-id>/archives/<plugin-release-archive>",
-        ".hep/state/backups/instance-adoptions/<UUID>/compose.yaml",
-        ".hep/state/backups/instance-adoptions/<UUID>/instance.json",
         ".hep/state/evaluation-jobs/<run-job-file>",
         ".hep/state/instance-operations/<instance-operation-file>",
         ".hep/state/instance-operations/sdk/<sdk-operation-id>/operation.json",
@@ -268,14 +260,12 @@
         ".hep/state/mcp/executions/<composition-execution-file>",
         ".hep/state/platform-service/state.json",
         ".hep/state/platform-service/last-exit.json",
-        ".hep/state/platform-service/explicit-stop",
         ".hep/state/platform-service/platform.log",
         ".hep/state/platform-service/gateway-routes.json",
         ".hep/state/platform-service/business-control.cache.json",
         ".hep/state/platform-service/business-control.observations.json",
         ".hep/state/platform-service/business-control.reports.json",
         ".hep/state/platform-service/public/entry.json",
-        ".hep/state/platform-service/operation.lock/owner.json",
         ".hep/state/gateway-tls/internal-ca.json",
         ".hep/state/gateway-tls/ca.crt",
         ".hep/state/gateway-tls/certificate.json",
@@ -312,6 +302,7 @@
     },
     "business": {
       "include": {
+        ".tmp": "temporary",
         "agents/<agent-id>": "businessAgent",
         "agents/<agent-id>/variants/<variant-id>": "businessAgent"
       },
@@ -531,6 +522,12 @@
         "kind": "pytest",
         "directory": "manager-workspace/harness-engineering-platform-data/.tmp/cache/pytest/<pytest-scope>",
         "retentionDays": 30
+      },
+      {
+        "layout": "workspace",
+        "kind": "private",
+        "directory": "manager-workspace/business-agents/.tmp/work/<scratch-id>",
+        "retentionDays": 7
       },
       {
         "layout": "workspace",

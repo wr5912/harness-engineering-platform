@@ -1,8 +1,10 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import { pluginRecordOf } from '@deepseek-ai/dsh-session-store'
+import type {} from '@deepseek-ai/dsh-working-directory'
 import { authenticatedMemberIsDeveloper, authenticatedMemberSubject, type PlatformMemberPrincipal } from '@harness-engineering-platform/hep-context/authenticated-peer'
 import { runtimeModule } from '@harness-engineering-platform/hep-context/dsh-runtime'
+import { isManagerTaskId } from '@harness-engineering-platform/hep-context/manager-task-files'
 import type { Peer } from './assistant-authority.ts'
 import { recordType, type AssistantState } from './assistant-projection.ts'
 import type { SessionScope } from './session-read-access.ts'
@@ -290,9 +292,23 @@ function bindMemberReadPolicy(ctx: Context, authorize: SessionAccess, projection
   }
 }
 
+function restoreNativeWorkingDirectory(ctx: Context) {
+  const previousHostPrefix = 'hep-manager-'
+  ctx.inject(['workingDirectory'], child => {
+    child.on('agent/created', async ({ agent, signal }) => {
+      const previous = child.workingDirectory.host(agent.session)
+      // 续接时按 DSH 会话协议将已退役的宿主选择迁回本机。
+      if (previous?.id.startsWith(previousHostPrefix) && isManagerTaskId(previous.id.slice(previousHostPrefix.length))) {
+        await child.workingDirectory.setHost(agent, null, signal)
+      }
+    })
+  })
+}
+
 export async function bindNativeSessionAccess(ctx: Context, authorize: SessionAccess) {
   const { RemoteError } = await runtimeModule('@deepseek-ai/dsh-typert-protocol')
   const members = bindMemberReadPolicy(ctx, authorize, await authorize.ready)
+  restoreNativeWorkingDirectory(ctx)
   function remoteFailure(method: string, error: unknown): never {
     if ((error as { code?: string })?.code === 'forbidden') {
       throw new RemoteError('remote-access/denied', (error as Error).message, { action: `session/${method}`, reason: 'session-owner-required' })

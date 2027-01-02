@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { installHistoricalInstanceIoFixture } from './fixtures/managed-instance.mts'
 
 const program = fileURLToPath(new URL('../../../../', import.meta.url))
 
@@ -53,9 +54,9 @@ if (argv[0] === 'ps') {
 `, { mode: 0o700 })
   const env = {
     ...process.env, PATH: root + ':' + process.env.PATH, HOME: root, HEP_NODE: process.execPath,
-    HARNESS_PLATFORM_SERVICE_ROOT: '', HARNESS_PROGRAM_ROOT: program, HEP_DATA_ROOT: '',
+    HARNESS_PLATFORM_SERVICE_ROOT: root, HARNESS_PROGRAM_ROOT: program, HEP_DATA_ROOT: '',
     HARNESS_ASSET_ROOT: root, HARNESS_INSTANCE_STATE_ROOT: join(root, 'shared-state'),
-    HEP_TEST_INSTANCE_REGISTRY: 'file', DEEPSEEK_API_KEY: 'fixture-ambient-key',
+    DEEPSEEK_API_KEY: 'fixture-ambient-key',
     HEP_PYTHON: join(root, 'unavailable-python'), HARNESS_PYTHON: join(root, 'unavailable-python'),
   }
   const run = (argv, entry = 'apps/cli/hep', extraEnv = {}) => spawnSync(join(program, entry), ['instance', ...argv],
@@ -115,10 +116,7 @@ test('托管日志按 PG 权威读取，只在明确未启用权威时读取历�
   const installed = join(fx.root, 'service')
   const control = join(fx.root, 'fixture-store-reply')
   const storeCalls = join(fx.root, 'store.jsonl')
-  mkdirSync(join(installed, 'config'), { recursive: true })
-  mkdirSync(join(installed, 'packages/tooling/hep-deploy/platform-support/store'), { recursive: true })
-  writeFileSync(join(installed, '.hep/state/config/hep-platform.env'), '')
-  writeFileSync(join(installed, 'packages/tooling/hep-deploy/platform-support/store/instance-io-cli.mts'), `
+  installHistoricalInstanceIoFixture(installed, `
 import { appendFileSync, readFileSync } from 'node:fs'
 const [operation, program, data, name] = process.argv.slice(2)
 appendFileSync(${JSON.stringify(storeCalls)}, JSON.stringify({ operation, program, data, name }) + '\\n')
@@ -127,7 +125,7 @@ if (operation === 'authority') console.log(JSON.stringify({ enabled: result.enab
 else if (result.error) { console.error(result.error); process.exitCode = 1 }
 else console.log(JSON.stringify(result.value))
 `)
-  const env = { HARNESS_PLATFORM_SERVICE_ROOT: installed, HEP_TEST_INSTANCE_REGISTRY: '' }
+  const env = { HARNESS_PLATFORM_SERVICE_ROOT: installed }
   const stored = JSON.parse(readFileSync(fx.manifest, 'utf8'))
   writeFileSync(control, JSON.stringify({ enabled: true, value: { ...stored, image_tag: 'dsh:postgres' } }))
   const pg = fx.run(['logs', 'example'], 'apps/cli/hep', env)

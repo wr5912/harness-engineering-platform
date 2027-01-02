@@ -29,4 +29,8 @@ for (const name of ['HOME', 'DSH_HOME', 'DSH_WORKSPACE_PATH', 'DSH_PERMISSION_MO
   const value = process.env[name]
   if (value !== undefined) runtime[name] = value
 }
+// DSH 加载项目 .env 时只填充缺失的值，空串同样保留宿主的路由决定。
+for (const name of ['DSH_HEP_WEB_BASE_PATH', 'HARNESS_BUSINESS_AGENT_ID', 'HARNESS_BUSINESS_INSTANCE_ID', 'HARNESS_SITES_CONFIG']) {
+  runtime[name] = process.env[name] ?? ''
+}
 process.execve(process.execPath, [process.execPath, ...args], runtime)

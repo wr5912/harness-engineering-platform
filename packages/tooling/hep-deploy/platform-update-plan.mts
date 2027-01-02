@@ -1,12 +1,10 @@
 import { randomUUID } from 'node:crypto'
-import { rmSync } from 'node:fs'
-import { isDeepStrictEqual } from 'node:util'
 import { workspaceIdentity } from '../../host/hep-context/contracts/workspace.ts'
 import { managedState } from './platform-service-state.mts'
-import { platformUpdateTarget } from './platform-update-manifest.mts'
+import { platformUpdateTarget, platformUpdateTargetMatches } from './platform-update-manifest.mts'
 import { verifyPlatformUpdateMedia, type PlatformUpdateSource } from './platform-update-media.mts'
 import { persistUpdateReceipt, readUpdateReceipt, receiptKind, switchInProgress, updateLocation, type UpdateRoots } from './platform-update-receipt.mts'
-import { readUpdateActivity } from './update-activity.mts'
+import { nativeUpdateReadTimeoutMs, readUpdateActivity } from './update-activity.mts'
 import { acquireUpdateLock } from './platform-update-lock.mts'
 
 type Workspace = UpdateRoots & { workspaceId: string }
@@ -27,7 +25,7 @@ function checkRequest(prior: ReturnType<typeof readUpdateReceipt>, archive: stri
 async function preflightActivity(binding: Workspace) {
   const { dataRoot, programRoot, workspaceId } = binding
   const service = managedState(dataRoot, programRoot)
-  const busy = service ? await readUpdateActivity(binding, service, workspaceId) : []
+  const busy = service ? await readUpdateActivity({ ...binding, readTimeoutMs: nativeUpdateReadTimeoutMs }, service, workspaceId) : []
   const current = managedState(dataRoot, programRoot)
   if (current?.pid !== service?.pid || current?.birth !== service?.birth) throw new Error('平台进程在升级预检中变化，请重试原事务')
   return { busy, service: service ? { pid: service.pid, birth: service.birth, phase: service.phase } : null }
@@ -39,8 +37,7 @@ export async function preparePlatformUpdate(source: PlatformUpdateSource, key: s
   const { binding } = location
   const verified = await verifyPlatformUpdateMedia(source, key, roots.programRoot, roots.dataRoot, true)
   if (!('preview' in verified)) throw new Error('平台独立升级缺少变更预览')
-  const lock = acquireUpdateLock(roots.programRoot, id) ?? acquireUpdateLock(roots.programRoot, id)
-  if (!lock) throw new Error('平台更新锁已变化，请重试原事务')
+  const lock = acquireUpdateLock(roots.programRoot, id)
   try {
     const previous = readUpdateReceipt(location)
     checkRequest(previous, verified.manifestSha256)
@@ -58,7 +55,7 @@ export async function preparePlatformUpdate(source: PlatformUpdateSource, key: s
     try {
       const { busy, service } = await preflightActivity(binding)
       const { target } = platformUpdateTarget(roots.programRoot, roots.dataRoot)
-      if (!isDeepStrictEqual(target, { arch: verified.arch, ...verified.compatibility }) || workspaceIdentity(roots.dataRoot).id !== binding.workspaceId) {
+      if (!platformUpdateTargetMatches(target, release) || workspaceIdentity(roots.dataRoot).id !== binding.workspaceId) {
         throw new Error('工作区在升级预检中变化，请重试原事务')
       }
       const status = verified.preview.status === 'conflict' ? 'conflict' : busy.length ? 'deferred' : 'preflight-passed'
@@ -67,5 +64,5 @@ export async function preparePlatformUpdate(source: PlatformUpdateSource, key: s
       persist('preflight-failed')
       throw error
     }
-  } finally { rmSync(lock, { recursive: true, force: true }) }
+  } finally { lock.release() }
 }

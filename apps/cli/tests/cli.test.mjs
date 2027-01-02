@@ -29,7 +29,11 @@ test('hep help and version provide a stable JSON surface', () => {
   assert.equal(value.contract.json, '--json')
   const version = run(hep, ['--version', '--json'])
   assert.equal(version.status, 0, version.stderr)
-  assert.match(JSON.parse(version.stdout).version, /\d+\.\d+/)
+  const actual = JSON.parse(version.stdout)
+  const source = run('git', ['rev-parse', 'HEAD'])
+  assert.equal(source.status, 0, source.stderr)
+  assert.equal(actual.commit, source.stdout.trim())
+  assert.equal(actual.version, '0.0.0-dev.g' + actual.commit.slice(0, 12))
 })
 
 test('产品 CLI 和旧命令在任意调用目录共享参数、回执与退出码', () => {
@@ -46,59 +50,34 @@ test('产品 CLI 和旧命令在任意调用目录共享参数、回执与退出
   }
 })
 
-test('审计与实例域迁移保留公开 CLI 的预览回执、帮助和严格错误', t => {
+test('审计和实例沿用 PostgreSQL 对账，拒绝历史文件导入', t => {
   const root = mkdtempSync(join(tmpdir(), 'hep-domain-cli-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const data = join(root, 'fixture data'), audit = join(data, '.hep/state/business-control/state.json')
-  const workspace = 'workspace-cutover-cli'
-  const events = { events: [{ id: 'fixture', at: '2026-12-01T08:00:00Z', action: 'document-open', outcome: 'succeeded' }] }
-  const source = JSON.stringify(events) + '\n'
+  const source = JSON.stringify({ events: [{ id: 'archived-audit' }] }) + '\n'
   mkdirSync(dirname(audit), { recursive: true })
   writeFileSync(audit, source)
-  writeFileSync(join(data, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspace }))
-  const configRoot = join(root, 'fixture program config')
-  const config = platformEnvPath(configRoot)
-  mkdirSync(dirname(config), { recursive: true })
-  writeFileSync(config, `HEP_DATABASE_URL_FILE=${join(root, 'never-opened.url')}\n`)
-  const env = { HEP_DATA_ROOT: data, HARNESS_ASSET_ROOT: data, HEP_OFFLINE: '1',
-    HEP_DATABASE_URL_FILE: undefined, HEP_PYTHON: join(root, 'missing-python'), HARNESS_PYTHON: join(root, 'missing-python') }
-  const call = (entry, ...args) => run(entry, ['data', ...args], root, env)
-  const digest = value => createHash('sha256').update(value).digest('hex')
-  for (const [domain, expected] of [
-    ['audit', { source_digest: digest(source), issues: [], count: 1 }],
-    ['instances', { source_digest: digest(workspace + '\0'), instances: [], issues: [] }],
-  ]) {
-    const options = ['migrate-domain', domain, '--dry-run', '--data-root', basename(data), '--json']
-    const product = call(app, ...options), compatibility = call(hep, ...options)
-    assert.equal(product.status, 0, product.stderr)
-    assert.equal(compatibility.status, 0, compatibility.stderr)
-    assert.equal(product.stdout, compatibility.stdout)
-    assert.deepEqual(JSON.parse(product.stdout), { status: 'planned', workspace_id: workspace, ...expected })
-  }
-  const auditHelp = call(app, 'migrate-domain', 'audit', '-h')
-  assert.equal(auditHelp.status, 0, auditHelp.stderr)
-  assert.match(auditHelp.stdout, /hep data reconcile audit/)
-  const instanceHelp = call(hep, 'reconcile', '--help')
-  assert.equal(instanceHelp.status, 0, instanceHelp.stderr)
-  assert.match(instanceHelp.stdout, /hep data reconcile instances/)
-  for (const [domain, args, message] of [
-    ['audit', ['--activate'], /Unknown option '--activate'/],
-    ['instances', ['-h'], /Unknown option '-h'/],
-    ['instances', ['--apply', '--dry-run'], /只能选择一项/],
-    ['audit', ['--apply', '--url-file', 'unused'], /预览回执中的 --source-digest/],
-    ['audit', ['--apply', '--root', basename(configRoot)], /预览回执中的 --source-digest/],
-    ['instances', ['--activate', '--url-file', 'unused', '--source-digest', 'a'.repeat(64)], /需要由 hep db backup 生成的 --backup-file/],
-  ]) {
-    const refused = call(app, 'migrate-domain', domain, ...args)
-    assert.equal(refused.status, 1, refused.stderr)
-    assert.equal(refused.stdout, '')
-    assert.match(refused.stderr, message)
+  writeFileSync(join(data, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-cutover-cli' }))
+  const call = (entry, ...args) => run(entry, ['data', ...args], root, {
+    HEP_DATA_ROOT: data, HARNESS_ASSET_ROOT: data, HEP_DATABASE_URL_FILE: undefined, HEP_OFFLINE: '1',
+  })
+  for (const domain of ['audit', 'instances']) {
+    for (const entry of [app, hep]) {
+      const help = call(entry, 'reconcile', domain, '-h')
+      assert.equal(help.status, 0, help.stderr)
+      assert.ok(help.stdout.includes('hep data reconcile ' + domain))
+      for (const option of ['--apply', '--dry-run']) {
+        const refused = call(entry, 'migrate-domain', domain, option, '--data-root', basename(data))
+        assert.equal(refused.status, 2, refused.stderr)
+        assert.equal(refused.stdout, '')
+      }
+    }
   }
   assert.equal(readFileSync(audit, 'utf8'), source)
-  assert.deepEqual([existsSync(join(data, '.hep/state/postgres')), existsSync(join(data, '.hep/state/platform-service'))], [false, false])
+  assert.equal(existsSync(join(data, '.hep/state/postgres')), false)
 })
 
-test('评测域迁移和 Decision 保留公开 CLI 的预览、帮助与参数约束', t => {
+test('评测对账和 Decision 公开入口保留，旧评测迁移退役', t => {
   const root = mkdtempSync(join(tmpdir(), 'hep-evaluation-domain-cli-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const data = join(root, 'fixture data'), workspace = 'workspace-evaluation-cli'
@@ -107,12 +86,10 @@ test('评测域迁移和 Decision 保留公开 CLI 的预览、帮助与参数�
   writeFileSync(join(data, 'workspace.json'), source)
   const env = { HEP_DATA_ROOT: data, HARNESS_ASSET_ROOT: data, HEP_OFFLINE: '1' }
   const options = ['data', 'migrate-domain', 'evaluation', '--dry-run', '--data-root', basename(data), '--json']
-  const expected = { status: 'planned', workspace_id: workspace, source_digest: createHash('sha256').update(workspace + '\n').digest('hex'),
-    issues: [], runs: [], decisions: [] }
   for (const entry of [app, hep]) {
     const result = run(entry, options, root, env)
-    assert.equal(result.status, 0, result.stderr)
-    assert.deepEqual(JSON.parse(result.stdout), expected)
+    assert.equal(result.status, 2, result.stderr)
+    assert.equal(JSON.parse(result.stdout).error.code, 'unknown_command')
   }
   for (const args of [
     ['data', 'reconcile', 'evaluation', '--help'],
@@ -123,48 +100,37 @@ test('评测域迁移和 Decision 保留公开 CLI 的预览、帮助与参数�
     assert.equal(result.status, 0, result.stderr)
     assert.match(result.stdout, /hep data reconcile evaluation[\s\S]*hep eval record-decision[\s\S]*hep eval export-decision/)
   }
-  const refused = run(app, [...options, '--backup-file', 'unused'], root, env)
+  const refused = run(app, ['data', 'reconcile', 'evaluation', '--backup-file', 'unused'], root, env)
   assert.equal(refused.status, 1, refused.stderr)
   assert.equal(refused.stdout, '')
-  assert.match(refused.stderr, /--backup-file 仅用于导入或激活评测域/)
+  assert.match(refused.stderr, /Unknown option '--backup-file'/)
   assert.equal(readFileSync(join(data, 'workspace.json'), 'utf8'), source)
   assert.equal(existsSync(join(data, '.hep/state')), false)
 })
 
-test('业务控制迁移用隔离程序根保留文件预览、对账帮助与备份约束', t => {
+test('业务控制继续核对 PostgreSQL，历史导入与外接补录已退役', t => {
   const root = mkdtempSync(join(tmpdir(), 'hep-business-domain-cli-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const data = join(root, 'fixture data'), workspace = 'workspace-business-control-cli'
-  const state = join(data, '.hep/state/business-control/state.json')
+  const data = join(root, 'fixture data'), state = join(data, '.hep/state/business-control/state.json')
   const source = JSON.stringify({ schemaVersion: 1, restrictionVersion: 2, sessions: {}, restrictions: {} }) + '\n'
-  const config = platformEnvPath(join(root, 'fixture program'))
   mkdirSync(dirname(state), { recursive: true })
-  mkdirSync(dirname(config), { recursive: true })
   writeFileSync(state, source)
-  writeFileSync(config, 'HEP_INSTANCE_PG_ENABLED=false\n')
-  writeFileSync(join(data, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspace }))
+  writeFileSync(join(data, 'workspace.json'), '{"schemaVersion":1,"id":"workspace-business-control-cli"}')
   const env = { HEP_DATA_ROOT: data, HARNESS_ASSET_ROOT: data, HEP_OFFLINE: '1' }
-  const args = ['data', 'migrate-domain', 'business-control', '--dry-run', '--root', 'fixture program', '--data-root', basename(data), '--json']
-  const expected = { status: 'planned', workspace_id: workspace,
-    source_digest: createHash('sha256').update(source).digest('hex'), restriction_version: 2, sessions: 0, restrictions: 0,
-    archived_sessions: 0, archived_restrictions: 0, external_sessions: 0, external_invocations: 0, external_registrations: 0,
-    external_management_receipts: 0, external_audit_records: 0, issues: [], instance_authority: 'filesystem', instance_issues: [] }
   for (const entry of [app, hep]) {
-    const result = run(entry, args, root, env)
-    assert.equal(result.status, 0, result.stderr)
-    assert.deepEqual(JSON.parse(result.stdout), expected)
+    for (const option of ['--apply', '--backfill-external']) {
+      const refused = run(entry, ['data', 'migrate-domain', 'business-control', option], root, env)
+      assert.equal(refused.status, 2, refused.stderr)
+      assert.equal(refused.stdout, '')
+    }
+    const help = run(entry, ['data', 'reconcile', 'business-control', '--help'], root, env)
+    assert.equal(help.status, 0, help.stderr)
+    assert.match(help.stdout, /hep data reconcile business-control.*--refresh-projection/)
   }
-  const help = run(hep, ['data', 'reconcile', 'business-control', '--help'], root, env)
-  assert.equal(help.status, 0, help.stderr)
-  assert.match(help.stdout, /hep data reconcile business-control/)
-  const refused = run(app, [...args, '--backup-file', 'unused'], root, env)
-  assert.equal(refused.status, 1, refused.stderr)
-  assert.equal(refused.stdout, '')
-  assert.match(refused.stderr, /--backup-file 和 --instance-binding-digest 仅用于业务控制域的正式导入或激活/)
   assert.equal(readFileSync(state, 'utf8'), source)
 })
 
-test('数据库恢复从选定程序根读取业务权威合同，缺件时停在归档处理前', t => {
+test('数据库恢复先验证安装回执，再处理归档', t => {
   const root = mkdtempSync(join(tmpdir(), 'zz-test-postgres-restore-root-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const toolPath = 'packages/tooling/hep-deploy'
@@ -186,7 +152,7 @@ test('数据库恢复从选定程序根读取业务权威合同，缺件时停�
   const result = restore()
   assert.equal(result.status, 1, result.error?.message ?? result.stderr)
   assert.equal(result.stdout, '')
-  assert.match(result.stderr, /业务控制 PostgreSQL 公开入口缺失：packages\/host\/hep-persistence-postgres\/contracts\/business-authority-store\.ts/)
+  assert.match(result.stderr, /缺少安装回执/)
   assert.doesNotMatch(result.stderr, /unexpected database restore|unexpected MCP projection/)
 
   const old = join(root, 'packages/tooling/hep-deploy/platform-support/store')
@@ -196,7 +162,7 @@ test('数据库恢复从选定程序根读取业务权威合同，缺件时停�
   writeFileSync(join(tool, 'package.json'), JSON.stringify({ exports: { './postgres-installation-provider': './postgres-installation-provider.mts' } }))
   const incomplete = restore()
   assert.equal(incomplete.status, 1, incomplete.error?.message ?? incomplete.stderr)
-  assert.match(incomplete.stderr, /目标程序的 PostgreSQL 投影入口声明无效/)
+  assert.match(incomplete.stderr, /缺少安装回执/)
   assert.doesNotMatch(incomplete.stderr, /unexpected historical fallback/)
 })
 
@@ -204,11 +170,14 @@ test('部署启动器和产品命令在调用目录之外提供同一维护帮�
   const direct = run(deploy, ['--help'], tmpdir())
   assert.equal(direct.status, 0, direct.stderr)
   assert.match(direct.stdout, /dsh-deploy/)
-  for (const args of [['deploy'], ['backup'], ['restore'], ['uninstall'], ['mcp', 'migrate']]) {
+  for (const args of [['deploy'], ['backup'], ['restore'], ['uninstall']]) {
     const result = run(hep, [...args, '--help'], tmpdir())
     assert.equal(result.status, 0, result.stderr)
     assert.equal(result.stdout, direct.stdout)
   }
+  const retired = run(hep, ['mcp', 'migrate'], tmpdir())
+  assert.equal(retired.status, 1, retired.stderr)
+  assert.match(retired.stderr + retired.stdout, /未知 MCP 命令：migrate/)
 })
 
 test('产品源码检查无需初始化 Python 解释器', () => {

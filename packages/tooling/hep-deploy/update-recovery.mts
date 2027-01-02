@@ -5,21 +5,12 @@ import { sameDirectoryMount, workspaceLocalPath, workspaceScratchDirectory } fro
 import { ensurePublicationParent, writeMigrationFile } from '../../host/hep-context/contracts/migration-file.ts'
 import { verifyExtensionOnDisk, verifyExtensionRollback, type ExtensionPlan } from './workspace-extension-artifact.mts'
 import { businessRuntimeSha, type planBusinessRuntimeProjection } from './business-runtime-projection.mts'
-import { verifyManagerWorkspaceMount } from './manager-workspace-mount.mts'
 import type { UpdateReport } from './update.mts'
 
 export { acquireUpdateLock } from './platform-update-lock.mts'
 
-export type UpdateBackup = { target: string; path: string; mode: number; existed: boolean; workspaceRoot: string }
-type ProfileEntry = { source: string; target: string }
+export type UpdateBackup = { target: string; path: string; mode: number; existed: boolean; workspaceRoot: string; candidateDigest: string }
 type RetiredBackup = { target: string; backup: string }
-
-export function prepareManagedUpdateRestart(activation: UpdateReport['activation'], environment: NodeJS.ProcessEnv) {
-  if (activation !== 'managed-restart') return false
-  const workspace = environment.HARNESS_MANAGER_WORKSPACE_ROOT
-  if (workspace) verifyManagerWorkspaceMount(workspace, environment)
-  return true
-}
 
 export function verifyUpdateScratch(workspaceRoot: string, target: string) {
   let parent = dirname(target)
@@ -66,7 +57,7 @@ function cleanupUpdateStage(stage: string): NonNullable<UpdateReport['cleanupWar
   }
 }
 
-export function finishUpdate(programRoot: string, stage: string | undefined, lock: string, report: UpdateReport) {
+export function finishUpdate(programRoot: string, stage: string | undefined, lock: { release(): void }, report: UpdateReport) {
   try {
     if (!report.stage) return
     if (stage) report.scratch = stage
@@ -77,7 +68,7 @@ export function finishUpdate(programRoot: string, stage: string | undefined, loc
     }
     report.receipt = join(report.stage, 'receipt.json')
     writeMigrationFile(programRoot, report.receipt, JSON.stringify(report, null, 2) + '\n', 0o600, true)
-  } finally { rmSync(lock, { recursive: true, force: true }) }
+  } finally { lock.release() }
 }
 
 const digest = (value: Uint8Array | string) => createHash('sha256').update(value).digest('hex')
@@ -98,34 +89,39 @@ export function restoreBusinessRuntimeBackups(projection: ReturnType<typeof plan
   }
 }
 
-function verifyProfileRollback(entries: ProfileEntry[], backups: UpdateBackup[]) {
-  for (const { source, target } of entries) {
-    const backup = backups.find(item => item.target === target)
-    if (backup && ![backup.existed ? fileDigest(backup.path) : null, fileDigest(source)].includes(fileDigest(target))) {
-      throw new Error('Profile 装载记录已被并行替换，未覆盖')
-    }
+function verifyArtifactRollback(backup: UpdateBackup) {
+  const { target, path, existed, candidateDigest } = backup
+  const entry = lstatSync(target, { throwIfNoEntry: false })
+  const previous = existed ? fileDigest(path) : null
+  if ((existed && !previous) || (entry && !entry.isFile()) || ![previous, candidateDigest].includes(fileDigest(target))) {
+    throw new Error(`制品或备份在更新期间发生变化，保留当前文件：${target}`)
+  }
+}
+
+function verifyRetiredRollback(retiredBackups: RetiredBackup[]) {
+  for (const { target, backup } of retiredBackups) {
+    if (lstatSync(target, { throwIfNoEntry: false })) throw new Error(`退役制品路径已被并行写入：${target}`)
+    if (!lstatSync(backup, { throwIfNoEntry: false })) throw new Error(`退役制品备份缺失：${backup}`)
   }
 }
 
 export async function restoreUpdateArtifacts({
-  profileEntries, backups, retiredBackups, extensionPlan, stop,
+  backups, retiredBackups, extensionPlan, stop,
 }: {
-  profileEntries: ProfileEntry[]; backups: UpdateBackup[]; retiredBackups: RetiredBackup[]
+  backups: UpdateBackup[]; retiredBackups: RetiredBackup[]
   extensionPlan?: ExtensionPlan; stop?: () => Promise<void>
 }) {
   if (extensionPlan) verifyExtensionRollback(extensionPlan)
-  verifyProfileRollback(profileEntries, backups)
+  backups.forEach(verifyArtifactRollback)
+  verifyRetiredRollback(retiredBackups)
   if (stop) await stop()
-  verifyProfileRollback(profileEntries, backups)
+  backups.forEach(verifyArtifactRollback)
   if (extensionPlan) {
     verifyExtensionRollback(extensionPlan)
     const changed = extensionPlan.updates.some(item => fileDigest(backups.find(backup => backup.target === item.path)!.path) !== digest(item.before))
     if (changed) throw new Error('扩展装载记录备份摘要不符，未恢复')
   }
-  for (const { target, backup } of retiredBackups) {
-    if (lstatSync(target, { throwIfNoEntry: false })) throw new Error(`退役制品路径已被并行写入：${target}`)
-    if (!lstatSync(backup, { throwIfNoEntry: false })) throw new Error(`退役制品备份缺失：${backup}`)
-  }
+  verifyRetiredRollback(retiredBackups)
   for (const backup of backups) {
     if (backup.existed) writeUpdateArtifact(backup, readFileSync(backup.path))
     else rmSync(backup.target, { force: true })

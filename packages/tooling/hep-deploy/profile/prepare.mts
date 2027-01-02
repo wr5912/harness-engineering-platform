@@ -1,11 +1,10 @@
 import { spawnSync, type SpawnSyncOptionsWithStringEncoding } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { delimiter, join, relative } from 'node:path'
 import { parseArgs } from 'node:util'
 import { writeAppliedPlatform } from './applied-platform-prepare.mts'
-import { requireLayout, requirePlatformLayout, splitWorkspaceForData } from '../../../host/hep-context/contracts/directory-layout.ts'
-import { prepareSdkOperationHistory } from '../layout/sdk-operation-history.mts'
+import { requireLayout, requirePlatformLayout } from '../../../host/hep-context/contracts/directory-layout.ts'
 import { executablePath, runtimeEnvironment, type RuntimeRequest } from '../../../host/hep-context/contracts/runtime-environment.ts'
 import { workspaceExtensionPaths, type WorkspaceExtensionPaths } from '../extensions/entries.mts'
 import { migrateNativeProfileReferences } from '../native-profile-references.mts'
@@ -16,7 +15,7 @@ import { applyCodexRetirement, CodexYamlUnavailable, planCodexRetirement } from 
 import { authoredManagerRoots, dshExecutable, inspectManagementArtifacts, managerWorkspaceDescriptor,
   profileName, selectedManagerHome, type WorkspaceDescriptor } from './manager-context.mts'
 import { overlayName, preparedHostPluginPins, profileSourcesName } from './management-projection.mts'
-import { managementHostBundleInputs } from './management-host-bundle.mts'
+import { managementHostBundleInputs, managementHostLink } from './management-host-bundle.mts'
 import { linkProfile, linkProgramAsset } from './program-links.mts'
 import { platformKnowledgeDirectory } from '../bundle-layout.mts'
 import { renderProfile } from './rendered-profile.mts'
@@ -64,11 +63,17 @@ function runBuildStep(label: string, command: string, args: string[], options: O
   } finally { process.umask(umask) }
 }
 
-function nativeVersion(context: PrepareContext) {
+function verifyNativeProfileInputs(context: PrepareContext) {
+  const { programRoot, home, profile } = context
   const executable = dshExecutable(context.env)
-  runtimeDsh(context.programRoot, executable, 'preflight')
-  const version = runtimeDsh(context.programRoot, executable, 'probe', runtimeEnvironment(context, context.env))
-  return { executable, version }
+  runtimeDsh(programRoot, executable, 'preflight')
+  const version = runtimeDsh(programRoot, executable, 'probe', runtimeEnvironment(context, context.env))
+  const versioned = existsSync(join(home, '.git'))
+  if (versioned) {
+    const manifest = join(profile, 'package.json')
+    managementHostLink(programRoot, isFile(manifest) ? readFileSync(manifest, 'utf8') : undefined, false)
+  }
+  return { executable, version, versioned }
 }
 
 function extensionDeclaration(workspace: WorkspaceDescriptor) {
@@ -87,12 +92,12 @@ function loadTemplate(programRoot: string, name: typeof profileTemplates[number]
   catch { throw new Error(`缺少平台 Profile 模板：${file}`) }
 }
 
-function rendered(programRoot: string, dataRoot: string, extensions: ProfileExtension[], manifestPath?: string, targetProgramRoot = programRoot) {
+function rendered(programRoot: string, dataRoot: string, extensions: ProfileExtension[], manifestPath?: string,
+  targetProgramRoot = programRoot) {
   const templates = Object.fromEntries(profileTemplates.map(name => [name, loadTemplate(programRoot, name)])) as Record<typeof profileTemplates[number], string>
   const knowledge = join(dataRoot, platformKnowledgeDirectory, 'index.json')
   return renderProfile({ templates,
     webserverPath: join(targetProgramRoot, 'apps/web/dsh-adapter/lib/platform-webserver.mjs'),
-    managementExecutionPackages: splitWorkspaceForData(dataRoot) && join(targetProgramRoot, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules/@deepseek-ai'),
     extensions: extensions.map(({ id, output }) => ({ id, path: join(output, 'plugin.js') })),
     knowledgeIndex: isFile(knowledge) ? knowledge : null,
     manifestSource: manifestPath === undefined ? undefined : existsSync(manifestPath) ? readFileSync(manifestPath, 'utf8') : null,
@@ -101,7 +106,7 @@ function rendered(programRoot: string, dataRoot: string, extensions: ProfileExte
 
 export function renderPreparedProfile(programRoot: string, dataRoot: string, environment: NodeJS.ProcessEnv) {
   const context = prepareContext(programRoot, dataRoot, environment)
-  const { version } = nativeVersion(context)
+  const { version } = verifyNativeProfileInputs(context)
   const extensions = resolvedExtensions(context, managerWorkspaceDescriptor(dataRoot))
   return { home: context.home, overlay: rendered(programRoot, dataRoot, extensions)[overlayName], extensions, version }
 }
@@ -220,11 +225,10 @@ export function preparePlatform(context: PrepareContext, options: PrepareOptions
   if (options.buildOnly) { sourceBuild(context, options.offline); return }
   const { programRoot, dataRoot, home, profile, managerRoot, businessRoot } = context
   const layout = requirePlatformLayout(programRoot, dataRoot, home)
-  prepareSdkOperationHistory(programRoot, dataRoot)
   requireLayout(layout)
   managementHostBundleInputs(programRoot)
   const workspace = managerWorkspaceDescriptor(dataRoot)
-  const { executable, version } = nativeVersion(context)
+  const { executable, version, versioned } = verifyNativeProfileInputs(context)
   const migrated = migrateStore(context, executable, options)
   let compiled: BuiltExtension[] | undefined
   try { applyCodexRetirement(planCodexRetirement(home), dataRoot) }
@@ -234,7 +238,6 @@ export function preparePlatform(context: PrepareContext, options: PrepareOptions
     applyCodexRetirement(planCodexRetirement(home), dataRoot)
   }
   prepareLfx(context, options.offline)
-  const versioned = existsSync(join(home, '.git'))
   const preserveManifest = versioned || migrated
   workspaceExtensionPaths(programRoot, dataRoot, extensionDeclaration(workspace))
   const files = rendered(programRoot, dataRoot, [], preserveManifest ? undefined : join(profile, 'package.json'))

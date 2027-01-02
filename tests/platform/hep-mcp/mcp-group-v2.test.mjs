@@ -357,8 +357,8 @@ test('管理 Host 的 SDK 目录只包含当次组选择，业务运行时没有
   const servers = [{ id: 'inventory', enabled: true, url, auth: { type: 'none' }, tools: { mode: 'all', names: [] } }]
   const groups = [{ id: 'selected', members: [{ serverId: 'inventory', names: ['inventory', 'list_mcp_resources'] }] },
     { id: 'unselected', members: [{ serverId: 'inventory', names: ['other'] }] }]
-  await mkdir(join(assetRoot, 'config'))
-  await writeFile(join(assetRoot, 'config/mcp-manager.json'), JSON.stringify({
+  await mkdir(join(assetRoot, 'mcp'), { recursive: true })
+  await writeFile(join(assetRoot, 'mcp/manager.json'), JSON.stringify({
     schemaVersion: 2, servers, groups, publicationAuth: { bearerToken: '0'.repeat(64) },
   }))
   manager.configureBusinessControlStateRoot(assetRoot, join(assetRoot, 'control-state'))
@@ -1445,7 +1445,7 @@ test('业务 Session 跳过连接、鉴权和规范发现失败的 MCP 来源，
   await services
   const loaded = ctx.plugin({ name: 'mcp-mount-test', inject: ['webServer', 'connection', 'tools'], apply(inner) {
     manager.apply(inner, { servers: { get: () => servers }, groups: { get: () => [] },
-      sharedToken: { get: () => '' }, withToolContext: (_execution, run) => run(),
+      sharedToken: { get: () => '' },
       onManagedTool: (name, registered) => transitions.push([name, registered]) })
   } })
   await loaded

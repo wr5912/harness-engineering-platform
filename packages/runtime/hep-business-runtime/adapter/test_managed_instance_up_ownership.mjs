@@ -8,6 +8,7 @@ import { dirname, join, relative } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
 import { publicFixture } from './fixtures/managed-public-up.mjs'
+import { nativeStandalonePaths } from './standalone/source.mts'
 
 const workspace = 'workspace-confirmation-fixture'
 const selected = { provider: 'deepseek-official', model: 'deepseek-flash' }
@@ -77,8 +78,8 @@ async function available(t) {
 }
 
 function useOnlyPort(f, port) {
-  f.env.HARNESS_PLATFORM_SERVICE_ROOT = f.data
-  f.file(join(f.data, '.hep/state/config/hep-platform.env'), `HEP_INSTANCE_PORT_RANGE=${port}-${port}\n`)
+  f.env.HARNESS_PLATFORM_SERVICE_ROOT = f.program
+  f.file(join(f.program, '.hep/state/config/hep-platform.env'), `HEP_INSTANCE_PORT_RANGE=${port}-${port}\n`)
   defaults(f)
 }
 
@@ -171,7 +172,6 @@ test('停止的业务实例只接受 PostgreSQL 权威保存的三种提供方�
   f.file(session, '保留会话\n')
   defaults(f)
   f.env.HARNESS_PLATFORM_SERVICE_ROOT = f.data
-  delete f.env.HEP_TEST_INSTANCE_REGISTRY
   save(f, { mode: 'wrong-file-registration' })
   const original = readFileSync(f.instance)
   f.file(join(f.data, '.hep/state/config/hep-platform.env'), '')
@@ -283,7 +283,8 @@ for (const staged of [false, true]) {
 }
 
 test('缺少或损坏业务制品、托管构建产物和 Patch 链接均在停旧实例前拒绝', t => {
-  const f = publicFixture(t), managed = join(f.agent, 'dsh/managed'), artifacts = join(managed, 'artifacts.json')
+  const f = publicFixture(t), native = nativeStandalonePaths('web')
+  const managed = join(f.agent, native.plugins), artifacts = join(managed, 'artifacts.json')
   const sha = hash('fixed object'), stored = join(f.data, '.hep/state/artifacts/business-assets', sha)
   save(f)
   const original = readFileSync(f.instance)
@@ -292,7 +293,7 @@ test('缺少或损坏业务制品、托管构建产物和 Patch 链接均在停�
     refuse(callPreparation(f, { replace: true, dry_run: false }), message)
   }
   f.file(join(managed, 'assets/SHA256SUMS'), `${sha}  fixture.wasm\n`)
-  f.json(artifacts, { schemaVersion: 1, groups: [{ checksums: 'dsh/managed/assets/SHA256SUMS', files: ['fixture.wasm'] }] })
+  f.json(artifacts, { schemaVersion: 1, groups: [{ checksums: `${native.plugins}/assets/SHA256SUMS`, files: ['fixture.wasm'] }] })
   refuseSource(/业务制品缺失/)
   f.file(stored, 'damaged object')
   refuseSource(/业务制品摘要不符/)
@@ -304,10 +305,10 @@ test('缺少或损坏业务制品、托管构建产物和 Patch 链接均在停�
   } })
   refuseSource(/托管业务插件构建产物尚未准备/)
   rmSync(plugin, { recursive: true })
-  const patch = join(managed, `${f.id}.patch.yml`)
+  const patch = join(f.agent, native.bundlePatch)
   rmSync(patch)
   symlinkSync(join(f.agent, 'harness.yaml'), patch)
-  refuseSource(/missing or unsafe source file: patch/)
+  refuseSource(/Candidate 路径不能包含符号链接：.*cordis\.patch\.yml/)
   assert.deepEqual(readFileSync(f.instance), original)
   assert.deepEqual(f.dockerCalls(), [])
   assert.equal(existsSync(join(f.data, '.hep/state/artifacts/business-sources/managed-projections')), false)

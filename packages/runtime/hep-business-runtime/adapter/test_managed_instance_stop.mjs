@@ -64,10 +64,10 @@ if (args[0] === 'compose') {
   const actualLock = new URL('./managed-instance-host-lock.mts', import.meta.url).href
   const shim = join(root, 'host-lock.mjs')
   writeFileSync(shim, `import { appendFileSync } from 'node:fs'
-import { acquireManagedInstanceLock as acquire } from ${JSON.stringify(actualLock)}
-export function acquireManagedInstanceLock(wait, signal) {
+import { acquireManagedInstanceMutationLock as acquire } from ${JSON.stringify(actualLock)}
+export function acquireManagedInstanceMutationLock(dataRoot, directory, wait, signal) {
   appendFileSync(${JSON.stringify(locking)}, String(wait) + '\\n')
-  return acquire(wait, signal, ${JSON.stringify(join(root, 'fixture.lock'))})
+  return acquire(dataRoot, directory, wait, signal, ${JSON.stringify(join(root, 'fixture.lock'))})
 }
 `)
   writeFileSync(hook, `import { registerHooks } from 'node:module'
@@ -81,8 +81,8 @@ registerHooks({ resolve(specifier, context, next) {
 `)
   const environment = {
     ...process.env, PATH: root + ':' + process.env.PATH, HOME: root, HEP_NODE: process.execPath, NODE_OPTIONS: '--import=' + hook,
-    HARNESS_PLATFORM_SERVICE_ROOT: '', HEP_DATA_ROOT: '', HARNESS_ASSET_ROOT: root,
-    HARNESS_INSTANCE_STATE_ROOT: join(root, 'state'), HEP_TEST_INSTANCE_REGISTRY: 'file',
+    HARNESS_PLATFORM_SERVICE_ROOT: root, HEP_DATA_ROOT: '', HARNESS_ASSET_ROOT: root,
+    HARNESS_INSTANCE_STATE_ROOT: join(root, 'state'),
     HEP_PYTHON: join(root, 'missing-python'), HARNESS_PYTHON: join(root, 'missing-python'), DEEPSEEK_API_KEY: 'ambient-fixture',
   }
   const run = (args, overrides = {}, entry = 'packages/tooling/hep-deploy/platform-support/hep') => exec(join(program, entry), ['instance', ...args],
@@ -239,7 +239,7 @@ function writeStopBackend(service, owner, specifier, source) {
 
 function installCurrentStopAuthority(service, manifest, trace, control) {
   const historical = installInstanceIoFixture(service, true)
-  const urlFile = join(service, 'config/database-url')
+  const urlFile = join(service, '.hep/state/config/database-url')
   writeFileSync(urlFile, 'postgres://fixture@127.0.0.1:1/fixture\n', { mode: 0o600 })
   writeFileSync(join(service, '.hep/state/config/hep-platform.env'), `HEP_INSTANCE_PG_ENABLED=true\nHEP_DATABASE_URL_FILE=${urlFile}\n`)
   writeFileSync(join(historical, 'instance-io-cli.mts'), 'throw new Error("不应启动历史实例登记 CLI")\n')
@@ -275,7 +275,7 @@ async function checkPostgresStop(t, installAuthority) {
   fx.save({ status: 'running', business_control: { runtime_generation: 'fixture-generation' } })
   const manifest = readFileSync(fx.manifest, 'utf8')
   installAuthority(service, manifest, trace, control)
-  const env = { HARNESS_PLATFORM_SERVICE_ROOT: service, HEP_TEST_INSTANCE_REGISTRY: '' }
+  const env = { HARNESS_PLATFORM_SERVICE_ROOT: service }
   assert.equal(JSON.parse((await fx.run(['stop', 'fixture'], env, 'apps/cli/hep')).stdout).stopped, true)
   const rows = () => readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line))
   assert.deepEqual(rows().filter(row => row.operation === 'confirm'), [{

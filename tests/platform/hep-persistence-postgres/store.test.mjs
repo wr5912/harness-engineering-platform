@@ -3,7 +3,7 @@ import { overrideProgramRoot } from '../../support/testkit.mts'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import fs, { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import fs, { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { hostname, tmpdir } from 'node:os'
 import { basename, dirname, join, relative } from 'node:path'
@@ -19,25 +19,21 @@ import { readInstanceRegistration } from '@harness-engineering-platform/hep-pers
 import { invalidateBusinessAuthorityProjection, readBusinessAuthorityProjection } from '@harness-engineering-platform/hep-business-control/authority-projection'
 import { loadBusinessAuthorityStore } from '@harness-engineering-platform/hep-business-control/postgres-authority'
 import { gatewayProjectionPath, readGatewayProjection } from '../../../packages/host/hep-instances/contracts/route-projection.ts'
-import { activateBusinessControl, importBusinessControl, planBusinessControlImport, reconcileBusinessAuthority }
+import { reconcileBusinessAuthority }
   from '@harness-engineering-platform/hep-business-control/postgres-maintenance'
 import { setEnvironment } from '../../../packages/host/hep-context/contracts/environment.ts'
 import { instanceStateRoot, workspaceLocalPath } from '../../../packages/host/hep-context/contracts/paths.ts'
 import { businessAccess, updateGatewayRegistration } from '@harness-engineering-platform/hep-instances/gateway-registration'
-import { importAudit, listWorkspaceAudit, planAuditImport, recordWorkspaceAudit } from '@harness-engineering-platform/hep-persistence-postgres/audit'
+import { listWorkspaceAudit, recordWorkspaceAudit } from '@harness-engineering-platform/hep-persistence-postgres/audit'
 import { restoreAuthoritativePostgres } from '@harness-engineering-platform/hep-deploy/postgres-projections'
 import { useNativeScheduleAdmission } from '@harness-engineering-platform/hep-persistence-postgres/native-schedule'
 import { verifyExternalSessionCreate } from './external-session-create-fixture.mjs'
-import { verifyExternalLegacyImport } from './external-legacy-import-fixture.mjs'
 import { verifyExternalInvocations } from './external-invocations-fixture.mjs'
 import { verifyExternalRoute } from './external-route-fixture.mjs'
-import { verifyExternalStagedImport } from './external-staged-import-fixture.mjs'
 import { verifyCutoverCheck } from './cutover-check-fixture.mjs'
-import { verifyInstanceCutover } from './instance-cutover-fixture.mjs'
-import { verifyBusinessControlCutover } from './business-cutover-fixture.mjs'
 import { verifyBusinessPermissionAudit } from './business-permission-audit-fixture.mjs'
 import { verifyRuntimeAuditBacklog } from './runtime-audit-backlog-fixture.mjs'
-import { installRegistryPackages } from '../../support/postgres-program-contracts.mjs'
+import { installRegistryPackages, seedBusinessAuthority, seedInstanceAuthority } from '../../support/postgres-program-contracts.mjs'
 
 const image = process.env.HEP_TEST_POSTGRES_IMAGE
 const program = fileURLToPath(new URL('../../../', import.meta.url))
@@ -50,7 +46,7 @@ function sameProjectionPath(path, destination) {
   return typeof path === 'string' && basename(path) === basename(destination) && realpathSync(dirname(path)) === dirname(destination)
 }
 
-test('实例域缺少数据库连接时仅能预览文件登记', () => {
+test('实例检查需要 PostgreSQL，旧文件登记没有导入入口', () => {
   const root = mkdtempSync(join(tmpdir(), 'hep-instance-reconcile-'))
   try {
     const data = join(root, 'data')
@@ -70,10 +66,7 @@ test('实例域缺少数据库连接时仅能预览文件登记', () => {
     assert.match(withoutConnection.stderr, /缺少实例域 PostgreSQL 连接文件/)
     assert.equal(withoutConnection.stdout, '')
     const preview = command('migrate-domain', 'instances', '--dry-run')
-    assert.equal(preview.status, 0, preview.stderr)
-    const report = JSON.parse(preview.stdout)
-    assert.equal(report.status, 'planned')
-    assert.deepEqual(report.issues, [])
+    assert.notEqual(preview.status, 0)
     assert.equal(readFileSync(registration, 'utf8'), source)
   } finally {
     rmSync(root, { recursive: true, force: true })
@@ -314,7 +307,7 @@ test('实例登记事务回滚、提交后路由恢复及同名新实例保护',
   await verifyBusinessRestrictionRollback(t, authority, db, data, file, workspace)
   await sql`create role hep_test_restore_acl nologin`.execute(admin)
   await sql`grant usage on schema hep to hep_test_restore_acl`.execute(admin)
-  const backup = backupDatabase(local.adminUrlFile, join(root, 'generation-one.dump'), selectedImage)
+  const backup = backupDatabase(local.adminUrlFile, join(root, 'generation-one.dump'), selectedImage, data)
   await sql`revoke usage on schema hep from hep_test_restore_acl`.execute(admin)
   await sql`drop role hep_test_restore_acl`.execute(admin)
   for (const mutation of [() => save('two'), () => registry.confirmInstanceLifecycle(data, file, name, 'stopped', 'one'),
@@ -401,7 +394,7 @@ test('实例登记事务回滚、提交后路由恢复及同名新实例保护',
   assert.deepEqual(restored.sessions.map(item => item.sessionId), [session.sessionId])
   invalidateBusinessAuthorityProjection(data)
   assert.equal(readBusinessAuthorityProjection(data), undefined)
-  const refreshed = spawnSync(join(program, 'packages/tooling/hep-deploy/platform-support/hep'), ['data', 'migrate-domain', 'business-control',
+  const refreshed = spawnSync(join(program, 'packages/tooling/hep-deploy/platform-support/hep'), ['data', 'reconcile', 'business-control',
     '--refresh-projection', '--root', root, '--data-root', data, '--url-file', file, '--json'], {
     cwd: program, encoding: 'utf8', timeout: 15000,
   })
@@ -412,8 +405,7 @@ test('实例登记事务回滚、提交后路由恢复及同名新实例保护',
 
 test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { skip: !image }, async t => {
   const root = mkdtempSync(join(tmpdir(), 'hep-store-'))
-  const { activateInstanceDatabase, confirmInstanceLifecycle, deleteInstanceRegistration,
-    importInstances, planInstanceImport, reconcileInstanceRegistrations, saveInstance } = registry
+  const { confirmInstanceLifecycle, deleteInstanceRegistration, reconcileInstanceRegistrations, saveInstance } = registry
   const container = 'hep-store-test-' + process.pid + '-' + Date.now()
   const network = container + '-network'
   const run = (...args) => {
@@ -495,39 +487,17 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
     }
     const savedFile = legacy('saved-instance')
     const raw = readFileSync(savedFile, 'utf8')
-    const duplicate = legacy('z-duplicate')
-    const conflicting = planInstanceImport(data)
-    assert.equal(conflicting.issues.length, 1)
-    await assert.rejects(importInstances(data, appFile, conflicting.source_digest), /对账/)
-    unlinkSync(duplicate)
-    const preview = planInstanceImport(data)
-    assert.deepEqual(preview.instances, [{ name: 'saved-instance', port: 18001, mode: 'explicit', status: 'unknown' }])
-    const beforeImport = dataCommand('reconcile', 'instances', '--url-file', appFile)
-    assert.equal(beforeImport.status, 1, beforeImport.stderr || JSON.stringify(beforeImport.json))
-    assert.equal(beforeImport.json.status, 'not_imported')
-    assert.equal(beforeImport.json.database_count, null)
-    const pending = await sql`select domain from hep.domain_imports where workspace_id = ${workspace}`.execute(app)
-    assert.deepEqual(pending.rows, [])
-    await assert.rejects(importInstances(data, appFile, '0'.repeat(64)), /已变化/)
-    assert.equal((await importInstances(data, appFile, preview.source_digest)).status, 'imported')
-    assert.equal((await importInstances(data, appFile, preview.source_digest)).status, 'unchanged')
-    const imported = await sql`select payload from hep.instances where workspace_id = ${workspace}`.execute(app)
-    assert.deepEqual(imported.rows[0].payload.model_policy, { source: 'fixture' })
-    assert.deepEqual((await reconcileInstanceRegistrations(data, appFile)).issues, [])
-    const staged = dataCommand('reconcile', 'instances', '--url-file', appFile)
-    assert.equal(staged.status, 0, staged.stderr || JSON.stringify(staged.json))
-    assert.equal(staged.json.authority, 'staged')
-    assert.equal(staged.json.database_count, 1)
-    await sql`update hep.instances set payload = payload || '{"status":"staged-change"}'::jsonb where workspace_id = ${workspace}`.execute(app)
-    assert.match((await reconcileInstanceRegistrations(data, appFile)).issues[0].reason, /暂存内容不一致/)
-    await assert.rejects(activateInstanceDatabase(data, appFile, preview.source_digest), /暂存内容与旧登记不一致/)
-    await sql`update hep.instances set payload = ${JSON.stringify(imported.rows[0].payload)}::jsonb where workspace_id = ${workspace}`.execute(app)
+    const retired = dataCommand('migrate-domain', 'instances', '--apply', '--url-file', appFile)
+    assert.notEqual(retired.status, 0)
+    const beforeActivation = dataCommand('reconcile', 'instances', '--url-file', appFile)
+    assert.equal(beforeActivation.status, 1, beforeActivation.stderr || JSON.stringify(beforeActivation.json))
+    assert.equal(beforeActivation.json.status, 'unconfigured')
+    assert.equal(beforeActivation.json.database_count, null)
     await assert.rejects(listInstances(data, appFile), /尚未激活/)
-    const stagedPreview = dataCommand('migrate-domain', 'business-control', '--dry-run', '--url-file', appFile)
-    assert.equal(stagedPreview.status, 1)
-    assert.match(stagedPreview.stderr, /实例权威尚未激活/)
-    await assert.rejects(activateInstanceDatabase(data, appFile, '0'.repeat(64)), /已变化/)
-    assert.equal((await activateInstanceDatabase(data, appFile, preview.source_digest)).status, 'activated')
+    await seedInstanceAuthority(app, data)
+    assert.deepEqual(await listInstances(data, appFile), [])
+    assert.equal(readFileSync(savedFile, 'utf8'), raw)
+    await saveInstance(data, appFile, JSON.parse(raw))
     const businessPath = join(data, '.hep/state/business-control/state.json')
     mkdirSync(join(businessPath, '..'), { recursive: true })
     const legacyBusiness = { schemaVersion: 1, restrictionVersion: 15,
@@ -543,61 +513,34 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
       'saved-instance': { workspaceId: workspace, instanceId: 'saved-instance', agentId: 'demo-agent', runtimeGeneration: 'legacy-1' },
     }, restrictions: { 'fixture-restriction': { id: 'fixture-restriction', active: true, reason: 'fixture',
       scope: { workspaceId: workspace, agentId: 'demo-agent' }, deniedActions: ['fixture:summary'] } } }
-    const orphan = structuredClone(legacyBusiness)
-    orphan.sessions['fixture-session'].instanceId = 'historical-instance'
-    writeFileSync(businessPath, JSON.stringify(orphan))
-    const mismatched = planBusinessControlImport(data)
-    assert.equal(mismatched.issues.length, 1)
-    await assert.rejects(importBusinessControl(data, appFile, mismatched.source_digest), /未解决/)
     const before = JSON.stringify(legacyBusiness)
     writeFileSync(businessPath, before)
-    const business = planBusinessControlImport(data)
-    assert.deepEqual(business.issues, [])
-    assert.equal(business.archived_sessions, 1)
+    const retiredBusiness = dataCommand('migrate-domain', 'business-control', '--apply', '--url-file', appFile)
+    assert.notEqual(retiredBusiness.status, 0)
     writeFileSync(savedFile, raw + '\n')
     const changedInstanceSource = dataCommand('reconcile', 'instances', '--url-file', appFile)
-    assert.equal(changedInstanceSource.status, 1)
-    assert.match(changedInstanceSource.json.issues[0].reason, /旧登记与已导入的来源摘要不一致/)
+    assert.equal(changedInstanceSource.status, 0, changedInstanceSource.stderr)
+    assert.equal(changedInstanceSource.json.database_count, 1)
     writeFileSync(savedFile, raw)
     const archivedInstance = savedFile + '.fixture-archive'
     renameSync(savedFile, archivedInstance)
     const archivedReconcile = dataCommand('reconcile', 'instances', '--url-file', appFile)
     assert.equal(archivedReconcile.status, 0, archivedReconcile.stderr || JSON.stringify(archivedReconcile.json))
-    assert.deepEqual(archivedReconcile.json, { status: 'reconciled', workspace_id: workspace, source_digest: preview.source_digest,
-      legacy_count: 0, legacy_source: 'absent', database_count: 1, authority: 'postgres', issues: [] })
-    const businessPlan = dataCommand('migrate-domain', 'business-control', '--dry-run', '--url-file', appFile)
-    assert.equal(businessPlan.status, 0, businessPlan.stderr)
-    assert.equal(businessPlan.json.instance_authority, 'postgres')
-    assert.deepEqual([businessPlan.json.sessions, businessPlan.json.archived_sessions], [1, 1])
-    assert.equal(businessPlan.json.source_digest, business.source_digest)
-    const businessBackup = await backupWorkspaceDatabase(data, urlFile, join(root, 'before-business.dump'), image)
+    assert.deepEqual(archivedReconcile.json, { status: 'reconciled', workspace_id: workspace, source_digest: '0'.repeat(64),
+      database_count: 1, authority: 'postgres', issues: [] })
     setEnvironment({ root, entries: ['HEP_INSTANCE_PG_ENABLED=true'] })
-    const proof = ['--source-digest', businessPlan.json.source_digest, '--url-file', appFile,
-      '--instance-binding-digest', businessPlan.json.instance_binding_digest, '--backup-file', businessBackup.archive]
-    const applied = dataCommand('migrate-domain', 'business-control', '--apply', ...proof)
-    assert.equal(applied.status, 0, applied.stderr)
-    assert.equal(applied.json.status, 'imported')
-    assert.deepEqual([applied.json.sessions, applied.json.archived_sessions], [1, 1])
-    assert.equal((await importBusinessControl(data, appFile, business.source_digest)).status, 'unchanged')
+    await assert.rejects(loadBusinessAuthority(data, appFile), /尚未激活/)
+    await seedBusinessAuthority(app, data, 15)
+    const fixtureSession = legacyBusiness.sessions['fixture-session']
+    await persistBusinessSessions(data, appFile, fixtureSession, [fixtureSession])
+    const fixtureRestriction = legacyBusiness.restrictions['fixture-restriction']
+    await sql`insert into hep.restrictions (id, workspace_id, kind, scope, payload)
+      values (${fixtureRestriction.id}, ${workspace}, 'denied-actions', ${JSON.stringify(fixtureRestriction.scope)}::jsonb,
+        ${JSON.stringify(fixtureRestriction)}::jsonb)`.execute(app)
     const owners = await sql`select owner, payload->>'sessionId' as session from hep.business_sessions`.execute(app)
     assert.deepEqual(owners.rows, [{ owner: 'sample-owner', session: 'fixture-session' }])
-    const archived = await sql`select legacy_id, legacy_instance_name from hep.business_control_archive`.execute(app)
-    assert.deepEqual(archived.rows, [{ legacy_id: 'older-session', legacy_instance_name: 'saved-instance' }])
-    await assert.rejects(sql`delete from hep.business_control_archive`.execute(app), { code: '42501' })
-    const restrictions = await sql`select workspace_id, instance_id, resolved_at from hep.restrictions`.execute(app)
-    assert.deepEqual(restrictions.rows, [{ workspace_id: workspace, instance_id: null, resolved_at: null }])
+    assert.deepEqual((await sql`select legacy_id from hep.business_control_archive where workspace_id = ${workspace}`.execute(app)).rows, [])
     assert.equal(readFileSync(businessPath, 'utf8'), before)
-    await assert.rejects(loadBusinessAuthority(data, appFile), /尚未激活/)
-    await assert.rejects(activateBusinessControl(data, appFile, '0'.repeat(64)), /状态已变化/)
-    await assert.rejects(activateBusinessControl(data, appFile, business.source_digest), /需要使用原备份/)
-    await sql`update hep.restrictions set payload = payload || '{"active":false}'::jsonb
-      where workspace_id = ${workspace} and id = 'fixture-restriction'`.execute(app)
-    assert.match(dataCommand('migrate-domain', 'business-control', '--activate', ...proof).stderr, /激活前发生变化/)
-    await sql`update hep.restrictions set payload = payload || '{"active":true}'::jsonb
-      where workspace_id = ${workspace} and id = 'fixture-restriction'`.execute(app)
-    const activated = dataCommand('migrate-domain', 'business-control', '--activate', ...proof)
-    assert.equal(activated.status, 0, activated.stderr)
-    assert.equal(activated.json.status, 'activated')
     const authority = await loadBusinessAuthority(data, appFile)
     assert.equal(authority.restrictionVersion, 15)
     assert.equal(authority.sessions[0].sessionId, 'fixture-session')
@@ -699,66 +642,33 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
     assert.deepEqual(await refreshBusinessProjection(data, appFile), { status: 'projected', sessions: 2, restrictions: 1 })
     assert.deepEqual((await reconcileBusinessAuthority(data, appFile)).issues, [])
     assert.equal(readFileSync(businessPath, 'utf8'), before)
-    const auditPreview = planAuditImport(data)
-    assert.equal(auditPreview.count, 1)
     setEnvironment({ root, entries: ['HEP_DATABASE_URL_FILE=' + appFile] })
     mkdirSync(join(data, 'mcp'))
     writeFileSync(join(data, 'mcp', 'manager.json'), '{"schemaVersion":2,"servers":[],"groups":[]}')
     installCatalogFixture(data)
     const pendingAudit = dataCommand('reconcile', 'audit')
     assert.equal(pendingAudit.status, 1)
-    assert.equal(pendingAudit.json?.status, 'not_imported', pendingAudit.stderr)
-    const pendingDoctor = dataCommand('doctor')
-    assert.equal(pendingDoctor.status, 0, pendingDoctor.stderr)
-    assert.equal(pendingDoctor.json?.value.audit.active, false)
-    assert.deepEqual(pendingDoctor.json.value.domains.audit, { authority: 'unverified', status: 'pending' })
-    await assert.rejects(importAudit(data, appFile, '0'.repeat(64)), /摘要已变化/)
-    assert.equal((await importAudit(data, appFile, auditPreview.source_digest)).status, 'imported')
-    assert.equal((await importAudit(data, appFile, auditPreview.source_digest)).status, 'unchanged')
+    assert.equal(pendingAudit.json?.status, 'unconfigured', pendingAudit.stderr)
+    const retiredAudit = dataCommand('migrate-domain', 'audit', '--apply', '--url-file', appFile)
+    assert.notEqual(retiredAudit.status, 0)
+    await sql`insert into hep.domain_imports (workspace_id, domain, source_digest, row_count, activated_at)
+      values (${workspace}, 'audit', ${'0'.repeat(64)}, 0, now())`.execute(app)
     await recordWorkspaceAudit(data, appFile, { actor: 'fixture', action: 'read', objectKind: 'workspace',
       objectId: workspace, outcome: 'succeeded' })
-    const importedAudit = dataCommand('reconcile', 'audit')
-    assert.equal(importedAudit.status, 0, importedAudit.stderr)
-    assert.deepEqual(importedAudit.json, { status: 'reconciled', workspace_id: workspace, active: true,
-      source_digest: auditPreview.source_digest, imported_count: 1, database_count: 1, legacy_source: 'matched', issues: [] })
+    const currentAudit = dataCommand('reconcile', 'audit')
+    assert.equal(currentAudit.status, 0, currentAudit.stderr)
+    assert.equal(currentAudit.json.active, true)
+    assert.ok(currentAudit.json.database_count > 0)
+    assert.deepEqual(currentAudit.json.issues, [])
     const healthyDoctor = dataCommand('doctor')
     assert.equal(healthyDoctor.status, 0, healthyDoctor.stderr)
     assert.deepEqual(healthyDoctor.json.value.audit.issues, [])
-    const legacyState = JSON.parse(before)
-    writeFileSync(businessPath, JSON.stringify({ ...legacyState, restrictionVersion: 99 }, null, 2) + '\n')
-    assert.notEqual(planAuditImport(data).source_digest, auditPreview.source_digest)
-    assert.deepEqual(dataCommand('reconcile', 'audit').json, importedAudit.json)
-    assert.equal(dataCommand('doctor').status, 0)
-    const changedEvents = [{ ...legacyState.events[0], outcome: 'changed-source' }]
-    const addedEvents = [...legacyState.events, { ...legacyState.events[0], id: 'additional-legacy-event' }]
-    for (const events of [changedEvents, addedEvents, []]) {
-      writeFileSync(businessPath, JSON.stringify({ ...legacyState, events }))
-      const changedSource = dataCommand('doctor')
-      assert.equal(changedSource.status, 1)
-      assert.equal(changedSource.json.error.code, 'audit_reconcile_failed')
-      assert.deepEqual(changedSource.json.audit.issues.map(issue => issue.code), ['audit_source_changed'])
-      assert.deepEqual(changedSource.json.domains.audit, { authority: 'postgres', status: 'discrepancy' })
-    }
+    const changedArchive = JSON.stringify({ ...legacyBusiness, events: [{ id: 'changed-archived-audit' }] })
+    writeFileSync(businessPath, changedArchive)
+    assert.deepEqual(dataCommand('reconcile', 'audit').json, currentAudit.json)
+    assert.equal(readFileSync(businessPath, 'utf8'), changedArchive)
+    assert.equal((await listWorkspaceAudit(data, appFile)).some(event => event.object_id === 'legacy-read'), false)
     writeFileSync(businessPath, before)
-    await sql`update hep.audit_events set outcome = 'modified-fixture' where detail->>'workspaceId' = ${workspace}
-      and object_id = 'legacy-read'`.execute(admin)
-    const changedEvent = dataCommand('reconcile', 'audit')
-    assert.equal(changedEvent.status, 1)
-    assert.deepEqual(changedEvent.json.issues.map(issue => issue.code), ['audit_event_mismatch'])
-    await sql`update hep.audit_events set outcome = 'completed' where detail->>'workspaceId' = ${workspace}
-      and object_id = 'legacy-read'`.execute(admin)
-    await sql`update hep.domain_imports set row_count = 2 where workspace_id = ${workspace} and domain = 'audit'`.execute(admin)
-    const changedCount = dataCommand('reconcile', 'audit')
-    assert.equal(changedCount.status, 1)
-    assert.deepEqual(changedCount.json.issues.map(issue => issue.code), ['audit_count_mismatch'])
-    await sql`update hep.domain_imports set row_count = 1 where workspace_id = ${workspace} and domain = 'audit'`.execute(admin)
-    const testArchive = businessPath + '.fixture-archive'
-    renameSync(businessPath, testArchive)
-    const archivedAudit = dataCommand('reconcile', 'audit')
-    assert.equal(archivedAudit.status, 0, archivedAudit.stderr)
-    assert.equal(archivedAudit.json.legacy_source, 'absent')
-    assert.deepEqual(archivedAudit.json.issues, [])
-    renameSync(testArchive, businessPath)
     await saveInstance(data, appFile, { ...JSON.parse(raw), status: 'running' })
     assert.throws(() => readFileSync(savedFile, 'utf8'), { code: 'ENOENT' })
     assert.equal(readFileSync(archivedInstance, 'utf8'), raw)
@@ -773,9 +683,9 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
     assert.deepEqual(await deleteInstanceRegistration(data, appFile, 'sdk-fixture'), { deleted: true })
     assert.deepEqual(await listInstances(data, appFile, 'sdk-fixture'), [])
     setEnvironment({ root, entries: ['HEP_DATABASE_URL_FILE=' + appFile, 'HEP_INSTANCE_PG_ENABLED=true'] })
-    const configuredPreview = dataCommand('migrate-domain', 'business-control', '--dry-run')
-    assert.equal(configuredPreview.status, 0, configuredPreview.stderr)
-    assert.equal(configuredPreview.json.instance_authority, 'postgres')
+    const configuredAuthority = dataCommand('reconcile', 'business-control')
+    assert.equal(configuredAuthority.status, 0, configuredAuthority.stderr)
+    assert.equal(configuredAuthority.json.authority, 'postgres')
     mkdirSync(join(root, 'packages/tooling/hep-deploy/platform-support', 'store'), { recursive: true })
     installRegistryPackages(root)
     writeFileSync(join(root, 'packages/tooling/hep-deploy/platform-support', 'store', 'business-control.mts'), "throw new Error('当前程序根不应选择历史业务权威入口')\n")
@@ -843,14 +753,11 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
     const missingProjection = dataCommand('reconcile', 'instances')
     assert.equal(missingProjection.status, 1)
     assert.match(missingProjection.json.issues[0].reason, /路由投影与当前 PostgreSQL 登记不同/)
-    const refresh = dataCommand('migrate-domain', 'instances', '--refresh-projection')
+    const refresh = dataCommand('reconcile', 'instances', '--refresh-projection')
     assert.equal(refresh.status, 0, refresh.stderr)
     assert.equal(readGatewayProjection(data)[0].business_control.runtime_generation, 'second')
     const scopedAudit = await listWorkspaceAudit(data, appFile)
-    for (const event of [['read', 'legacy-read'], ['migrate', preview.source_digest],
-      ['migrate', business.source_digest], ['release', 'fixture-restriction']]) {
-      assert.ok(scopedAudit.some(row => row.action === event[0] && row.object_id === event[1]))
-    }
+    assert.ok(scopedAudit.some(row => row.action === 'release' && row.object_id === 'fixture-restriction'))
     for (const action of ['create', 'start', 'stop', 'delete']) {
       assert.ok(scopedAudit.some(row => row.action === action && row.object_kind === 'instance'))
     }
@@ -858,7 +765,7 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
     await t.test('外接创建会话用 PostgreSQL 预约、保存结果并禁止不确定请求重复派发',
       { timeout: 20000 }, () => verifyExternalSessionCreate(urlFile, appFile))
     setEnvironment({ root, entries: ['HEP_BUSINESS_CONTROL_PG_ENABLED=true'] })
-    const backup = backupDatabase(urlFile, join(root, 'state.dump'), image)
+    const backup = backupDatabase(urlFile, join(root, 'state.dump'), image, data)
     assert.equal(statSync(backup.archive).mode & 0o777, 0o600)
     assert.match(backup.sha256, /^[a-f0-9]{64}$/)
     await sql.raw('DROP SCHEMA hep CASCADE').execute(admin)
@@ -868,10 +775,12 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
     assert.equal((await sql`select id from hep.audit_events`.execute(app)).rows.length, scopedAudit.length + 1)
     assert.deepEqual((await reconcileBusinessAuthority(data, appFile)).issues, [])
     assert.deepEqual((await reconcileInstanceRegistrations(data, appFile)).issues, [])
-    assert.deepEqual(dataCommand('reconcile', 'audit').json, importedAudit.json)
+    const restoredAudit = dataCommand('reconcile', 'audit')
+    assert.equal(restoredAudit.status, 0, restoredAudit.stderr)
+    assert.deepEqual(restoredAudit.json.issues, [])
     const restoredDoctor = dataCommand('doctor')
     assert.equal(restoredDoctor.status, 0, restoredDoctor.stderr || JSON.stringify(restoredDoctor.json))
-    assert.equal(restoredDoctor.json.value?.instances.legacy_source, 'absent')
+    assert.deepEqual(restoredDoctor.json.value.instances.issues, [])
     assert.deepEqual(restoredDoctor.json.value.domains, {
       instances: { authority: 'postgres', status: 'reconciled' },
       business_control: { authority: 'postgres', status: 'reconciled' },
@@ -884,20 +793,12 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
     const beforeBadRestore = readFileSync(routeCache, 'utf8')
     await assert.rejects(restoreAuthoritativePostgres(root, data, urlFile, backup.archive, image), /校验和不一致/)
     assert.equal(readFileSync(routeCache, 'utf8'), beforeBadRestore)
-    await t.test('业务控制迁移保留旧外接记录并校验重放身份',
-      { timeout: 30000 }, () => verifyExternalLegacyImport(urlFile, appFile, image))
     await t.test('外接创建及提示共享预约、状态回读和会话绑定',
       { timeout: 20000 }, () => verifyExternalInvocations(urlFile, appFile))
     await t.test('真实外接 RPC、HTTP 和 SSE 使用同一 PostgreSQL 会话权威',
       { timeout: 75000 }, () => verifyExternalRoute(urlFile, appFile, image))
-    await t.test('旧已导入未激活的业务控制回执以公开 CLI 对账升级并单独激活',
-      { timeout: 40000 }, () => verifyExternalStagedImport(urlFile, appFile, image))
-    await t.test('正式切换预检与审计事务复核源摘要、实例代次、备份回执和逐域权威顺序',
+    await t.test('MCP 预检核对源摘要、备份回执和逐域权威顺序',
       { timeout: 120000 }, () => verifyCutoverCheck({ admin, adminFile: urlFile, appFile, postgresImage: image }))
-    await t.test('实例正式切换在事务内校验证据、旧暂存和锁后登记',
-      { timeout: 60000 }, () => verifyInstanceCutover({ admin, adminFile: urlFile, appFile, postgresImage: image }))
-    await t.test('业务控制正式切换在事务内绑定备份和锁后的运行代次',
-      { timeout: 60000 }, () => verifyBusinessControlCutover({ admin, adminFile: urlFile, appFile, postgresImage: image }))
     await t.test('实例换代和删除同步业务会话投影，缓存写失败可按原操作重试', async t => {
       const workspace = 'workspace-session-projection', data = join(root, 'session-projection'), agent = 'fixture-agent'
       mkdirSync(data)
@@ -995,7 +896,7 @@ test('PostgreSQL 迁移、并发端口约束、审计授权和停库降级', { s
     assert.equal(offlineAudit.json, null)
     renameSync(archivedInstance, savedFile)
     assert.equal(readFileSync(savedFile, 'utf8'), raw)
-    const offlinePreview = dataCommand('migrate-domain', 'business-control', '--dry-run')
+    const offlinePreview = dataCommand('reconcile', 'business-control')
     assert.equal(offlinePreview.status, 1)
     assert.equal(offlinePreview.json, null)
     await assert.rejects(readInstanceRegistration(root, data, 'saved-instance'))

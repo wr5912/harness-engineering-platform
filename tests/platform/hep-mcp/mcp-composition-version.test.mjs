@@ -20,6 +20,7 @@ import { custom, edge, flow, node, renderNativeFlow } from '../../../packages/ho
 import { buildMcpFixture, buildMcpHostFixture, programRoot as program } from './manager-fixture.mjs'
 import { platformTestDependency } from './platform-dependencies.mjs'
 import { createRegistry, executeComposition } from '../../../packages/host/hep-mcp/src/executor.ts'
+import { contractUpdates } from '../../../packages/host/hep-mcp/src/composition-views.ts'
 import { lfxWorkflowCallbacks } from '../../../packages/host/hep-mcp/src/lfx-workflow-callbacks.ts'
 import { callLfxPythonMcp, openLfxCallbacks } from '../../../packages/host/hep-mcp/src/lfx-callback-server.ts'
 import { callLfxSourceMetadata } from '../../../packages/host/hep-mcp/src/lfx-source-catalog.ts'
@@ -27,12 +28,13 @@ import { compositionExecutionDigest, createCompositionExecutionStore } from '@ha
 import { mcpLocalPath } from '@harness-engineering-platform/hep-mcp/local-state-path'
 import { workflowRuns } from '@harness-engineering-platform/hep-mcp/workflow-runs'
 import { background } from '@harness-engineering-platform/hep-context/background'
-import { workspaceIdentity } from '@harness-engineering-platform/hep-context/workspace'
+import { workspaceConfigPath, workspaceIdentity } from '@harness-engineering-platform/hep-context/workspace'
 import { currentBusinessContext, withBusinessContext } from '@harness-engineering-platform/hep-business-control/runtime-control'
 
 const { Context } = await platformTestDependency('@deepseek-ai/cordis')
 const { Client, StreamableHTTPClientTransport } = await platformTestDependency('@modelcontextprotocol/client')
 const python = process.env.HEP_LFX_PYTHON
+const lfx = { skip: !python || !existsSync(python) ? '请通过统一入口准备 LFX Runtime' : false, timeout: 180_000 }
 const compositionId = 'policy-change'
 const toolName = 'policy_change'
 const groupId = 'policy-response-acceptance'
@@ -359,12 +361,14 @@ async function sdkSignedFixture(t) {
   const drift = []
   const contracts = { status: async () => new Map([[server.id, { state: 'ready', lkgDigest: contractDigest(catalog), drift }]]),
     catalogs: async () => new Map([[server.id, catalog]]) }
-  const config = join(root, 'config'), file = join(config, 'mcp-compositions.json')
-  await mkdir(config, { recursive: true })
+  const file = workspaceConfigPath(root, 'mcp-compositions.json')
+  const access = workspaceConfigPath(root, 'business-access.json')
+  await mkdir(dirname(file), { recursive: true })
+  await mkdir(dirname(access), { recursive: true })
   await writeFile(file, JSON.stringify({ schema_version: '1.0', compositions: [] }))
   const operations = catalog.tools.map(tool => ({ serverId: server.id, operationId: tool.name, kind: 'read', method: 'GET',
     target: tool.publication.tool.httpOperation.urlTemplate, queryParameters: Object.keys(tool.fields) }))
-  await writeFile(join(config, 'business-access.json'), JSON.stringify({ schemaVersion: 1, enabled: true, agents: [], operations }))
+  await writeFile(access, JSON.stringify({ schemaVersion: 1, enabled: true, agents: [], operations }))
   fixture.configureBusinessControlStateRoot(root, join(root, 'control-state'))
   const entry = { id: 'inventory', draft: { toolName: signedTool, title: '资产与告警样例', description: '', connectionId: server.id } }
   const { revision } = writeCompositions(file, { schema_version: '1.0', compositions: [entry] }, readCompositions(file).revision)
@@ -697,6 +701,25 @@ function mockAdapter() {
   } }
 }
 
+test('草稿仅修改 Python 源码时提醒版本随实际候选变化', lfx, async t => {
+  const { root, catalog, source } = await workspace(t)
+  await writePythonPolicy(t, source)
+  writeCompositions(catalog, { schema_version: '1.0', compositions: [{ id: compositionId, draft: pythonDraft }] }, readCompositions(catalog).revision)
+  const registry = createRegistry()
+  registry.openapi.set('fixture', { id: 'fixture', specUrl: 'http://127.0.0.1:1/fixture-spec' })
+  registry.extension = { id: 'fixture-note-policy', sourceDigest: 'a'.repeat(64), lfxAdapter: mockAdapter().invoke }
+  registry.contracts = { status: async () => new Map([['fixture', { state: 'spec_drift', drift: ['preview'] }]]) }
+  const read = async () => (await contractUpdates(registry, root, catalog)).updates[0].consumers[0]
+  const before = await read()
+  assert.match(before.revision, /^[a-f0-9]{64}$/)
+  const directoryRevision = readCompositions(catalog).revision
+  await writeFile(source, (await readFile(source, 'utf8')) + '\n# 工作流源码修订\n')
+  const after = await read()
+  assert.deepEqual(after.impact, before.impact)
+  assert.equal(readCompositions(catalog).revision, directoryRevision)
+  assert.notEqual(after.revision, before.revision)
+})
+
 function actions(handler) {
   const success = async (endpoint, payload = {}) => {
     const result = await handler(endpoint, payload)
@@ -745,8 +768,6 @@ function successfulReply(reply, tool) {
 function publishedVersion(file, id = compositionId) {
   return readCompositions(file).catalog.compositions.find(entry => entry.id === id).publishedVersionId
 }
-
-const lfx = { skip: !python || !existsSync(python) ? '请通过统一入口准备 LFX Runtime' : false, timeout: 180_000 }
 
 async function rejectRetiredChild(t, root, { save }, handler, first, mock) {
   const parent = join(root, 'mcp/compositions/fixture-parent')

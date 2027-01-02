@@ -168,35 +168,21 @@ function frozenProfilePatches(harness: unknown, paths: unknown) {
   if (!object(harness)) throw new Error('独立 SDK 冻结 Harness 的装载声明无效')
   const assets = object(harness.loadable_assets) ? harness.loadable_assets : undefined
   const home = nativeHarnessHome(harness.schema_version)
-  if (home) {
-    const native = nativeStandalonePaths('sdk', home)
-    if (assets?.home !== home || assets?.profile !== 'sdk' || !object(paths) || paths.home !== `harness/${home}`
-      || paths.profileManifest !== `harness/${native.profileManifest}` || paths.profilePatch !== `harness/${native.bundlePatch}`) {
-      throw new Error('独立 SDK 冻结 Harness 的原生 Profile 路径与安装清单不符')
-    }
-    return [native.bundlePatch, native.profilePatch].map(path => ({ path, required: true }))
+  if (!home) throw new Error('独立 SDK 冻结 Harness 须使用 dsh-home 的 Harness v3')
+  const native = nativeStandalonePaths('sdk', home)
+  if (assets?.home !== home || assets.profile !== 'sdk' || !object(paths) || paths.home !== `harness/${home}`
+    || paths.profileManifest !== `harness/${native.profileManifest}` || paths.profilePatch !== `harness/${native.bundlePatch}`) {
+    throw new Error('独立 SDK 冻结 Harness 的原生 Profile 路径与安装清单不符')
   }
-  const declared = assets?.profile_patch
-  const manifestPatch = object(paths) ? paths.profilePatch : undefined
-  const manifestPrefix = 'harness/dsh/managed/'
-  if ((declared !== undefined && (typeof declared !== 'string' || manifestPatch !== `harness/${declared}`))
-    || (manifestPatch !== undefined && (typeof manifestPatch !== 'string' || !manifestPatch.startsWith(manifestPrefix)))) {
-    throw new Error('独立 SDK 冻结 Harness 的 Profile 路径与安装清单不符')
-  }
-  const selected = typeof manifestPatch === 'string' ? manifestPatch.slice('harness/'.length) : undefined
-  const seed = 'dsh/managed/web-profile.seed.patch.yml'
-  const profiles = [{ path: seed, required: selected === seed }]
-  if (selected && selected !== seed) profiles.push({ path: selected, required: true })
-  return profiles
+  return [native.bundlePatch, native.profilePatch]
 }
 
 function verifyNativeMcpGroups(readProfile: ReturnType<typeof verifyBundledHarness>, paths: unknown, expected: string[]) {
   const profiles = frozenProfilePatches(readProfile('harness.yaml'), paths)
-  const rows = profiles.flatMap(({ path, required }) => {
+  const rows = profiles.flatMap(path => {
     const profile = readProfile(path)
-    if (profile !== undefined) return profileRows(profile ?? [])
-    if (required) throw new Error('独立 SDK 冻结 Harness 缺少所选 Profile')
-    return []
+    if (profile === undefined) throw new Error('独立 SDK 冻结 Harness 缺少所选 Profile')
+    return profileRows(profile ?? [])
   })
   const managers = managedMcpDeclarations(rows)
   const manager = managers[0]

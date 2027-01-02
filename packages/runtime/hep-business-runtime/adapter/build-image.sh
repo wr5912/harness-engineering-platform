@@ -94,7 +94,7 @@ for task_command in git docker; do
   command -v "$task_command" >/dev/null || { printf '标准 Runtime 构建缺少命令：%s；请安装后重试。\n' "$task_command" >&2; exit 1; }
 done
 printf 'hep: 正在核对锁定 DSH 公开 API 与插件类型\n' >&2
-"$task_node" "$task_repo_dir/apps/cli/dsh.mts" check --program-root "$task_repo_dir" "${task_api_options[@]}" --json >&2
+"$task_node" "$task_repo_dir/apps/cli/dsh.mts" check-runtime-api --program-root "$task_repo_dir" "${task_api_options[@]}" --json >&2
 "$task_node" "$task_repo_dir/scripts/check/runner.mts" --root "$task_repo_dir" --point B --id C-DEP-07 >&2
 if ! task_buildx_version="$(docker buildx version 2>&1)"; then
   printf '标准 Runtime 构建需要 Docker Buildx 插件；docker buildx version 失败：\n%s\n请安装与当前主机架构匹配的 Buildx 后重试。\n' "$task_buildx_version" >&2
@@ -113,7 +113,8 @@ task_build_directory="$(mktemp -d "$task_temp_parent/dsh-image-build.XXXXXXXX")"
 trap 'rm -rf -- "$task_build_directory"' EXIT
 task_context="$task_build_directory/standard-runtime"
 task_source_dir="$task_build_directory/dsh-source"
-mkdir -- "$task_context" "$task_source_dir"
+mkdir -- "$task_context"
+mkdir -m 0755 -- "$task_source_dir"
 task_image_metadata_args=(--image-metadata --stage-context "$task_context")
 if [[ -n "$task_arch" ]]; then task_image_metadata_args+=(--image-identity-for "linux/$task_arch"); fi
 task_image_metadata="$("$task_node" "$task_adapter_dir/image-identity.mts" "${task_image_metadata_args[@]}")"
@@ -209,7 +210,11 @@ try {
   catch (error) { console.error(`hep: 提醒：临时源码引用清理失败：${error.message}`) }
 }
 FETCH_SOURCE
-git -C "$task_source_dir" checkout --detach --quiet FETCH_HEAD
+# 父级构建暂存保持私有，进入镜像的源码权限由构建入口固定。
+(
+  umask 022
+  git -C "$task_source_dir" checkout --detach --quiet FETCH_HEAD
+)
 
 task_declared_source_commit="$task_source_commit"
 task_declared_source_tree="$task_source_tree"

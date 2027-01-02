@@ -1,15 +1,17 @@
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, globSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, globSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { standardNodeModulesRoot } from '../standard-dependencies.mts'
 import { businessBuilds, managedBusinessOutputs, workspaceCandidates } from '../business-build.mts'
-import { businessPluginDirectory } from '../../../host/hep-assets/contracts/harness-runtime-config.ts'
+import { businessArtifacts } from '../agent/artifact-groups.mts'
+import { nativeHarnessBundle, readHarnessDeclaration } from '../../../host/hep-assets/contracts/harness-runtime-config.ts'
+import { validateAuthoredBusinessHarness } from '../../../host/hep-assets/contracts/business-asset-contract.ts'
 import { preparedBuildNpm } from '../build/build-npm.mts'
 import { run } from '../fsutil.mts'
 import { sha256File } from '../manifest.mts'
 import { businessAgentsRoot } from '../../../host/hep-context/contracts/workspace.ts'
-import { dshSourceLockFile, readDshSourceLock } from '../../../host/hep-context/contracts/source-lock.ts'
+import { dshSourceLockFile, readDshSourceLock, type DshSourceLock } from '../../../host/hep-context/contracts/source-lock.ts'
 import { pluginTypePaths } from './typecheck.mts'
 import { declarationsRoot } from './declarations.mts'
 import { inspectDshInternals, type DshApiFinding as Finding } from './boundary.mts'
@@ -69,10 +71,12 @@ function typedSources(root: string, patterns: string[]): string[] {
 }
 
 function businessPluginRoots(root: string) {
-  const legacy = globSync('agents/*/dsh/managed', { cwd: root }).map(path => dirname(dirname(path)))
-  return [...new Set([...workspaceCandidates(root), ...legacy])].sort().map(candidate => ({
-    candidate, plugins: join(candidate, businessPluginDirectory(join(root, candidate))),
-  }))
+  return workspaceCandidates(root).map(candidate => {
+    const path = join(candidate, 'harness.yaml')
+    const harness = readHarnessDeclaration(readFileSync(join(root, path), 'utf8'))
+    validateAuthoredBusinessHarness(root, harness, path, null)
+    return { candidate, plugins: join(candidate, nativeHarnessBundle(harness.loadable_assets.profile, harness.loadable_assets.home), 'plugins') }
+  })
 }
 
 function importedDsh(ts: typeof import('typescript'), input: string) {
@@ -142,7 +146,9 @@ function linkBusinessSources(root: string, target: string, replaced: ReadonlySet
   }
   for (const directory of directories) {
     mkdirSync(join(target, directory), { recursive: true })
-    for (const name of readdirSync(join(root, directory))) {
+    const source = join(root, directory)
+    if (replaced.has(directory) || !existsSync(source)) continue
+    for (const name of readdirSync(source)) {
       if (name === '.git' || name === '.local' || name === '.tmp') continue
       const path = join(directory, name)
       if (!directories.has(path) && !replaced.has(path)) symlinkSync(join(root, path), join(target, path))
@@ -150,28 +156,46 @@ function linkBusinessSources(root: string, target: string, replaced: ReadonlySet
   }
 }
 
-function projectBusinessOutputs(root: string, dataRoot: string, target: string): boolean {
-  const outputs = new Map<string, { sourcePath: string; sha256: string }>()
+function businessInputProjection(root: string, dataRoot: string) {
+  const projected = new Map<string, { sourcePath: string; sha256: string }>()
   const roots = businessPluginRoots(root)
   const packages = roots.flatMap(({ candidate }) =>
     businessBuilds(join(root, candidate)).map(({ directory }) => join(candidate, directory)))
-  if (!packages.length) return false
   const replaced = new Set(packages.map(path => join(path, 'node_modules')))
   for (const { candidate, plugins } of roots) {
-    for (const [file, entry] of managedBusinessOutputs(join(root, candidate), dataRoot)) {
+    const harness = join(root, candidate)
+    const artifacts = businessArtifacts(harness, dataRoot)
+    for (const [file, entry] of managedBusinessOutputs(harness, dataRoot)) {
       const path = join(candidate, file)
       const [plugin] = relative(plugins, path).split('/')
-      outputs.set(path, entry)
+      const artifact = artifacts.get(file)
+      if (artifact && artifact.sha256 !== entry.sha256) throw Error(`业务制品与同一文件的编译输出摘要不同：${path}`)
+      projected.set(path, entry)
       replaced.add(join(plugins, plugin, 'lib'))
     }
+    for (const [file, entry] of artifacts) {
+      const path = join(candidate, file)
+      const [plugin, directory] = relative(plugins, path).split('/')
+      const replacedLibrary = directory === 'lib' && replaced.has(join(plugins, plugin, directory))
+      if (projected.has(path) || !replacedLibrary && lstatSync(join(root, path), { throwIfNoEntry: false })?.isFile()) continue
+      projected.set(path, entry)
+      replaced.add(path)
+    }
   }
+  return { packages, projected, replaced }
+}
+
+function projectBusinessInputs(root: string, dataRoot: string, target: string): boolean {
+  const { packages, projected, replaced } = businessInputProjection(root, dataRoot)
+  if (!replaced.size) return false
   linkBusinessSources(root, target, replaced)
-  for (const [path, { sourcePath, sha256 }] of outputs) {
+  for (const [path, { sourcePath, sha256 }] of projected) {
     const file = join(target, path)
     mkdirSync(dirname(file), { recursive: true })
     copyFileSync(sourcePath, file)
-    if (sha256File(file) !== sha256) throw Error(`业务插件生成文件在投影期间变化：${path}`)
+    if (sha256File(file) !== sha256) throw Error(`业务制品在类型检查投影期间变化：${path}`)
   }
+  if (!packages.length) return true
   const npm = preparedBuildNpm()
   for (const path of packages) {
     // 类型检查重用已缓存的锁定依赖，构建脚本只在制品准备入口执行。
@@ -195,7 +219,7 @@ function compileBusiness(
   try {
     let source = root
     if (temporary && dataRoot) {
-      try { source = projectBusinessOutputs(root, dataRoot, temporary) ? temporary : root }
+      try { source = projectBusinessInputs(root, dataRoot, temporary) ? temporary : root }
       catch (error) {
         return [{ path: root, message: error instanceof Error ? error.message : String(error) }]
       }
@@ -215,7 +239,26 @@ function platformTypeProject(programRoot: string) {
     ? current : join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/tsconfig.json')
 }
 
-export function checkDshApi(programRoot: string, businessRoot: string, lock = readDshSourceLock(programRoot, { requireIdentity: true }), explicit?: string, dataRoot?: string) {
+function inspectSourceImports(ts: typeof import('typescript'), paths: Record<string, string[]>,
+  root: string, files: string[], label: '平台' | '业务') {
+  const findings: Finding[] = []
+  for (const path of files) {
+    const source = readFileSync(join(root, path), 'utf8')
+    const displayPath = label === '业务' ? join(root, path) : path
+    findings.push(...inspectDshInternals(displayPath, source).map(item => ({ ...item, message: `C-EXT-01 ${item.message}` })))
+    for (const item of importedDsh(ts, source)) {
+      if (paths[item.fileName]) continue
+      findings.push({
+        path: displayPath,
+        line: source.slice(0, item.pos).split('\n').length,
+        message: `${label}使用的 ${item.fileName} 缺少锁定版公开类型声明`,
+      })
+    }
+  }
+  return findings
+}
+
+function checkSources(programRoot: string, businessRoot: string | undefined, lock: DshSourceLock, explicit?: string, dataRoot?: string) {
   const dsh = declarationsRoot(programRoot, lock, explicit)
   const paths = publicDeclarationPaths(dsh)
   const { require, mapped, modules } = typeMap(programRoot, paths)
@@ -224,25 +267,15 @@ export function checkDshApi(programRoot: string, businessRoot: string, lock = re
   const pluginFiles = typedSources(programRoot, ['packages/tooling/hep-deploy/platform-support/plugin/src/**/*.{ts,tsx}', 'packages/*/*/src/**/*.{ts,tsx}'])
   const adapters = typedSources(programRoot, ['apps/web/dsh-adapter/src/**/*.{ts,tsx}', 'plugins/mcp-manager/**/*.{ts,tsx}'])
   const platformFiles = [...pluginFiles, ...adapters]
-  const businessSources = businessPluginRoots(businessRoot).map(({ plugins }) => join(plugins, '**/*.{ts,tsx,mts,js,mjs}'))
-  const businessFiles = typedSources(businessRoot, businessSources)
-    .filter(path => !/\.[cm]?js$/.test(path) || statSync(join(businessRoot, path)).size <= 1_000_000)
-  if (!platformFiles.length || !businessFiles.length) throw Error('平台或业务仓未发现待查的源码，请核对程序根与业务仓根')
-  const findings: Finding[] = []
-  for (const [root, files, label] of [[programRoot, platformFiles, '平台'], [businessRoot, businessFiles, '业务']] as const) {
-    for (const path of files) {
-      const source = readFileSync(join(root, path), 'utf8')
-      const displayPath = label === '业务' ? join(businessRoot, path) : path
-      findings.push(...inspectDshInternals(displayPath, source).map(item => ({ ...item, message: `C-EXT-01 ${item.message}` })))
-      for (const item of importedDsh(ts, source)) {
-        if (!paths[item.fileName]) findings.push({
-          path: displayPath,
-          line: source.slice(0, item.pos).split('\n').length,
-          message: `${label}使用的 ${item.fileName} 缺少锁定版公开类型声明`,
-        })
-      }
-    }
+  const businessFiles = businessRoot
+    ? typedSources(businessRoot, businessPluginRoots(businessRoot).map(({ plugins }) => join(plugins, '**/*.{ts,tsx,mts,js,mjs}')))
+      .filter(path => !/\.[cm]?js$/.test(path) || statSync(join(businessRoot, path)).size <= 1_000_000)
+    : []
+  if (!platformFiles.length || businessRoot && !businessFiles.length) {
+    throw Error('平台或业务仓未发现待查的源码，请核对程序根与业务仓根')
   }
+  const findings = inspectSourceImports(ts, paths, programRoot, platformFiles, '平台')
+  if (businessRoot) findings.push(...inspectSourceImports(ts, paths, businessRoot, businessFiles, '业务'))
   const overrides = { paths: mapped, typeRoots: [join(modules, '@types')], noEmit: true }
   const platformPaths = { ...pluginTypePaths(programRoot, dataRoot), ...paths }
   const platform = compileProject(programRoot, compiler, {
@@ -255,7 +288,19 @@ export function checkDshApi(programRoot: string, businessRoot: string, lock = re
   }, '平台通用插件和适配器', programRoot))
   // 业务插件使用各自的 React 声明。只有 DSH 公开 API 统一覆盖全部项目。
   const { react: _react, 'react-dom': _reactDom, ...businessPaths } = mapped
-  const business = compileBusiness(programRoot, compiler, businessRoot, businessFiles, { ...projectOptions, paths: businessPaths }, dataRoot)
+  const business = businessRoot
+    ? compileBusiness(programRoot, compiler, businessRoot, businessFiles, { ...projectOptions, paths: businessPaths }, dataRoot)
+    : []
   return { declarationsRoot: dsh, version: lock.cli_version, commit: lock.commit, publicExports: Object.keys(paths).length,
     sources: { platform: platformFiles.length, business: businessFiles.length }, findings: [...findings, ...platform, ...business] }
+}
+
+export function checkDshApi(programRoot: string, businessRoot: string, lock = readDshSourceLock(programRoot, { requireIdentity: true }),
+  explicit?: string, dataRoot?: string) {
+  if (!businessRoot) throw Error('需要明确业务仓根执行完整 DSH API 检查')
+  return checkSources(programRoot, businessRoot, lock, explicit, dataRoot)
+}
+
+export function checkRuntimeDshApi(programRoot: string, explicit?: string, dataRoot?: string) {
+  return checkSources(programRoot, undefined, readDshSourceLock(programRoot, { requireIdentity: true }), explicit, dataRoot)
 }

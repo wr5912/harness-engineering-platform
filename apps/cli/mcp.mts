@@ -4,28 +4,32 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { loadProgramInstanceBackend } from '@harness-engineering-platform/hep-persistence-postgres/instance-registration'
 import { defaultAssetRoot, defaultProgramRoot } from '../../packages/host/hep-context/contracts/paths.ts'
-import { loadEnvironment } from '../../packages/host/hep-context/contracts/environment.ts'
+import { loadEnvironment, requireInstalledPostgresConfiguration } from '../../packages/host/hep-context/contracts/environment.ts'
 import { platformMcpConfigurationScope } from '@harness-engineering-platform/hep-mcp/mcp-configuration-scope'
 
-type Options = { dataRoot?: string; id?: string; json: boolean; requestId?: string; dryRun?: boolean }
+type Options = { dataRoot?: string; id?: string; json: boolean; requestId?: string }
+const valueOptions = new Map<string, 'dataRoot' | 'id' | 'requestId'>([
+  ['--data-root', 'dataRoot'], ['--id', 'id'], ['--request-id', 'requestId'],
+])
+
+function readValueOption(option: string, value?: string) {
+  if (!option.startsWith('--')) throw Object.assign(new Error(`无法识别的参数：${option}`), { code: 'invalid_argument' })
+  if (!value || value.startsWith('--')) throw Object.assign(new Error(`选项 ${option} 需要值`), { code: 'invalid_argument' })
+  const key = valueOptions.get(option)
+  if (!key) throw Object.assign(new Error(`不支持的选项：${option}`), { code: 'invalid_argument' })
+  return { key, value }
+}
 
 function parse(argv: string[]): { command: string; options: Options } {
   const command = argv[0] ?? 'help'
   const options: Options = { json: false }
   for (let index = 1; index < argv.length; index++) {
     const value = argv[index]!
-    if (value === '--dry-run') { options.dryRun = true; continue }
     if (value === '--json') { options.json = true; continue }
     if (value === '--help' || value === '-h') { options.json = argv.includes('--json'); return { command: 'help', options } }
     if (command === 'probe' && !options.id && !value.startsWith('-')) { options.id = value; continue }
-    if (!value.startsWith('--')) throw Object.assign(new Error(`无法识别的参数：${value}`), { code: 'invalid_argument' })
-    const key = value.slice(2)
-    const next = argv[++index]
-    if (!next || next.startsWith('--')) throw Object.assign(new Error(`选项 --${key} 需要值`), { code: 'invalid_argument' })
-    if (key === 'data-root') options.dataRoot = next
-    else if (key === 'id') options.id = next
-    else if (key === 'request-id') options.requestId = next
-    else throw Object.assign(new Error(`不支持的选项：--${key}`), { code: 'invalid_argument' })
+    const selected = readValueOption(value, argv[++index])
+    options[selected.key] = selected.value
   }
   return { command, options }
 }
@@ -65,39 +69,44 @@ function usage(jsonOutput = false, dataDoctor = false) {
     schema_version: 1,
     name: 'hep-mcp',
     status: 'succeeded',
-    usage: 'packages/tooling/hep-deploy/platform-support/hep mcp <catalog|validate|show|migrate|probe [服务 ID]> [选项]',
-    options: ['--data-root <数据根>', '--id <组合或服务 ID>', '--request-id <id>', '--json', '--dry-run（migrate）'],
-    notes: ['catalog/validate/show 只读当前 MCP 清单和 server/group ID。', '配置保存、发布、下架和实际执行继续通过平台 GUI/RPC。', 'migrate 转发到 dsh-deploy mcp-migrate。'],
+    usage: 'packages/tooling/hep-deploy/platform-support/hep mcp <catalog|validate|show|probe [服务 ID]> [选项]',
+    options: ['--data-root <数据根>', '--id <组合或服务 ID>', '--request-id <id>', '--json'],
+    notes: ['catalog/validate/show 只读当前 MCP 清单和 server/group ID。', '配置保存、发布、下架和执行通过平台 GUI/RPC。'],
   }
   if (jsonOutput) process.stdout.write(JSON.stringify(value, null, 2) + '\n')
-  else process.stdout.write(`用法：${value.usage}\n  catalog   读取当前组合清单\n  validate  重新校验组合源并输出清单\n  show      显示指定组合和平台 server/group ID\n  migrate   迁移 MCP 配置（转发 dsh-deploy）\n  probe     获取上游规范或工具目录，记录合同状态\n\n配置写入和组合执行使用平台 GUI/RPC。\n`)
+  else process.stdout.write(`用法：${value.usage}\n  catalog   读取当前组合清单\n  validate  重新校验组合源并输出清单\n  show      显示指定组合和平台 server/group ID\n  probe     获取上游规范或工具目录，记录合同状态\n\n配置写入和组合执行使用平台 GUI/RPC。\n`)
+}
+
+async function probe(root: string, options: Options) {
+  const [{ openMcpContractStore }, { mcpCatalogPolicy }] = await Promise.all([
+    import('../../packages/host/hep-persistence-postgres/contracts/mcp-contract-store.ts'),
+    import('../../packages/host/hep-mcp/contracts/contract-catalog.ts'),
+  ])
+  const store = await openMcpContractStore(defaultProgramRoot(), root, mcpCatalogPolicy)
+  if (!store) throw Object.assign(new Error('MCP 合同探测需要已初始化的 PostgreSQL'), { code: 'postgres_unconfigured' })
+  const { probeConfiguredMcp } = await import('@harness-engineering-platform/hep-mcp/contract-probe')
+  const { McpConfigStore } = await import('../../packages/host/hep-mcp/contracts/configuration-store.ts')
+  const settings = new McpConfigStore(platformMcpConfigurationScope(root), () => {})
+  const results = await probeConfiguredMcp(settings.probeServers(), store, options.id)
+  return emit(receipt('succeeded', options, results), options)
+}
+
+async function checkCatalog(root: string, options: Options, manifest: any) {
+  const orphans: string[] = manifest.compositions.filter((item: any) => item.status === 'unregistered').map((item: any) => item.id)
+  if (orphans.length) {
+    emit(receipt('failed', options, undefined, { code: 'mcp_catalog_orphans',
+      message: 'MCP 组合目录存在未登记的项目', orphans }), options)
+    return 1
+  }
+  const { registered_count, published_count, draft_count, unregistered_count } = manifest
+  return dataDoctor(root, options, { registered_count, published_count, draft_count, unregistered_count, orphans })
 }
 
 async function main(argv = process.argv.slice(2)): Promise<number> {
   const { command, options } = parse(argv)
   if (command === 'help') { usage(options.json, argv[0] === 'doctor'); return 0 }
   const root = resolve(options.dataRoot ?? defaultAssetRoot())
-  if (command === 'probe') {
-    const [{ openMcpContractStore }, { mcpCatalogPolicy }] = await Promise.all([
-      import('../../packages/host/hep-persistence-postgres/contracts/mcp-contract-store.ts'),
-      import('../../packages/host/hep-mcp/contracts/contract-catalog.ts'),
-    ])
-    const store = await openMcpContractStore(defaultProgramRoot(), root, mcpCatalogPolicy)
-    if (!store) throw Object.assign(new Error('MCP 合同探测需要已初始化的 PostgreSQL'), { code: 'postgres_unconfigured' })
-    const { probeConfiguredMcp } = await import('@harness-engineering-platform/hep-mcp/contract-probe')
-    const { McpConfigStore } = await import('../../packages/host/hep-mcp/contracts/configuration-store.ts')
-    const settings = new McpConfigStore(platformMcpConfigurationScope(root), () => {})
-    const results = await probeConfiguredMcp(settings.probeServers(), store, options.id)
-    return emit(receipt('succeeded', options, results), options)
-  }
-  if (command === 'migrate') {
-    const cli = fileURLToPath(new URL('../../packages/tooling/hep-deploy/cli.mts', import.meta.url))
-    const result = spawnSync(process.execPath, [cli, 'mcp-migrate', '--data-root', root,
-      ...(options.dryRun ? ['--dry-run'] : []), ...(options.json ? ['--json'] : [])], { cwd: root, encoding: 'utf8', env: process.env })
-    process.stdout.write(result.stdout ?? '')
-    process.stderr.write(result.stderr ?? '')
-    return result.status ?? 1
-  }
+  if (command === 'probe') return probe(root, options)
   if (!['catalog', 'validate', 'show', 'doctor'].includes(command)) throw Object.assign(new Error(`未知 MCP 命令：${command}`), { code: 'unknown_command' })
   const script = join(root, 'mcp/validate-catalog.mts')
   if (!existsSync(script) || !existsSync(join(root, 'mcp/manager.json'))) {
@@ -113,16 +122,7 @@ async function main(argv = process.argv.slice(2)): Promise<number> {
       message: manifest?.errors?.join('; ') || 'MCP 当前清单校验失败' }), options)
     return 1
   }
-  if (command === 'doctor') {
-    const orphans: string[] = manifest.compositions.filter((item: any) => item.status === 'unregistered').map((item: any) => item.id)
-    if (orphans.length) {
-      emit(receipt('failed', options, undefined, { code: 'mcp_catalog_orphans',
-        message: 'MCP 组合目录存在未登记的项目', orphans }), options)
-      return 1
-    }
-    const { registered_count, published_count, draft_count, unregistered_count } = manifest
-    return dataDoctor(root, options, { registered_count, published_count, draft_count, unregistered_count, orphans })
-  }
+  if (command === 'doctor') return checkCatalog(root, options, manifest)
   if (command === 'show') {
     const entries = Array.isArray(manifest.compositions) ? manifest.compositions : []
     if (options.id) {
@@ -150,7 +150,7 @@ type DoctorCheck = {
 }
 
 async function dataDoctor(root: string, options: Options, catalog: Record<string, unknown>): Promise<number> {
-  const environment = loadEnvironment({ root: defaultProgramRoot() })
+  const environment = requireInstalledPostgresConfiguration(defaultProgramRoot())
   const database = environment.HEP_DATABASE_URL_FILE.value
   const urlFile = typeof database === 'string' && database ? database : undefined
   const checks: DoctorCheck[] = [

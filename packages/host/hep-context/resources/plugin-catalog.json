@@ -483,6 +483,10 @@
       "output": "packages/host/hep-assistant-tools/lib/index.js",
       "ownership": {
         "retiredSources": [
+          "packages/host/hep-assistant-tools/src/management-execution-sandbox.ts",
+          "packages/host/hep-assistant-tools/src/management-execution.ts",
+          "packages/host/hep-assistant-tools/src/workspace-filesystem.ts",
+          "packages/host/hep-assistant-tools/src/workspace-runtime.ts",
           "packages/host/hep-assistant-tools/tests/plugin.test.mjs",
           "packages/tooling/hep-deploy/platform-support/plugin/src/agents/business-cases.ts",
           "packages/tooling/hep-deploy/platform-support/plugin/src/assistant/browser-input.ts",
@@ -606,7 +610,6 @@
           "packages/tooling/hep-deploy/platform-support/store/test/external-save-fixture.mjs",
           "packages/tooling/hep-deploy/platform-support/store/test/external-session-create-fixture.mjs",
           "packages/tooling/hep-deploy/platform-support/store/test/external-staged-import-fixture.mjs",
-          "packages/tooling/hep-deploy/platform-support/store/test/instance-cutover-fixture.mjs",
           "packages/tooling/hep-deploy/platform-support/store/test/migration-rule.test.mts",
           "packages/tooling/hep-deploy/platform-support/store/test/runtime-audit-backlog-fixture.mjs",
           "packages/tooling/hep-deploy/platform-support/store/test/store.test.mjs"

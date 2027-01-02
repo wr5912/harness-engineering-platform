@@ -1,9 +1,7 @@
 import { invalidateBusinessAuthorityProjection, readBusinessAuthorityProjection } from '@harness-engineering-platform/hep-business-control/authority-projection'
 import { loadBusinessAuthorityStore } from '@harness-engineering-platform/hep-business-control/postgres-authority'
 import type { InstancePayload } from '@harness-engineering-platform/hep-persistence-postgres/instance-database'
-import { activateInstanceDatabase, importInstances, reconcileInstanceRegistrations, type InstanceCutover }
-  from '@harness-engineering-platform/hep-persistence-postgres/instance-cutover'
-import { planInstanceImport } from '@harness-engineering-platform/hep-persistence-postgres/instance-import-source'
+import { reconcileInstanceRegistrations } from '@harness-engineering-platform/hep-persistence-postgres/instance-reconciliation'
 import { confirmInstanceLifecycle, deleteInstanceRegistration, recordEvaluationAssetLoad, refreshInstanceGatewayProjection, replaceSdkInstance, saveInstance,
   type InstanceLifecycleStatus, type InstanceProjections } from '@harness-engineering-platform/hep-persistence-postgres/instance-mutations'
 import { gatewayProjectionPath, readGatewayProjection } from './route-projection.ts'
@@ -27,10 +25,6 @@ export function createPostgresRegistry(programRoot: string) {
     },
   }
   return {
-    planInstanceImport,
-    importInstances,
-    activateInstanceDatabase: (dataRoot: string, urlFile: string, digest: string, cutover?: InstanceCutover) =>
-      activateInstanceDatabase(dataRoot, urlFile, digest, routes.publish, cutover),
     reconcileInstanceRegistrations: (dataRoot: string, urlFile: string) => reconcileInstanceRegistrations(dataRoot, urlFile, routes),
     refreshInstanceGatewayProjection: (dataRoot: string, urlFile: string) => refreshInstanceGatewayProjection(dataRoot, urlFile, routes),
     createInstance: (dataRoot: string, urlFile: string, payload: InstancePayload) =>

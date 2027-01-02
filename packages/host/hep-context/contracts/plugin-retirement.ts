@@ -34,6 +34,8 @@ export const retiredPluginOutputPaths = [
   'business/runtime.js', 'business/host', 'business/control', 'business/feedback',
 ]
 
+export const retiredNativePluginOutputs = ['packages/host/hep-assistant-tools/lib/workspace-runtime.js']
+
 type OwnedAggregateRetirement = { retiredAggregateExports?: Record<string, unknown>; retiredAggregateArtifacts?: unknown[] }
 
 export function isRetiredAggregateArtifact(path: unknown): path is string {
@@ -67,7 +69,11 @@ export function findRetiredPluginArtifacts(hasPath: (path: string) => boolean, p
 }
 
 export function assertRetiredPluginArtifactsAbsent(programRoot: string): void {
-  const remaining = findRetiredPluginArtifacts(path => Boolean(lstatSync(join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin', path), { throwIfNoEntry: false })), programRoot)
+  const present = (path: string) => Boolean(lstatSync(join(programRoot, path), { throwIfNoEntry: false }))
+  const remaining = [
+    ...findRetiredPluginArtifacts(path => present(join('packages/tooling/hep-deploy/platform-support/plugin', path)), programRoot),
+    ...retiredNativePluginOutputs.filter(present),
+  ]
   if (remaining.length) throw new Error(`当前程序携带退役插件制品：${remaining.join('、')}`)
 }
 

@@ -5,6 +5,7 @@ import { isBuiltin } from 'node:module'
 import { parseArgs } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
+import semver from 'semver'
 import { parse } from 'yaml'
 import { sameRepositorySource } from '../../packages/host/hep-context/contracts/repository-remotes.ts'
 import { isPrivateDshImport } from '../../packages/tooling/hep-deploy/dsh/boundary.mts'
@@ -350,7 +351,7 @@ function verifySharedRuntimePackages(packages: Map<string, Package>, program: st
     const names = Object.keys(plugin.dependencies).filter(name => !packages.has(name)
       && (Object.hasOwn(locked, name) || !name.startsWith('@deepseek-ai/')))
     if (!names.length) continue
-    catalog ??= standardDependencies(program)
+    catalog ??= standardDependencies(program, semver.satisfies)
     const missing = catalog.node({ dependencies: plugin.dependencies }, names)
     if (missing.length) throw new Error(`发布插件 ${plugin.name} 的公共依赖需纳入标准 Runtime 锁：${missing.join('、')}`)
     const pins = Object.fromEntries(names.sort().map(name => {

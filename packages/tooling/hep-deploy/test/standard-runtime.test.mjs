@@ -1,19 +1,42 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { cpSync, existsSync, mkdirSync, readFileSync, symlinkSync, unlinkSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, symlinkSync, unlinkSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { assertStandardRuntimeDependencies, checkRuntimePeerDependencies } from '../agent/dependencies.mts'
 import { assertStandardRuntimeImage, runtimeDependencyProbe } from '../standard-runtime.mts'
+import { assertDshNativePrebuilds } from '../../../runtime/hep-business-runtime/adapter/dsh-native-prebuilds.mjs'
 import { prepareRuntimeImage } from '../prepare.mts'
 import { bundlePaths } from '../bundle-layout.mts'
 import { assertOfflineProgramDependencies } from '../program-dependencies.mts'
 import { releasePlan } from '../release-config.mts'
 import { pnpmLockCheck } from '../../../../scripts/check/dependency-rules.mts'
 import { pythonDependencyQuery, runtimeProbeCommand, verifyPythonDependencyObservations } from '../../../runtime/hep-business-runtime/adapter/python-dependency-probe.mts'
-import { fixture, write, catalog, command, writeRuntimeProjection } from './agent-fixture.mjs'
+import { fixture, write, catalog, command, elf, writeDshNativePrebuildFixture, writeRuntimeProjection } from './agent-fixture.mjs'
+
+const webBundle = 'dsh-home/profiles/web/harness-bundle'
+const dependencyPlugin = `${webBundle}/plugins/fixture-dependencies`
+const nativeHarness = id => JSON.stringify({ schema_version: '3.0', agent: { id },
+  loadable_assets: { home: 'dsh-home', profile: 'web', preset_id: id } })
+
+test('DSH 原生制品按自身的目标架构清单验证，缺件、错误架构和权限均拒绝', t => {
+  const dsh = join(fixture(t).root, 'dsh-prebuilds')
+  for (const arch of ['amd64', 'arm64']) {
+    const directory = writeDshNativePrebuildFixture(dsh, arch)
+    const launcher = join(directory, 'bin/landlock-run')
+    const musl = join(directory, 'bin/musl/system.node')
+    assert.doesNotThrow(() => assertDshNativePrebuilds(dsh, arch))
+    chmodSync(launcher, 0o644)
+    assert.throws(() => assertDshNativePrebuilds(dsh, arch), /Landlock 启动器不可执行/)
+    chmodSync(launcher, 0o755)
+    unlinkSync(musl)
+    assert.throws(() => assertDshNativePrebuilds(dsh, arch), /缺少 DSH 原生产物.*musl/)
+    write(musl, elf(arch === 'amd64' ? 'arm64' : 'amd64'))
+    assert.throws(() => assertDshNativePrebuilds(dsh, arch), /ELF 架构不匹配.*musl/)
+  }
+})
 
 test('标准镜像按 active 清单或明确来源核对依赖，并按智能体报告', t => {
   const f = fixture(t), other = join(f.business, 'agents/beta')
@@ -23,8 +46,8 @@ test('标准镜像按 active 清单或明确来源核对依赖，并按智能体
 - {agent_id: beta, path: agents/beta, status: ${status}}
 `
   write(manifest, manifestWithBeta('inactive'))
-  write(join(other, 'harness.yaml'), 'agent: {id: beta}\n')
-  write(join(other, 'dsh/managed/package.json'), JSON.stringify({ optionalDependencies: { 'missing-runtime': '^1.0.0' } }))
+  write(join(other, 'harness.yaml'), nativeHarness('beta'))
+  write(join(other, dependencyPlugin, 'package.json'), JSON.stringify({ optionalDependencies: { 'missing-runtime': '^1.0.0' } }))
   assert.deepEqual(assertStandardRuntimeDependencies(f.program, f.data).agents, ['alpha'])
   assert.throws(() => assertStandardRuntimeDependencies(f.program, f.data, { source: 'business:beta' }), /beta.*missing-runtime/s)
   write(manifest, manifestWithBeta('active'))
@@ -46,8 +69,8 @@ test('C-DEP-06 构建只检查所选或 active，发布预检独立检查全清�
   command('git', ['init', '-q'], f.program)
   command('git', ['add', '.hep'], f.program)
   command('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', '登记检查'], f.program)
-  write(join(f.business, 'agents/beta/harness.yaml'), 'agent: {id: beta}\n')
-  write(join(f.business, 'agents/beta/dsh/managed/package.json'), JSON.stringify({ dependencies: { 'fixture-missing': '1.0.0' } }))
+  write(join(f.business, 'agents/beta/harness.yaml'), nativeHarness('beta'))
+  write(join(f.business, 'agents/beta', dependencyPlugin, 'package.json'), JSON.stringify({ dependencies: { 'fixture-missing': '1.0.0' } }))
   const invoke = (path, ...args) => spawnSync(process.execPath, [fileURLToPath(new URL(path, import.meta.url)), ...args],
     { env: { ...process.env, HEP_DATA_ROOT: f.data }, encoding: 'utf8', timeout: 10000 })
   const buildCheck = (...args) => invoke('../standard-runtime-cli.mts', f.program, f.data, ...args)
@@ -83,7 +106,7 @@ test('C-DEP-06 构建只检查所选或 active，发布预检独立检查全清�
 
 test('固定来源的依赖按实际 Git 资产校验', t => {
   const f = fixture(t, 'amd64', 'business:alpha@locked')
-  write(join(f.candidate, 'dsh/managed/package.json'), JSON.stringify({ dependencies: { 'missing-at-head': '1.0.0' } }))
+  write(join(f.candidate, dependencyPlugin, 'package.json'), JSON.stringify({ dependencies: { 'missing-at-head': '1.0.0' } }))
   assert.throws(() => assertStandardRuntimeDependencies(f.program, f.data, { source: 'business:alpha' }), /missing-at-head/)
   const pinned = command('git', ['rev-parse', 'refs/tags/locked'], f.business)
   for (const source of ['business:alpha@locked', `business:alpha@${pinned}`]) {
@@ -92,11 +115,17 @@ test('固定来源的依赖按实际 Git 资产校验', t => {
   }
 })
 
+test('标准 Runtime 的依赖和对等包校验拒绝旧装载合同', t => {
+  const f = fixture(t, 'amd64', 'business:alpha', { legacy: true })
+  assert.throws(() => assertStandardRuntimeDependencies(f.program, f.data), /使用 dsh-home 的 Harness v3/)
+  assert.throws(() => checkRuntimePeerDependencies(f.program, f.data), /使用 dsh-home 的 Harness v3/)
+})
+
 test('无清单业务脚本和平台注入的 MCP 入口也不得漏锁依赖', t => {
   const f = fixture(t)
-  write(join(f.candidate, 'dsh/managed/entry.mjs'), "import '@modelcontextprotocol/server'\n")
+  write(join(f.candidate, dependencyPlugin, 'entry.mjs'), "import '@modelcontextprotocol/server'\n")
   assert.throws(() => assertStandardRuntimeDependencies(f.program, f.data), /alpha.*@modelcontextprotocol\/server/s)
-  write(join(f.candidate, 'dsh/managed/entry.mjs'), 'export {}\n')
+  write(join(f.candidate, dependencyPlugin, 'entry.mjs'), 'export {}\n')
   catalog(f, { jose: '6.2.12' })
   write(join(f.program, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'), JSON.stringify({ dependencies: { jose: '^7.0.0' } }))
   write(join(f.program, 'packages/tooling/hep-deploy/platform-support/plugin/lib/mcp-manager.js'), "import 'jose'\n")
@@ -107,19 +136,18 @@ test('无清单业务脚本和平台注入的 MCP 入口也不得漏锁依赖', 
 
 test('仅核对选定原生 Profile 的 Bundle、Skill 和项目依赖', t => {
   const f = fixture(t)
-  const bundle = 'dsh/profiles/web/harness-bundle'
-  const plugin = `${bundle}/plugins/report`
-  write(join(f.candidate, 'harness.yaml'), `schema_version: '2.0'
+  const plugin = `${webBundle}/plugins/report`
+  write(join(f.candidate, 'harness.yaml'), `schema_version: '3.0'
 agent: {id: alpha}
-loadable_assets: {home: dsh, profile: web, preset_id: alpha}
+loadable_assets: {home: dsh-home, profile: web, preset_id: alpha}
 project_workspace: {path: project}
 `)
-  write(join(f.candidate, 'dsh/profiles/web/package.json'), '{"dependencies":{"@hep-business/alpha":"link:./harness-bundle"}}')
-  write(join(f.candidate, 'dsh/profiles/sdk/harness-bundle/plugins/other/index.mjs'), "import 'unused-profile-package'\n")
+  write(join(f.candidate, 'dsh-home/profiles/web/package.json'), '{"dependencies":{"@hep-business/alpha":"link:./harness-bundle"}}')
+  write(join(f.candidate, 'dsh-home/profiles/sdk/harness-bundle/plugins/other/index.mjs'), "import 'unused-profile-package'\n")
   write(join(f.candidate, plugin, 'package.json'), JSON.stringify({ peerDependencies: { zod: '^5.0.0' } }))
   write(join(f.candidate, plugin, 'index.mjs'), "import 'nanoid'\n")
   write(join(f.candidate, 'project/report/package.json'), JSON.stringify({ dependencies: { yaml: '^2.8.1' } }))
-  write(join(f.candidate, 'dsh/skills/report/requirements.txt'), 'packaging==25.0\n')
+  write(join(f.candidate, 'dsh-home/skills/report/requirements.txt'), 'packaging==25.0\n')
   catalog(f, { zod: '4.6.6', yaml: '2.8.1' }, 'packaging==25.0\n')
   assert.deepEqual(checkRuntimePeerDependencies(f.program, f.data), [{
     path: `alpha/${plugin}/package.json`, message: 'C-DEP-03 zod 要求 ^5.0.0，锁定 Runtime 4.6.6',
@@ -254,13 +282,13 @@ test('标准依赖版本或完整性摘要未锁定即失败', t => {
 test('C-DEP-03 按来源检查对等依赖，兼容的可选缺失不影响打包', t => {
   const f = fixture(t)
   catalog(f, { zod: '4.6.6' })
-  const path = join(f.candidate, 'dsh/managed/package.json')
+  const path = join(f.candidate, dependencyPlugin, 'package.json')
   const peer = { peerDependencies: { zod: '^4.6.6', 'extra-peer': '*' }, peerDependenciesMeta: { 'extra-peer': { optional: true } } }
   write(path, JSON.stringify(peer))
   assert.deepEqual(checkRuntimePeerDependencies(f.program, f.data, { source: 'business:alpha' }), [])
   peer.peerDependencies.zod = '^5.0.0'
   write(path, JSON.stringify(peer))
-  assert.deepEqual(checkRuntimePeerDependencies(f.program, f.data), [{ path: 'alpha/dsh/managed/package.json', message: 'C-DEP-03 zod 要求 ^5.0.0，锁定 Runtime 4.6.6' }])
+  assert.deepEqual(checkRuntimePeerDependencies(f.program, f.data), [{ path: `alpha/${dependencyPlugin}/package.json`, message: 'C-DEP-03 zod 要求 ^5.0.0，锁定 Runtime 4.6.6' }])
   assert.throws(() => assertStandardRuntimeDependencies(f.program, f.data, { source: 'business:alpha' }), /C-DEP-03.*zod/)
 })
 
@@ -283,7 +311,7 @@ test('C-DEP-03 冻结源码可通过符号链接使用锁定离线 DSH，安装�
   const explicit = process.env.HEP_DSH_DECLARATIONS_ROOT
   delete process.env.HEP_DSH_DECLARATIONS_ROOT
   t.after(() => { if (explicit !== undefined) process.env.HEP_DSH_DECLARATIONS_ROOT = explicit })
-  const plugin = join(f.candidate, 'dsh/managed/package.json')
+  const plugin = join(f.candidate, dependencyPlugin, 'package.json')
   write(plugin, JSON.stringify({ peerDependencies: { '@deepseek-ai/cordis': '^4.0.4' } }))
 
   const packaged = { root: join(f.root, 'platform-media'), gitRepository: f.business }

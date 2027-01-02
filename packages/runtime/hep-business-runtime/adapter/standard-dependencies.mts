@@ -2,7 +2,14 @@ import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 
-const lockDirectory = (programRoot: string) => join(programRoot, 'packages/runtime/hep-business-runtime/adapter/standalone-deps')
+const adapterDirectory = (programRoot: string) => join(programRoot, 'packages/runtime/hep-business-runtime/adapter')
+const lockDirectory = (programRoot: string) => join(adapterDirectory(programRoot), 'standalone-deps')
+
+export function runtimePackageProbeSource(programRoot: string, script: string) {
+  const source = readFileSync(join(adapterDirectory(programRoot), 'runtime-packages.mjs'))
+  const moduleUrl = 'data:text/javascript;base64,' + source.toString('base64')
+  return 'const runtimePackages = await import(' + JSON.stringify(moduleUrl) + ');\n' + script
+}
 
 export function readStandardRuntimeNodeLock(programRoot: string): Record<string, string> {
   const directory = lockDirectory(programRoot)
@@ -17,12 +24,17 @@ export function readStandardRuntimeNodeLock(programRoot: string): Record<string,
   return declared
 }
 
-/** 实例准备和独立导出共用标准镜像的依赖锁。 */
-export function standardDependencies(programRoot: string) {
+type Satisfies = (version: string, range: string, options: { includePrerelease: boolean }) => boolean
+
+function runtimeSatisfies(programRoot: string): Satisfies {
+  return createRequire(join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'))('semver').satisfies
+}
+
+/** 实例准备、独立导出和仓库检查共用标准镜像的依赖锁。 */
+export function standardDependencies(programRoot: string, satisfies = runtimeSatisfies(programRoot)) {
   const directory = lockDirectory(programRoot)
   const manifest = existsSync(join(directory, 'package.json')) ? JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8')) : {}
   const catalog = manifest.dependencies ?? {}
-  const { satisfies } = createRequire(join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/package.json'))('semver')
   const normalize = (line: string) => line.split(' --hash=')[0].trim().toLowerCase().replace(/[-_.]+/g, '_')
   const python = new Set((existsSync(join(directory, 'requirements.txt')) ? readFileSync(join(directory, 'requirements.txt'), 'utf8') : '').split(/\r?\n/)
     .filter(line => line.trim() && !line.trim().startsWith('#')).map(normalize))

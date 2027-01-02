@@ -8,7 +8,7 @@ import { harnessWorkspacePath, projectWorkspacePath } from './instance-compose.m
 import { managedInstanceCommandArgs, runManagedInstanceCli } from './managed-instance-cli.mts'
 import { selectLaunchRuntimeImage, validateLaunchRuntimeImage } from './managed-instance-launch-image.mts'
 import { buildManagedLaunchPlan } from './managed-instance-launch-report.mts'
-import { withManagedLaunchLocks } from './managed-instance-host-lock.mts'
+import { acquireManagedInstanceLifecycleLock, withManagedLaunchLocks } from './managed-instance-host-lock.mts'
 import { managedContainerName, managedInstanceDirectory, managedProjectName, scopedManagedProject } from './managed-instance-target.mts'
 import { assertManagedReloadCas, confirmManagedUpImage, executeManagedUp } from './managed-instance-up-execution.mts'
 import startupPolicy from './instance-startup.json' with { type: 'json' }
@@ -23,7 +23,7 @@ export type UpOptions = ManagedLaunchPrepareOptions & {
   repo?: string; expected_launch_digest?: string; expected_asset_digest?: string; expected_generation_digest?: string
   retain_runtime_env?: string[]; image_tag?: string; image_id?: string; image_fingerprint?: string; image_platform?: string
   allow_missing_env?: boolean; apply_source_mcp?: boolean; startup_progress?: boolean; evaluation_startup?: boolean
-  skip_testing_notice?: boolean; reload_manifest?: JsonMap
+  skip_testing_notice?: boolean
   plugin_release?: string; expected_plugin_profile?: string
 }
 type PreparedLaunch = Awaited<ReturnType<typeof prepareManagedInstanceLaunch>>
@@ -192,7 +192,10 @@ export async function runManagedInstanceUp(programRoot: string, dataRoot: string
     if (input.reload_manifest) await assertManagedReloadCas(platformServiceRoot(programRoot), dataRoot, input, signal)
     const launch = await prepareUp(programRoot, dataRoot, input)
     if (input.dry_run) return previewUp(programRoot, dataRoot, launch)
-    return executeManagedUp(programRoot, dataRoot, launch, descriptor!, signal, stage)
+    // 持有宿主端口分配锁时只尝试目标实例锁，避免等待前台 Compose 时阻塞其他实例。
+    const release = await acquireManagedInstanceLifecycleLock(dataRoot, launch.directory, 0, signal)
+    try { return await executeManagedUp(programRoot, dataRoot, launch, descriptor!, signal, stage) }
+    finally { release() }
   }
   if (input.dry_run) return run()
   return withManagedLaunchLocks(dataRoot, { signal, policyWait: input.analysis_workspace ? undefined : 120_000,

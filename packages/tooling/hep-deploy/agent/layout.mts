@@ -9,18 +9,12 @@ export { harnessDigest } from '../../../host/hep-assets/contracts/installed-harn
 
 export function standaloneManifestPaths(source: AgentSourceSnapshot['source']): AgentPackageManifest['source']['paths'] {
   const native = standalonePathsForSource(source)
-  if (native) {
-    const project = source.harness_runtime?.project_workspace?.path
-    return {
-      ...(project ? { workspace: `harness/${project}` } : {}), home: `harness/${native.home}`,
-      managed: `harness/${native.plugins}`, presets: `harness/${native.presets}`,
-      profileManifest: `harness/${native.profileManifest}`, profilePatch: `harness/${native.bundlePatch}`,
-      preset: `harness/${native.presets}/${source.preset}`,
-    }
-  }
+  const project = source.harness_runtime?.project_workspace?.path
   return {
-    workspace: 'harness/dsh/workspace', presets: 'harness/dsh/presets', managed: 'harness/dsh/managed',
-    profilePatch: `harness/dsh/managed/${source.patch}`, preset: `harness/dsh/presets/${source.preset}`,
+    ...(project ? { workspace: `harness/${project}` } : {}), home: `harness/${native.home}`,
+    managed: `harness/${native.plugins}`, presets: `harness/${native.presets}`,
+    profileManifest: `harness/${native.profileManifest}`, profilePatch: `harness/${native.bundlePatch}`,
+    preset: `harness/${native.presets}/${source.preset}`,
   }
 }
 

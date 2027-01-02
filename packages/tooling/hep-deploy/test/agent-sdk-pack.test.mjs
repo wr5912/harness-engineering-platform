@@ -18,8 +18,7 @@ const sdkLegacyFiles = ['prepare-verification-home.mjs', 'runtime-environment.mt
   'sdk-module-links.mts', 'sdk-runner.mts', 'sdk-task.mts']
 
 function sdkFixture(t) {
-  const f = fixture(t), harness = join(f.candidate, 'harness.yaml')
-  write(harness, readFileSync(harness, 'utf8').replace('loadable_assets:\n', 'loadable_assets:\n  profile: sdk\n'))
+  const f = fixture(t, 'amd64', 'business:alpha', { profile: 'sdk' })
   write(join(f.candidate, 'sdk/example.ts'), "import { DeepSeekHarness } from '@deepseek-ai/dsh-sdk-client'\n// 当前版本示例。\n")
   write(join(f.candidate, 'sdk/README.md'), '# 当前版本 TypeScript SDK 接入\n\n会话与调用说明由该版本维护。\n')
   const program = new URL('../../../../', import.meta.url)
@@ -137,22 +136,30 @@ test('SDK 版本修改后的示例与指南原字节进入包及来源摘要，�
 
 test('SDK 包完整承接主子角色模型投影及 Candidate 外层业务项目，不回写源资产', async t => {
   const f = sdkFixture(t), harness = join(f.candidate, 'harness.yaml')
-  write(harness, readFileSync(harness, 'utf8') + '\nmodel_bindings:\n  main: {provider: api, model: main-model}\n  presets:\n    reviewer: {provider: api, model: review-model}\nrole_instructions:\n  alpha-main: roles/main.md\n  reviewer: dsh/workspace/reviewer.md\nproject_workspace:\n  path: project\n')
-  write(join(f.candidate, 'dsh/presets/reviewer/agent.cordis.yml'), '[]\n')
+  write(harness, readFileSync(harness, 'utf8') + '\nmodel_bindings:\n  main: {provider: api, model: main-model}\n  presets:\n    reviewer: {provider: api, model: review-model}\nrole_instructions:\n  alpha-main: roles/main.md\n  reviewer: dsh-home/references/reviewer.md\nproject_workspace:\n  path: project\n')
+  const profile = join(f.candidate, 'dsh-home/profiles/sdk/cordis.patch.yml')
+  const includes = JSON.parse(readFileSync(profile, 'utf8'))
+  includes.push({ name: 'cordis:include', config: { path: './harness-bundle/presets/reviewer/agent.cordis.yml' } })
+  write(profile, JSON.stringify(includes))
+  write(join(f.candidate, 'dsh-home/profiles/sdk/harness-bundle/presets/reviewer/agent.cordis.yml'),
+    JSON.stringify([{ name: '@deepseek-ai/dsh-agent-preset', config: { id: 'reviewer' } }]))
   write(join(f.candidate, 'roles/main.md'), '# 主角色\n')
-  write(join(f.candidate, 'dsh/workspace/reviewer.md'), '# 评审角色\n')
+  write(join(f.candidate, 'dsh-home/references/reviewer.md'), '# 评审角色\n')
   write(join(f.candidate, 'project/package.json'), '{"name":"sdk-project","private":true}\n')
   write(join(f.program, 'packages/tooling/hep-deploy/platform-support/plugin/lib/model-binding-runtime.js'), 'export {}\n')
-  const sourcePreset = readFileSync(join(f.candidate, 'dsh/presets/alpha-main/agent.cordis.yml'), 'utf8')
+  const sourcePreset = readFileSync(join(f.candidate, 'dsh-home/profiles/sdk/harness-bundle/presets/alpha-main/agent.cordis.yml'), 'utf8')
   const snapshot = inspectAgentSnapshot(f.input)
   assert.ok(snapshot.files.some(file => file.path === 'assets/candidate/project/package.json'))
   assert.ok(snapshot.files.some(file => file.path === 'assets/candidate/roles/main.md'))
   const result = await packAgent(f.input), root = join(f.root, 'sdk-roles')
   zipExtract(result.archive, root)
-  assert.equal(readFileSync(join(root, 'harness/dsh/presets/alpha-main/agent.cordis.yml'), 'utf8'), sourcePreset)
+  assert.equal(readFileSync(join(root, 'harness/dsh-home/profiles/sdk/harness-bundle/presets/alpha-main/agent.cordis.yml'), 'utf8'), sourcePreset)
   assert.equal(readFileSync(join(root, 'harness/roles/main.md'), 'utf8'), '# 主角色\n')
   const compose = exportedCompose(root)
-  assert.ok(compose.services.dsh.volumes.some(volume => volume.target === '/opt/dsh-presets' && volume.source === join(root, 'state/home/standalone/presets')))
+  assert.deepEqual(compose.services.dsh.volumes.find(volume => volume.target === '/var/lib/dsh/profiles/sdk/harness-bundle'), {
+    type: 'bind', source: join(root, 'harness/dsh-home/standalone/native-bundle'),
+    target: '/var/lib/dsh/profiles/sdk/harness-bundle', read_only: true, bind: { create_host_path: false },
+  })
   assert.ok(compose.services.dsh.volumes.some(volume => volume.target === '/opt/harness-candidate' && volume.source === join(root, 'harness')))
   assert.ok(compose.services.dsh.volumes.filter(volume => volume.target.startsWith('/opt/harness-candidate')).every(volume => volume.read_only))
   assert.equal(agentCandidateDigest(f.candidate), snapshot.candidateSha256)
@@ -165,22 +172,25 @@ test('SDK 校验运行资产与 Profile，导出期间来源变化时拒绝出�
   write(harness, original.replace('profile: sdk', 'profile: other'))
   assert.throws(() => previewAgentPackage(f.input), /profile/)
   write(harness, original + '\nrole_instructions:\n  alpha-main: roles/missing.md\n')
-  assert.throws(() => previewAgentPackage(f.input), /Harness 运行资产未包含在快照中：roles\/missing\.md/)
+  write(join(f.candidate, 'roles/present.md'), '# 另一个角色\n')
+  assert.throws(() => previewAgentPackage(f.input), /roles\/missing\.md/)
   write(harness, original)
-  write(harness, original.replace('profile: sdk', 'profile: sdk\n  profile_manifest: dsh/managed/sdk-profile.package.json'))
-  write(join(f.candidate, 'dsh/managed/sdk-profile.package.json'), JSON.stringify({ dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-sdk-app', 'unhandled-bundle'] } } }))
-  assert.throws(() => previewAgentPackage(f.input), /额外或不同的 bundle/)
-  write(join(f.candidate, 'dsh/managed/sdk-profile.package.json'), JSON.stringify({ dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-sdk-app'] } } }))
-  write(harness, original)
+  const profile = join(f.candidate, 'dsh-home/profiles/sdk/package.json')
+  const originalProfile = readFileSync(profile, 'utf8')
+  const invalid = JSON.parse(originalProfile)
+  invalid.dsh.profile.bundles = ['@deepseek-ai/dsh-base', 'unhandled-bundle']
+  write(profile, JSON.stringify(invalid))
+  assert.throws(() => previewAgentPackage(f.input), /Profile|Bundle/)
+  write(profile, originalProfile)
   await assert.rejects(packAgent(f.input, { onProgress(progress) {
-    if (progress.stage === 'snapshot') write(join(f.candidate, 'dsh/workspace/AGENTS.md'), '导出时变化')
-  } }), /导出期间文件内容变化：dsh\/workspace\/AGENTS\.md/)
+    if (progress.stage === 'snapshot') write(join(f.candidate, 'dsh-home/AGENTS.md'), '导出时变化')
+  } }), /导出期间文件内容变化：dsh-home\/AGENTS\.md/)
   assert.deepEqual(readdirSync(f.out), [])
   const frozen = inspectAgentSnapshot(f.input)
   const changed = await packAgent({ ...f.input, expectedCandidateSha256: frozen.candidateSha256 })
   const copied = join(f.root, 'changed-during-export')
   zipExtract(changed.archive, copied)
-  assert.equal(readFileSync(join(copied, 'harness/dsh/workspace/AGENTS.md'), 'utf8'), '导出时变化')
+  assert.equal(readFileSync(join(copied, 'harness/dsh-home/AGENTS.md'), 'utf8'), '导出时变化')
   const source = changed.manifest.source
   assert.equal(source.candidateSha256, frozen.candidateSha256)
   assert.equal(source.harnessSha256, harnessDigest(join(copied, 'harness')))
@@ -192,7 +202,7 @@ test('SDK 校验运行资产与 Profile，导出期间来源变化时拒绝出�
   }
 })
 
-for (const location of ['roles/main.md', 'project/README.md', 'dsh/workspace/AGENTS.md', 'dsh/presets/reference.md', 'dsh/managed/alpha.patch.yml']) {
+for (const location of ['roles/main.md', 'project/README.md', 'dsh-home/AGENTS.md', 'dsh-home/profiles/sdk/harness-bundle/presets/reference.md', 'dsh-home/profiles/sdk/harness-bundle/cordis.patch.yml']) {
   test(`离线 SDK 包按实际冻结清单收集 ${location} 的参考，提供方可按原 URL 读取`, async t => {
     const f = sdkFixture(t), harness = join(f.candidate, 'harness.yaml')
     const declaration = location.startsWith('roles/') ? '\nrole_instructions:\n  alpha-main: roles/main.md\n'
@@ -200,10 +210,10 @@ for (const location of ['roles/main.md', 'project/README.md', 'dsh/workspace/AGE
     write(harness, readFileSync(harness, 'utf8') + declaration)
     const url = 'https://docs.agent-fixture.test/business-rules.md'
     write(join(f.candidate, location), location.endsWith('.yml') ? `# 业务正文\n# 任务前阅读[业务规则](${url})。\n[]\n` : `# 业务正文\n\n任务前阅读[业务规则](${url})。\n`)
-    write(join(f.candidate, 'dsh/workspace/reference.md'), '# 固定规则\n\n输出必须保留 source_revision。\n')
+    write(join(f.candidate, 'dsh-home/references/reference.md'), '# 固定规则\n\n输出必须保留 source_revision。\n')
     write(join(f.candidate, 'unselected.md'), '不属于装载资产的参考 https://docs.agent-fixture.test/unselected.md\n')
     write(join(f.program, 'packages/tooling/hep-deploy/platform-support/plugin/lib/model-binding-runtime.js'), 'export {}\n')
-    const input = { ...f.input, mode: 'offline', knowledgeSources: [{ url, path: 'dsh/workspace/reference.md' }] }
+    const input = { ...f.input, mode: 'offline', knowledgeSources: [{ url, path: 'dsh-home/references/reference.md' }] }
     const preview = previewAgentPackage(input)
     assert.deepEqual(preview.knowledge.references.filter(ref => ref.kind === 'document').map(ref => ref.url), [url])
     assert.equal(preview.knowledge.references.some(ref => ref.required), false)
@@ -211,7 +221,7 @@ for (const location of ['roles/main.md', 'project/README.md', 'dsh/workspace/AGE
     zipExtract(result.archive, root)
     assert.equal(exportRecord(f, result).knowledge.sources.length, 1)
     assert.equal(exportRecord(f, result).knowledge.references.some(ref => ref.url.endsWith('/unselected.md')), false)
-    const fetched = await createOfflineKnowledgeProvider(join(root, 'harness/dsh/workspace/knowledge/offline/index.json')).fetch({ url })
+    const fetched = await createOfflineKnowledgeProvider(join(root, 'harness/knowledge/offline/index.json')).fetch({ url })
     assert.equal(fetched.statusCode, 200)
     assert.match(fetched.body.content, /source_revision/)
     await assert.rejects(packAgent({ ...input, knowledgeSources: [{ url, path: '../outside.md' }] }), /已冻结/)

@@ -167,7 +167,7 @@ export async function apply(ctx: Context, config: BusinessRuntimeConfig): Promis
     connection.scheduleAdmission(sessionId, request, signal, requestId)
   const apiRoutes = provideBusinessRuntime(ctx, config, control, connection, managedTools, resourceServers, schedule, scheduleAuthority)
   registerBusinessRemotePolicy(ctx, control, config.binding, config.workspacePath, config.feedbackMode === true && control.isDevelopmentInstance(config.binding))
-  registerBusinessInboxChecks(ctx, control, config.binding, nativeMcp?.refresh)
+  registerBusinessInboxChecks(ctx, control, config.binding, signal => connection.confirmSessionAuthority(signal), nativeMcp?.refresh)
   if (config.compositionMcpOnly) registerCompositionMcpVisibility(ctx)
   ;(ctx as any).on('subagent/start', (info: { id: string; provider: string; local: boolean }) => {
     if (!info.local || info.provider !== 'spawn') return

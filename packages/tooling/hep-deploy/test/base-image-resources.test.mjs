@@ -116,7 +116,7 @@ test('Runtime 冷构建沿用固定基础镜像并只传递部署配置中的下
   t.after(() => { process.env = previousEnv })
   await prepareBaseImageResources(f.program, 'arm64', f.cache, { sourceDirectory: dirname(f.input.archive), offline: true })
   write(join(business, 'manifest.yaml'), 'agents:\n- {agent_id: alpha, path: agents/alpha, status: active}\n')
-  write(join(business, 'agents/alpha/harness.yaml'), 'agent: {id: alpha}\n')
+  write(join(business, 'agents/alpha/harness.yaml'), "schema_version: '3.0'\nagent: {id: alpha}\nloadable_assets: {home: dsh-home, profile: web, preset_id: alpha}\n")
   write(join(data, 'config/deployment.yaml'), `buildEnvironment:
   HEP_APT_MIRROR: http://mirrors.tuna.tsinghua.edu.cn/debian
   HEP_NPM_REGISTRY: https://registry.npmjs.org

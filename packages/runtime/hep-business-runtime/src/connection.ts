@@ -23,6 +23,7 @@ import type { NativeMcpBinding } from './native-mcp.ts'
 
 const NativeConnection: typeof import('@deepseek-ai/dsh-client-connection') = await runtimeModule('@deepseek-ai/dsh-client-connection')
 export const PRINCIPAL = 'harness-business'
+const INSTANCE_MCP_METHODS = new Set(['initialize', 'notifications/initialized', 'ping', 'tools/list'])
 export interface BusinessPrincipal { kind: 'harness-business'; context: BusinessContext }
 declare module '@deepseek-ai/dsh-typert-protocol' { interface PrincipalMap { 'harness-business': BusinessPrincipal } }
 
@@ -51,11 +52,14 @@ function mcpSessionContext(control: BusinessControl, unrestricted: boolean, sess
   return context
 }
 
-async function mcpRequestProof(request: Request, kind: 'group' | 'source', signed: boolean, secret: string | undefined, context?: BusinessContext) {
-  if (request.method !== 'POST' || !signed && kind !== 'group') return {}
+async function readMcpRpc(request: Request) {
   const body = await request.clone().text()
   if (Buffer.byteLength(body) > 64 * 1024) throw new Error('业务 MCP 请求体超过 64 KiB')
-  const rpc = JSON.parse(body)
+  return JSON.parse(body)
+}
+
+function mcpRequestProof(rpc: Awaited<ReturnType<typeof readMcpRpc>>, signed: boolean, secret: string | undefined, context?: BusinessContext) {
+  if (rpc === undefined) return {}
   let provenanceKey: Buffer | undefined
   if (!signed && rpc?.method === 'tools/call' && context?.callerModel) {
     try { provenanceKey = readBusinessSecret(secret) } catch {   }
@@ -173,12 +177,15 @@ export class BusinessConnection extends NativeConnection.HostConnectionService {
       const expected = (kind === 'group' ? platformGroupUrl : platformSourceUrl)(assetRoot, id)
       if (actual.href !== expected) throw new Error('平台 MCP 请求目标已变化')
       const unrestricted = connection.control.isUnrestrictedInstance(binding)
-      const context = mcpSessionContext(connection.control, unrestricted, sessionId)
       const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase()
       const headers = mcpHeaders(input, init)
       if (unrestricted) headers.set('authorization', `Bearer ${readMcpSharedToken(assetRoot)}`)
       const outgoing = new Request(input, { ...init, method, headers, redirect: 'error' })
-      const proof = await mcpRequestProof(outgoing, kind, !unrestricted, sharedSecretFile, context)
+      const rpc = method === 'POST' && (!unrestricted || kind === 'group') ? await readMcpRpc(outgoing) : undefined
+      // 平台按实例提供工具目录，业务操作才需要会话许可。
+      const context = !unrestricted && INSTANCE_MCP_METHODS.has(rpc?.method)
+        ? undefined : mcpSessionContext(connection.control, unrestricted, sessionId)
+      const proof = mcpRequestProof(rpc, !unrestricted, sharedSecretFile, context)
       attachMcpProof(headers, actual, method, connection.businessConfig, unrestricted, context, proof)
       return fetch(outgoing, { headers, redirect: 'error' })
     }
@@ -255,6 +262,12 @@ export class BusinessConnection extends NativeConnection.HostConnectionService {
     await this.refreshing?.catch(() => {})
     await this.refresh()
   }
+  async confirmSessionAuthority(signal: AbortSignal): Promise<void> {
+    const { binding } = this.businessConfig
+    if (this.control.isUnrestrictedInstance(binding) || this.control.isDevelopmentInstance(binding)) return
+    if (!this.control.hasCurrentSnapshot(binding.instanceId, this.control.currentRestrictionVersion())
+      || this.control.agentStatus(binding.instanceId).trust.reason === 'agent_channel_unconfirmed') await this.refreshLatest(signal)
+  }
   async refreshLatest(signal?: AbortSignal): Promise<void> {
     if (this.control.isUnrestrictedInstance(this.businessConfig.binding)) return
     const wait = async (task: Promise<void>): Promise<void> => {
@@ -265,10 +278,13 @@ export class BusinessConnection extends NativeConnection.HostConnectionService {
       try { await Promise.race([task, cancelled]) } finally { signal.removeEventListener('abort', abort) }
     }
     const previous = this.refreshing
-    if (previous) await wait(previous)
+    if (previous) await wait(previous.catch(() => {}))
     signal?.throwIfAborted()
-    const facts = this.control.exportReplicaState(this.businessConfig.binding).riskFacts
+    const { binding } = this.businessConfig
+    const facts = this.control.exportReplicaState(binding).riskFacts
     await wait(this.refresh())
+    // After expiration, the coordinator needs acknowledgment of its new lease before trusting the channel.
+    if (this.control.agentStatus(binding.instanceId).trust.reason === 'agent_channel_unconfirmed') await wait(this.refresh())
     if (facts.some(fact => !this.latestSnapshot?.riskFacts.some(known => known.id === fact.id && known.version >= fact.version))) throw new Error('控制快照未确认本次风险事实')
   }
   private async refreshOnce(): Promise<void> {

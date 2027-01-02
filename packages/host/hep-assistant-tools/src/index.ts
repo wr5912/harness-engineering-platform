@@ -5,14 +5,13 @@ import { authenticatedUser, canReadExistingManagementHistory } from '@harness-en
 import { runtimeModule } from '@harness-engineering-platform/hep-context/dsh-runtime'
 import type { PlatformComputeVariants } from '@harness-engineering-platform/hep-compute-variants'
 import { PLATFORM_DOMAINS, type PlatformDomain } from '@harness-engineering-platform/hep-web/realtime'
-import { assistantToolNames, createAssistant } from './assistant.ts'
+import { createAssistant } from './assistant.ts'
 import { createBrowserInspector } from './browser.ts'
 import { createDocumentReader } from './documents.ts'
 import { prepareAssistantHistory } from './history-cache.ts'
 import { assistantMcp } from './mcp.ts'
 import { bindNativeSessionAccess, bindNativeTerminalAccess } from './native-session.ts'
 import { bindNativeSessionDownloads } from './native-session-download.ts'
-import { bindManagementExecution } from './management-execution.ts'
 
 export const name = 'hep-assistant-tools'
 export const inject = ['platformWeb', 'platformContext', 'webServer', 'sessionController', 'sessionQuery', 'sessionPersistence', 'sessionData', 'sessions', 'tools', 'agents', 'sessionProjections', 'skills', 'attachments', 'fs']
@@ -49,7 +48,6 @@ export async function apply(ctx: Context) {
     notify: (domains, ids) => notify(domains.filter((domain): domain is PlatformDomain => PLATFORM_DOMAINS.includes(domain as PlatformDomain)), ids),
   })
   await assistant.ready
-  await bindManagementExecution(ctx, assetRoot, agent => assistant.executionTaskId(agent.session), assistantToolNames)
   const rememberHistory = await bindNativeSessionAccess(ctx, assistant)
   await bindNativeTerminalAccess(ctx, assistant)
   bindNativeSessionDownloads(ctx, assistant.nativeSessionScope)
@@ -61,14 +59,11 @@ export async function apply(ctx: Context) {
     })
   })
   modules.register(ctx, 'assistant', assistant.handler)
-  ctx.effect(() => {
-    const controller = new AbortController()
-    const work = background(ctx, 'assistant', '助手历史投影准备', async () => {
-      const summary = await prepareAssistantHistory(assetRoot, ctx, controller.signal, rememberHistory)
-      ctx.logger.info('助手历史投影准备：%o', summary)
-    }, controller.signal)
-    return async () => { controller.abort(); await work }
-  })
+  const signal = ctx.fiber.signal
+  ctx.fiber.task(() => background(ctx, 'assistant', '助手历史投影准备', async () => {
+    const summary = await prepareAssistantHistory(assetRoot, ctx, signal, rememberHistory)
+    ctx.logger.info('助手历史投影准备：%o', summary)
+  }, signal)).catch(() => ctx.logger.warn('助手历史投影任务未能报告结果'))
   assistant.registerTools(services.tools)
   ctx.effect(() => () => assistant.dispose())
   ctx.on('session/event' as any, ((session: any, event: any) => {

@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict'
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
+import fs from 'node:fs'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { syncBuiltinESMExports } from 'node:module'
+import { basename, dirname, join } from 'node:path'
 import test from 'node:test'
 import { initializeLocalAccount, initializeWorkspace, inspectWorkspace, previewWorkspace } from '../../bootstrap/workspace.ts'
 import { createBootstrapServer } from '../../bootstrap/server.mts'
+import { readBootstrapRepositoryDraft, retireBootstrapRepositoryDraft, saveBootstrapRepositoryDraft } from '../../bootstrap/repository-draft.ts'
 import { temporaryDirectory } from '../../../../../tests/support/testkit.mts'
 
 function fixture(t) {
@@ -17,6 +21,63 @@ function fixture(t) {
   })
   return { directory, root: join(directory, 'user data'), account: { username: 'basic-user', password: 'fixture-private-password' } }
 }
+
+test('文件编辑与页面发布或安装清理重叠时保留最新的磁盘配置', t => {
+  const f = fixture(t)
+  const name = 'bootstrap.repositories.json'
+  const file = join(f.directory, 'home/.config/harness-engineering-platform', name)
+  const original = { businessRepository: { url: 'https://example.invalid/original.git', baseBranch: 'main' } }
+  const external = { businessRepository: { url: 'https://example.invalid/editor.git', baseBranch: 'main' } }
+  const browser = { businessRepository: { url: 'https://example.invalid/browser.git', baseBranch: 'main' } }
+  const { revision } = saveBootstrapRepositoryDraft({ repositories: original, revision: null })
+  const move = fs.renameSync
+  let races = 0
+  const replaceAtPublication = () => {
+    execFileSync(process.execPath, ['-e', `const fs = require('node:fs')
+const file = process.argv[1], staged = file + '.file-editor'
+fs.writeFileSync(staged, process.argv[2], { flag: 'wx', mode: 0o600 })
+fs.renameSync(staged, file)`, file, JSON.stringify(external)])
+    races++
+  }
+  const beforeMove = t.mock.method(fs, 'renameSync', (source, target) => {
+    if (basename(String(source)) === name && String(target).endsWith('.pending')) replaceAtPublication()
+    return move(source, target)
+  })
+  syncBuiltinESMExports()
+  try {
+    assert.throws(() => saveBootstrapRepositoryDraft({ repositories: browser, revision }), /Git 仓库配置已变化/)
+    assert.deepEqual(JSON.parse(readFileSync(file)), external)
+    writeFileSync(file, JSON.stringify(original, null, 2) + '\n')
+    retireBootstrapRepositoryDraft(revision)
+    assert.deepEqual(JSON.parse(readFileSync(file)), external)
+    assert.equal(races, 2)
+  } finally {
+    beforeMove.mock.restore()
+    syncBuiltinESMExports()
+  }
+  move(file, file + '.pending')
+  assert.equal(readBootstrapRepositoryDraft().repositories.businessRepository.url, external.businessRepository.url)
+  assert.equal(existsSync(file + '.pending'), false)
+})
+
+test('文件编辑器使用同一配置锁时，页面拒绝并行写入', { timeout: 10_000 }, async t => {
+  const f = fixture(t)
+  const path = join(f.directory, 'home/.config/harness-engineering-platform/bootstrap.repositories.json')
+  const settings = { repositoryUrl: 'https://example.invalid/a.git' }
+  const next = { repositoryUrl: 'https://example.invalid/b.git' }
+  const { revision } = saveBootstrapRepositoryDraft({ repositories: settings, revision: null })
+  const editor = spawn('flock', [path + '.lock', process.execPath, '-e', `const fs = require('node:fs')
+process.stdout.write('ready\\n')
+process.stdin.once('data', () => fs.writeFileSync(process.argv[1], process.argv[2]))
+`, path, JSON.stringify(next)], { stdio: ['pipe', 'pipe', 'inherit'] })
+  const exited = once(editor, 'close')
+  t.after(() => { if (editor.exitCode === null) editor.stdin.end('收尾') })
+  await once(editor.stdout, 'data')
+  assert.throws(() => saveBootstrapRepositoryDraft({ repositories: settings, revision }), /Git 仓库配置正在保存/)
+  editor.stdin.end('提交')
+  assert.deepEqual(await exited, [0, null])
+  assert.equal(readBootstrapRepositoryDraft().repositories.repositoryUrl, next.repositoryUrl)
+})
 
 test('共用账号初始化保留有效文件，拒绝损坏内容和指向外部的链接', t => {
   const f = fixture(t), file = join(f.root, '.hep/state/credentials/admin.json')
@@ -88,7 +149,7 @@ test('新工作区预览无写入，初始化保持空业务并可复用账号�
   assert.equal(readFileSync(accountFile, 'utf8'), duplicate)
 })
 
-test('迁移后的 MCP 根扩展可直接启动，旧组合目录仍能读取且不生成第二份', async t => {
+test('当前 MCP 根扩展可直接启动，旧组合目录在初始化写入前被拒绝', async t => {
   const f = fixture(t)
   await initializeWorkspace({ action: 'new', root: f.root })
   const workspace = JSON.parse(readFileSync(join(f.root, 'workspace.json')))
@@ -99,10 +160,13 @@ test('迁移后的 MCP 根扩展可直接启动，旧组合目录仍能读取且
   writeFileSync(join(f.root, 'workspace.json'), JSON.stringify(workspace))
   assert.equal((await inspectWorkspace(f.root)).ready, true)
   rmSync(join(f.root, 'mcp/compositions.json'))
-  writeFileSync(join(f.root, 'config/mcp-compositions.json'), JSON.stringify({ schema_version: '1.0', compositions: [] }))
-  assert.equal((await inspectWorkspace(f.root)).ready, true)
-  await initializeWorkspace({ action: 'existing', root: f.root })
+  const previous = join(f.root, 'config/mcp-compositions.json')
+  const history = JSON.stringify({ schema_version: '1.0', compositions: [] })
+  writeFileSync(previous, history)
+  assert.equal((await inspectWorkspace(f.root)).ready, false)
+  await assert.rejects(initializeWorkspace({ action: 'existing', root: f.root }), /已有文件无效|已退役/)
   assert.equal(existsSync(join(f.root, 'mcp/compositions.json')), false)
+  assert.equal(readFileSync(previous, 'utf8'), history)
 })
 
 test('已有非Git数据预览git init且保留文件，损坏身份不得静默覆盖', async t => {
@@ -163,6 +227,34 @@ test('克隆预览支持 HTTP GitLab 地址并沿用已有 Git 认证', async t 
   await assert.rejects(() => previewWorkspace({ action: 'clone', root: f.root, repositoryUrl: 'http://user:private-value@gitlab.example.invalid/data.git' }), error => /仓库地址/.test(error.message) && !error.message.includes('private-value'))
 })
 
+test('离线新装的 Git 配置由同一草稿确认，外部改动要求重新读取', async t => {
+  const f = fixture(t), resultFile = join(f.directory, 'offline-repositories.json')
+  const app = await createBootstrapServer({ root: f.root, host: '127.0.0.1', port: 0, token: 'fixture-install',
+    resultFile, programRoot: '/unused', installationRepositories: true })
+  t.after(() => app.close())
+  const authorized = await fetch(app.url + '?bootstrap=fixture-install', { redirect: 'manual' })
+  assert.equal(authorized.status, 303)
+  const cookie = authorized.headers.get('set-cookie').split(';')[0]
+  const headers = { cookie, 'content-type': 'application/json', origin: new URL(app.url).origin }
+  const post = (path, input) => fetch(app.url + 'bootstrap/' + path, { method: 'POST', headers, body: JSON.stringify(input) })
+  const state = () => fetch(app.url + 'bootstrap/status', { headers: { cookie } }).then(response => response.json())
+  const browserDraft = { businessRepository: { url: 'https://example.invalid/agents.git', baseBranch: 'main' } }
+  assert.equal((await post('repositories', { repositories: browserDraft, revision: null })).status, 200)
+  const browserRevision = (await state()).repositoryDraftRevision
+  const draftPath = join(process.env.XDG_CONFIG_HOME, 'harness-engineering-platform/bootstrap.repositories.json')
+  const fileDraft = { ...browserDraft, businessPluginRepository: { url: 'https://example.invalid/plugins.git', baseBranch: 'main' } }
+  writeFileSync(draftPath, JSON.stringify(fileDraft))
+  assert.equal((await post('apply', { repositoryDraftRevision: browserRevision })).status, 409)
+  assert.equal(existsSync(resultFile), false)
+  assert.equal(existsSync(f.root), false)
+  const observed = await state()
+  assert.deepEqual(observed.businessPluginRepository, fileDraft.businessPluginRepository)
+  assert.equal((await post('apply', { repositoryDraftRevision: observed.repositoryDraftRevision })).status, 200)
+  assert.deepEqual(JSON.parse(readFileSync(resultFile, 'utf8')), { root: f.root, repositoryDraftRevision: observed.repositoryDraftRevision })
+  assert.deepEqual(JSON.parse(readFileSync(draftPath, 'utf8')), fileDraft)
+  assert.equal(existsSync(f.root), false)
+})
+
 test('初始化HTTP要求一次性入口和同源写，prepare失败可重试且成功交接实际根', async t => {
   const f = fixture(t), home = join(f.directory, 'home'), oldHome = process.env.HOME
   process.env.HOME = home
@@ -180,6 +272,25 @@ test('初始化HTTP要求一次性入口和同源写，prepare失败可重试且
   assert.equal(authorized.status, 303)
   const cookie = authorized.headers.get('set-cookie').split(';')[0]
   const headers = { cookie, 'content-type': 'application/json', origin: new URL(app.url).origin }
+  const draftPath = join(process.env.XDG_CONFIG_HOME, 'harness-engineering-platform/bootstrap.repositories.json')
+  const draftEndpoint = app.url + 'bootstrap/repositories'
+  const initialDraft = { repositories: { repositoryUrl: 'http://gitlab.example.invalid/ai-soc/data.git' }, revision: null }
+  const blockedDraft = await fetch(draftEndpoint, { method: 'POST', headers: { ...headers, origin: 'http://elsewhere.invalid' }, body: JSON.stringify(initialDraft) })
+  assert.equal(blockedDraft.status, 403)
+  assert.equal(existsSync(draftPath), false)
+  const saved = await fetch(draftEndpoint, { method: 'POST', headers, body: JSON.stringify(initialDraft) })
+  assert.equal(saved.status, 200)
+  const { repositoryDraftRevision } = await saved.json()
+  assert.equal(statSync(draftPath).mode & 0o777, 0o600)
+  const edited = { repositoryUrl: 'http://gitlab.example.invalid:8080/another/data.git' }
+  writeFileSync(draftPath, JSON.stringify(edited))
+  const observed = await (await fetch(app.url + 'bootstrap/status', { headers: { cookie } })).json()
+  assert.equal(observed.repositoryUrl, edited.repositoryUrl)
+  assert.notEqual(observed.repositoryDraftRevision, repositoryDraftRevision)
+  const staleDraft = await fetch(draftEndpoint, { method: 'POST', headers, body: JSON.stringify({ ...initialDraft, revision: repositoryDraftRevision }) })
+  assert.equal(staleDraft.status, 400)
+  assert.match((await staleDraft.json()).error, /重新读取状态/)
+  assert.deepEqual(JSON.parse(readFileSync(draftPath, 'utf8')), edited)
   const input = { action: 'new', root: f.root, previewRevision: (await previewWorkspace({ action: 'new', root: f.root })).revision }
   const denied = await fetch(app.url + 'bootstrap/apply', { method: 'POST', headers: { ...headers, origin: 'http://elsewhere.invalid' }, body: JSON.stringify(input) })
   assert.equal(denied.status, 403)
@@ -192,6 +303,7 @@ test('初始化HTTP要求一次性入口和同源写，prepare失败可重试且
   const failure = await fetch(app.url + 'bootstrap/apply', { method: 'POST', headers, body: JSON.stringify(input) })
   assert.equal(failure.status, 400)
   assert.equal((await failure.json()).error, 'fixture prepare failure')
+  assert.deepEqual(JSON.parse(readFileSync(draftPath, 'utf8')), edited)
   const file = join(f.root, '.hep/state/credentials/admin.json')
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).accounts, [
     { username: 'admin', role: 'admin' }, { username: 'superadmin', role: 'superadmin' },
@@ -206,6 +318,7 @@ test('初始化HTTP要求一次性入口和同源写，prepare失败可重试且
   const success = await fetch(app.url + 'bootstrap/apply', { method: 'POST', headers, body: JSON.stringify({ action: 'existing', root: f.root, previewRevision: (await previewWorkspace({ action: 'existing', root: f.root })).revision }) })
   assert.equal(success.status, 200)
   assert.equal((await success.json()).normalUrl, '/review/')
+  assert.equal(existsSync(draftPath), false)
   assert.deepEqual(JSON.parse(readFileSync(resultFile, 'utf8')), { root: f.root })
   assert.deepEqual(JSON.parse(readFileSync(join(home, '.config/harness-engineering-platform/workspace.json'), 'utf8')), { assetRoot: f.root })
   assert.equal(attempts, 2)

@@ -1,4 +1,4 @@
-import { defaultProgramRoot, instanceStateRoot, platformServiceRoot, resolveWorkspaceLocation, workspaceLocalPath } from '../../host/hep-context/contracts/paths.ts'
+import { defaultProgramRoot, instanceStateRoot, isHepLabRoot, platformServiceRoot, workspaceLocalPath } from '../../host/hep-context/contracts/paths.ts'
 import { ensurePublicationParent, writeMigrationFile } from '../../host/hep-context/contracts/migration-file.ts'
 import { dshSourceLockPath, readDshSourceLock } from '../../host/hep-context/contracts/source-lock.ts'
 import { readStrictJson } from '../../host/hep-context/contracts/strict-json.ts'
@@ -13,15 +13,17 @@ import { run } from './fsutil.mts'
 import { createHash, randomUUID } from 'node:crypto'
 import type { Arch } from './manifest.mts'
 import { listInstanceRegistrationEntries, listInstanceRegistrations, postgresInstanceRegistry } from '@harness-engineering-platform/hep-persistence-postgres/instance-registration'
-import { acquireManagedInstanceLock, confirmInheritedManagedInstanceLock } from '../../runtime/hep-business-runtime/adapter/managed-instance-host-lock.mts'
+import { acquireManagedInstanceMutationLock, confirmInheritedManagedInstanceLock } from '../../runtime/hep-business-runtime/adapter/managed-instance-host-lock.mts'
 import { runtimeRoleLabel } from '../../runtime/hep-business-runtime/adapter/runtime-role.mts'
 import type { RuntimeRole } from '../../runtime/hep-business-runtime/adapter/runtime-role.mts'
 import { redactText } from '../../../packages/host/hep-context/contracts/redaction.ts'
 import { composeProcessEnvironment } from '../../host/hep-context/contracts/docker-process-environment.ts'
-import { readRuntimeImage } from '../../runtime/hep-business-runtime/adapter/runtime-image-inspection.mts'
-import { IMAGE_LABEL_KEY } from '../../runtime/hep-business-runtime/adapter/source-contract.mts'
+import { imageFingerprintLabel, readRuntimeImage, selectedWorkspaceImage, workspaceRuntimeImageProblem } from '../../runtime/hep-business-runtime/adapter/runtime-image-inspection.mts'
 import { loadSwitchTarget, readSwitchReceipt, switchLockedRuntimeInstance,
   type SwitchOperations, type SwitchPrevious, type SwitchRequest } from '../../runtime/hep-business-runtime/adapter/managed-instance-switch.mts'
+import { dockerReferenceError, dockerReferenceOperation, holdRuntimeImageReference, maintainStaleRuntimeReferences, referencePrefix,
+  referenceTagPrefix, withRuntimeImageLock } from './runtime-image-references.mts'
+import { mentionsImage, releaseAndRunReferences } from './gc-references.mts'
 
 export interface RuntimeImageRecord {
   id: string
@@ -122,25 +124,13 @@ function readState(dataRoot: string, environment: string, strictRegistry = false
 }
 const execute = promisify(execFile)
 const imageIdPattern = /^sha256:[a-f0-9]{64}$/
-const imageFingerprintLabel = 'org.harness-engineering-platform.dsh.image-build-fingerprint'
 const missingDockerImage = /^(?:Error response from daemon:[ \t]*|Error:[ \t]*)?No such (?:image|object)(?::[^\r\n]*)?$/i
 
 type ReadinessSelection = { reference: string; target_platform: string; fingerprint?: string; workspaceDefault?: boolean; imageId?: string }
 
-function workspaceReadinessSelection(dataRoot: string): ReadinessSelection | undefined {
-  try {
-    // 只读探针不触发 readState 中的历史来源记录迁移。
-    const registry = JSON.parse(readFileSync(statePath(dataRoot), 'utf8')) as Partial<RuntimeImageState> | null
-    const selected = registry?.selected
-    if (!selected) return undefined
-    const imageId = typeof selected.id === 'string' && selected.id || undefined
-    const tag = typeof selected.tag === 'string' && selected.tag || undefined
-    const reference = imageId ?? tag
-    if (!reference) return undefined
-    return { reference, target_platform: `linux/${selected.arch ?? 'None'}`, fingerprint: selected.fingerprint, workspaceDefault: true, imageId }
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.warn(redactText(`Runtime 镜像默认登记不可用，沿用来源默认镜像：${(error as Error).message}`))
-  }
+function workspaceReadinessSelection(programRoot: string, dataRoot: string): ReadinessSelection | undefined {
+  const { workspace_default, image_id, platform, build_fingerprint } = selectedWorkspaceImage(dataRoot, programRoot)
+  if (workspace_default) return { reference: image_id, target_platform: platform, fingerprint: build_fingerprint, workspaceDefault: true, imageId: image_id }
 }
 
 async function defaultReadinessSelection(programRoot: string, targetPlatform: string, signal: AbortSignal): Promise<ReadinessSelection> {
@@ -168,14 +158,12 @@ function readinessFailure(error: unknown, expired: boolean): RuntimeImageReadine
   return { state: 'unavailable', message: `无法读取默认镜像信息：${detail.slice(-400)}` }
 }
 
-function observeReadiness(image: ImageInfo, selection: ReadinessSelection, hostPlatform: string): RuntimeImageReadiness {
+function observeReadiness(image: ImageInfo, selection: ReadinessSelection): RuntimeImageReadiness {
   const platform = `${image.os ?? 'None'}/${image.arch ?? 'None'}`
   const validId = imageIdPattern.test(image.id)
-  if (selection.workspaceDefault && (!validId || image.id !== selection.imageId)) {
-    return { state: 'unavailable', message: '平台默认 Runtime 镜像 ID 不符，请重新登记。' }
-  }
-  if (selection.workspaceDefault && platform !== hostPlatform) {
-    return { state: 'unavailable', message: `平台默认 Runtime 镜像架构不符：要求 ${hostPlatform}，实际 ${platform}。` }
+  if (selection.workspaceDefault) {
+    const issue = workspaceRuntimeImageProblem(image, { id: selection.imageId, platform: selection.target_platform, fingerprint: selection.fingerprint })
+    if (issue) return { state: 'unavailable', message: issue }
   }
   const actualFingerprint = image.labels?.[imageFingerprintLabel]
   const warnings: string[] = []
@@ -198,53 +186,14 @@ export async function runtimeImageReadiness(programRoot: string, dataRoot: strin
   let result: RuntimeImageReadiness
   try {
     const hostPlatform = `linux/${nativeRuntimeArch()}`
-    selection = workspaceReadinessSelection(dataRoot) ?? await defaultReadinessSelection(programRoot, hostPlatform, probe)
-    result = observeReadiness(await readRuntimeImage(selection.reference, probe), selection, hostPlatform)
+    selection = workspaceReadinessSelection(programRoot, dataRoot) ?? await defaultReadinessSelection(programRoot, hostPlatform, probe)
+    result = observeReadiness(await readRuntimeImage(selection.reference, probe), selection)
   } catch (error) {
     signal?.throwIfAborted()
     result = readinessFailure(error, timeout.aborted)
   }
   return selection ? { ...result, reference: redactText(selection.reference).slice(-512),
     target_platform: redactText(selection.target_platform).slice(-512) } : result
-}
-
-const referenceTagPrefix = 'hep-runtime-reference:'
-const referencePrefix = (dataRoot: string) => referenceTagPrefix + createHash('sha256').update(resolveWorkspaceLocation(dataRoot)).digest('hex').slice(0, 20) + '-'
-const dockerReferenceOperation = (...args: string[]) => execute('docker', ['image', ...args], { timeout: 300_000, maxBuffer: 64 * 1024 * 1024 })
-const holdRuntimeImageReference = (prefix: string, id: string) => dockerReferenceOperation('tag', id, prefix + id.slice(7))
-
-function dockerReferenceError(error: unknown) {
-  const failure = error as { stderr?: string; message?: string }
-  return redactText(failure.stderr?.trim() || failure.message || 'Docker 未返回具体原因').slice(-400)
-}
-
-async function maintainStaleRuntimeReferences(prefix: string, references: Set<string>, warnings: string[]) {
-  let stdout: string
-  try { ({ stdout } = await dockerReferenceOperation('ls', '--all', '--no-trunc', '--format', '{{json .}}')) }
-  catch (error) { warnings.push(`Docker 镜像引用目录不可读：${dockerReferenceError(error)}`); return }
-  let stale: Array<{ id: string; tag: string }>
-  try {
-    stale = stdout.split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line) as { Repository?: string; Tag?: string; ID?: string })
-      .map(row => ({ id: row.ID, tag: `${row.Repository}:${row.Tag}` }))
-      .filter(row => row.tag.startsWith(prefix) && !references.has(`sha256:${row.tag.slice(prefix.length)}`))
-      .map(row => {
-        const id = `sha256:${row.tag.slice(prefix.length)}`
-        if (!imageIdPattern.test(id) || id !== row.id) throw new Error('Docker 工作区引用与镜像 ID 不一致，保留现有引用。')
-        return { id, tag: row.tag }
-      })
-  } catch { warnings.push('Docker 镜像引用目录包含无效记录，保留现有引用。'); return }
-  for (const { id, tag } of stale) {
-    try {
-      await dockerReferenceOperation('tag', id, `hep-runtime-cache:${id.slice(7)}`)
-      await dockerReferenceOperation('rm', tag)
-    } catch { warnings.push(`工作区旧引用尚未解除：${tag}`) }
-  }
-}
-
-async function withRuntimeImageLock<T>(action: () => Promise<T>, signal = new AbortController().signal): Promise<T> {
-  const release = await acquireManagedInstanceLock(120_000, signal)
-  try { return await action() }
-  finally { release() }
 }
 
 async function synchronizeLockedRuntimeImageReferences(programRoot: string, dataRoot: string, environment: string) {
@@ -296,13 +245,6 @@ function expected(programRoot: string, arch: Arch) {
     return { tag: '', fingerprint: '', source: undefined, warnings: [`Runtime 来源信息无法读取：${error instanceof Error ? error.message : error}`] }
   }
 }
-function runtimeImageWarnings(info: ImageInfo, identity: { tag: string; fingerprint: string; warnings?: string[] }, arch: Arch): string[] {
-  return [
-    ...(identity.warnings ?? []),
-    ...verifyImageInfo(info, { arch, fingerprint: identity.fingerprint }),
-    ...(!identity.tag || info.repoTags?.includes(identity.tag) ? [] : [`镜像标签不符：期望 ${identity.tag}，实际 ${info.repoTags?.join('、') || '缺失'}`]),
-  ]
-}
 export function nativeRuntimeArch(): Arch {
   if (process.platform !== 'linux' || !['x64', 'arm64'].includes(process.arch)) throw new Error('Runtime 平台须使用 Linux amd64 或 arm64')
   return process.arch === 'arm64' ? 'arm64' : 'amd64'
@@ -339,7 +281,7 @@ function exportAvailable(dataRoot: string, image: RuntimeImageRecord, arch: Arch
 function runtimeImageCandidate(info: ImageInfo, arch: Arch, state: RuntimeImageState, dataRoot: string,
   identity: ReturnType<typeof expected>) {
   const fingerprint = info.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint']
-  const { warnings, source } = verification(info, identity, arch, state)
+  const { warnings, source } = verification(info, identity, arch, state, dataRoot)
   const displayTag = info.repoTags?.includes(identity.tag) ? identity.tag : visibleTags(info)[0]
   const compatibility = state.verifiedById?.[info.id]?.compatibility ?? (state.selected?.id === info.id ? state.selected.compatibility : undefined)
   const shared = !Object.hasOwn(info.labels ?? {}, runtimeRoleLabel)
@@ -374,7 +316,7 @@ export function inspectRuntimeImage(programRoot: string, dataRoot: string, targe
   const retained = evidenceFile ? retainProof(programRoot, dataRoot, info, arch, environment, evidenceFile) : undefined
   const expectedIdentity = expected(programRoot, arch)
   const state = readState(dataRoot, environment)
-  const checked = verification(info, expectedIdentity, arch, state)
+  const checked = verification(info, expectedIdentity, arch, state, dataRoot)
   const warnings = [...checked.warnings, ...(retained?.warnings ?? [])]
   const displayTag = info.repoTags?.includes(expectedIdentity.tag) ? expectedIdentity.tag : visibleTags(info)[0]
   return { schemaVersion: 1, environment, image: { ...record(info, arch, info.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'], displayTag),
@@ -382,13 +324,20 @@ export function inspectRuntimeImage(programRoot: string, dataRoot: string, targe
     compatibility: state.verifiedById?.[info.id]?.compatibility ?? (state.selected?.id === info.id ? state.selected.compatibility : undefined) } }
 }
 /** 来源证据绑定实际 Image ID，而非当前源码或可移动标签；旧标准版本可独立保留。 */
-function verification(info: ImageInfo, identity: { tag: string; fingerprint: string; source?: RuntimeImageRecord['source']; warnings?: string[] }, arch: Arch, state: RuntimeImageState) {
+function verification(info: ImageInfo, identity: ReturnType<typeof expected>, arch: Arch, state: RuntimeImageState, dataRoot: string) {
   const fingerprint = info.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint']
   const proof = state.verifiedById?.[info.id]
   if (proof?.source && proof.fingerprint === fingerprint && proof.arch === info.arch) {
     return { warnings: verifyImageInfo(info, { arch, fingerprint: proof.fingerprint }), source: proof.source }
   }
-  const warnings = runtimeImageWarnings(info, identity, arch)
+  const warnings = [...identity.warnings, ...verifyImageInfo(info, { arch, fingerprint: identity.fingerprint })]
+  if (!warnings.length && !info.repoTags?.includes(identity.tag)) {
+    // 按 Image ID 交付的离线归档不需要保留构建标签。
+    try { platformRuntimeArchive(dataRoot, { id: info.id, arch, fingerprint: identity.fingerprint }) }
+    catch (error) {
+      warnings.push(`镜像标签不符：期望 ${identity.tag}，实际 ${info.repoTags?.join('、') || '缺失'}；原始归档无法核验：${redactText((error as Error).message)}`)
+    }
+  }
   return { warnings, source: warnings.length ? undefined : identity.source }
 }
 function readBuildEvidence(evidenceFile: string, dataRoot: string, info: ImageInfo, fingerprint?: string): RuntimeImageRecord['source'] {
@@ -420,7 +369,7 @@ function retainProof(programRoot: string, dataRoot: string, info: ImageInfo, arc
     warnings.push(...verifyImageInfo(info, { arch, fingerprint }))
     if (!/^sha256:[a-f0-9]{64}$/.test(fingerprint ?? '')) warnings.push('标准 Runtime 构建指纹缺失或无效')
   } else {
-    const checked = verification(info, identity, arch, state)
+    const checked = verification(info, identity, arch, state, dataRoot)
     warnings.push(...checked.warnings)
     source = checked.source
   }
@@ -492,10 +441,12 @@ async function applyRuntimeImageSelection(programRoot: string, dataRoot: string,
   const warnings = registrationWarnings(info, arch, state, dataRoot)
   if (arch !== nativeRuntimeArch()) warnings.push(`默认架构须与平台一致：${nativeRuntimeArch()}`)
   if (warnings.length) throw new Error(redactText(warnings.join('；')))
+  const fingerprint = info.labels?.[imageFingerprintLabel]
+  if (!fingerprint || !imageIdPattern.test(fingerprint)) throw new Error('默认 Runtime 镜像缺少有效的构建指纹。')
   const sharedProblems = verifySharedRuntimeImage(info, { arch })
   if (sharedProblems.length) throw new Error(redactText(sharedProblems.join('；')))
   const identity = expected(programRoot, arch)
-  const checked = verification(info, identity, arch, state)
+  const checked = verification(info, identity, arch, state, dataRoot)
   const compatibility = runtimeImageCompatibility(programRoot, info)
   try { await holdRuntimeImageReference(referencePrefix(dataRoot), info.id) }
   catch (error) {
@@ -504,7 +455,7 @@ async function applyRuntimeImageSelection(programRoot: string, dataRoot: string,
     console.warn(detail)
   }
   const selected = writeRuntimeImageSelection(dataRoot, environment, {
-    ...record(info, arch, info.labels?.[imageFingerprintLabel] || '', visibleTags(info)[0] || info.id), ...checked, compatibility,
+    ...record(info, arch, fingerprint, visibleTags(info)[0] || info.id), ...checked, compatibility,
   })
   const references = await synchronizeLockedRuntimeImageReferences(programRoot, dataRoot, environment)
   return { info, selected, reportedWarnings: checked.warnings, referenceWarnings: references.warnings }
@@ -597,11 +548,21 @@ async function isPrunedImageAbsent(imageId: string): Promise<boolean> {
   return false
 }
 
-async function releasePrunedImageTags(imageId: string) {
+function referencedByReleaseOrRun(info: ImageInfo, references: string[]) {
+  return mentionsImage(references, info.id, info.repoTags, info.repoDigests)
+}
+
+async function runtimePruneReferences(programRoot: string, dataRoot: string, warnings: string[]) {
+  const parent = dirname(resolve(programRoot))
+  try { return await releaseAndRunReferences(programRoot, dataRoot, isHepLabRoot(parent) ? parent : undefined) }
+  catch (error) { warnings.push(`发布回退或 Run 引用无法读取：${dockerReferenceError(error)}`); return [] }
+}
+
+async function releasePrunedImageTags(imageId: string, references: string[]) {
   const image = await inspectPruneImage(imageId)
   if (image.id !== imageId) throw new Error('清理候选镜像 ID 已变化')
   const tags = removableImageTags(image.repoTags)
-  if (tags.some(tag => tag.startsWith(referenceTagPrefix))) return false
+  if (tags.some(tag => tag.startsWith(referenceTagPrefix)) || referencedByReleaseOrRun(image, references)) return false
   const temporary = 'hep-runtime-prune:' + randomUUID().replaceAll('-', '')
   await dockerReferenceOperation('tag', imageId, temporary)
   for (const tag of [...tags, temporary]) {
@@ -616,6 +577,8 @@ async function pruneLockedRuntimeImages(programRoot: string, dataRoot: string, e
   const synchronized = await synchronizeLockedRuntimeImageReferences(programRoot, dataRoot, environment)
   const result: RuntimeImagePruneResult = { deleted: [], failed: [] }
   if (synchronized.warnings.length) return { ...synchronized, ...result }
+  const references = await runtimePruneReferences(programRoot, dataRoot, synchronized.warnings)
+  if (synchronized.warnings.length) return { ...synchronized, ...result }
   const protectedIds = new Set([...synchronized.protected_image_ids, ...containerImageReferences()])
   for (const { id } of candidates) {
     if (protectedIds.has(id)) continue
@@ -624,7 +587,7 @@ async function pruneLockedRuntimeImages(programRoot: string, dataRoot: string, e
       const proof = join(proofDirectory(dataRoot), id.slice(7) + '.json')
       const record = JSON.parse(readFileSync(proof, 'utf8'))
       if (record?.id !== id || !record.source) throw new Error('候选缺少本工作区 proof')
-      if (await releasePrunedImageTags(id)) {
+      if (await releasePrunedImageTags(id, references)) {
         result.deleted.push(id)
         rmSync(proof, { force: true })
       } else protectedIds.add(id)
@@ -633,30 +596,36 @@ async function pruneLockedRuntimeImages(programRoot: string, dataRoot: string, e
   return { ...result, protected_image_ids: [...protectedIds].sort(), warnings: synchronized.warnings }
 }
 
+function localImagesForPrune() {
+  const images = new Map<string, ImageInfo>()
+  for (const line of run('docker', ['image', 'ls', '--all', '--no-trunc', '--format', '{{json .}}']).split('\n').filter(Boolean)) {
+    const row = JSON.parse(line), target = row.ID || (row.Repository && row.Tag ? `${row.Repository}:${row.Tag}` : '')
+    if (!target || images.has(target)) continue
+    const info = inspectImage(target)
+    images.set(info.id, info)
+  }
+  return [...images.values()]
+}
+
 export async function pruneRuntimeImages(dataRoot: string, environment = 'lab', dryRun = true, imageIds?: string[], programRoot = defaultProgramRoot()) {
   if (imageIds !== undefined && (!Array.isArray(imageIds) || imageIds.some(id => typeof id !== 'string' || !imageIdPattern.test(id)))) throw new Error('image_ids 必须是完整 immutable image ID 数组')
   const requested = imageIds === undefined ? undefined : new Set(imageIds)
   const state = readState(dataRoot, environment)
   const warnings: string[] = []
   const protectedIds = await protectedRegistrationImages(programRoot, dataRoot, state, warnings)
+  const references = await runtimePruneReferences(programRoot, dataRoot, warnings)
   // Docker 是运行/已停止容器的引用事实源；不能只看当前数据工作区。
   for (const id of containerImageReferences()) protectedIds.add(id)
-  const candidates: RuntimeImageRecord[] = [], seen = new Set<string>()
   const ownReference = referencePrefix(dataRoot)
-  const workspaceReferences: Array<{ image_id: string; reference: string }> = []
-  for (const line of run('docker', ['image', 'ls', '--all', '--no-trunc', '--format', '{{json .}}']).split('\n').filter(Boolean)) {
-    const row = JSON.parse(line), target = row.ID || (row.Repository && row.Tag ? `${row.Repository}:${row.Tag}` : '')
-    if (!target) continue
-    const info = inspectImage(target)
-    if (seen.has(info.id)) continue
-    seen.add(info.id)
-    for (const tag of info.repoTags ?? []) if (tag.startsWith(referenceTagPrefix) && !tag.startsWith(ownReference)) {
-      protectedIds.add(info.id); workspaceReferences.push({ image_id: info.id, reference: tag })
-    }
-    if (!state.verifiedById?.[info.id]?.source || protectedIds.has(info.id)) continue
-    if (requested && !requested.has(info.id)) continue
-    candidates.push(record(info, archOf(info.arch), info.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint']))
-  }
+  const images = localImagesForPrune()
+  const workspaceReferences = images.flatMap(({ id, repoTags }) => (repoTags ?? [])
+    .filter(tag => tag.startsWith(referenceTagPrefix) && !tag.startsWith(ownReference))
+    .map(reference => ({ image_id: id, reference })))
+  for (const { image_id } of workspaceReferences) protectedIds.add(image_id)
+  for (const info of images.filter(image => referencedByReleaseOrRun(image, references))) protectedIds.add(info.id)
+  const candidates = images
+    .filter(({ id }) => state.verifiedById?.[id]?.source && !protectedIds.has(id) && (!requested || requested.has(id)))
+    .map(info => record(info, archOf(info.arch), info.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint']))
   let deleted: string[] = [], failed: Array<{ id: string; error: string }> = []
   if (!dryRun && !warnings.length) {
     const result = await withRuntimeImageLock(() => pruneLockedRuntimeImages(programRoot, dataRoot, environment, candidates))
@@ -688,7 +657,7 @@ function validateSwitchImage({ program, signal, warnings }: SwitchValidation, me
   if (errors.length) throw new Error(redactText(errors.join('；')))
   const role = metadata.labels?.[runtimeRoleLabel] ?? null
   if (nativeMcp && role !== null && role !== 'standalone') throw new Error('原生 MCP 分组须使用支持本地服务的共享标准 Runtime。')
-  const fingerprint = metadata.labels?.[IMAGE_LABEL_KEY] ?? ''
+  const fingerprint = metadata.labels?.[imageFingerprintLabel] ?? ''
   const platform = `${metadata.os}/${metadata.arch}`
   warnings.push(...verifyImageInfo(metadata, { fingerprint: request.fingerprint }))
   if (request.platform && request.platform !== platform) warnings.push(`镜像平台记录不同（期望 ${request.platform}，实际 ${platform}），继续执行。`)
@@ -729,7 +698,7 @@ function runtimeSwitchOperations(program: string, dataRoot: string, environment:
       if (!id) throw new Error('实例缺少前一镜像记录')
       const actual = await readSwitchImage(id, signal)
       if (!imageIdPattern.test(actual.id) || !actual.arch || !actual.os) throw new Error('实例前一镜像记录不完整')
-      return { id: actual.id, platform: `${actual.os}/${actual.arch}`, fingerprint: actual.labels?.[IMAGE_LABEL_KEY] }
+      return { id: actual.id, platform: `${actual.os}/${actual.arch}`, fingerprint: actual.labels?.[imageFingerprintLabel] }
     },
     hold: async id => {
       try {
@@ -752,9 +721,18 @@ function readSwitchImage(id: string, signal: AbortSignal) {
   return readRuntimeImage(id, AbortSignal.any([signal, AbortSignal.timeout(300_000)]))
 }
 
+async function withRuntimeInstanceLock<T>(dataRoot: string, name: string, action: (instance: string, signal: AbortSignal) => Promise<T>,
+  signal = new AbortController().signal) {
+  const instance = instanceNameOf(name)
+  const directory = join(instanceStateRoot(resolve(dataRoot)), instance)
+  const release = await acquireManagedInstanceMutationLock(dataRoot, directory, 120_000, signal)
+  try { return await action(instance, signal) }
+  finally { release() }
+}
+
 export function applyManagedRuntimeSwitch(program: string, dataRoot: string, name: string, request: SwitchRequest, signal: AbortSignal) {
-  return withRuntimeImageLock(async () => {
-    const target = await loadSwitchTarget(program, dataRoot, instanceNameOf(name), signal)
+  return withRuntimeInstanceLock(dataRoot, name, async (instance, signal) => {
+    const target = await loadSwitchTarget(program, dataRoot, instance, signal)
     if (!imageIdPattern.test(request.id)) throw new Error('Runtime 镜像缺少有效的不可变 Image ID')
     const metadata = await readSwitchImage(request.id, signal)
     const warnings: string[] = []
@@ -772,9 +750,9 @@ async function updateRuntimeInstanceLocked(program: string, dataRoot: string, na
   const arch = nativeRuntimeArch()
   const problems = verifyImageInfo(targetInfo, { id: target.id, arch })
   if (problems.length) throw new Error(problems.join('；'))
-  const checked = verification(targetInfo, expected(program, arch), arch, readState(dataRoot, environment, false, false))
+  const checked = verification(targetInfo, expected(program, arch), arch, readState(dataRoot, environment, false, false), dataRoot)
   const warnings = [...checked.warnings]
-  const choice = record(targetInfo, arch, targetInfo.labels?.[IMAGE_LABEL_KEY],
+  const choice = record(targetInfo, arch, targetInfo.labels?.[imageFingerprintLabel],
     target.tag && targetInfo.repoTags?.includes(target.tag) ? target.tag : visibleTags(targetInfo)[0])
   let retained: RuntimeImageRecord | undefined
   const retain = dryRun ? undefined : () => { retained = retainProof(program, dataRoot, targetInfo, arch, environment) }
@@ -788,17 +766,17 @@ async function updateRuntimeInstanceLocked(program: string, dataRoot: string, na
     warning: 'Runtime 镜像切换使用当前实例工作树；若来源 dirty 或登记漂移，仅记录 warning' }
 }
 export function updateRuntimeInstance(program: string, dataRoot: string, name: string, target: RuntimeImageRecord, environment = 'lab', dryRun = false) {
-  return withRuntimeImageLock(() => updateRuntimeInstanceLocked(program, dataRoot, instanceNameOf(name), target, environment, dryRun, new AbortController().signal))
+  return withRuntimeInstanceLock(dataRoot, name, (instance, signal) =>
+    updateRuntimeInstanceLocked(program, dataRoot, instance, target, environment, dryRun, signal))
 }
 export function rollbackRuntimeInstance(program: string, dataRoot: string, name: string, environment = 'lab') {
-  return withRuntimeImageLock(async () => {
-    name = instanceNameOf(name)
-    let previous = readState(dataRoot, environment, false, false).previousByInstance[name]
-    const saved = readSwitchReceipt(join(instanceStateRoot(resolve(dataRoot)), name))
+  return withRuntimeInstanceLock(dataRoot, name, async (instance, signal) => {
+    let previous = readState(dataRoot, environment, false, false).previousByInstance[instance]
+    const saved = readSwitchReceipt(join(instanceStateRoot(resolve(dataRoot)), instance))
     if (saved?.previous?.image_id && (['switching', 'recovering', 'recovery_required', 'updated'].includes(saved.status) || !previous?.id)) {
       previous = recordedPrevious(saved.previous) as RuntimeImageRecord
     }
-    if (!previous?.id) throw new Error(`实例 ${name} 没有可回退的 Runtime 镜像记录`)
-    return updateRuntimeInstanceLocked(program, dataRoot, name, previous, environment, false, new AbortController().signal)
+    if (!previous?.id) throw new Error(`实例 ${instance} 没有可回退的 Runtime 镜像记录`)
+    return updateRuntimeInstanceLocked(program, dataRoot, instance, previous, environment, false, signal)
   })
 }

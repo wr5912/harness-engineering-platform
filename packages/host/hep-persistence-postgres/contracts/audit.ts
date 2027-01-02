@@ -1,20 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { lstatSync, readFileSync } from 'node:fs'
 import { hostname } from 'node:os'
-import { isDeepStrictEqual } from 'node:util'
 import { workspaceIdentity } from '../../hep-context/contracts/workspace.ts'
-import { workspaceLocalPath } from '../../hep-context/contracts/paths.ts'
 import { createStore, readDatabaseUrl, sql } from './postgres-store.ts'
-import { auditClockFormat, backupActivationKey, backupDigest, readCutoverTarget, reject } from './cutover-evidence.ts'
+import { auditClockFormat, backupActivationKey } from './cutover-evidence.ts'
 
 export { auditClockFormat, backupActivationKey } from './cutover-evidence.ts'
 
 type AuditStore = ReturnType<typeof createStore>
-type LegacyEvent = { id: string; at: string; action: string; outcome: string; subjectId?: string; requestId?: string }
-type ImportedEvent = {
-  id: string; at: Date; actor: string; action: string; object_kind: string; object_id: string
-  request_id: string | null; outcome: string; legacy: unknown
-}
 type AuditEvent = {
   actor: string
   action: string
@@ -24,8 +16,6 @@ type AuditEvent = {
   requestId?: string
   detail?: Record<string, string | number | boolean | readonly string[] | null>
 }
-type AuditCutover = { program: string; archive: string }
-
 export function appendAuditEvent(db: AuditStore, workspaceId: string, event: AuditEvent) {
   const detail = JSON.stringify({ ...event.detail, workspaceId })
   return sql`insert into hep.audit_events (id, actor, action, object_kind, object_id, request_id, outcome, detail)
@@ -88,152 +78,29 @@ export function listWorkspaceAudit(root: string, urlFile: string, limit = 100) {
   return workspaceAudit(root, urlFile, async (db, workspace, registered) => {
     const { rows } = await sql`select id, at, actor, action, object_kind, object_id, request_id, outcome
       from hep.audit_events
-      where detail->>'workspaceId' = ${workspace}
-        or (${registered} and object_kind = 'mcp_service' and action in ('mcp_contract_accepted', 'compatible_catalog_update')
-          and jsonb_typeof(detail) = 'object' and not (detail ? 'workspaceId')
-          and split_part(object_id, ':', 1) = ${workspace} and object_id ~ '^[^:]+:[A-Za-z0-9_-]{1,64}$')
+      where ${auditScope(workspace, registered)}
       order by at desc, id desc limit ${limit}`.execute(db)
     return rows
   })
 }
 
-function validLegacyEvent(value: unknown): value is LegacyEvent {
-  if (!value || typeof value !== 'object') return false
-  const event = value as Partial<LegacyEvent>
-  return typeof event.id === 'string' && /^[A-Za-z0-9_:-]{1,128}$/.test(event.id)
-    && typeof event.at === 'string' && Number.isFinite(Date.parse(event.at))
-    && typeof event.action === 'string' && event.action.length > 0
-    && typeof event.outcome === 'string' && event.outcome.length > 0
-    && (event.subjectId === undefined || typeof event.subjectId === 'string')
-    && (event.requestId === undefined || typeof event.requestId === 'string')
+function auditScope(workspace: string, registered: boolean) {
+  return sql`detail->>'workspaceId' = ${workspace}
+    or (${registered} and object_kind = 'mcp_service' and action in ('mcp_contract_accepted', 'compatible_catalog_update')
+      and jsonb_typeof(detail) = 'object' and not (detail ? 'workspaceId')
+      and split_part(object_id, ':', 1) = ${workspace} and object_id ~ '^[^:]+:[A-Za-z0-9_-]{1,64}$')`
 }
 
-export function legacyEventKey(workspace: string, event: string) {
+export function permissionAuditEventKey(workspace: string, event: string) {
   return createHash('sha256').update(workspace + '\0' + event).digest('hex')
 }
 
-function legacyAudit(root: string) {
-  const path = workspaceLocalPath(root, 'business-control', 'state.json')
-  let bytes: Buffer | undefined
-  try {
-    const directories = [workspaceLocalPath(root), workspaceLocalPath(root, 'business-control')]
-    if (!directories.every(directory => lstatSync(directory).isDirectory())) throw new Error('旧审计源目录必须位于当前工作区')
-    if (!lstatSync(path).isFile()) throw new Error('旧审计源必须是普通文件')
-    bytes = readFileSync(path)
-  } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
-  const input: unknown = bytes ? JSON.parse(bytes.toString('utf8')).events : []
-  if (!Array.isArray(input)) throw new Error('旧审计源缺少事件列表')
-  const known = new Set<string>(), events: LegacyEvent[] = [], issues: number[] = []
-  input.forEach((event, index) => {
-    if (!validLegacyEvent(event) || known.has(event.id)) {
-      issues.push(index)
-      return
-    }
-    known.add(event.id)
-    events.push(event)
-  })
-  return { workspace_id: workspaceIdentity(root).id, source_digest: createHash('sha256').update(bytes ?? '').digest('hex'),
-    present: bytes !== undefined, events, issues }
-}
-
-export function planAuditImport(root: string) {
-  const { workspace_id, source_digest, events, issues } = legacyAudit(root)
-  return { workspace_id, source_digest, issues, count: events.length }
-}
-
-function matchesImportedEvent(workspace: string, row: ImportedEvent): boolean {
-  const event = row.legacy
-  return validLegacyEvent(event) && row.id === legacyEventKey(workspace, event.id)
-    && row.object_kind === 'business-control' && row.object_id === event.id
-    && row.at.getTime() === Date.parse(event.at) && row.actor === (event.subjectId ?? 'legacy-coordinator')
-    && row.action === event.action && row.outcome === event.outcome && row.request_id === (event.requestId ?? null)
-}
-
-function auditSourceCheck(root: string, workspace: string, digest: string, rows: ImportedEvent[]) {
-  try {
-    const source = legacyAudit(root)
-    if (!source.present) return { state: 'absent' } as const
-    if (source.issues.length) return { state: 'invalid' } as const
-    const recorded = new Map(rows.map(row => [row.id, row.legacy]))
-    const differences = source.events.filter(event => !isDeepStrictEqual(event, recorded.get(legacyEventKey(workspace, event.id)))).length
-    // 导入回执固定原始文件摘要。接管后以完整审计事件核对仍留存的旧源。
-    if (source.source_digest !== digest && (source.events.length !== rows.length || differences > 0)) {
-      return { state: 'changed' } as const
-    }
-    return { state: 'matched', differences } as const
-  } catch {
-    return { state: 'invalid' } as const
-  }
-}
-
 export function reconcileAudit(root: string, urlFile: string) {
-  return workspaceAudit(root, urlFile, async (db, workspace) => {
-    const issues: { code: string; reason: string; count?: number }[] = []
-    const { rows: [receipt] } = await sql<{ source_digest: string; row_count: number; active: boolean }>`
-      select source_digest, row_count, activated_at is not null as active from hep.domain_imports
-      where workspace_id = ${workspace} and domain = 'audit'`.execute(db)
-    if (!receipt) return { workspace_id: workspace, active: false, imported_count: 0, database_count: 0, issues }
-    if (!receipt.active) issues.push({ code: 'audit_not_activated', reason: '审计导入回执尚未激活' })
-    const { rows } = await sql<ImportedEvent>`
-      select id, at, actor, action, object_kind, object_id, request_id, outcome, detail->'legacy' as legacy
-      from hep.audit_events where detail->>'workspaceId' = ${workspace} and detail ? 'legacy'`.execute(db)
-    if (rows.length !== receipt.row_count) issues.push({ code: 'audit_count_mismatch', reason: '已导入审计数量与回执不一致' })
-    const invalid = rows.filter(row => !matchesImportedEvent(workspace, row)).length
-    if (invalid) issues.push({ code: 'audit_event_mismatch', reason: '已导入审计与原始记录不一致', count: invalid })
-    const legacy = auditSourceCheck(root, workspace, receipt.source_digest, rows)
-    if (legacy.state === 'changed') issues.push({ code: 'audit_source_changed', reason: '仍留存的旧审计源与导入摘要不一致' })
-    if (legacy.state === 'invalid') issues.push({ code: 'audit_source_invalid', reason: '仍留存的旧审计源无法校验' })
-    if (legacy.state === 'matched' && legacy.differences) {
-      issues.push({ code: 'audit_source_event_mismatch', reason: '数据库审计内容与旧审计源不一致', count: legacy.differences })
-    }
-    return { workspace_id: workspace, active: receipt.active, source_digest: receipt.source_digest,
-      imported_count: receipt.row_count, database_count: rows.length, legacy_source: legacy.state, issues }
-  })
-}
-
-async function auditCutoverBackup(db: AuditStore, root: string, workspace: string, expectedDigest: string,
-  cutover: AuditCutover, replay: boolean) {
-  const sha256 = backupDigest(cutover.archive)
-  const { rows: [previous] } = replay ? await sql<{ sha256: string; audit_id: string }>`select
-      detail->>'backup_sha256' as sha256, detail->>'backup_audit_id' as audit_id
-      from hep.audit_events where detail->>'workspaceId' = ${workspace} and actor = 'local-operator'
-        and action = 'cutover' and object_kind = 'audit-domain' and object_id = ${expectedDigest}
-        and outcome = 'imported-and-activated' and detail ? 'backup_audit_id'
-      order by at desc, id desc limit 1`.execute(db) : { rows: [] }
-  if (replay && !previous) reject('cutover_audit_already_imported', '审计域已存在旧导入回执，请使用 hep data reconcile audit 核对')
-  if (previous && previous.sha256 !== sha256) reject('cutover_backup_changed', '审计域重试需要原备份')
-  const target = await readCutoverTarget(db, workspaceIdentity(root), 'audit', cutover.program, sha256,
-    { replay, backupAuditId: previous?.audit_id })
-  return { backup_sha256: sha256, backup_audit_id: target.backup_audit_id }
-}
-
-export async function importAudit(root: string, urlFile: string, expectedDigest: string, cutover?: AuditCutover) {
-  return workspaceAudit(root, urlFile, async (db, workspace) => {
-    const owner = await sql`select 1 from hep.workspaces where id = ${workspace} for share`.execute(db)
-    if (!owner.rows.length) throw new Error('先登记当前 PostgreSQL 工作区')
-    const lock = 'hep:import:audit:' + workspace
-    await sql`select pg_advisory_xact_lock(hashtextextended(${lock}, 0))`.execute(db)
-    const old = (await sql<{ digest: string; count: number }>`select source_digest as digest, row_count as count
-      from hep.domain_imports where workspace_id = ${workspace} and domain = 'audit'`.execute(db)).rows[0]
-    if (old && old.digest !== expectedDigest) throw new Error('审计域已有不同来源的迁移回执')
-    const binding = cutover && await auditCutoverBackup(db, root, workspace, expectedDigest, cutover, Boolean(old))
-    const input = legacyAudit(root)
-    if (input.issues.length || (input.source_digest !== expectedDigest && !(binding && old && !input.present))) {
-      throw new Error('旧审计摘要已变化或事件无效，请重新预览')
-    }
-    if (old) return { status: 'unchanged', count: old.count, source_digest: expectedDigest, ...binding }
-    for (const event of input.events) {
-      const key = legacyEventKey(workspace, event.id)
-      await sql`insert into hep.audit_events (id, at, actor, action, object_kind, object_id, request_id, outcome, detail)
-        values (${key}, ${event.at}::timestamptz, ${event.subjectId ?? 'legacy-coordinator'}, ${event.action}, 'business-control',
-          ${event.id}, ${event.requestId ?? null}, ${event.outcome}, ${JSON.stringify({ workspaceId: workspace, legacy: event })}::jsonb)`
-        .execute(db)
-    }
-    if (legacyAudit(root).source_digest !== expectedDigest) throw new Error('审计导入期间来源变化，事务已取消')
-    await sql`insert into hep.domain_imports (workspace_id, domain, source_digest, row_count, activated_at)
-      values (${workspace}, 'audit', ${expectedDigest}, ${input.events.length}, now())`.execute(db)
-    if (binding) await appendAuditEvent(db, workspace, { actor: 'local-operator', action: 'cutover', objectKind: 'audit-domain',
-      objectId: expectedDigest, outcome: 'imported-and-activated', detail: { count: input.events.length, ...binding } })
-    return { status: 'imported', count: input.events.length, source_digest: expectedDigest, ...binding }
+  return workspaceAudit(root, urlFile, async (db, workspace, registered) => {
+    const { rows: [summary] } = await sql<{ active: boolean; database_count: number }>`select
+      exists(select 1 from hep.domain_imports where workspace_id = ${workspace}
+        and domain = 'audit' and activated_at is not null) as active,
+      count(*)::int as database_count from hep.audit_events where ${auditScope(workspace, registered)}`.execute(db)
+    return { workspace_id: workspace, ...summary, issues: [] }
   })
 }

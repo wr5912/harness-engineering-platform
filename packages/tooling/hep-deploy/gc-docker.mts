@@ -3,18 +3,20 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { composeProcessEnvironment } from '../../host/hep-context/contracts/docker-process-environment.ts'
 import { instanceStateRoot } from '@harness-engineering-platform/hep-context/paths'
-import { mentions } from './gc-references.mts'
+import { mentions, mentionsImage } from './gc-references.mts'
+import { referenceTagPrefix } from './runtime-image-references.mts'
 
 const owner = 'io.hep.workspace'
 const instance = 'io.hep.instance'
 const day = 86_400_000
 type Labels = Record<string, string> | null
-type Container = { id: string; name: string; created: string; finished: string; labels: Labels; state: string }
+type Container = { id: string; name: string; created: string; finished: string; labels: Labels; state: string;
+  image: string; networkMode: string; networks: Record<string, { NetworkID?: string }> | null }
 type Volume = { id: string; created: string; labels: Labels }
 type Network = { id: string; name: string; created: string; labels: Labels; endpoints: Record<string, unknown> | null }
 type Image = { id: string; created: string; labels: Labels; tags: string[] | null; digests: string[] | null }
-type ContainerReferences = { image: string; networkMode: string; networks: Record<string, { NetworkID?: string }> | null }
 export type DockerCandidate = { kind: 'container' | 'volume' | 'network' | 'image'; id: string; created: string; reason: string }
+type RetainedDocker = Pick<DockerCandidate, 'kind' | 'id' | 'reason'> & { workspace: string | null; name?: string; tags?: string[] }
 type DockerPlan = { workspace: string; dataRoot: string; registrations: Set<string>; references: string[]; now: number }
 
 function docker(args: string[]) {
@@ -22,19 +24,17 @@ function docker(args: string[]) {
 }
 
 const lines = (value: string) => value.split('\n').filter(Boolean)
-function inspect<T>(kind: DockerCandidate['kind'], workspace: string, format: string) {
-  const ids = [...new Set(lines(docker([kind, 'ls', '--quiet', '--filter', `label=${owner}=${workspace}`,
-    ...(kind === 'container' || kind === 'image' ? ['--all', '--no-trunc'] : [])]))) ]
+function inspect<T>(kind: DockerCandidate['kind'], format: string, workspace?: string) {
+  const ids = [...new Set(lines(docker([kind, 'ls', '--quiet', ...(workspace ? ['--filter', `label=${owner}=${workspace}`] : []),
+    ...(kind === 'container' || kind === 'image' ? ['--all', '--no-trunc'] : [])])))]
   const results: T[] = []
   for (let i = 0; i < ids.length; i += 64) {
-    results.push(...lines(docker([kind, 'inspect', '--format', format, ...ids.slice(i, i + 64)])).map(line => JSON.parse(line) as T))
+    const batch = ids.slice(i, i + 64)
+    const rows = lines(docker([kind, 'inspect', '--format', format, ...batch])).map(line => JSON.parse(line) as T)
+    if (rows.length !== batch.length) throw Error(`Docker ${kind} 清单读取不完整`)
+    results.push(...rows)
   }
   return results
-}
-
-function eligible(row: { created: string; labels: Labels }, target: DockerPlan, age: number) {
-  return row.labels?.[owner] === target.workspace && row.labels['io.hep.component'] !== 'postgres'
-    && row.labels['io.hep.pin'] !== 'true' && Date.parse(row.created) < target.now - age
 }
 
 function ownedTemporary(row: { labels: Labels }, target: DockerPlan) {
@@ -48,53 +48,85 @@ function record(kind: DockerCandidate['kind'], row: { id: string; created: strin
   return { kind, id: row.id, created: row.created, reason }
 }
 
-function containerReferences() {
+function containerReferences(containers: Container[]) {
   // 已停止的容器可能没有活动端点，但仍保留网络配置。
-  const ids = [...new Set(lines(docker(['container', 'ls', '--all', '--quiet', '--no-trunc'])))]
   const used = { images: new Set<string>(), networkIds: new Set<string>(), networkNames: new Set<string>(), networkModes: new Set<string>() }
-  const format = '{"image":{{json .Image}},"networkMode":{{json .HostConfig.NetworkMode}},"networks":{{json .NetworkSettings.Networks}}}'
-  for (let i = 0; i < ids.length; i += 64) {
-    for (const line of lines(docker(['container', 'inspect', '--format', format, ...ids.slice(i, i + 64)]))) {
-      const row = JSON.parse(line) as ContainerReferences
-      used.images.add(row.image)
-      if (row.networkMode) used.networkModes.add(row.networkMode)
-      for (const [name, settings] of Object.entries(row.networks ?? {})) {
-        used.networkNames.add(name)
-        if (settings?.NetworkID) used.networkIds.add(settings.NetworkID)
-      }
+  for (const { image, networkMode, networks } of containers) {
+    used.images.add(image)
+    if (networkMode) used.networkModes.add(networkMode)
+    for (const [name, settings] of Object.entries(networks ?? {})) {
+      used.networkNames.add(name)
+      if (settings?.NetworkID) used.networkIds.add(settings.NetworkID)
     }
   }
   return used
 }
 
-export function planDocker(target: DockerPlan): DockerCandidate[] {
-  const containers = inspect<Container>('container', target.workspace,
-    '{"id":{{json .Id}},"name":{{json .Name}},"created":{{json .Created}},"finished":{{json .State.FinishedAt}},"labels":{{json .Config.Labels}},"state":{{json .State.Status}}}')
-    .filter(row => eligible(row, target, day) && ownedTemporary(row, target) && ['exited', 'dead', 'created'].includes(row.state)
-      && (row.state === 'created' || Date.parse(row.finished) < target.now - day)
-      && !mentions(target.references, [row.id, row.name.replace(/^\//, ''), row.labels?.[instance] ?? '']))
-  const volumes = inspect<Volume>('volume', target.workspace,
-    '{"id":{{json .Name}},"created":{{json .CreatedAt}},"labels":{{json .Labels}}}')
-    .filter(row => eligible(row, target, day) && ownedTemporary(row, target) && row.labels?.['io.hep.retention'] === 'ephemeral'
+function retentionReason(row: { created: string; labels: Labels }, target: DockerPlan, age: number) {
+  if (!row.labels?.[owner]) return '未登记工作区归属'
+  if (row.labels[owner] !== target.workspace) return '属于其他工作区'
+  if (row.labels['io.hep.component'] === 'postgres') return 'PostgreSQL 数据资源'
+  if (row.labels['io.hep.pin'] === 'true') return '已标记保留'
+  if (!(Date.parse(row.created) < target.now - age)) return '创建时间无法核实或尚在保留期内'
+}
+
+function containerRetention(row: Container, target: DockerPlan) {
+  const reason = retentionReason(row, target, day)
+  if (reason) return reason
+  if (!['exited', 'dead', 'created'].includes(row.state)) return '容器仍在运行或状态未终止'
+  if (row.state !== 'created' && !(Date.parse(row.finished) < target.now - day)) return '退出时间无法核实或尚在保留期内'
+  if (!ownedTemporary(row, target)) return '实例仍有登记或工作目录，或资源未标记为临时'
+  if (mentions(target.references, [row.id, row.name.replace(/^\//, ''), row.labels?.[instance] ?? ''])) return '仍被登记、回退或 Run 引用'
+}
+
+function imageRetention(row: Image, target: DockerPlan, used: Set<string>) {
+  if (used.has(row.id)) return '仍被运行或已停止的容器引用'
+  if (row.tags?.some(tag => tag.startsWith(referenceTagPrefix))) return '仍有 Runtime 工作区引用标签'
+  if (mentionsImage(target.references, row.id, row.tags ?? [], row.digests ?? [])) {
+    return '仍被登记、版本锁、回退或 Run 引用'
+  }
+  return retentionReason(row, target, 7 * day)
+}
+
+export function planDocker(target: DockerPlan) {
+  const containers = inspect<Container>('container',
+    '{"id":{{json .Id}},"name":{{json .Name}},"created":{{json .Created}},"finished":{{json .State.FinishedAt}},"labels":{{json (index .Config "Labels")}},'
+      + '"state":{{json .State.Status}},"image":{{json .Image}},"networkMode":{{json .HostConfig.NetworkMode}},"networks":{{json .NetworkSettings.Networks}}}')
+  if (containers.some(row => !row.id || !row.image || !row.name)) throw Error('Docker 容器及镜像引用读取不完整')
+  const volumes = inspect<Volume>('volume',
+    '{"id":{{json .Name}},"created":{{json .CreatedAt}},"labels":{{json .Labels}}}', target.workspace)
+    .filter(row => !retentionReason(row, target, day) && ownedTemporary(row, target) && row.labels?.['io.hep.retention'] === 'ephemeral'
       && !mentions(target.references, [row.id]) && !docker(['ps', '-aq', '--filter', `volume=${row.id}`]))
-  const networks = inspect<Network>('network', target.workspace,
-    '{"id":{{json .Id}},"name":{{json .Name}},"created":{{json .Created}},"labels":{{json .Labels}},"endpoints":{{json .Containers}}}')
-    .filter(row => eligible(row, target, day) && ownedTemporary(row, target) && row.labels?.['io.hep.retention'] === 'ephemeral'
+  const networks = inspect<Network>('network',
+    '{"id":{{json .Id}},"name":{{json .Name}},"created":{{json .Created}},"labels":{{json .Labels}},"endpoints":{{json .Containers}}}', target.workspace)
+    .filter(row => !retentionReason(row, target, day) && ownedTemporary(row, target) && row.labels?.['io.hep.retention'] === 'ephemeral'
       && !Object.keys(row.endpoints ?? {}).length && !mentions(target.references, [row.id, row.name]))
-  const images = inspect<Image>('image', target.workspace,
-    '{"id":{{json .Id}},"created":{{json .Created}},"labels":{{json .Config.Labels}},"tags":{{json .RepoTags}},"digests":{{json .RepoDigests}}}')
-  const used = images.length || networks.length ? containerReferences() : undefined
-  return [
-    ...containers.map(row => record('container', row, '未运行超过一天且无活动实例登记的工作区容器')),
+  const images = inspect<Image>('image',
+    '{"id":{{json .Id}},"created":{{json (index . "Created")}},"labels":{{with index . "Config"}}{{json (index . "Labels")}}{{else}}null{{end}},'
+      + '"tags":{{json (index . "RepoTags")}},"digests":{{json (index . "RepoDigests")}}}')
+  const used = containerReferences(containers)
+  const retained: RetainedDocker[] = []
+  const eligibleContainers = containers.filter(row => {
+    const reason = containerRetention(row, target)
+    if (!reason) return true
+    retained.push({ kind: 'container', id: row.id, name: row.name, workspace: row.labels?.[owner] ?? null, reason })
+    return false
+  })
+  const eligibleImages = images.filter(row => {
+    const reason = imageRetention(row, target, used.images)
+    if (!reason) return true
+    retained.push({ kind: 'image', id: row.id, tags: row.tags ?? [], workspace: row.labels?.[owner] ?? null, reason })
+    return false
+  })
+  const candidates = [
+    ...eligibleContainers.map(row => record('container', row, '未运行超过一天且无活动实例登记的工作区容器')),
     ...volumes.map(row => record('volume', row, '无容器挂载且超过一天的工作区临时卷')),
-    ...networks.filter(row => !used?.networkIds.has(row.id) && !used?.networkNames.has(row.name)
-      && !used?.networkModes.has(row.id) && !used?.networkModes.has(row.name))
+    ...networks.filter(row => !used.networkIds.has(row.id) && !used.networkNames.has(row.name)
+      && !used.networkModes.has(row.id) && !used.networkModes.has(row.name))
       .map(row => record('network', row, '无容器引用且超过一天的工作区临时网络')),
-    ...images.filter(row => eligible(row, target, 7 * day) && !used?.images.has(row.id)
-      && !row.tags?.some(tag => tag.startsWith('hep-runtime-reference:'))
-      && !mentions(target.references, [row.id, row.id.replace(/^sha256:/, ''), ...row.tags ?? [], ...row.digests ?? []]))
-      .map(row => record('image', row, '超过七天且没有容器、锁或 Run 引用的工作区镜像')),
+    ...eligibleImages.map(row => record('image', row, '超过七天且没有容器、锁或 Run 引用的工作区镜像')),
   ]
+  return { candidates, retained }
 }
 
 export function removeDocker(candidate: DockerCandidate, workspace: string) {

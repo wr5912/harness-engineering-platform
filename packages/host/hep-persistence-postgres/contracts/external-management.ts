@@ -1,7 +1,7 @@
 import { appendAuditEvent } from './audit.ts'
 import { useExternalBusinessAuthority } from './business-authority-scope.ts'
 import { readExternalAudit, writeExternalAudit, type ExternalAuditQuery, type ExternalAuditRecord } from './external-audit.ts'
-import type { ExternalRuntimeRegistration, ManagementReceipt } from './external-management-archive.ts'
+import type { ExternalRuntimeRegistration, ManagementReceipt } from './external-management-records.ts'
 import { sql, type createStore } from './postgres-store.ts'
 
 type Store = ReturnType<typeof createStore>
@@ -23,10 +23,10 @@ function useManagement<T>(root: string, url: string, action: (db: Store, workspa
     const { rows: [receipt] } = await sql<{ external_management_imported: boolean; external_audit_imported: boolean }>`select external_management_imported, external_audit_imported
       from hep.domain_imports where workspace_id = ${workspace.id} and domain = 'business-control'`.execute(db)
     if (!receipt?.external_management_imported) {
-      throw Object.assign(new Error('外接管理状态和回执尚未迁移'), { code: 'external_management_migration_required' })
+      throw Object.assign(new Error('当前工作区的外接管理 PostgreSQL 权威尚未启用'), { code: 'external_management_migration_required' })
     }
     if (!receipt.external_audit_imported) {
-      throw Object.assign(new Error('外接审计归档尚未迁移'), { code: 'external_audit_migration_required' })
+      throw Object.assign(new Error('当前工作区的外接审计 PostgreSQL 权威尚未启用'), { code: 'external_audit_migration_required' })
     }
     return action(db, workspace.id)
   })

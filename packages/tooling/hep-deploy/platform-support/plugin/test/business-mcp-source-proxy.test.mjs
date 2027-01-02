@@ -121,7 +121,7 @@ async function fixture(t, options = {}) {
     }] }] : [] }
   let store = new manager.McpConfigStore(manager.platformMcpConfigurationScope(root), () => {})
   const save = (servers = { source: { apiKey: fixtureState.credential } }) => {
-    writeConvertedMcpFixture(join(root, 'config/mcp-manager.json'), platformConfig, { schemaVersion: 1, sharedToken: token, servers })
+    writeConvertedMcpFixture(join(root, 'mcp/manager.json'), platformConfig, { schemaVersion: 1, sharedToken: token, servers })
     store.prepareRuntimeCatalog()
   }
   save()
@@ -283,7 +283,7 @@ test('业务客户端读取含平台虚拟编排成员的登记，仍能调用�
   }
   start()
   assert.ok(warnings.some(message => message.includes('missing-source')))
-  rmSync(join(f.root, 'config/mcp-manager.json'))
+  rmSync(join(f.root, 'mcp/manager.json'))
   rmSync(join(f.root, '.hep/state/mcp/cache/host/manager.json'))
   const missing = start()
   assert.throws(() => missing.platformMcp.servers.get(), /MCP 数据配置.*不存在/)
@@ -401,7 +401,7 @@ test('两个来源各自的发布凭据可调用固定上游，不能跨源或�
   assert.deepEqual(f.calls.map(item => [item.origin, item.credential]), [[f.sourceOrigin, true], [f.otherSource, true]])
   assert.equal((await request('groups/public-sample/v2', f.token)).status, 200)
 
-  const file = readFileSync(join(f.root, 'config/mcp-manager.json'), 'utf8')
+  const file = readFileSync(join(f.root, 'mcp/manager.json'), 'utf8')
   const runtime = readFileSync(join(f.root, '.hep/state/mcp/cache/host/manager.json'), 'utf8')
   for (const document of [file, runtime]) assert.ok(!document.includes(digest(first)) && !document.includes(first))
   f.projectSourceGrants({ other: digest(second) })

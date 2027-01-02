@@ -88,13 +88,13 @@ export async function verifyExternalInvocations(adminFile, appFile) {
       await sql`insert into hep.business_control_archive (workspace_id, row_kind, legacy_id, legacy_instance_name, payload)
         values (${workspace}, ${kind}, ${payload.id}, ${scope.instanceId}, ${JSON.stringify(payload)}::jsonb)`.execute(db)
     }
-    assert.deepEqual(await sessionBinding(archived.id), archived)
-    const old = await existing(legacy.id)
-    assert.deepEqual(old, legacy)
-    assert.equal(Object.hasOwn(old, 'operation'), false)
-    assert.deepEqual(await call({ ...prompt, requestId: legacy.id, requestDigest: legacy.digest, sessionId: archived.id,
-      input: '历史天气', conversationDigest: undefined }, noDispatch),
-    { requestId: legacy.id, stage: 'accepted', sessionId: archived.id, upstreamSessionId: archived.nativeId })
+    assert.equal(await sessionBinding(archived.id), undefined)
+    assert.equal(await existing(legacy.id), undefined)
+    await assert.rejects(call({ ...prompt, requestId: legacy.id, requestDigest: legacy.digest, sessionId: archived.id,
+      input: '历史天气', conversationDigest: undefined }, noDispatch), { code: 'session_forbidden' })
+    const retained = await sql`select payload from hep.business_control_archive
+      where workspace_id = ${workspace} order by row_kind desc`.execute(db)
+    assert.deepEqual(retained.rows.map(row => row.payload), [archived, legacy])
   } finally {
     await db.destroy()
     rmSync(root, { recursive: true, force: true })

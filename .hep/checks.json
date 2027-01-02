@@ -42,6 +42,7 @@
   ],
   "test_suites": {
     "test-unit": [
+      "scripts/test/suite-files.test.mts",
       "scripts/check/migration-rule.test.mts",
       "scripts/check/plugin-catalog.test.mts",
       "scripts/check/plugin-sources.test.mts",
@@ -73,7 +74,8 @@
       "../harness-engineering-platform-data/mcp/extensions/security-operations/tests/evaluation-source.test.mjs",
       "../harness-engineering-platform-data/mcp/extensions/security-operations/tests/inspection-{completion,frozen-bundle,provenance,scope-rules-baseline,soc-contract}.offline.test.mjs",
       "../harness-engineering-platform-data/mcp/extensions/security-operations/tests/native-lifecycle.test.mjs",
-      "../harness-engineering-platform-data/mcp/shared/threat-judgement/tests/published.test.mjs"
+      "../harness-engineering-platform-data/mcp/shared/threat-judgement/tests/published.test.mjs",
+      "../harness-engineering-platform-data/mcp/shared/threat-judgement/tests/skill-compatibility.test.mjs"
     ],
     "test-composition-runtime": [
       "tests/platform/hep-mcp/mcp-composition-version.test.mjs",
@@ -81,9 +83,11 @@
       "packages/host/hep-mcp/tests/mcp-lfx-worker.test.mts",
       "../harness-engineering-platform-data/mcp/tests/asset-discovery/discovery-graph.test.mts",
       "../harness-engineering-platform-data/mcp/tests/asset-discovery/discovery-native.offline.test.mjs",
-      "../harness-engineering-platform-data/mcp/extensions/security-operations/tests/policy-response.test.mjs",
+      "../harness-engineering-platform-data/mcp/extensions/security-operations/tests/emergency-response.test.mjs",
       "../harness-engineering-platform-data/mcp/extensions/security-operations/tests/test.mjs",
-      "../harness-engineering-platform-data/mcp/shared/threat-judgement/tests/{published,incident}.test.mjs"
+      "../harness-engineering-platform-data/mcp/shared/threat-judgement/tests/published.test.mjs",
+      "../harness-engineering-platform-data/mcp/shared/threat-judgement/tests/incident.test.mjs",
+      "../harness-engineering-platform-data/mcp/shared/threat-judgement/tests/terminal.test.mjs"
     ],
     "test-report-browser": [
       "../harness-engineering-platform-data/mcp/extensions/security-operations/tests/inspection-report-browser.offline.test.mjs"

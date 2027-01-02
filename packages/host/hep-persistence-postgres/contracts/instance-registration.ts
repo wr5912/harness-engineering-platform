@@ -1,7 +1,7 @@
 import { readFile, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { loadEnvironment } from '../../hep-context/contracts/environment.ts'
+import { requireInstalledPostgresConfiguration } from '../../hep-context/contracts/environment.ts'
 import { instanceStateRoot } from '../../hep-context/contracts/paths.ts'
 import { programPackageEntry } from '../../hep-context/contracts/program-io.ts'
 
@@ -14,7 +14,7 @@ export type InstanceRegistrationReader = {
 const instanceName = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 
 export function postgresInstanceRegistry(programRoot: string): boolean {
-  return loadEnvironment({ root: programRoot }).HEP_INSTANCE_PG_ENABLED.value === true
+  return requireInstalledPostgresConfiguration(programRoot).HEP_INSTANCE_PG_ENABLED.value === true
 }
 
 type InstanceProgramBackends = {
@@ -42,7 +42,7 @@ export async function loadProgramInstanceBackend<Backend extends keyof InstanceP
 }
 
 function requiredPostgresUrl(programRoot: string) {
-  const url = loadEnvironment({ root: programRoot }).HEP_DATABASE_URL_FILE.value
+  const url = requireInstalledPostgresConfiguration(programRoot).HEP_DATABASE_URL_FILE.value
   if (typeof url !== 'string' || !url) throw new Error('缺少 PostgreSQL 实例登记连接文件')
   return url
 }

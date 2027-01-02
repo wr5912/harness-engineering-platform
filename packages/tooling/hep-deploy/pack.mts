@@ -1,3 +1,4 @@
+import { platformBuildVersion, platformInstallationGeneration } from '../../host/hep-context/contracts/installed-workspace-identity.ts'
 import { retiredAgentRegistryPath, userHome, workspaceLocalPath } from '../../host/hep-context/contracts/paths.ts'
 import { requireLayout, requirePlatformLayout } from '../../host/hep-context/contracts/directory-layout.ts'
 import { assertPackagedNativePnpm } from './build/build-env.mts'
@@ -13,7 +14,7 @@ import { expectedImage, inspectImage, inspectImageArchive, saveImage, verifyImag
 import { inspectDataRoot } from './data.mts'
 import { snapshotRepository, repositorySnapshotPolicy } from './repository.mts'
 import { collectPlatformKnowledge } from './knowledge/platform.mts'
-import { copyDataState, deploymentInstanceStatePaths, initializeDeploymentInstanceState, platformHostStatePaths } from './state.mts'
+import { copyDataState, deploymentInstanceStatePaths, initializeDeploymentInstanceState, platformHostStatePaths, retiredDataStatePaths } from './state.mts'
 import { managerHome } from '../../host/hep-context/contracts/manager-home.ts'
 import { legacyManagementHostBundle, managementHostBundle, managementHostBundleInputs, managementHostLink } from './profile/management-host-bundle.mts'
 import { packWorkspace } from './workspace.mts'
@@ -24,6 +25,7 @@ import { installedBusinessBuildDirectory } from './business-build.mts'
 import { compileProgramArtifacts } from './compiled-artifacts.mts'
 import { assertStandardRuntimeDependencies, type PackagedDependencySources } from './agent/dependencies.mts'
 import { assertStandardRuntimeImage } from './standard-runtime.mts'
+import { assertDshNativePrebuilds } from '../../runtime/hep-business-runtime/adapter/dsh-native-prebuilds.mjs'
 import { runtimeArchiveName } from './runtime-bundle.mts'
 import { bundlePaths, deployToolDirectoryForManifest, programCliLayout, programDeployLayout } from './bundle-layout.mts'
 import { copyPostgresImage } from './postgres-image.mts'
@@ -68,13 +70,6 @@ export function loadPackFrozenCompositions(program: string, directory = deployTo
   linkNativeManagementPackagePeers(program)
   const require = createRequire(join(program, 'package.json'))
   return require(join(program, directory, 'frozen-compositions.mts')) as typeof import('./frozen-compositions.mts')
-}
-
-function versionOf(programRoot: string): string {
-  const path = join(programRoot, 'VERSION.md')
-  if (!existsSync(path)) return 'unknown'
-  const match = readFileSync(path, 'utf8').match(/`(\d+\.\d+\.\d+)`/)
-  return match ? match[1] : 'unknown'
 }
 
 function commitOf(programRoot: string): { commit: string; dirty: boolean } {
@@ -213,15 +208,17 @@ function checkPackagedManagementHost(staging: string, home: string, versioned: b
 function copyData(dataRoot: string, staging: string, assets: string, workingTree = false, externalHome = false): ReturnType<typeof snapshotRepository> {
   const target = join(staging, bundlePaths.data)
   const repository = snapshotRepository(dataRoot, target, join(staging, bundlePaths.repositories, 'data.bundle'), { workingTree })
-  if (lstatSync(join(target, retiredAgentRegistryPath), { throwIfNoEntry: false })
-    || run('git', ['-C', target, 'ls-tree', 'HEAD', '--', retiredAgentRegistryPath]).trim()) {
-    throw Error('当前平台包不得携带退役的业务来源登记')
+  const archivedData = ['.hep/state/artifacts/retained', '.hep/state/artifacts/research']
+  const retired = [retiredAgentRegistryPath, ...archivedData, ...retiredDataStatePaths]
+  if (retired.some(path => lstatSync(join(target, path), { throwIfNoEntry: false }))
+    || run('git', ['-C', target, 'ls-tree', 'HEAD', '--', ...retired]).trim()) {
+    throw Error('当前平台包不得携带退役的业务登记、历史研究数据或旧状态目录')
   }
   removeTree(join(target, '.git'))
   // 新安装通过随包镜像初始化自己的 PostgreSQL，不继承源主机的连接、凭据或项目身份。
   copyDataState(dataRoot, target, ['.hep/state/postgres', '.hep/state/asset-dependencies', '.hep/state/artifacts/agent-deployments', frozenCompositionSourceDirectory,
     '.hep/state/backups', '.hep/state/evaluation-jobs', '.hep/state/evaluation-staging', '.hep/state/artifacts/evaluation',
-    '.hep/state/instance-operations', ...platformHostStatePaths,
+    '.hep/state/instance-operations', ...platformHostStatePaths, ...archivedData,
     dirname(managedProjectionDirectory), installedBusinessBuildDirectory,
     ...(externalHome ? [businessArtifactStoreDirectory] : []),
     ...deploymentInstanceStatePaths], true)
@@ -335,6 +332,7 @@ function stageOfflineRuntime(assetsDir: string, staging: string, arch: Arch): Re
 
   runtime.git = stageOfflineGit(join(assetsDir, 'git'), join(offline, 'git'), arch)
   for (const name of ['python', 'dsh']) if (!existsSync(join(offline, name))) throw new Error(`安装包缺少离线 ${name} 资源`)
+  assertDshNativePrebuilds(join(offline, 'dsh'), arch)
   if (!existsSync(join(offline, 'standard-node/node_modules'))) throw new Error('安装包缺少标准 Runtime 的 Node 依赖与类型，请通过统一打包入口重新准备')
   return runtime
 }
@@ -348,9 +346,9 @@ function stagePackageSources(options: PackOptions, staging: string, programRoot:
   const deployDirectory = deployToolDirectoryForManifest({ schemaVersion: 1, package: { deployLayout } })
   assertPackagedNativePnpm(stagedProgram, join(staging, bundlePaths.offline, 'pnpm'))
   const browserTools = options.includeImage ? copyBrowserTools(staging, options.arch) : undefined
-  const version = versionOf(stagedProgram)
+  const version = platformBuildVersion(programRepository.commit)
   copyTree(join(stagedProgram, deployDirectory, 'install.sh'), join(staging, bundlePaths.install, 'install.sh'))
-  const workspace = dataRoot ? packWorkspace(programRoot, dataRoot, staging, options.includeWorkingTree) : undefined
+  const workspace = dataRoot ? packWorkspace(programRoot, dataRoot, staging, options.includeWorkingTree, Boolean(options.pluginPublicationSnapshot)) : undefined
   const pluginMedia = stagePluginReleaseMedia(staging, options.pluginPublicationSnapshot)
   const frozen = dataRoot ? loadPackFrozenCompositions(stagedProgram, deployDirectory) : undefined
   let dataRepository: ReturnType<typeof snapshotRepository> | undefined
@@ -423,6 +421,7 @@ function platformArchiveManifest(options: PackOptions, input: {
   return {
     schemaVersion: 1,
     gitSnapshotPolicy: repositorySnapshotPolicy,
+    ...(workspace?.directoryLayoutVersion === 3 && { installationGeneration: platformInstallationGeneration }),
     package: {
       name: `harness-engineering-platform-${version}-${commit.slice(0, 12)}-${options.arch}`,
       version,

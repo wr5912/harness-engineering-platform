@@ -18,7 +18,6 @@ function fixture(t) {
   const outage = phase => { if (failures.has(phase)) throw new Error('合成数据库断连') }
   const repository = {
     async read(id) { outage('read'); return rows.get(id) },
-    async adopt(items) { for (const item of items) if (!rows.has(item.operation_id)) rows.set(item.operation_id, item) },
     async accept(key) {
       const existing = rows.get(key.operation_id)
       if (existing) return { accepted: false, record: existing }
@@ -87,19 +86,17 @@ test('受理、领取、终态分别断连时保留原 ID，并拒绝重复派�
   assert.equal(existsSync(f.history), false)
 })
 
-test('终态旧回执只作为保留历史进入 PostgreSQL，在途旧操作阻止新派发', async t => {
+test('PostgreSQL 只读数据库回执，历史文件无论状态均不进入数据库', async t => {
   const f = fixture(t), pending = randomUUID(), complete = randomUUID()
   const store = f.service()
   f.legacy(pending, 'running')
-  const run = async () => { throw new Error('不能在切换失败时派发') }
-  await assert.rejects(store.start(randomUUID(), request, run), { code: 'operation_cutover_blocked' })
-  assert.equal(f.rows.size, 0)
-  f.legacy(pending, 'unknown')
   f.legacy(complete, 'responded')
-  const imported = await store.read(complete, request)
-  assert.deepEqual(imported.result, { ...receipt, value: '<redacted>' })
-  assert.equal((await store.read(pending, request)).state, 'unknown')
-  assert.equal(f.rows.size, 2)
+  assert.equal(await store.read(pending, request), undefined)
+  assert.equal(await store.read(complete, request), undefined)
+  assert.equal(f.rows.size, 0)
+  const current = randomUUID()
+  assert.equal((await store.run(current, request, async () => receipt)).operation_id, current)
+  assert.deepEqual([...f.rows.keys()], [current])
   f.failures.add('read')
   await assert.rejects(store.read(complete, request), { code: 'postgres_unavailable' })
 })

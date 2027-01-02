@@ -38,6 +38,8 @@ export function CompositionDraftConfirmation({ rpc, sessionId, development, refr
       <li key={file.name}><code>{file.name}</code></li>)}</ul>}
     {development.applied && <p role="status">{development.applied.cleanup_error
       ?? (development.applied.state === 'saved' ? '已写回当前草稿' : '当前草稿已包含此候选')}</p>}
+    {development.applied && <p>草稿尚未发布，需发布者在编排页单独确认。</p>}
+    {development.receipt.selection.version === 'published' && <p>当前发布未改动。需要上线时，请先核对在途调用和父编排，再下架转为草稿，重新生成并验证候选。</p>}
     {error && <p className="harness-assistant-error" role="alert">{error}</p>}
     {development.receipt.selection.version === 'draft' && !development.applied && <button type="button"
       className="harness-primary" disabled={busy} onClick={() => background('写回编排草稿', () => apply(candidate.candidate_sha256))}>确认写回草稿</button>}

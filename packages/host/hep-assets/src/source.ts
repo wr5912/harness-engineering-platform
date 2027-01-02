@@ -5,13 +5,13 @@ import { dirname, join, relative, resolve } from 'node:path'
 import { parseEnv } from 'node:util'
 import { load } from 'js-yaml'
 import { EvaluationContractError, parseEvaluationDocument, validateCaseIds } from '@harness-engineering-platform/hep-assets/evaluation-document'
-import { atomicWrite, dataPath, sha256 } from '@harness-engineering-platform/hep-assets/asset-files'
+import { atomicWrite, dataPath, removeAssetFile, sha256 } from '@harness-engineering-platform/hep-assets/asset-files'
 import { assertAssetPath, candidateDigest, candidateFiles, candidateSnapshotAsync } from '@harness-engineering-platform/hep-assets/candidate-files'
 import { businessAssetRootExclusions, businessGitPathspec, businessIdentity, businessIdentityPath, businessSelector,
   BUSINESS_AGENT_ID as AGENT_ID, BUSINESS_VARIANT_ID, type BusinessIdentity } from '@harness-engineering-platform/hep-assets/business-identity'
-import { nativeHarnessHome, parseHarnessRuntime } from '@harness-engineering-platform/hep-assets/harness-runtime-config'
+import { nativeHarnessBundle, parseHarnessRuntime, readHarnessDeclaration } from '@harness-engineering-platform/hep-assets/harness-runtime-config'
 import { AssetOperationError } from '@harness-engineering-platform/hep-assets/asset-error'
-import { readBusinessAssetContract, readBusinessManifest, validateAuthoredBusinessHarness,
+import { assertCurrentBusinessVersion, readBusinessAssetContract, readBusinessManifest, validateAuthoredBusinessHarness,
   validateBusinessAsset, validateBusinessHarness, verifyBusinessAssetCatalog } from '@harness-engineering-platform/hep-assets/business-asset-contract'
 import { businessExport } from '@harness-engineering-platform/hep-assets/business-module'
 import { assetText } from './asset-text.ts'
@@ -55,54 +55,53 @@ function businessEntry(value: unknown) {
   return { kind: entry.kind, name: entry.name, definition_id: entry.definition_id }
 }
 
-export function harnessSource(agentId: string, base: string, harness: MapValue | undefined,
-  read: (path: string, optional?: boolean) => string | undefined, text?: string, legacy?: MapValue): MapValue {
-  const assets = harness?.loadable_assets
-  if (!assets && !legacy) throw new Error('版本缺少 candidate/harness.yaml 装载声明')
-  const version = harness?.schema_version
-  const home = nativeHarnessHome(version)
-  const native = home !== undefined
-  const runtimeProfile = assets?.profile ?? legacy?.profile ?? 'web'
+function relativeHarnessAsset(value: unknown): string {
+  if (typeof value !== 'string' || !value || value.startsWith('/') || value.includes('\\')
+    || value.split('/').some(part => !part || part === '.' || part === '..')) throw new Error('装载入口必须是版本内的相对路径')
+  return value
+}
+
+type ReadAsset = (path: string, optional?: boolean) => string | undefined
+
+function harnessProfile(base: string, harness: MapValue) {
+  assertCurrentBusinessVersion(`${base}/harness.yaml`, harness.schema_version)
+  const assets = harness.loadable_assets
+  if (!assets) throw new Error('业务 Harness 缺少 loadable_assets 装载声明')
+  const home = 'dsh-home'
+  if (assets.home !== home) throw new Error('原生装载须使用 dsh-home')
+  const runtimeProfile = assets.profile
   if (runtimeProfile !== 'web' && runtimeProfile !== 'sdk') throw new Error('loadable_assets.profile 只支持 web 或 sdk')
-  if (assets && !native && (assets.workspace !== 'dsh/workspace' || assets.preset_root !== 'dsh/presets' || assets.managed_root !== 'dsh/managed')) throw new Error('装载目录必须位于 Candidate 的 dsh/workspace、dsh/presets 和 dsh/managed')
-  if (native && (assets.home !== home || assets.profile !== runtimeProfile)) throw new Error('原生装载须声明与合同版本匹配的 DSH HOME 和 Profile')
-  const relative = (value: unknown): string => {
-    if (typeof value !== 'string' || !value || value.startsWith('/') || value.includes('\\') || value.split('/').some(part => !part || part === '.' || part === '..')) throw new Error('装载入口必须是版本内的相对路径')
-    return value
+  const presetId = assets.preset_id
+  if (typeof presetId !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(presetId)) throw new Error('preset_id 格式无效')
+  return { assets, home, runtimeProfile, presetId, profile: `${home}/profiles/${runtimeProfile}/package.json` }
+}
+
+function harnessEnvironment(base: string, harness: MapValue, read: ReadAsset) {
+  const names = harness.credential_environment_keys ?? []
+  if (!Array.isArray(names) || names.some(name => typeof name !== 'string' || !/^[A-Z][A-Z0-9_]*$/.test(name))) {
+    throw new Error('credential_environment_keys 必须是环境变量名称列表')
   }
-  const presetId = assets?.preset_id
-  if (assets && (typeof presetId !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(presetId))) throw new Error('preset_id 格式无效')
-  const patch = native ? 'cordis.patch.yml' : assets ? relative(assets.profile_patch) : `dsh/managed/${relative(legacy!.patch)}`
-  if (!native && !patch.startsWith('dsh/managed/')) throw new Error('profile_patch 必须位于 dsh/managed')
-  const names = harness?.credential_environment_keys ?? [...(legacy?.required_env_names ?? []), ...(legacy?.optional_env_names ?? [])]
-  if (!Array.isArray(names) || names.some(name => typeof name !== 'string' || !/^[A-Z][A-Z0-9_]*$/.test(name))) throw new Error('credential_environment_keys 必须是环境变量名称列表')
-  const environmentPath = `${base}/${native ? '' : 'dsh/workspace/'}deployment.env.example`
-  const environmentText = read(environmentPath, true)
-  const defaults = environmentText === undefined ? {} : parseEnv(environmentText)
-  for (const name of Object.keys(defaults)) {
-    if (!/^[A-Z][A-Z0-9_]*$/.test(name)) throw new Error(`${environmentPath} 包含无效环境变量名：${name}；请使用大写字母、数字和下划线，且以字母开头`)
-  }
-  // 完整Candidate中约定位置的Profile也是该版本资产；旧声明未列出时仍须继承。
-  // 固定提交经同一read读取，不能从当前工作树或另一份登记补齐。
-  const conventionalProfile = `dsh/managed/${runtimeProfile}-profile.package.json`
-  let profile: string | undefined
-  if (native) profile = `${home}/profiles/${runtimeProfile}/package.json`
-  else if (assets && Object.hasOwn(assets, 'profile_manifest')) profile = relative(assets.profile_manifest)
-  else if (legacy?.profile_manifest !== undefined) profile = relative(legacy.profile_manifest.replace(`${base}/`, ''))
-  else if (assets && read(`${base}/${conventionalProfile}`, true) !== undefined) profile = conventionalProfile
-  const runtime = text ? parseHarnessRuntime(text) : undefined
+  const path = `${base}/deployment.env.example`
+  const text = read(path, true)
+  const defaults = text === undefined ? {} : parseEnv(text)
+  const invalid = Object.keys(defaults).find(name => !/^[A-Z][A-Z0-9_]*$/.test(name))
+  if (invalid) throw new Error(`${path} 包含无效环境变量名：${invalid}；请使用大写字母、数字和下划线，且以字母开头`)
+  return { optional_env_names: [...new Set([...names, ...Object.keys(defaults)])], environment_defaults: defaults }
+}
+
+export function harnessSource(agentId: string, base: string, harness: MapValue, read: ReadAsset, text: string): MapValue {
+  const { assets, home, runtimeProfile, presetId, profile } = harnessProfile(base, harness)
+  const runtime = parseHarnessRuntime(text)
   return {
-    agent_id: agentId, candidate_root: `${base}/${home ?? 'dsh'}`, profile: runtimeProfile,
+    agent_id: agentId, candidate_root: `${base}/${home}`, profile: runtimeProfile,
     ...(runtime ? { harness_runtime: runtime } : {}),
-    ...(native ? { harness_schema_version: version } : {}),
-    patch: native ? patch : patch.slice('dsh/managed/'.length),
-    preset: assets ? relative(assets.preset_file ?? `${presetId}/agent.cordis.yml`) : relative(legacy!.preset),
-    guard: assets?.guard ? relative(assets.guard) : legacy?.guard ?? null,
-    config_markers: [native ? `/var/lib/dsh/profiles/${runtimeProfile}/harness-bundle/presets` : '/opt/dsh-presets'],
-    ...(harness?.business_entry === undefined ? {} : { business_entry: businessEntry(harness.business_entry) }),
-    required_env_names: [], optional_env_names: [...new Set([...names, ...Object.keys(defaults)])],
-    environment_defaults: defaults,
-    ...(profile ? { profile_manifest: `${base}/${relative(profile)}` } : {}),
+    harness_schema_version: harness.schema_version,
+    patch: 'cordis.patch.yml', preset: relativeHarnessAsset(assets.preset_file ?? `${presetId}/agent.cordis.yml`),
+    guard: assets.guard ? relativeHarnessAsset(assets.guard) : null,
+    config_markers: ['/var/lib/dsh/' + nativeHarnessBundle(runtimeProfile, home).slice(home.length + 1) + '/presets'],
+    ...(harness.business_entry === undefined ? {} : { business_entry: businessEntry(harness.business_entry) }),
+    required_env_names: [], ...harnessEnvironment(base, harness, read),
+    profile_manifest: `${base}/${profile}`,
   }
 }
 
@@ -138,10 +137,11 @@ export function businessSourceSelector(root: string, selector: string, candidate
 export function businessVersions(root: string, id: string) {
   if (!AGENT_ID.test(id)) throw new Error('业务智能体 ID 无效')
   const repository = businessAgentsRoot(root)
-  return git(repository, ['for-each-ref', '--sort=-creatordate', '--format=%(refname:strip=2)', 'refs/tags']).split('\n').filter(Boolean).flatMap(tag => {
-    const result = spawnSync('git', ['cat-file', '-e', `refs/tags/${tag}:agents/${id}/harness.yaml`], { cwd: repository })
-    return result.status === 0 ? [{ tag, source_id: `business:${id}@${encodeURIComponent(tag)}`, commit: git(repository, ['rev-parse', `refs/tags/${tag}^{commit}`]) }] : []
-  })
+  const queries = businessVersionQueries(git(repository, businessTagRefs), [id])
+  if (!queries.length) return []
+  const result = spawnSync('git', gitReadVersionObjects, { cwd: repository, maxBuffer: businessVersionReadLimit, input: versionQueryInput(queries) })
+  if (result.status !== 0) throw new Error(result.stderr.toString().trim() || result.error?.message || '业务仓 Git 对象读取失败')
+  return parseBusinessVersionObjects([id], queries, result.stdout)[id]!
 }
 
 export function businessSource(root: string, selector: string, originOverride?: string): Record<string, any> {
@@ -149,9 +149,9 @@ export function businessSource(root: string, selector: string, originOverride?: 
 }
 
 function parseBusinessHarness(id: string, text: string, repository: string, commit?: string | null, path = `agents/${id}/harness.yaml`) {
-  const harness = load(text) as Record<string, any>
+  const harness = readHarnessDeclaration(text)
   validateBusinessHarness(repository, harness, path, commit)
-  if (harness?.agent?.id !== id) throw new Error('业务 Harness 与智能体 ID 不一致')
+  if (harness.agent?.id !== id) throw new Error('业务 Harness 与智能体 ID 不一致')
   return harness
 }
 
@@ -241,14 +241,24 @@ function fixedBusinessSnapshot(root: string, origin: string, identity: BusinessI
   return repository
 }
 
+function isCurrentHarnessDeclaration(text: string) {
+  try {
+    const harness = readHarnessDeclaration(text)
+    return harness.schema_version === '3.0' && harness.loadable_assets?.home === 'dsh-home'
+  } catch { return false }
+}
+
 function resolveBusinessSource(root: string, selector: string, originOverride?: string) {
   const identity = businessIdentity(selector), { id, tag, variantId } = identity
   const origin = originOverride ?? businessAgentsRoot(root), sourcePath = businessIdentityPath(identity)
+  const declaration = `${sourcePath}/harness.yaml`
   let repository = origin, base = sourcePath, commit: string | undefined
   if (tag !== undefined) {
     if (!tag) throw new Error('Git tag 不能为空')
     const pinnedCommit = /^[0-9a-f]{40}$/.test(tag)
     commit = git(origin, ['--no-replace-objects', 'rev-parse', '--verify', pinnedCommit ? `${tag}^{commit}` : `refs/tags/${tag}^{commit}`])
+    const text = git(origin, ['--no-replace-objects', 'cat-file', '-p', `${commit}:${declaration}`])
+    parseBusinessHarness(id, text, origin, commit, declaration)
     repository = fixedBusinessSnapshot(root, origin, identity, commit)
     base = `agents/${id}`
   }
@@ -270,7 +280,7 @@ function resolveBusinessSource(root: string, selector: string, originOverride?: 
 
 export function runtimeSource(root: string, selector: string, commit?: string): Record<string, any> {
   if (selector.startsWith('business:')) {
-    const source = businessSource(root, selector)
+    const { source } = resolveBusinessSource(root, selector)
     if (commit && source.source_commit !== commit.replace(/^git:/, '')) {
       throw new Error(source.variant_id ? '算力变体的固定 Git 提交不一致' : '固定提交与业务 Git tag 不一致；当前工作树不接受 source_ref')
     }
@@ -366,31 +376,64 @@ export function businessList(root: string) {
     agents: Object.keys(catalog.sources).sort().map(id => businessDetail(root, id)) }
 }
 
-function gitAsync(repository: string, args: string[], signal?: AbortSignal, input?: string): Promise<string> {
+function gitAsync(repository: string, args: string[], signal?: AbortSignal): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = execFile('git', args, { cwd: repository, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, signal },
+    const child = execFile('git', args, { cwd: repository, encoding: 'utf8', maxBuffer: businessVersionReadLimit, signal },
       (error, stdout, stderr) => error ? reject(new Error(stderr.trim() || error.message)) : resolve(stdout.trim()))
-    child.stdin?.end(input)
+    child.stdin?.end()
   })
+}
+
+const businessVersionReadLimit = 8 * 1024 * 1024
+const businessTagRefs = ['--no-replace-objects', 'for-each-ref', '--sort=-creatordate', '--format=%(refname:strip=2)%09%(objectname)%09%(*objectname)', 'refs/tags']
+const gitReadVersionObjects = ['--no-replace-objects', 'cat-file', '--batch']
+type BusinessVersion = { tag: string; commit: string; source_id: string }
+
+function businessVersionQueries(refs: string, ids: string[]) {
+  const tags = refs.split('\n').filter(Boolean).map(row => {
+    const [tag, object, peeled] = row.split('\t')
+    return { tag: tag!, commit: peeled || object! }
+  })
+  return ids.flatMap(id => tags.map(tag => ({ id, ...tag, object: `${tag.commit}:agents/${id}/harness.yaml` })))
+}
+
+function versionQueryInput(queries: ReturnType<typeof businessVersionQueries>) {
+  return queries.map(query => query.object).join('\n') + '\n'
+}
+
+function parseBusinessVersionObjects(ids: string[], queries: ReturnType<typeof businessVersionQueries>, payload: Buffer) {
+  const result = Object.fromEntries(ids.map(id => [id, [] as BusinessVersion[]]))
+  let offset = 0
+  for (const row of queries) {
+    const lineEnd = payload.indexOf(10, offset)
+    if (lineEnd < 0) throw new Error('业务仓 Git tag 对象读取不完整')
+    const header = payload.toString('ascii', offset, lineEnd)
+    offset = lineEnd + 1
+    if (header === `${row.object} missing`) continue
+    const object = /^[a-f0-9]{40} (\w+) (\d+)$/.exec(header)
+    const size = Number(object?.[2])
+    const end = offset + size
+    if (!Number.isSafeInteger(size) || payload[end] !== 10) throw new Error('业务仓 Git tag 对象读取不完整')
+    if (object?.[1] === 'blob' && isCurrentHarnessDeclaration(payload.toString('utf8', offset, end))) {
+      result[row.id]!.push({ tag: row.tag, commit: row.commit, source_id: businessSelector({ id: row.id, tag: row.tag }) })
+    }
+    offset = end + 1
+  }
+  if (offset !== payload.length) throw new Error('业务仓 Git tag 对象读取不完整')
+  return result
 }
 
 export async function businessVersionCatalogAsync(root: string, ids: string[], signal?: AbortSignal) {
   for (const id of ids) if (!AGENT_ID.test(id)) throw new Error('业务智能体 ID 无效')
   const repository = businessAgentsRoot(root)
-  const rows = await gitAsync(repository, ['for-each-ref', '--sort=-creatordate', '--format=%(refname:strip=2)%09%(objectname)%09%(*objectname)', 'refs/tags'], signal)
-  const tags = rows.split('\n').filter(Boolean).map(row => {
-    const [tag, object, peeled] = row.split('\t')
-    return { tag: tag!, commit: peeled || object! }
-  })
-  const queries = ids.flatMap(id => tags.map(tag => ({ id, ...tag, object: `refs/tags/${tag.tag}:agents/${id}/harness.yaml` })))
-  const result = Object.fromEntries(ids.map(id => [id, [] as ReturnType<typeof businessVersions>]))
-  if (!queries.length) return result
-  const checked = (await gitAsync(repository, ['cat-file', '--batch-check=%(objecttype)'], signal, queries.map(row => row.object).join('\n') + '\n')).split('\n')
-  if (checked.length !== queries.length) throw new Error('业务仓 Git tag 对象读取不完整')
-  queries.forEach((row, index) => {
-    if (checked[index] === 'blob') result[row.id]!.push({ tag: row.tag, commit: row.commit, source_id: `business:${row.id}@${encodeURIComponent(row.tag)}` })
-  })
-  return result
+  const queries = businessVersionQueries(await gitAsync(repository, businessTagRefs, signal), ids)
+  const payload = queries.length ? await new Promise<Buffer>((resolve, reject) => {
+    const child = execFile('git', gitReadVersionObjects, { cwd: repository, encoding: 'buffer', maxBuffer: businessVersionReadLimit, signal },
+      (error, stdout, stderr) => error ? reject(new Error(stderr.toString().trim() || error.message)) : resolve(stdout))
+    child.stdin?.on('error', () => {})
+    child.stdin?.end(versionQueryInput(queries))
+  }) : Buffer.alloc(0)
+  return parseBusinessVersionObjects(ids, queries, payload)
 }
 
 export async function businessCatalogAsync(root: string, signal?: AbortSignal, worktreeStatus = false) {
@@ -494,7 +537,7 @@ export function businessAsset(root: string, selector: string, path: string) {
     ...(target.source.tag ? { editable: false, reason: 'Git tag 为只读快照；请切换到当前工作树编辑。' } : {}) }
 }
 
-export async function businessEdit(root: string, selector: string, edits: Record<string, any>[], preview = false, signal?: AbortSignal) {
+export async function businessEdit(root: string, selector: string, edits: Record<string, any>[], preview = false, signal?: AbortSignal, resume = false) {
   if (preview) return editBusinessAssets(root, selector, edits, true, signal)
   const source = businessSource(root, selector)
   if (source.tag) throw new AssetOperationError('read_only', 'Git tag 和固定提交为只读快照，请编辑当前工作树')
@@ -502,106 +545,170 @@ export async function businessEdit(root: string, selector: string, edits: Record
   const descriptor = openSync(directory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
   try {
     if (!tryConfigLock(descriptor)) throw new AssetOperationError('conflict', '同一业务资产正在保存，请回读当前内容')
-    return await editBusinessAssets(root, selector, edits, false, signal)
+    return await editBusinessAssets(root, selector, edits, false, signal, resume)
   } finally { closeSync(descriptor) }
 }
 
-async function editBusinessAssets(root: string, selector: string, edits: Record<string, any>[], preview: boolean, signal?: AbortSignal) {
+function businessAssetEditDestination(root: string, selector: string, original: ReturnType<typeof assetLocation>, edit: Record<string, any>) {
+  if (edit.move_to === undefined) return original
+  if (typeof edit.move_to !== 'string' || !edit.move_to || edit.content === null || original.rel === 'harness.yaml') {
+    throw new AssetOperationError('invalid_request', '移动需要目标路径和完整正文，不能移动 Harness 声明或同时删除')
+  }
+  const target = assetLocation(root, selector, edit.move_to)
+  if (target.path === original.path) throw new AssetOperationError('invalid_request', '移动目标不能与原路径相同')
+  return target
+}
+
+function validateBusinessEditContent(original: string, target: string, before: Buffer | null, content: unknown): asserts content is string | null {
+  if (content === null) {
+    if (before === null) throw new AssetOperationError('invalid_request', '只能按原摘要删除已有文件')
+    if (target === 'harness.yaml') throw new AssetOperationError('invalid_request', '不能删除 Harness 声明')
+    return
+  }
+  if (typeof content !== 'string') throw new AssetOperationError('invalid_request', 'content 必须为文本或 null')
+  if (before !== null) {
+    const beforeContent = assetContent(before)
+    if (beforeContent === null || !assetText(original, beforeContent).editable) {
+      throw new AssetOperationError('read_only', '二进制、大文件或含凭据的只读预览不能覆盖源码')
+    }
+  }
+  if (!assetText(target, content).editable) throw new AssetOperationError('invalid_request', '凭据请通过运行配置维护')
+}
+
+function businessEditAlreadyApplied(edit: Record<string, any>, current: string | null, resume: boolean) {
+  if (!resume) return false
+  if (edit.move_to !== undefined || typeof edit.content !== 'string') {
+    throw new AssetOperationError('invalid_request', '工程续跑只接受已批准的原位文本写入')
+  }
+  return current === sha256(edit.content)
+}
+
+function planBusinessAssetEdits(root: string, selector: string, edits: Record<string, any>[], resume: boolean) {
   if (!Array.isArray(edits) || !edits.length) throw new AssetOperationError('invalid_request', '缺少 edits')
   const paths = new Set<string>()
-  const rows = edits.map(edit => {
+  return edits.map(edit => {
     const original = assetLocation(root, selector, edit.path)
     if (original.source.tag) throw new AssetOperationError('read_only', 'Git tag 为只读快照，请编辑当前工作树')
+    const target = businessAssetEditDestination(root, selector, original, edit)
     const moved = edit.move_to !== undefined
-    if (moved && (typeof edit.move_to !== 'string' || !edit.move_to || edit.content === null || original.rel === 'harness.yaml')) {
-      throw new AssetOperationError('invalid_request', '移动需要目标路径和完整正文，不能移动 Harness 声明或同时删除')
-    }
-    const target = moved ? assetLocation(root, selector, edit.move_to) : original
-    if (moved && target.path === original.path) throw new AssetOperationError('invalid_request', '移动目标不能与原路径相同')
     for (const path of moved ? [original.path, target.path] : [original.path]) {
       if (paths.has(path)) throw new AssetOperationError('invalid_request', '同一次写入不能包含重复或交叉路径')
       paths.add(path)
     }
     if (existsSync(original.file) && !lstatSync(original.file).isFile()) throw new AssetOperationError('path_rejected', '编辑目标必须是普通文件')
     const before = existsSync(original.file) ? readFileSync(original.file) : null
-    if (edit.expected_sha256 !== (before === null ? null : sha256(before))) throw new AssetOperationError('conflict', '资产已变化，请重新读取后保存')
+    const current = before === null ? null : sha256(before)
+    const applied = businessEditAlreadyApplied(edit, current, resume)
+    if (edit.expected_sha256 !== current && !applied) throw new AssetOperationError('conflict', '资产已变化，请重新读取后保存')
     if (moved && (before === null || existsSync(target.file))) throw new AssetOperationError('conflict', '移动来源不存在或目标已存在，请重新读取')
-    if (edit.content === null && before === null) throw new AssetOperationError('invalid_request', '只能按原摘要删除已有文件')
-    if (edit.content !== null && typeof edit.content !== 'string') throw new AssetOperationError('invalid_request', 'content 必须为文本或 null')
-    const beforeContent = before === null ? null : assetContent(before)
-    if (before !== null && edit.content !== null && (beforeContent === null || !assetText(original.rel, beforeContent).editable)) {
-      throw new AssetOperationError('read_only', '二进制、大文件或含凭据的只读预览不能覆盖源码')
-    }
-    if (edit.content !== null) {
-      assertAssetPath(target.rel, edit.content)
-      if (!assetText(target.rel, edit.content).editable) throw new AssetOperationError('invalid_request', '凭据请通过运行配置维护')
-    } else if (target.rel === 'harness.yaml') throw new AssetOperationError('invalid_request', '不能删除 Harness 声明')
-    return { ...target, original, moved, before, mode: before === null ? undefined : lstatSync(original.file).mode & 0o777, content: edit.content as string | null }
+    const content: unknown = edit.content
+    validateBusinessEditContent(original.rel, target.rel, before, content)
+    return { ...target, original, moved, before, applied, mode: before === null ? undefined : lstatSync(original.file).mode & 0o777, content }
   })
+}
+
+type PlannedBusinessAssetEdit = ReturnType<typeof planBusinessAssetEdits>[number]
+
+function validateEditedEvaluation(row: PlannedBusinessAssetEdit, signal?: AbortSignal) {
+  if (row.rel !== 'evaluation.md' || row.content === null) return
+  const before = row.original.rel === 'evaluation.md' ? row.before : null
+  try {
+    const parsed = parseEvaluationDocument(row.content, signal)
+    const existing = before ? parseEvaluationDocument(before.toString('utf8'), signal).catalog : []
+    validateCaseIds(existing, parsed.catalog)
+  } catch (error) {
+    throw new AssetOperationError(error instanceof EvaluationContractError ? error.code : 'invalid_request', (error as Error).message)
+  }
+}
+
+function validateEditedHarness(row: PlannedBusinessAssetEdit) {
+  if (row.rel !== 'harness.yaml') return
+  let harness: Record<string, any>
+  try { harness = load(row.content!) as Record<string, any> }
+  catch { throw new AssetOperationError('invalid_request', '草稿格式无效', { path: row.path, checker: 'js-yaml', reason: 'Harness YAML 语法无效；未执行源码' }) }
+  if (harness?.agent?.id !== row.source.agent_id) throw new AssetOperationError('invalid_request', 'Harness 的智能体 ID 不能改变')
+  try { validateAuthoredBusinessHarness(row.source.business_repository, harness, row.path) }
+  catch (error) { throw new AssetOperationError('invalid_request', (error as Error).message) }
+}
+
+function verifyBusinessEditBeforeWrite(root: string, selector: string, row: PlannedBusinessAssetEdit, signal?: AbortSignal) {
+  assetLocation(root, selector, row.original.path)
+  assetLocation(root, selector, row.path)
+  validateEditedEvaluation(row, signal)
+  validateEditedHarness(row)
+  const current = existsSync(row.original.file) ? readFileSync(row.original.file) : null
+  if ((current === null ? null : sha256(current)) !== (row.before === null ? null : sha256(row.before))) {
+    throw new AssetOperationError('conflict', '资产已变化，请重新读取后保存')
+  }
+  if (row.moved && existsSync(row.file)) throw new AssetOperationError('conflict', '移动目标已变化，请重新读取后保存')
+}
+
+function revertBusinessAssetEdit(root: string, row: PlannedBusinessAssetEdit) {
+  if (row.content === null) {
+    if (!existsSync(row.file)) atomicWrite(root, row.file, row.before!, row.mode, null)
+    return
+  }
+  const written = Buffer.from(row.content)
+  if (!existsSync(row.file) || !readFileSync(row.file).equals(written)) return
+  if (row.moved) {
+    if (!existsSync(row.original.file)) atomicWrite(root, row.original.file, row.before!, row.mode, null)
+    removeAssetFile(row.file, written)
+  } else if (row.before === null) removeAssetFile(row.file, written)
+  else atomicWrite(root, row.file, row.before, row.mode, written)
+}
+
+function writeBusinessAssetEdit(root: string, row: PlannedBusinessAssetEdit, createdDirectories: Set<string>) {
+  if (row.content === null) {
+    removeAssetFile(row.file, row.before!)
+    return
+  }
+  for (let directory = dirname(row.file); !existsSync(directory); directory = dirname(directory)) {
+    createdDirectories.add(directory)
+  }
+  atomicWrite(root, row.file, row.content, row.mode, row.moved ? null : row.before)
+}
+
+function verifyPersistedBusinessAssetEdit(row: PlannedBusinessAssetEdit) {
+  const current = existsSync(row.file) ? sha256(readFileSync(row.file)) : null
+  if (current !== (row.content === null ? null : sha256(row.content)) || row.moved && existsSync(row.original.file)) {
+    throw new AssetOperationError('conflict', '保存后回读发现变化，请核对业务仓中的实际内容')
+  }
+}
+
+function rollbackBusinessAssetEdits(root: string, written: PlannedBusinessAssetEdit[], createdDirectories: Set<string>) {
+  const unresolved = []
+  for (const row of written.reverse()) {
+    try { revertBusinessAssetEdit(root, row) }
+    catch { unresolved.push(row.path) }
+  }
+  for (const directory of [...createdDirectories].sort((left, right) => right.length - left.length)) {
+    try { rmdirSync(directory) } catch { /* 保留仍包含文件的目录。 */ }
+  }
+  if (unresolved.length) throw new AssetOperationError('conflict', '回退时部分资产已变化，请核对现场', { paths: unresolved })
+}
+
+function persistBusinessAssetEdits(root: string, rows: PlannedBusinessAssetEdit[]) {
+  const written: PlannedBusinessAssetEdit[] = []
+  const createdDirectories = new Set<string>()
+  try {
+    for (const row of rows.filter(item => !item.applied)) {
+      writeBusinessAssetEdit(root, row, createdDirectories)
+      written.push(row)
+      if (row.moved) removeAssetFile(row.original.file, row.before!)
+    }
+    for (const row of rows) verifyPersistedBusinessAssetEdit(row)
+  } catch (error) {
+    rollbackBusinessAssetEdits(root, written, createdDirectories)
+    throw error
+  }
+}
+
+async function editBusinessAssets(root: string, selector: string, edits: Record<string, any>[], preview: boolean, signal?: AbortSignal, resume = false) {
+  const rows = planBusinessAssetEdits(root, selector, edits, resume)
   await validateAssetSyntax(rows.map(row => ({ rel: row.path, content: row.content })), signal)
   if (signal?.aborted) throw new AssetOperationError('aborted', '草稿保存已取消')
-  for (const row of rows) {
-    assetLocation(root, selector, row.original.path)
-    assetLocation(root, selector, row.path)
-    if (row.rel === 'evaluation.md' && row.content !== null) {
-      const before = row.original.rel === 'evaluation.md' ? row.before : null
-      try {
-        const parsed = parseEvaluationDocument(row.content, signal)
-        const existing = before ? parseEvaluationDocument(before.toString('utf8'), signal).catalog : []
-        validateCaseIds(existing, parsed.catalog)
-      } catch (error) {
-        throw new AssetOperationError(error instanceof EvaluationContractError ? error.code : 'invalid_request', (error as Error).message)
-      }
-    }
-    if (row.rel === 'harness.yaml') {
-      let harness: Record<string, any>
-      try { harness = load(row.content!) as Record<string, any> }
-      catch { throw new AssetOperationError('invalid_request', '草稿格式无效', { path: row.path, checker: 'js-yaml', reason: 'Harness YAML 语法无效；未执行源码' }) }
-      if (harness?.agent?.id !== row.source.agent_id) throw new AssetOperationError('invalid_request', 'Harness 的智能体 ID 不能改变')
-      try { validateAuthoredBusinessHarness(row.source.business_repository, harness, row.path) }
-      catch (error) { throw new AssetOperationError('invalid_request', (error as Error).message) }
-    }
-    const current = existsSync(row.original.file) ? readFileSync(row.original.file) : null
-    if ((current === null ? null : sha256(current)) !== (row.before === null ? null : sha256(row.before))) {
-      throw new AssetOperationError('conflict', '资产已变化，请重新读取后保存')
-    }
-    if (row.moved && existsSync(row.file)) throw new AssetOperationError('conflict', '移动目标已变化，请重新读取后保存')
-  }
-  if (!preview) {
-    const written: typeof rows = []
-    const createdDirectories = new Set<string>()
-    try {
-      for (const row of rows) {
-        if (row.content === null) rmSync(row.file)
-        else {
-          for (let directory = dirname(row.file); !existsSync(directory); directory = dirname(directory)) createdDirectories.add(directory)
-          atomicWrite(root, row.file, row.content, row.mode)
-        }
-        written.push(row)
-        if (row.moved) rmSync(row.original.file)
-      }
-      for (const row of written) {
-        const current = existsSync(row.file) ? sha256(readFileSync(row.file)) : null
-        if (current !== (row.content === null ? null : sha256(row.content)) || row.moved && existsSync(row.original.file)) {
-          throw new AssetOperationError('conflict', '保存后回读发现变化，请核对业务仓中的实际内容')
-        }
-      }
-    } catch (error) {
-      for (const row of written.reverse()) {
-        if (row.content === null) { if (!existsSync(row.file)) atomicWrite(root, row.file, row.before!, row.mode); continue }
-        if (!existsSync(row.file) || sha256(readFileSync(row.file)) !== sha256(row.content)) continue
-        if (row.moved) {
-          if (!existsSync(row.original.file)) atomicWrite(root, row.original.file, row.before!, row.mode)
-          rmSync(row.file)
-        } else if (row.before === null) rmSync(row.file)
-        else atomicWrite(root, row.file, row.before, row.mode)
-      }
-      for (const directory of [...createdDirectories].sort((left, right) => right.length - left.length)) {
-        try { rmdirSync(directory) } catch {   }
-      }
-      throw error
-    }
-  }
+  for (const row of rows) verifyBusinessEditBeforeWrite(root, selector, row, signal)
+  if (!preview) persistBusinessAssetEdits(root, rows)
   return { written: rows.map(row => ({ path: row.path, sha256: row.content === null ? null : sha256(row.content),
       ...(row.moved ? { previous_path: row.original.path } : {}), ...(row.content === null ? { deleted: true } : {}) })),
     edits: rows.map(row => {

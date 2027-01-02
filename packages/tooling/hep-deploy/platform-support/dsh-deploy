@@ -5,11 +5,6 @@ deploy_command_storage=1
 deploy_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 case "${1:-}" in
   ''|--help|release-plan|platform-update-status|runtime-image-readiness) deploy_command_storage=0 ;;
-  relocate)
-    for deploy_arg in "${@:2}"; do
-      case "$deploy_arg" in --workspace|--workspace=true) deploy_command_storage=0 ;; esac
-    done
-    ;;
   lfx-prepare) deploy_scope=all ;;
   release-prepare)
     deploy_kind=platform

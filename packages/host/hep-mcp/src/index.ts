@@ -31,12 +31,12 @@ function toolError(value: unknown): ContractError | undefined {
 
 export const name = 'hep-mcp'
 export const { validateConfiguration } = manager
-export const inject = [...manager.inject, 'platformContext']
+export const inject = [...manager.inject, 'platformContext', 'platformPersistence']
 export { registerMcpRoutes } from './mcp-routes.ts'
 export function apply(ctx: Context, config: ManagerConfig) {
   const platformContext = ctx.platformContext
   const dataRoot = platformContext.dataRoot
-  const contracts = ctx.get('platformPersistence')?.mcpContracts(mcpCatalogPolicy)
+  const contracts = ctx.platformPersistence.mcpContracts(mcpCatalogPolicy)
   let monitor: ReturnType<typeof startMcpContractMonitor> | undefined
   const observeInvocation = contracts ? async <T>(serverId: string, operationId: string, dispatch: () => Promise<T>) => {
     const started = performance.now()
@@ -85,7 +85,7 @@ export function apply(ctx: Context, config: ManagerConfig) {
     },
   })
   registerAssetMcpView(ctx)
-  ctx.inject?.(['platformWeb', 'platformMcp'], child => {
+  ctx.inject?.(['platformWeb', 'platformMcp', 'webServer'], child => {
     try {
       registerMcpRoutes(child)
       if (dataRoot && contracts) child.effect(() => {

@@ -31,9 +31,9 @@ test('产品 CLI 门禁只允许一个执行入口及原样转发', () => {
     ['apps/cli/hep.mts', read('apps/cli/hep.mts').toString().replace("join(CLI_ROOT, 'config.mts')", "join(PLATFORM_ROOT, 'env/cli.mts')")],
     ['apps/cli/hep.mts', read('apps/cli/hep.mts').toString().replace("join(CLI_ROOT, 'mcp-registry.mts')", "join(PLATFORM_ROOT, 'store/mcp-credentials-cli.mts')")],
     ['packages/tooling/hep-deploy/profile/prepare.mts', read('packages/tooling/hep-deploy/profile/prepare.mts').toString().replace('packages/tooling/hep-deploy/mcp-store-prepare.mts', 'platform/mcp-store-prepare.mts')],
-    ['packages/tooling/hep-deploy/native-mcp-home.mts', read('packages/tooling/hep-deploy/native-mcp-home.mts').toString().replace("new URL('./mcp-store-prepare.mts'", "new URL('../../../platform/mcp-store-prepare.mts'")],
     ['platform/env/manager-start.mts', 'export {}'],
     ['platform/env/manager-process.mts', 'export {}'],
+    ['apps/cli/manager-process.mts', 'export {}'],
     ['platform/bootstrap/start.mts', 'export {}'],
     ['platform/bootstrap/inspection.mts', 'export {}'],
     ['platform/bootstrap/server.ts', 'export {}'],
@@ -48,14 +48,17 @@ test('产品 CLI 门禁只允许一个执行入口及原样转发', () => {
     ['packages/tooling/hep-deploy/package.json', read('packages/tooling/hep-deploy/package.json').toString().replace('"./business-readiness"', '"./retired-readiness"')],
     ['packages/tooling/hep-deploy/package.json', read('packages/tooling/hep-deploy/package.json').toString().replace('"./bootstrap-preflight"', '"./retired-bootstrap-preflight"')],
     ['packages/tooling/hep-deploy/package.json', read('packages/tooling/hep-deploy/package.json').toString().replace('"./bootstrap-server"', '"./retired-bootstrap-server"')],
-    ['packages/tooling/hep-deploy/manager-launch.mts', read('packages/tooling/hep-deploy/manager-launch.mts').toString().replace('apps/cli/manager-process.mts', 'platform/env/manager-process.mts')],
+    ['packages/tooling/hep-deploy/manager-launch.mts', read('packages/tooling/hep-deploy/manager-launch.mts').toString()
+      .replace('return execRuntimeCommand(executable, args, environment)', "return execRuntimeCommand(process.execPath, ['apps/cli/manager-process.mts'], environment)")],
+    ['packages/tooling/hep-deploy/manager-launch.mts', read('packages/tooling/hep-deploy/manager-launch.mts').toString()
+      .replace('checkManagerSkillProfile(request.home)', 'void request.home')],
     ['packages/tooling/hep-deploy/manager-launch.mts', read('packages/tooling/hep-deploy/manager-launch.mts').toString().replace('apps/cli/manager-initialize.mts', 'platform/bootstrap/start.mts')],
     ['apps/cli/package.json', '{"bin":{"hep":"./another"}}'],
     ['apps/cli/package.json', read('apps/cli/package.json').toString().replace('./instance-io.mts', './retired-instance.mts')],
     ['pnpm-workspace.yaml', 'packages: ['],
   ]
   for (const [path, value] of entries) assert.ok(replacement(path, value).some(issue => issue.path === path), path)
-  for (const path of ['apps/cli/config.mts', 'apps/cli/instance-io.mts', 'apps/cli/manager-start.mts', 'apps/cli/manager-process.mts',
+  for (const path of ['apps/cli/config.mts', 'apps/cli/instance-io.mts', 'apps/cli/manager-start.mts',
     'apps/cli/manager-initialize.mts', 'apps/cli/mcp-registry.mts', 'packages/tooling/hep-deploy/mcp-store-prepare.mts',
     'packages/tooling/hep-deploy/business-readiness.mts', 'packages/tooling/hep-deploy/bootstrap-preflight.mts',
     'packages/tooling/hep-deploy/bootstrap/server.mts', 'packages/tooling/hep-deploy/bootstrap/client.ts',
@@ -90,26 +93,30 @@ test('评测存储和工作区路径使用已声明的冷 CLI 入口', () => {
 
 test('评测域维护命令只从产品 CLI 加载', () => {
   const old = 'packages/tooling/hep-deploy/platform-support/store/evaluation-import-cli.mts'
-  const current = 'apps/cli/evaluation-import.mts'
+  const current = 'apps/cli/evaluation-maintenance.mts'
   const launcher = 'apps/cli/hep.mts'
   const inspect = (files: Map<string, Buffer | undefined>) =>
     checkProductCli(path => files.has(path) ? files.get(path) : readOptional(path))
   assert.ok(inspect(new Map([[old, Buffer.from('export {}')]])).some(issue => issue.path === old))
+  assert.ok(inspect(new Map([['apps/cli/evaluation-import.mts', Buffer.from('export {}')]]))
+    .some(issue => issue.path === 'apps/cli/evaluation-import.mts'))
   assert.ok(inspect(new Map([[current, undefined]])).some(issue => issue.path === current))
-  const reverted = read(launcher).toString().replace("join(CLI_ROOT, 'evaluation-import.mts')",
+  const reverted = read(launcher).toString().replace("join(CLI_ROOT, 'evaluation-maintenance.mts')",
     "join(PLATFORM_ROOT, 'store/evaluation-import-cli.mts')")
   assert.ok(inspect(new Map([[launcher, Buffer.from(reverted)]])).some(issue => issue.path === launcher))
 })
 
 test('业务控制域维护命令只从产品 CLI 加载', () => {
   const old = 'packages/tooling/hep-deploy/platform-support/store/business-import-cli.mts'
-  const current = 'apps/cli/business-import.mts'
+  const current = 'apps/cli/business-reconcile.mts'
   const launcher = 'apps/cli/hep.mts'
   const inspect = (files: Map<string, Buffer | undefined>) =>
     checkProductCli(path => files.has(path) ? files.get(path) : readOptional(path))
   assert.ok(inspect(new Map([[old, Buffer.from('export {}')]])).some(issue => issue.path === old))
+  assert.ok(inspect(new Map([['apps/cli/business-import.mts', Buffer.from('export {}')]]))
+    .some(issue => issue.path === 'apps/cli/business-import.mts'))
   assert.ok(inspect(new Map([[current, undefined]])).some(issue => issue.path === current))
-  const reverted = read(launcher).toString().replace("join(CLI_ROOT, 'business-import.mts')",
+  const reverted = read(launcher).toString().replace("join(CLI_ROOT, 'business-reconcile.mts')",
     "join(PLATFORM_ROOT, 'store/business-import-cli.mts')")
   assert.ok(inspect(new Map([[launcher, Buffer.from(reverted)]])).some(issue => issue.path === launcher))
 })
@@ -389,17 +396,13 @@ test('研究来源检查门禁阻止恢复旧实现和旧调用', () => {
   assert.deepEqual(checkResearchInspection(readOptional), [])
   const files = new Map([[caller, Buffer.from('execFile(HEP_PYTHON, ["inspect_source.py"])')], [retired, Buffer.from('print(1)')]])
   assert.deepEqual(checkResearchInspection(path => files.get(path) ?? readOptional(path)).map(issue => issue.path), [retired, caller])
-  const compatibility = 'packages/host/hep-compute-variants/tools/inspect-source.mts'
+  const retiredCli = 'packages/host/hep-compute-variants/tools/inspect-source.mts'
   const oldReader = 'packages/host/hep-compute-variants/tools/inspect-source-zip.mts'
-  assert.deepEqual(checkResearchInspection(path => path === compatibility ? undefined : readOptional(path)), [])
-  const restored = new Map([[compatibility, Buffer.from('export const scan = () => {}')], [oldReader, Buffer.from('export {}')]])
-  assert.deepEqual(checkResearchInspection(path => restored.get(path) ?? readOptional(path)).map(issue => issue.path), [oldReader, compatibility])
-  const current = 'packages/host/hep-engineering/src/source-inspection/inspect-source.mts'
-  const source = readOptional(caller)!.toString()
-  for (const bypass of [
-    source.replace('return programPackageEntry(program, sourceInspection).file', `return join(program, '${current}')`),
-    source.replace('entry = inspectionEntry(program)', `entry = join(program, '${compatibility}')`),
-  ]) assert.deepEqual(checkResearchInspection(path => path === caller ? Buffer.from(bypass) : readOptional(path)).map(issue => issue.path), [caller])
+  const restored = new Map([[retiredCli, Buffer.from('export const scan = () => {}')], [oldReader, Buffer.from('export {}')]])
+  assert.deepEqual(checkResearchInspection(path => restored.get(path) ?? readOptional(path)).map(issue => issue.path), [retiredCli, oldReader])
+  const rpc = 'packages/host/hep-engineering/src/index.ts'
+  assert.deepEqual(checkResearchInspection(path => path === rpc ? Buffer.from("case 'legacy/inspect': return ok()") : readOptional(path))
+    .map(issue => issue.path), [rpc])
   const manifest = 'packages/host/hep-engineering/package.json'
   const contract = 'packages/host/hep-engineering/contracts/source-inspection.ts'
   const undeclared = new Map([[manifest, Buffer.from('{"exports":{}}')], [contract, Buffer.from("export { runInspectionCli } from '../src/source-inspection/inspect-source.mts'")]])

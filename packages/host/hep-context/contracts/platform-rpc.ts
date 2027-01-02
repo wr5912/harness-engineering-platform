@@ -41,7 +41,7 @@ export function isEvaluationAction(action: string): boolean {
 }
 
 export function agentManagementRoute(action: string): 'agents' | 'engineering' | 'computeVariants' {
-  if (action.startsWith('engineering/') || ['assets/build', 'assets/build-preview', 'assets/dependencies/prepare', 'legacy/inspect'].includes(action)) return 'engineering'
+  if (action.startsWith('engineering/') || ['assets/build', 'assets/build-preview', 'assets/dependencies/prepare'].includes(action)) return 'engineering'
   if (action.startsWith('training-servers/') || ['compute-variants/list', 'compute-variants/resolve', 'compute-variants/register', 'compute-variants/rename'].includes(action)) return 'computeVariants'
   return 'agents'
 }

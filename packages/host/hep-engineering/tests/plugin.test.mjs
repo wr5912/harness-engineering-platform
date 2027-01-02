@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
+import { registerAuthenticatedUser } from '@harness-engineering-platform/hep-context/authenticated-peer'
 import { inspectMigrationSource, readMigrationSource } from '@harness-engineering-platform/hep-engineering/migration-source'
 import * as plugin from '../lib/index.js'
 
@@ -108,8 +109,9 @@ test('工程 RPC 随 Web 装配，保留管理权限与通知并在卸载时取�
   })
   const routes = new Map(), notifications = []
   const attached = Promise.withResolvers(), waiting = Promise.withResolvers()
-  const owner = { principal: { kind: 'owner' } }, external = { principal: { kind: 'external' } }
   const signal = AbortSignal.timeout(5000)
+  const owner = { principal: { kind: 'owner' }, signal }, external = { principal: { kind: 'external' }, signal }
+  registerAuthenticatedUser(owner, () => 'fixture-owner')
   let currentSignal
   ctx.provide('platformContext', { dataRoot: root })
   ctx.provide('platformAssets', { forManagement(peer, requestSignal) {
@@ -134,12 +136,12 @@ test('工程 RPC 随 Web 装配，保留管理权限与通知并在卸载时取�
   assert.equal(typeof request, 'function')
   const externalLegacy = await request('legacy/inspect', {}, signal, external)
   const legacy = await plugin.createEngineeringRequest(root)('legacy/inspect', {}, signal, owner)
-  assert.equal(legacy.ok, false)
-  assert.deepEqual(externalLegacy, legacy)
+  assert.equal(legacy.error?.code, 'not_found')
+  assert.equal(externalLegacy.error?.code, 'forbidden')
   await mkdir(join(root, 'config'))
   await writeFile(join(root, 'config/business-access.json'), JSON.stringify({ schemaVersion: 1, enabled: true, agents: [] }))
   assert.deepEqual(await request('engineering/status', {}, signal, external),
-    { ok: false, error: { code: 'forbidden', message: '平台管理操作要求管理身份', details: {} } })
+    { ok: false, error: { code: 'forbidden', message: '平台管理操作要求已认证的管理身份', details: {} } })
   assert.deepEqual(notifications, [])
 
   const persisted = ctx.plugin({ apply(child) {
@@ -156,6 +158,7 @@ test('工程 RPC 随 Web 装配，保留管理权限与通知并在卸载时取�
   } })
   await persisted.await()
   const result = await request('engineering/status', { operation_id: 'fixture' }, signal, owner)
+  assert.equal(result.ok, true, JSON.stringify(result))
   assert.equal(result.value.plan.goal, '已装载持久记录')
   assert.deepEqual(notifications, [['agents', 'catalog']])
   const pending = request('engineering/status', { operation_id: 'waiting' }, signal, owner)

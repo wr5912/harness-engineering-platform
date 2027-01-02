@@ -250,7 +250,7 @@ for (const current of [false, true]) test(`受管登记复用${current ? '当前
   const program = join(root, 'authority'), alias = join(root, 'authority-alias'), selected = join(root, 'sample')
   mkdirSync(join(program, '.hep/state/config'), { recursive: true })
   symlinkSync(program, alias, 'dir')
-  writeFileSync(join(program, '.hep/state/config/hep-platform.env'), '')
+  writeFileSync(join(program, '.hep/state/config/hep-platform.env'), current ? 'HEP_INSTANCE_PG_ENABLED=true\n' : '')
   const legacy = join(program, 'packages/tooling/hep-deploy/platform-support/store/instance-io-cli.mts')
   const entry = current ? join(program, 'apps/cli/instance-io.mts') : legacy
   const appManifest = join(program, 'apps/cli/package.json')
@@ -285,16 +285,8 @@ if (operation === 'write' && input.port === 43211) {
   process.stdout.write(JSON.stringify(result) + '\\n')
 }
 `)
-  const previous = Object.fromEntries(['HARNESS_PLATFORM_SERVICE_ROOT', 'HEP_TEST_INSTANCE_REGISTRY'].map(key => [key, process.env[key]]))
-  process.env.HARNESS_PLATFORM_SERVICE_ROOT = alias
-  delete process.env.HEP_TEST_INSTANCE_REGISTRY
-  t.after(() => {
-    for (const [key, value] of Object.entries(previous)) {
-      if (value === undefined) delete process.env[key]
-      else process.env[key] = value
-    }
-    rmSync(root, { recursive: true, force: true })
-  })
+  t.mock.property(process, 'env', { ...process.env, HARNESS_PLATFORM_SERVICE_ROOT: alias })
+  t.after(() => rmSync(root, { recursive: true, force: true }))
   const executorProgram = join(root, 'executor-program')
   const registry = new InstanceRegistry(executorProgram, root)
   const manifest = { name: 'sample', port: 43210 }
@@ -308,9 +300,11 @@ if (operation === 'write' && input.port === 43211) {
   assert.deepEqual(registry.list(), { sample: manifest })
   registry.delete(selected)
   const calls = readFileSync(join(root, 'calls.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
-  assert.deepEqual(calls.map(call => call.operation), ['authority', 'read', 'read', 'write', 'confirm', 'write', 'list', 'delete'])
+  assert.deepEqual(calls.map(call => call.operation),
+    [...(current ? [] : ['authority']), 'read', 'read', 'write', 'confirm', 'write', 'list', 'delete'])
   assert.ok(calls.every(call => call.program === program && call.root === program && call.selected === program))
-  assert.deepEqual(calls.slice(3, 6).map(call => [call.name, call.generation, call.input]), [
+  assert.deepEqual(calls.filter(call => call.operation === 'write' || call.operation === 'confirm')
+    .map(call => [call.name, call.generation, call.input]), [
     ['sample', 'generation-1', manifest], ['sample', 'generation-1', { status: 'running' }],
     ['sample', 'generation-2', { ...manifest, port: 43211 }],
   ])

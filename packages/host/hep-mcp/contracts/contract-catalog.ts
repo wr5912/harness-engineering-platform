@@ -2,6 +2,10 @@ import { createHash } from 'node:crypto'
 import type { ContractCatalog, ContractError, ContractNativeResources, ContractStage, ContractStatus, ContractTool, ContractToolDefinition, McpCatalogPolicy } from '../../hep-persistence-postgres/contracts/mcp-contracts.ts'
 
 export type { ContractCatalog, ContractError, ContractObservation, ContractService, ContractStage, ContractStatus, ContractTool, ContractToolDefinition } from '../../hep-persistence-postgres/contracts/mcp-contracts.ts'
+export type ContractImpact = { service: string; tools: string[]; operations?: string[]; state: 'review' | 'unverified' | 'unaffected' | 'compatible' | 'accepted'; reason?: string }
+export type ContractUpdate = { service: string; status: ContractStatus; consumers: {
+  id: string; name?: string; version: 'draft' | 'published'; revision?: string; impact: ContractImpact
+}[] }
 export type RetainedToolCatalog = { tools: ContractToolDefinition[]; drift: string[]; unavailable: boolean }
 export type PublishedCatalog = ContractNativeResources & { tools: any[]; issue?: string }
 
@@ -71,11 +75,26 @@ export function blockedContractTool(status: ContractStatus | undefined, tool?: s
   if (tool && status.drift.includes(tool)) return 'MCP 工具合同已变化，需复核（spec_drift）'
 }
 
+// 只有旧合同拒绝的字段可以新增类型约束。路由、响应、鉴权和其他约束均须保留。
+function bodyCompatible(before: ContractTool, after: ContractTool) {
+  const body = (tool: ContractTool) => (tool.definition?.inputSchema as ContractSchema)?.properties?.body as ContractSchema | undefined
+  const old = body(before), next = body(after)
+  if (!old || !next || old.type !== 'object' || next.type !== 'object'
+    || [before, after].some(tool => tool.fields?.body?.digest !== contractDigest([body(tool), []]))) return false
+  const { properties = {}, required = [], ...constraints } = old
+  const { properties: fields = {}, required: needed = [], ...remaining } = next
+  const admitsUnknown = constraints.additionalProperties !== false || Object.keys(constraints.patternProperties ?? {}).length > 0
+  return Array.isArray(needed) && Array.isArray(required) && needed.every(key => required.includes(key))
+    && contractDigest(constraints) === contractDigest(remaining)
+    && (!admitsUnknown || Object.keys(fields).every(key => Object.hasOwn(properties, key)))
+    && Object.entries(properties).every(([key, value]) => Object.hasOwn(fields, key) && contractDigest(value) === contractDigest(fields[key]))
+}
+
 function compatible(before: ContractTool, after: ContractTool): boolean {
-  if (before.fixed !== after.fixed) return false
+  if (before.fixed !== after.fixed || JSON.stringify(before.definition?.outputSchema) !== JSON.stringify(after.definition?.outputSchema)) return false
   const previous = before.fields ?? {}
   const current = after.fields ?? {}
-  return Object.entries(previous).every(([name, field]) => current[name]?.digest === field.digest && (field.required || !current[name]?.required))
+  return Object.entries(previous).every(([name, field]) => (current[name]?.digest === field.digest || (name === 'body' && bodyCompatible(before, after))) && (field.required || !current[name]?.required))
     && Object.entries(current).every(([name, field]) => Object.hasOwn(previous, name) || !field.required)
 }
 
@@ -99,7 +118,51 @@ export function compareCatalog(previous: ContractCatalog | undefined, candidate:
     ...(removed?.length ? { removed } : {}) }, drift: [...drift].sort() }
 }
 
-export const mcpCatalogPolicy = { compareCatalog, contractDigest } satisfies McpCatalogPolicy
+function changedField(a: ContractSchema, b: ContractSchema, key: string, prefix: string): string[] {
+  const left = a.properties?.[key] as ContractSchema, right = b.properties?.[key] as ContractSchema
+  const required = !!b.required?.includes(key)
+  const path = prefix + key
+  if (!right) return [path + ' 已移除']
+  if (!left) return [path + (required ? ' 新增必填' : ' 新增可选')]
+  if (!!a.required?.includes(key) !== required) return [path + (required ? ' 可选变必填' : ' 必填变可选')]
+  if (contractDigest(left) === contractDigest(right)) return []
+  if (!prefix && left.properties && right.properties) return fieldChanges(left, right, path + '.')
+  return [path + ' 类型或约束变化']
+}
+
+function fieldChanges(a: ContractSchema = {}, b: ContractSchema = {}, prefix = '') {
+  const fields: string[] = []
+  for (const key of new Set([...Object.keys(a.properties ?? {}), ...Object.keys(b.properties ?? {})])) {
+    fields.push(...changedField(a, b, key, prefix))
+    if (fields.length >= 8) break
+  }
+  return fields.slice(0, 8)
+}
+
+function toolChange(old?: ContractTool, next?: ContractTool) {
+  if (!old) return '新增操作'
+  if (!next) return '移除操作'
+  const fields = fieldChanges(old.definition?.inputSchema as ContractSchema, next.definition?.inputSchema as ContractSchema)
+  if (old.route !== next.route) fields.push('请求路径或方法变化')
+  if (JSON.stringify(old.definition?.outputSchema) !== JSON.stringify(next.definition?.outputSchema)) fields.push('输出约束变化')
+  if (!fields.length || old.fixed !== next.fixed) fields.push('输入或鉴权约束变化')
+  return fields.join('，')
+}
+
+function changes(previous: ContractCatalog, candidate: ContractCatalog) {
+  const before = new Map(previous.tools.map(tool => [tool.name, tool]))
+  const after = new Map(candidate.tools.map(tool => [tool.name, tool]))
+  const changedTools: string[] = [], differences: string[] = []
+  for (const name of new Set([...before.keys(), ...after.keys()])) {
+    const old = before.get(name), next = after.get(name)
+    if (old && next && compatible(old, next) && compatible(next, old)) continue
+    changedTools.push(name)
+    if (differences.length < 64) differences.push(name + ' · ' + toolChange(old, next))
+  }
+  return { changedTools, differences }
+}
+
+export const mcpCatalogPolicy = { compareCatalog, contractDigest, changes } satisfies McpCatalogPolicy
 
 type ErrorInfo = { cause?: unknown; code?: unknown; name?: string; status?: number;
   details?: { httpStatus?: number; code?: string; stage?: string } }

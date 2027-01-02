@@ -5,7 +5,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createRequire, findPackageJSON } from 'node:module'
 import { platformModuleEntries } from '../../host/hep-context/contracts/module-state.ts'
-import { managedState, ownsPort, platformNodeOptions, restoreManagedProcess, serviceOwner, waitForPlatformModuleReadiness } from './platform-lifecycle.mts'
+import { managedState, ownsPort, platformNodeOptions, restoreManagedProcess, waitForPlatformModuleReadiness } from './platform-lifecycle.mts'
 import { businessAgentsRoot, workspaceIdentity } from '../../host/hep-context/contracts/workspace.ts'
 import { createWorkspaceOperation, workspaceLocalPath } from '../../host/hep-context/contracts/paths.ts'
 import { platformEnvPath } from '../../host/hep-context/contracts/environment.ts'
@@ -21,7 +21,7 @@ import { lfxHistoricalRuntimePath, lfxPythonModuleValidator, lfxRuntimeDirectory
 import { resolveWorkspaceExtensionEntry } from './extensions/entries.mts'
 import { historicalPluginCatalogPath, nativeManagementPackages, nativePlugins, platformSupportSources, pluginCatalogSourcePath,
   programPluginCatalogFile, programToolPackages } from '../../host/hep-context/contracts/plugin-catalog.ts'
-import { retiredPluginOutputs, findRetiredPluginArtifacts } from '../../../packages/host/hep-context/contracts/plugin-retirement.ts'
+import { findRetiredPluginArtifacts, retiredNativePluginOutputs } from '../../../packages/host/hep-context/contracts/plugin-retirement.ts'
 import { nativeBusinessRuntimeEntry } from '../../runtime/hep-business-runtime/contracts/boot.ts'
 import { activeSecurityOperationsExtension, securityOperationsExtension } from './security-operations-extension.mts'
 import { activeWorkspaceExtension, extensionReadyTimeout, installWorkspaceExtension, planWorkspaceExtension, stageWorkspaceExtension,
@@ -32,9 +32,10 @@ import { platformBuildEntry } from './build/platform-build-entry.mts'
 import { businessMcpManagerArtifact, nativeMcpManifestSource } from '../../host/hep-mcp/contracts/native-manager-artifact.ts'
 
 import { connectUpdateRpc, readUpdateActivity, type BusyItem } from './update-activity.mts'
-import { collectManagementArtifacts } from './update-build-artifacts.mts'
-import { acquireUpdateLock, finishUpdate, prepareManagedUpdateRestart, restoreBusinessRuntimeBackups, restoreUpdateArtifacts, verifyUpdateScratch,
+import { collectManagementArtifacts, currentPluginOutput, retiringOutputs } from './update-build-artifacts.mts'
+import { acquireUpdateLock, finishUpdate, verifyUpdateScratch,
   writeUpdateArtifact, type UpdateBackup } from './update-recovery.mts'
+import { checkLoadedExtension, restoreLocalUpdate, verifyNewLocalUpdate } from './update-readback.mts'
 import { businessRuntimeSha, planBusinessRuntimeProjection, runtimeProjectionMatches } from './business-runtime-projection.mts'
 
 export { readUpdateActivity, type BusyItem, defaults as platformUpdateServices }
@@ -73,10 +74,6 @@ export type UpdateReport = {
 const hash = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex')
 const json = (path: string) => JSON.parse(readFileSync(path, 'utf8'))
 const sha = (path: string) => existsSync(path) ? hash(readFileSync(path)) : null
-function currentPluginOutput(programRoot: string, id: 'C01' | 'H03') {
-  const plugin = nativeManagementPackages(programRoot).find(node => node.id === id)
-  return plugin && join(programRoot, plugin.output)
-}
 function sdkWorkerOutput(programRoot: string) {
   const sdk = nativeManagementPackages(programRoot).find(node => node.id === 'H09')
   const worker = sdk?.privateEntries.find(entry => basename(entry.output) === 'worker.js')
@@ -145,11 +142,6 @@ function sourceDigest(path: string, aliases: ReadonlyMap<string, string>) {
     throw new Error(`更新来源不能是符号链接：${path}`)
   }
   return 'symlink:' + hash(link)
-}
-function retiringOutputs(options: UpdateOptions) {
-  if (options.clientOnly || options.preparedArtifact || !currentPluginOutput(options.programRoot, 'C01')) return []
-  return retiredPluginOutputs(options.programRoot).filter(path => !options.managementOnly || path.startsWith('lib/') && path !== 'lib/business-runtime.js')
-    .map(path => join(options.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin', path)).filter(path => Boolean(lstatSync(path, { throwIfNoEntry: false })))
 }
 function retirementSnapshot(paths: readonly string[]) {
   return Object.fromEntries(paths.flatMap(path => files(path)).map(path => [path, sha(path)]))
@@ -257,14 +249,13 @@ function sourceSnapshot(options: UpdateOptions) {
   selected.push(...['packages/tooling/hep-deploy/platform-support/plugin/package.json', 'packages/tooling/hep-deploy/platform-support/plugin/pnpm-lock.yaml', 'apps/web/dsh-adapter/package.json',
     'apps/web/dsh-adapter/pnpm-lock.yaml', 'apps/web/dsh-adapter/build.mjs'].map(path => join(options.programRoot, path)))
   for (const name of ['packages/tooling/hep-deploy/platform-support/dsh-platform', 'apps/cli/platform.mts', 'packages/tooling/hep-deploy/platform-lifecycle.mts', 'packages/tooling/hep-deploy/update.mts',
-    'packages/tooling/hep-deploy/platform-readiness.mts', 'packages/tooling/hep-deploy/platform-service-state.mts',
-    'packages/tooling/hep-deploy/update-activity.mts', 'packages/tooling/hep-deploy/update-recovery.mts', 'packages/tooling/hep-deploy/update-build-artifacts.mts',
+    'packages/tooling/hep-deploy/platform-readiness.mts', 'packages/tooling/hep-deploy/platform-service-state.mts', 'packages/tooling/hep-deploy/platform-autostart.mts',
+    'packages/tooling/hep-deploy/update-activity.mts', 'packages/tooling/hep-deploy/update-recovery.mts', 'packages/tooling/hep-deploy/update-build-artifacts.mts', 'packages/tooling/hep-deploy/update-readback.mts',
     'packages/tooling/hep-deploy/business-runtime-projection.mts',
     'packages/tooling/hep-deploy/update-profile.mts', 'packages/tooling/hep-deploy/security-operations-extension.mts',
     'packages/tooling/hep-deploy/workspace-extension-artifact.mts',
-    'apps/cli/manager-start.mts', 'apps/cli/manager-process.mts', 'apps/cli/manager-initialize.mts', 'apps/cli/agent-access-connector.mts',
+    'apps/cli/manager-start.mts', 'apps/cli/manager-initialize.mts', 'apps/cli/agent-access-connector.mts',
     'packages/tooling/hep-deploy/package.json', 'packages/tooling/hep-deploy/manager-launch.mts', 'packages/tooling/hep-deploy/bootstrap-preflight.mts',
-    'packages/tooling/hep-deploy/manager-workspace-mount.mts',
     'packages/tooling/hep-deploy/platform-support/runtime-env.sh', 'platform/paths-cli.mts', 'apps/cli/paths.mts', 'apps/cli/package.json',
     'packages/tooling/hep-deploy/business-readiness.mts',
     'packages/tooling/hep-deploy/native-profile-references.mts', 'packages/tooling/hep-deploy/mcp-store-prepare.mts',
@@ -494,9 +485,9 @@ async function build(options: UpdateOptions, stage: string, inspection: UpdateIn
 async function lifecycle(action: 'stop' | 'start' | 'restore', options: UpdateOptions, inspection: UpdateInspection) {
   const extensionUpdate = options.preparedArtifact?.scope === 'extension'
   if (action === 'restore') { await restoreManagedProcess(inspection.state, inspection.command ?? [], inspection.environment, extensionUpdate ? extensionReadyTimeout : undefined); return }
-  if (action === 'stop' && !extensionUpdate && serviceOwner(options.dataRoot)) command(join(options.programRoot, 'packages/tooling/hep-deploy/platform-support/dsh-platform'), ['autostart', 'enable'], { cwd: options.programRoot, env: inspection.environment })
   const args = action === 'start' ? ['start', ...platformAddressArgs(inspection.state), ...(extensionUpdate ? ['--ready-timeout-ms', String(extensionReadyTimeout)] : [])] : ['stop']
-  command(join(options.programRoot, 'packages/tooling/hep-deploy/platform-support/dsh-platform'), args, { cwd: options.programRoot, env: inspection.environment, timeout: extensionUpdate && action === 'start' ? 840_000 : 120_000 })
+  const timeout = action === 'stop' ? 120_000 : extensionUpdate ? 840_000 : 180_000
+  command(join(options.programRoot, 'packages/tooling/hep-deploy/platform-support/dsh-platform'), args, { cwd: options.programRoot, env: inspection.environment, timeout })
 }
 async function verify(options: UpdateOptions, activation: UpdateReport['activation']): Promise<UpdateInspection> {
   const verified = await inspect(options)
@@ -534,26 +525,22 @@ function validateManagementArtifacts(programRoot: string, stage: string, entries
   }
 }
 
-/** 本机源码制品更新；历史数据和安装清单始终由原工作区维护。 */
-export async function updatePlatform(input: UpdateOptions, services: UpdateServices = defaults): Promise<UpdateReport> {
+function validateUpdateSelection(input: UpdateOptions, clientOnly: boolean | undefined, mcpManagerUpdate: boolean,
+  businessRuntime: boolean, extensionArtifact?: ExtensionArtifact) {
   const artifact = input.preparedArtifact
-  const clientOnly = input.clientOnly || artifact?.scope === 'client'
-  const mcpManagerUpdate = artifact?.scope === 'mcp-manager', businessRuntime = artifact?.scope === 'business-runtime'
-  const extensionArtifact = artifact?.scope === 'extension' ? artifact : undefined
   if (input.interruptSessionId !== undefined && (!extensionArtifact || !/^session-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(input.interruptSessionId))) throw new Error('--interrupt-session-id 仅接受定向扩展更新中明确指定的原生会话 ID')
   if (input.managementOnly && (clientOnly || artifact)) throw new Error('--management-only 须独立于客户端和指定制品更新使用')
   if (mcpManagerUpdate && (clientOnly || input.interruptSessions)) throw new Error('--mcp-manager-artifact 需要独立使用并保留在途会话')
   if (businessRuntime && (clientOnly || input.interruptSessions)) throw new Error('--business-runtime-artifact 不可与 --client-only 或 --interrupt-sessions 一起使用')
   if (extensionArtifact && (clientOnly || input.interruptSessions)) throw new Error('--extension-artifact 不可与 --client-only 或 --interrupt-sessions 一起使用')
-  const options = { ...input, clientOnly, programRoot: realpathSync(input.programRoot), dataRoot: realpathSync(input.dataRoot) }
-  if ((businessRuntime || extensionArtifact) && existsSync(workspaceLocalPath(options.programRoot, 'installation.json'))) throw new Error(`--${artifact!.scope}-artifact 仅适用于当前本机源码平台`)
-  const target = scopedTarget(options)
-  const expectedBase = artifact?.baseSha256
-  const artifactLabel = mcpManagerUpdate ? ' MCP 管理插件' : businessRuntime ? '业务 Runtime' : '客户端'
-  const baseError = `${businessRuntime ? '宿主现有' : '运行中的'}${artifactLabel}摘要与预期不符，未应用`
+}
+
+function prepareScopedArtifact(options: UpdateOptions, target: string | undefined, expectedBase: string | undefined, artifactLabel: string, baseError: string) {
+  const businessRuntime = options.preparedArtifact?.scope === 'business-runtime'
   let artifactIdentity: UpdateReport['artifact']
   let runtimeProjection: RuntimeProjection | undefined
-  if (artifact && !extensionArtifact) {
+  const artifact = options.preparedArtifact
+  if (artifact && artifact.scope !== 'extension') {
     if (!target || !expectedBase || !/^[a-f0-9]{64}$/.test(expectedBase) || (businessRuntime ? businessRuntimeSha(target) : sha(target)) !== expectedBase) throw new Error(baseError)
     const path = resolve(artifact.path)
     if (!existsSync(path) || !lstatSync(path).isFile()) throw new Error(`更新${artifactLabel}需要本机常规文件`)
@@ -565,250 +552,276 @@ export async function updatePlatform(input: UpdateOptions, services: UpdateServi
     }
     options.preparedArtifact = { ...artifact, path }
   }
+  return { artifactIdentity, runtimeProjection }
+}
+
+function localUpdateReport(options: UpdateOptions, observed: UpdateInspection, artifactIdentity?: UpdateReport['artifact'], extensionPlan?: ExtensionPlan): UpdateReport {
+  return { status: options.dryRun ? 'planned' : 'unchanged', programRoot: options.programRoot, dataRoot: options.dataRoot,
+    workspaceId: observed.workspaceId, pid: observed.state.pid, activation: 'none', busy: observed.busy, changed: [],
+    ...(artifactIdentity ? { artifact: artifactIdentity, activityChecked: false } : {}),
+    ...(extensionPlan ? { extensionArtifact: { ...extensionPlan.identity, readyTimeoutMs: extensionReadyTimeout } } : {}) }
+}
+
+async function planLocalUpdate(input: UpdateOptions, services: UpdateServices) {
+  const artifact = input.preparedArtifact
+  const clientOnly = input.clientOnly || artifact?.scope === 'client'
+  const mcpManagerUpdate = artifact?.scope === 'mcp-manager', businessRuntime = artifact?.scope === 'business-runtime'
+  const extensionArtifact = artifact?.scope === 'extension' ? artifact : undefined
+  validateUpdateSelection(input, clientOnly, mcpManagerUpdate, businessRuntime, extensionArtifact)
+  const options = { ...input, clientOnly, programRoot: realpathSync(input.programRoot), dataRoot: realpathSync(input.dataRoot) }
+  if ((businessRuntime || extensionArtifact) && existsSync(workspaceLocalPath(options.programRoot, 'installation.json'))) throw new Error(`--${artifact!.scope}-artifact 仅适用于当前本机源码平台`)
+  const target = scopedTarget(options)
+  const expectedBase = artifact?.baseSha256
+  const artifactLabel = mcpManagerUpdate ? ' MCP 管理插件' : businessRuntime ? '业务 Runtime' : '客户端'
+  const baseError = `${businessRuntime ? '宿主现有' : '运行中的'}${artifactLabel}摘要与预期不符，未应用`
+  const { artifactIdentity, runtimeProjection } = prepareScopedArtifact(options, target, expectedBase, artifactLabel, baseError)
   if (mcpManagerUpdate) mcpManagerUpdateFiles(options.programRoot)
   const localArtifactUpdate = !clientOnly && !artifact
   if (localArtifactUpdate) assertRunnableArtifactRollback(options.programRoot)
   const observed = await services.inspect(options)
   const extensionPlan = extensionArtifact ? planWorkspaceExtension(options.programRoot, options.dataRoot, observed.environment, extensionArtifact) : undefined
-  const checkLoadedExtension = (inspection: UpdateInspection, expected: string, id = securityOperationsExtension) => {
-    if (inspection.loadedExtension?.id !== id || inspection.loadedExtension.sourceDigest !== expected) throw new Error('在线装载的工作区扩展与预期摘要不符')
-  }
   const isBlocking = (item: BusyItem) => extensionPlan
     ? !(item.kind === 'session' && item.state === 'running' && item.id === options.interruptSessionId)
     : !options.interruptSessions || !['session', 'assistant'].includes(item.kind)
   if (extensionPlan) checkLoadedExtension(observed, extensionPlan.identity.previousDigest, extensionPlan.identity.id)
-  const report: UpdateReport = { status: options.dryRun ? 'planned' : 'unchanged', programRoot: options.programRoot, dataRoot: options.dataRoot, workspaceId: observed.workspaceId, pid: observed.state.pid, activation: 'none', busy: observed.busy, changed: [],
-    ...(artifactIdentity ? { artifact: artifactIdentity, activityChecked: false } : {}),
-    ...(extensionPlan ? { extensionArtifact: { ...extensionPlan.identity, readyTimeoutMs: extensionReadyTimeout } } : {}) }
+  const report = localUpdateReport(options, observed, artifactIdentity, extensionPlan)
+  if (runtimeProjection) verifyRuntimeUpdateInputs(runtimeProjection, options.preparedArtifact!.path, artifactIdentity!.candidateSha256)
+  return { options, artifact, mcpManagerUpdate, businessRuntime, localArtifactUpdate, target, expectedBase, artifactLabel,
+    baseError, artifactIdentity, runtimeProjection, observed, extensionPlan, isBlocking, report }
+}
+
+function verifyRuntimeUpdateInputs(projection: RuntimeProjection, artifactPath: string, artifactSha256: string) {
+  if (!runtimeProjectionMatches(projection.before) || businessRuntimeSha(projection.evidencePath) !== projection.evidenceSha
+    || businessRuntimeSha(artifactPath) !== artifactSha256) throw new Error('核对进程期间业务 Runtime 制品或依赖投影发生变化，未应用')
+}
+
+export type LocalUpdatePlan = Awaited<ReturnType<typeof planLocalUpdate>>
+
+function previewLocalUpdate(plan: LocalUpdatePlan) {
+  const { options, report, runtimeProjection, extensionPlan, observed, isBlocking, target, mcpManagerUpdate } = plan
+  if (extensionPlan) report.changed = extensionPlan.updates.filter(item => item.before !== item.next).map(item => relative(options.programRoot, item.path))
+  else if (runtimeProjection) report.changed = Object.keys(runtimeProjection.after)
+    .filter(path => runtimeProjection!.before[path] !== runtimeProjection!.after[path]).map(path => relative(options.programRoot, path))
+  else report.changed = retiringOutputs(options).map(path => relative(options.programRoot, path))
+  if ((extensionPlan ? observed.busy.some(isBlocking) : observed.busy.length) && (!target || mcpManagerUpdate)) report.status = 'busy'
+  return report
+}
+
+/** 本机源码制品更新。已安装站点的签名更新使用独立事务。 */
+export async function updatePlatform(input: UpdateOptions, services: UpdateServices = defaults): Promise<UpdateReport> {
+  const plan = await planLocalUpdate(input, services)
+  if (plan.options.dryRun) return previewLocalUpdate(plan)
+  return applyLocalUpdate(plan, services)
+}
+
+export type LocalUpdateTransaction = {
+  stopped: boolean
+  applied: boolean
+  backups: UpdateBackup[]
+  retiredBackups: { target: string; backup: string }[]
+  reload?: () => Promise<void>
+}
+
+function localUpdateSnapshot(plan: LocalUpdatePlan) {
+  const { options, mcpManagerUpdate, localArtifactUpdate, extensionPlan, target, expectedBase, baseError, artifactIdentity } = plan
+  const mcpUpdateFiles = mcpManagerUpdate ? mcpManagerUpdateFiles(options.programRoot) : []
+  const source = sourceSnapshot(options), live = liveSnapshot(options, mcpUpdateFiles), retiring = retiringOutputs(options)
+  const retiringContents = retirementSnapshot(retiring)
+  if (localArtifactUpdate) assertRunnableArtifactRollback(options.programRoot)
+  if (extensionPlan) verifyExtensionOnDisk(extensionPlan, 'before')
+  if (target && expectedBase && live[target] !== expectedBase) throw new Error(baseError)
+  if (artifactIdentity && source !== artifactIdentity.candidateSha256) throw new Error('指定业务 Runtime 制品在准备期间变化，未应用')
+  return { mcpUpdateFiles, source, live, retiring, retiringContents }
+}
+
+async function buildLocalUpdateEntries(plan: LocalUpdatePlan, services: UpdateServices, stage: string, record: string) {
+  const { options, localArtifactUpdate, extensionPlan, observed, artifact, target, artifactLabel, runtimeProjection, report } = plan
+  const programEntries = extensionPlan ? stageWorkspaceExtension(extensionPlan, stage) : await services.build(options, stage, observed, record)
+  if (localArtifactUpdate) {
+    const unresolved = unresolvedManagementArtifactReferences(options.programRoot, new Map(programEntries.map(entry => [entry.target, entry.source])))
+    if (unresolved.length) throw new Error(`候选管理制品仍引用已退役入口，未应用\n${unresolved.join('\n')}`)
+  }
+  const profile = prepareWorkspaceProfile(options, stage, record, observed, programEntries)
+  const profileEntries = profile?.entries ?? []
+  const entries = [...programEntries, ...profileEntries]
+  const candidateSecurityOperations = profile?.extensions.find(entry => entry.id === securityOperationsExtension)
+  if (candidateSecurityOperations) {
+    const currentSecurityOperations = observed.extensions?.find(entry => entry.id === securityOperationsExtension)
+    if (!currentSecurityOperations) throw new Error('缺少现用安全运营扩展装载记录，未应用')
+    const previousWorkspaceExtension = basename(currentSecurityOperations.output)
+    const candidateWorkspaceExtension = basename(candidateSecurityOperations.output)
+    checkLoadedExtension(observed, previousWorkspaceExtension)
+    report.workspaceExtension = { id: candidateSecurityOperations.id, previousDigest: previousWorkspaceExtension, candidateDigest: candidateWorkspaceExtension }
+  }
+  if (profile) verifyUpdateExtensionCandidates(options.programRoot, options.dataRoot, profile.extensions)
+  const stagedTargets = entries.map(entry => relative(options.programRoot, entry.target))
+  const includesTarget = (path: string) => stagedTargets.some(target => target === path || target.startsWith(path + '/'))
+  const stale = [
+    ...findRetiredPluginArtifacts(path => includesTarget(join('packages/tooling/hep-deploy/platform-support/plugin', path)), options.programRoot),
+    ...retiredNativePluginOutputs.filter(includesTarget),
+  ]
+  if (stale.length) throw new Error(`更新含退役插件制品：${stale.join('、')}`)
+  if (options.managementOnly) validateManagementArtifacts(options.programRoot, stage, entries)
+  if (target && entries.some(entry => entry.target !== target)) throw new Error(`仅${artifactLabel.trim()}更新包含其他目标，未应用`)
+  if (artifact && !extensionPlan && (entries.length !== 1 || !existsSync(entries[0].source))) throw new Error('定向更新需要一个有效构建制品，未应用')
+  if (runtimeProjection) {
+    const projectionSource = join(stage, 'business-runtime-dependencies.json')
+    writeFileSync(projectionSource, runtimeProjection.bytes, { flag: 'wx', mode: 0o600 })
+    entries.push({ source: projectionSource, target: runtimeProjection.path })
+  }
+  return { entries, profile, profileEntries }
+}
+
+async function stageLocalUpdate(plan: LocalUpdatePlan, services: UpdateServices, stage: string, record: string) {
+  const { options, artifact, extensionPlan, observed, target, report } = plan
+  const snapshot = localUpdateSnapshot(plan)
+  const { mcpUpdateFiles, source, live, retiring } = snapshot
+  const build = await buildLocalUpdateEntries(plan, services, stage, record)
+  const { entries } = build
+  const staged = entries.map(entry => sha(entry.source)), extensions = extensionSnapshot(observed)
+  if (artifact && !extensionPlan && staged[0] !== source) throw new Error('指定制品在准备期间变化，未应用')
+  if (sourceSnapshot(options) !== source || !sameSnapshot(liveSnapshot(options, mcpUpdateFiles), live)) throw new Error('源码、Profile或运行制品在构建期间变化；保留构建结果，未应用')
+  const current = await services.inspect(options)
+  if (current.state.pid !== observed.state.pid || current.state.birth !== observed.state.birth || current.workspaceId !== observed.workspaceId) throw new Error('受管进程在构建期间变化，未应用')
+  report.busy = current.busy
+  if (current.profileVersion !== observed.profileVersion || JSON.stringify(current.userPatch) !== JSON.stringify(observed.userPatch)
+    || JSON.stringify(current.overlay) !== JSON.stringify(observed.overlay) || JSON.stringify(current.extensions) !== JSON.stringify(observed.extensions)) throw new Error('生成Profile来源在更新准备期间变化；保留构建结果，未应用')
+  if (sourceSnapshot(options) !== source || !sameSnapshot(liveSnapshot(options, mcpUpdateFiles), live) || !sameSnapshot(extensionSnapshot(observed), extensions)
+    || JSON.stringify(retiringOutputs(options)) !== JSON.stringify(retiring) || entries.some((entry, index) => sha(entry.source) !== staged[index])) throw new Error('应用前来源或制品摘要变化；保留构建结果，未应用')
+  const changed = entries.filter(entry => sha(entry.source) !== sha(entry.target))
+  report.changed = [...changed.map(entry => entry.target), ...retiring].map(path => relative(options.programRoot, path))
+  if (extensionPlan) checkLoadedExtension(current, extensionPlan.identity.previousDigest, extensionPlan.identity.id)
+  if (report.workspaceExtension) checkLoadedExtension(current, report.workspaceExtension.previousDigest)
+  const pendingActivation = !extensionPlan && !target && current.pendingActivation
+  return { ...snapshot, ...build, changed, pendingActivation, current, staged }
+}
+
+export type StagedLocalUpdate = Awaited<ReturnType<typeof stageLocalUpdate>>
+
+async function setLocalUpdateActivation(plan: LocalUpdatePlan, services: UpdateServices, update: StagedLocalUpdate, transaction: LocalUpdateTransaction) {
+  const { options, extensionPlan, businessRuntime, mcpManagerUpdate, isBlocking, report } = plan
+  const { pendingActivation, retiring, changed, current } = update
+  const hot = !extensionPlan && !pendingActivation && !retiring.length
+  const currentClient = hot ? currentPluginOutput(options.programRoot, 'C01') : undefined
+  const sdkWorker = hot ? sdkWorkerOutput(options.programRoot) : undefined
+  const clientOnly = hot && changed.every(entry => entry.target === currentClient)
+  const workerOnly = hot && changed.every(entry => entry.target === sdkWorker)
+  const blocking = current.busy.filter(isBlocking)
+  if (!clientOnly && !workerOnly && !businessRuntime && blocking.length) { report.status = 'busy'; return }
+  if (mcpManagerUpdate) transaction.reload = await checkedMcpReload(options, services, update)
+  report.activation = businessRuntime ? 'next-instance-reload' : clientOnly || transaction.reload ? 'native-hmr' : workerOnly ? 'next-sdk-operation' : 'managed-restart'
+}
+
+async function checkedMcpReload(options: UpdateOptions, services: UpdateServices, update: StagedLocalUpdate) {
+  if (!services.prepareMcpManagerReload) throw new Error('MCP 管理插件原生热加载不可用')
+  const { current, source, live, entries, staged } = update
+  const reload = await services.prepareMcpManagerReload(options, current)
+  const currentFiles = mcpManagerUpdateFiles(options.programRoot)
+  if (sourceSnapshot(options) !== source || !sameSnapshot(liveSnapshot(options, currentFiles), live) || sha(entries[0].source) !== staged[0]) {
+    throw new Error('应用前来源或制品摘要变化；保留构建结果，未应用')
+  }
+  return reload
+}
+
+function saveLocalUpdateBackups(plan: LocalUpdatePlan, update: StagedLocalUpdate, record: string, transaction: LocalUpdateTransaction) {
+  const { options, extensionPlan, runtimeProjection } = plan
+  const { changed, entries, staged, profileEntries, live } = update
+  const { backups } = transaction
+  for (const [index, entry] of changed.entries()) {
+    const existed = existsSync(entry.target), path = join(record, 'backup', String(index)), mode = existed ? statSync(entry.target).mode & 0o777 : 0o644
+    const workspaceRoot = extensionPlan || profileEntries.includes(entry) ? options.dataRoot : options.programRoot
+    verifyUpdateScratch(workspaceRoot, entry.target)
+    if (existed) { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, readFileSync(entry.target), { mode: 0o600 }) }
+    if (profileEntries.includes(entry) && sha(path) !== (live[entry.target] ?? null)) throw new Error('备份期间 Profile 装载记录发生变化，未应用')
+    const candidateDigest = staged[entries.indexOf(entry)]
+    if (!candidateDigest || sha(entry.source) !== candidateDigest) throw new Error('备份期间更新候选制品发生变化')
+    backups.push({ target: entry.target, path, mode, existed, workspaceRoot, candidateDigest })
+  }
   if (runtimeProjection && (!runtimeProjectionMatches(runtimeProjection.before)
     || businessRuntimeSha(runtimeProjection.evidencePath) !== runtimeProjection.evidenceSha
-    || businessRuntimeSha(options.preparedArtifact!.path) !== artifactIdentity?.candidateSha256)) {
-    throw new Error('核对进程期间业务 Runtime 制品或依赖投影发生变化，未应用')
+    || changed.some(entry => businessRuntimeSha(entry.source) !== runtimeProjection!.after[entry.target])
+    || backups.some(backup => businessRuntimeSha(backup.path) !== runtimeProjection!.before[backup.target]))) {
+    throw new Error('写入前业务 Runtime 制品、依赖投影或备份发生变化，未应用')
   }
-  if (options.dryRun) {
-    if (extensionPlan) report.changed = extensionPlan.updates.filter(item => item.before !== item.next).map(item => relative(options.programRoot, item.path))
-    else if (runtimeProjection) report.changed = Object.keys(runtimeProjection.after)
-      .filter(path => runtimeProjection!.before[path] !== runtimeProjection!.after[path]).map(path => relative(options.programRoot, path))
-    else report.changed = retiringOutputs(options).map(path => relative(options.programRoot, path))
-    if ((extensionPlan ? observed.busy.some(isBlocking) : observed.busy.length) && (!target || mcpManagerUpdate)) report.status = 'busy'
-    return report
+}
+
+async function prepareLocalUpdateSwitch(plan: LocalUpdatePlan, services: UpdateServices, update: StagedLocalUpdate, transaction: LocalUpdateTransaction) {
+  const { options, extensionPlan, observed, report } = plan
+  const { profile, source, retiring, retiringContents, entries, staged } = update
+  const { backups } = transaction
+  if (extensionPlan) {
+    installWorkspaceExtension(extensionPlan)
+    verifyExtensionOnDisk(extensionPlan, 'before')
+    if (extensionPlan.updates.some(item => sha(backups.find(backup => backup.target === item.path)!.path) !== hash(item.before))) throw new Error('扩展装载记录备份摘要不符，未应用')
   }
+  if (report.activation === 'managed-restart') {
+    transaction.stopped = true
+    await services.lifecycle('stop', options, observed)
+    const actualRetiring = retiringOutputs(options)
+    if (sourceSnapshot(options) !== source || JSON.stringify(actualRetiring) !== JSON.stringify(retiring)
+      || !sameSnapshot(retirementSnapshot(actualRetiring), retiringContents)
+      || entries.some((entry, index) => sha(entry.source) !== staged[index])
+      || backups.some(backup => sha(backup.target) !== sha(backup.path))) {
+      throw new Error('平台停止期间源码或制品发生变化，未应用')
+    }
+  }
+  if (extensionPlan) verifyExtensionOnDisk(extensionPlan, 'before')
+  if (profile) {
+    verifyUpdateExtensionCandidates(options.programRoot, options.dataRoot, profile.extensions)
+    publishUpdateExtensions(options.programRoot, options.dataRoot, profile.extensions)
+  }
+}
+
+async function writeLocalUpdate(plan: LocalUpdatePlan, services: UpdateServices, update: StagedLocalUpdate, record: string, transaction: LocalUpdateTransaction) {
+  const { options, observed, runtimeProjection, extensionPlan } = plan
+  const { retiring, changed } = update
+  const { backups } = transaction
+  transaction.applied = true
+  for (const target of retiring) {
+    const backup = join(record, 'retired', relative(options.programRoot, target))
+    mkdirSync(dirname(backup), { recursive: true, mode: 0o700 })
+    renameSync(target, backup)
+    transaction.retiredBackups.push({ target, backup })
+  }
+  for (const entry of changed) {
+    const bytes = readFileSync(entry.source)
+    if (runtimeProjection && (hash(bytes) !== runtimeProjection.after[entry.target]
+      || businessRuntimeSha(entry.target) !== runtimeProjection.before[entry.target])) throw new Error('业务 Runtime 写入时制品或依赖投影发生变化')
+    const backup = backups.find(item => item.target === entry.target)!
+    if (hash(bytes) !== backup.candidateDigest) throw new Error('写入时候选制品已变化')
+    writeUpdateArtifact(backup, bytes)
+  }
+  if (extensionPlan) verifyExtensionOnDisk(extensionPlan, 'candidate')
+  await transaction.reload?.()
+  if (transaction.stopped) {
+    await services.lifecycle('start', options, observed)
+    transaction.stopped = false
+  }
+}
+
+async function applyLocalUpdate(plan: LocalUpdatePlan, services: UpdateServices): Promise<UpdateReport> {
+  const { options, report, extensionPlan } = plan
   const lock = acquireUpdateLock(options.programRoot)
-  if (!lock) return updatePlatform(input, services)
-  const record = join(dirname(lock), randomUUID())
+  const record = join(lock.directory, randomUUID())
+  const transaction: LocalUpdateTransaction = { stopped: false, applied: false, backups: [], retiredBackups: [] }
   let scratch: string | undefined
-  let stopped = false, applied = false
-  let previousWorkspaceExtension: string | undefined, candidateWorkspaceExtension: string | undefined
-  let profileEntries: UpdateEntry[] = []
-  let reloadMcpManager: (() => Promise<void>) | undefined
-  const backups: UpdateBackup[] = []
-  const retiredBackups: Array<{ target: string; backup: string }> = []
-  const verifyApplication = async () => {
-    const verified = await services.verify(options, report.activation)
-    if (verified.workspaceId !== observed.workspaceId) throw new Error('更新后工作区身份不符')
-    if (report.activation !== 'managed-restart' && (verified.state.pid !== observed.state.pid || verified.state.birth !== observed.state.birth)) throw new Error('无需启停的更新不应改变平台进程')
-    if (verified.state.host !== observed.state.host || verified.state.port !== observed.state.port || verified.state.publicUrl !== observed.state.publicUrl
-      || verified.environment.HOME !== observed.environment.HOME || verified.environment.DSH_HOME !== observed.environment.DSH_HOME) throw new Error('更新后监听地址或平台HOME发生变化')
-    return verified
-  }
-  const verifyPreviousExtension = async (checkDisk = false) => {
-    const verified = await verifyApplication()
-    if (extensionPlan) {
-      checkLoadedExtension(verified, extensionPlan.identity.previousDigest, extensionPlan.identity.id)
-      if (checkDisk) verifyExtensionOnDisk(extensionPlan, 'before')
-    }
-    if (previousWorkspaceExtension) checkLoadedExtension(verified, previousWorkspaceExtension)
-  }
-  const verifyOrRestartPrevious = async () => {
-    try { await verifyPreviousExtension(true) }
-    catch {
-      await services.lifecycle('restore', options, observed)
-      await verifyPreviousExtension()
-    }
-  }
   try {
     mkdirSync(record, { mode: 0o700 })
     report.stage = record
-    const stage = createWorkspaceOperation(extensionPlan ? options.dataRoot : options.programRoot, 'platform-update')
-    scratch = stage
-    const mcpUpdateFiles = mcpManagerUpdate ? mcpManagerUpdateFiles(options.programRoot) : []
-    const source = sourceSnapshot(options), live = liveSnapshot(options, mcpUpdateFiles), retiring = retiringOutputs(options)
-    const retiringContents = retirementSnapshot(retiring)
-    if (localArtifactUpdate) assertRunnableArtifactRollback(options.programRoot)
-    if (extensionPlan) verifyExtensionOnDisk(extensionPlan, 'before')
-    if (target && expectedBase && live[target] !== expectedBase) throw new Error(baseError)
-    if (artifactIdentity && source !== artifactIdentity.candidateSha256) throw new Error('指定业务 Runtime 制品在准备期间变化，未应用')
-    const programEntries = extensionPlan ? stageWorkspaceExtension(extensionPlan, stage) : await services.build(options, stage, observed, record)
-    if (localArtifactUpdate) {
-      const unresolved = unresolvedManagementArtifactReferences(options.programRoot, new Map(programEntries.map(entry => [entry.target, entry.source])))
-      if (unresolved.length) throw new Error(`候选管理制品仍引用已退役入口，未应用\n${unresolved.join('\n')}`)
-    }
-    const profile = prepareWorkspaceProfile(options, stage, record, observed, programEntries)
-    profileEntries = profile?.entries ?? []
-    const entries = [...programEntries, ...profileEntries]
-    const candidateSecurityOperations = profile?.extensions.find(entry => entry.id === securityOperationsExtension)
-    if (candidateSecurityOperations) {
-      const currentSecurityOperations = observed.extensions?.find(entry => entry.id === securityOperationsExtension)
-      if (!currentSecurityOperations) throw new Error('缺少现用安全运营扩展装载记录，未应用')
-      previousWorkspaceExtension = basename(currentSecurityOperations.output)
-      candidateWorkspaceExtension = basename(candidateSecurityOperations.output)
-      checkLoadedExtension(observed, previousWorkspaceExtension)
-      report.workspaceExtension = { id: candidateSecurityOperations.id, previousDigest: previousWorkspaceExtension, candidateDigest: candidateWorkspaceExtension }
-    }
-    if (profile) verifyUpdateExtensionCandidates(options.programRoot, options.dataRoot, profile.extensions)
-    const pluginRoot = join(options.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin')
-    const stagedTargets = entries.map(entry => relative(pluginRoot, entry.target))
-    const stale = findRetiredPluginArtifacts(path => stagedTargets.some(target => target === path || target.startsWith(path + '/')), options.programRoot)
-    if (stale.length) throw new Error(`更新含退役插件制品：${stale.join('、')}`)
-    if (options.managementOnly) validateManagementArtifacts(options.programRoot, stage, entries)
-    if (target && entries.some(entry => entry.target !== target)) throw new Error(`仅${artifactLabel.trim()}更新包含其他目标，未应用`)
-    if (artifact && !extensionPlan && (entries.length !== 1 || !existsSync(entries[0].source))) throw new Error('定向更新需要一个有效构建制品，未应用')
-    if (runtimeProjection) {
-      const projectionSource = join(stage, 'business-runtime-dependencies.json')
-      writeFileSync(projectionSource, runtimeProjection.bytes, { flag: 'wx', mode: 0o600 })
-      entries.push({ source: projectionSource, target: runtimeProjection.path })
-    }
-    const staged = entries.map(entry => sha(entry.source)), extensions = extensionSnapshot(observed)
-    if (artifact && !extensionPlan && staged[0] !== source) throw new Error('指定制品在准备期间变化，未应用')
-    if (sourceSnapshot(options) !== source || !sameSnapshot(liveSnapshot(options, mcpUpdateFiles), live)) throw new Error('源码、Profile或运行制品在构建期间变化；保留构建结果，未应用')
-    const current = await services.inspect(options)
-    if (current.state.pid !== observed.state.pid || current.state.birth !== observed.state.birth || current.workspaceId !== observed.workspaceId) throw new Error('受管进程在构建期间变化，未应用')
-    report.busy = current.busy
-    if (current.profileVersion !== observed.profileVersion || JSON.stringify(current.userPatch) !== JSON.stringify(observed.userPatch)
-      || JSON.stringify(current.overlay) !== JSON.stringify(observed.overlay) || JSON.stringify(current.extensions) !== JSON.stringify(observed.extensions)) throw new Error('生成Profile来源在更新准备期间变化；保留构建结果，未应用')
-    if (sourceSnapshot(options) !== source || !sameSnapshot(liveSnapshot(options, mcpUpdateFiles), live) || !sameSnapshot(extensionSnapshot(observed), extensions)
-      || JSON.stringify(retiringOutputs(options)) !== JSON.stringify(retiring) || entries.some((entry, index) => sha(entry.source) !== staged[index])) throw new Error('应用前来源或制品摘要变化；保留构建结果，未应用')
-    const changed = entries.filter(entry => sha(entry.source) !== sha(entry.target))
-    report.changed = [...changed.map(entry => entry.target), ...retiring].map(path => relative(options.programRoot, path))
-    if (extensionPlan) checkLoadedExtension(current, extensionPlan.identity.previousDigest, extensionPlan.identity.id)
-    if (previousWorkspaceExtension) checkLoadedExtension(current, previousWorkspaceExtension)
-    const pendingActivation = !extensionPlan && !target && current.pendingActivation
-    if (!changed.length && !retiring.length && !pendingActivation) return report
-    const hot = !extensionPlan && !pendingActivation && !retiring.length
-    const currentClient = hot ? currentPluginOutput(options.programRoot, 'C01') : undefined
-    const sdkWorker = hot ? sdkWorkerOutput(options.programRoot) : undefined
-    const clientOnly = hot && changed.every(entry => entry.target === currentClient)
-    const workerOnly = hot && changed.every(entry => entry.target === sdkWorker)
-    const blocking = current.busy.filter(isBlocking)
-    if (!clientOnly && !workerOnly && !businessRuntime && blocking.length) { report.status = 'busy'; return report }
-    if (mcpManagerUpdate) {
-      if (!services.prepareMcpManagerReload) throw new Error('MCP 管理插件原生热加载不可用')
-      reloadMcpManager = await services.prepareMcpManagerReload(options, current)
-      const currentFiles = mcpManagerUpdateFiles(options.programRoot)
-      if (sourceSnapshot(options) !== source || !sameSnapshot(liveSnapshot(options, currentFiles), live) || sha(entries[0].source) !== staged[0]) {
-        throw new Error('应用前来源或制品摘要变化；保留构建结果，未应用')
-      }
-    }
-    report.activation = businessRuntime ? 'next-instance-reload' : clientOnly || reloadMcpManager ? 'native-hmr' : workerOnly ? 'next-sdk-operation' : 'managed-restart'
-    for (const [index, entry] of changed.entries()) {
-      const existed = existsSync(entry.target), path = join(record, 'backup', String(index)), mode = existed ? statSync(entry.target).mode & 0o777 : 0o644
-      const workspaceRoot = extensionPlan || profileEntries.includes(entry) ? options.dataRoot : options.programRoot
-      verifyUpdateScratch(workspaceRoot, entry.target)
-      if (existed) { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, readFileSync(entry.target), { mode: 0o600 }) }
-      if (profileEntries.includes(entry) && sha(path) !== (live[entry.target] ?? null)) throw new Error('备份期间 Profile 装载记录发生变化，未应用')
-      backups.push({ target: entry.target, path, mode, existed, workspaceRoot })
-    }
-    if (runtimeProjection && (!runtimeProjectionMatches(runtimeProjection.before)
-      || businessRuntimeSha(runtimeProjection.evidencePath) !== runtimeProjection.evidenceSha
-      || changed.some(entry => businessRuntimeSha(entry.source) !== runtimeProjection!.after[entry.target])
-      || backups.some(backup => businessRuntimeSha(backup.path) !== runtimeProjection!.before[backup.target]))) {
-      throw new Error('写入前业务 Runtime 制品、依赖投影或备份发生变化，未应用')
-    }
-    if (extensionPlan) {
-      installWorkspaceExtension(extensionPlan)
-      verifyExtensionOnDisk(extensionPlan, 'before')
-      if (extensionPlan.updates.some(item => sha(backups.find(backup => backup.target === item.path)!.path) !== hash(item.before))) throw new Error('扩展装载记录备份摘要不符，未应用')
-    }
-    if (prepareManagedUpdateRestart(report.activation, observed.environment)) {
-      stopped = true
-      await services.lifecycle('stop', options, observed)
-      const actualRetiring = retiringOutputs(options)
-      if (sourceSnapshot(options) !== source || JSON.stringify(actualRetiring) !== JSON.stringify(retiring)
-        || !sameSnapshot(retirementSnapshot(actualRetiring), retiringContents)
-        || entries.some((entry, index) => sha(entry.source) !== staged[index])
-        || backups.some(backup => sha(backup.target) !== sha(backup.path))) {
-        throw new Error('平台停止期间源码或制品发生变化，未应用')
-      }
-    }
-    if (extensionPlan) verifyExtensionOnDisk(extensionPlan, 'before')
-    if (profile) {
-      verifyUpdateExtensionCandidates(options.programRoot, options.dataRoot, profile.extensions)
-      publishUpdateExtensions(options.programRoot, options.dataRoot, profile.extensions)
-    }
-    applied = true
-    for (const target of retiring) {
-      const backup = join(record, 'retired', relative(pluginRoot, target))
-      mkdirSync(dirname(backup), { recursive: true, mode: 0o700 })
-      renameSync(target, backup)
-      retiredBackups.push({ target, backup })
-    }
-    for (const entry of changed) {
-      const bytes = readFileSync(entry.source)
-      if (runtimeProjection && (hash(bytes) !== runtimeProjection.after[entry.target]
-        || businessRuntimeSha(entry.target) !== runtimeProjection.before[entry.target])) throw new Error('业务 Runtime 写入时制品或依赖投影发生变化')
-      writeUpdateArtifact(backups.find(item => item.target === entry.target)!, bytes)
-    }
-    if (extensionPlan) verifyExtensionOnDisk(extensionPlan, 'candidate')
-    await reloadMcpManager?.()
-    if (stopped) { await services.lifecycle('start', options, observed); stopped = false }
-    const verified = await verifyApplication()
-    if (report.activation === 'managed-restart' && verified.state.pid === observed.state.pid && verified.state.birth === observed.state.birth) {
-      throw new Error('平台仍在原进程代次，未确认重启后的管理制品装载')
-    }
-    if (retiringOutputs(options).length) throw new Error('已退役插件制品在更新后仍存在')
-    if (profile) {
-      verifyUpdateExtensionCandidates(options.programRoot, options.dataRoot, profile.extensions, true)
-      if (profile.entries.some(entry => sha(entry.target) !== sha(entry.source))) throw new Error('更新后 Profile 装载记录与本批制品不符')
-    }
-    if (candidateWorkspaceExtension) {
-      if (candidateWorkspaceExtension !== previousWorkspaceExtension && verified.state.pid === observed.state.pid
-        && verified.state.birth === observed.state.birth) throw new Error('平台仍在原进程代次，未确认装载新扩展')
-      checkLoadedExtension(verified, candidateWorkspaceExtension)
-      report.workspaceExtension!.loadedDigest = verified.loadedExtension!.sourceDigest
-    }
-    if (extensionPlan) {
-      if (verified.state.pid === observed.state.pid && verified.state.birth === observed.state.birth) throw new Error('平台仍在原进程代次，未确认装载新扩展')
-      checkLoadedExtension(verified, extensionPlan.identity.candidateDigest, extensionPlan.identity.id)
-      verifyExtensionOnDisk(extensionPlan, 'candidate')
-      report.extensionArtifact!.loadedDigest = verified.loadedExtension!.sourceDigest
-    }
-    if (artifactIdentity && runtimeProjection) {
-      const appliedSha256 = businessRuntimeSha(target!)
-      if (appliedSha256 !== artifactIdentity.candidateSha256 || !runtimeProjectionMatches(runtimeProjection.after)) {
-        throw new Error('业务 Runtime 制品或依赖投影回读摘要不符')
-      }
-      artifactIdentity.appliedSha256 = appliedSha256
-    }
-    report.pid = verified.state.pid; report.status = 'applied'
-    return report
+    scratch = createWorkspaceOperation(extensionPlan ? options.dataRoot : options.programRoot, 'platform-update')
+    const update = await stageLocalUpdate(plan, services, scratch, record)
+    if (!update.changed.length && !update.retiring.length && !update.pendingActivation) return report
+    await setLocalUpdateActivation(plan, services, update, transaction)
+    if (report.status === 'busy') return report
+    saveLocalUpdateBackups(plan, update, record, transaction)
+    await prepareLocalUpdateSwitch(plan, services, update, transaction)
+    await writeLocalUpdate(plan, services, update, record, transaction)
+    return await verifyNewLocalUpdate(plan, services, update)
   } catch (error) {
-    report.status = 'failed'; report.error = error instanceof Error ? error.message : '更新失败'
-    if (!applied && !stopped) throw error
-    let restored = false
-    try {
-      if (!applied) {
-        await verifyOrRestartPrevious()
-        restored = true
-        stopped = false
-      }
-      if (runtimeProjection) {
-        restoreBusinessRuntimeBackups(runtimeProjection, backups)
-        await verifyApplication()
-        restored = runtimeProjectionMatches(runtimeProjection.before)
-      } else if (!restored) {
-        const stop = report.activation === 'managed-restart' ? async () => {
-          stopped = true
-          await services.lifecycle('stop', options, observed)
-        } : undefined
-        await restoreUpdateArtifacts({ profileEntries, backups, retiredBackups, extensionPlan, stop })
-        await reloadMcpManager?.()
-        if (stopped) { await services.lifecycle('restore', options, observed); stopped = false }
-        await verifyPreviousExtension()
-        restored = true
-      }
-    } catch { /* 回执明确保留恢复未确认，不覆盖原始失败。 */ }
-    report.recovery = restored ? 'verified' : 'unknown'
-    throw new Error(`${report.error}；旧制品${restored ? '已恢复并核验' : '恢复未确认，请查看保留目录'}：${record}`)
+    report.status = 'failed'
+    report.error = error instanceof Error ? error.message : '更新失败'
+    if (!transaction.applied && !transaction.stopped) throw error
+    return await restoreLocalUpdate(plan, services, record, transaction)
   } finally {
     finishUpdate(options.programRoot, scratch, lock, report)
   }

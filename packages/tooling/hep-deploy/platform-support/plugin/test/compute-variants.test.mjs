@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { createBusinessAgentsHandler } from '../../../../../../apps/cli/agent-management.mts'
+import { businessSnapshotSelection } from '../../../business-snapshot.mts'
+import { assertStandaloneVersionSupported } from '../../../agent/standalone-source.mts'
 import { createComputeVariants, variantGenerationInput } from '@harness-engineering-platform/hep-compute-variants'
-import { businessVariantRuntime } from '@harness-engineering-platform/hep-compute-variants/variants'
 import { assertRetiredActions, createBusinessRepository, isolateBusinessEnvironment, workspaceSnapshot,
   writeNativeHarnessFixture } from '../../../../../../tests/support/business-workspace.mjs'
 
@@ -13,15 +15,16 @@ const codeOnlyBinding = '\nmodel_bindings:\n  main: {provider: harness-code-only
 
 isolateBusinessEnvironment(test)
 
-test('旧父版可以读取，新登记拒绝 v2 并核对 v3 的原生装载入口', async t => {
+test('新登记拒绝 v2 并核对 v3 的原生装载入口', async t => {
   const root = mkdtempSync(join(tmpdir(), 'compute-variant-native-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const f = createBusinessRepository(root, { nativeVersion: '2.0' })
+  const f = createBusinessRepository(root, { nativeVersion: '3.0' })
   const variantId = 'VAR-native-fixture'
   const variant = join(f.agent, 'variants', variantId)
   const harness = join(variant, 'harness.yaml')
-  writeNativeHarnessFixture(f.business, variant, 'alpha', { version: '2.0' })
-  writeFileSync(harness, readFileSync(harness, 'utf8') + codeOnlyBinding)
+  writeNativeHarnessFixture(f.business, variant, 'alpha')
+  const current = readFileSync(harness, 'utf8')
+  writeFileSync(harness, current.replace("'3.0'", "'2.0'").replace('home: dsh-home', 'home: dsh') + codeOnlyBinding)
   f.git(['add', 'agents/alpha/variants'])
   f.git(['commit', '-m', '固定 v2 变体'])
   const handler = createBusinessAgentsHandler(root)
@@ -38,9 +41,7 @@ test('旧父版可以读取，新登记拒绝 v2 并核对 v3 的原生装载入
   assert.match(rejected.error?.message ?? '', /Harness v3 和 dsh-home\//)
   assert.equal(existsSync(join(variant, 'variant.json')), false)
 
-  rmSync(join(variant, 'dsh'), { recursive: true })
-  writeNativeHarnessFixture(f.business, variant, 'alpha')
-  writeFileSync(harness, readFileSync(harness, 'utf8') + codeOnlyBinding)
+  writeFileSync(harness, current + codeOnlyBinding)
   const preset = 'dsh-home/profiles/web/harness-bundle/presets/alpha/agent.cordis.yml'
   rmSync(join(variant, preset))
   f.git(['add', '.'])
@@ -57,17 +58,17 @@ test('旧父版可以读取，新登记拒绝 v2 并核对 v3 的原生装载入
   assert.deepEqual(listed.value.variants, [registered.value])
 })
 
-test('已登记的 v2 变体继续读取并可重复确认同一登记', async t => {
+test('当前变体列表、重试登记和生成拒绝旧合同并保留历史 Git', async t => {
   const root = mkdtempSync(join(tmpdir(), 'compute-variant-historical-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const f = createBusinessRepository(root, { nativeVersion: '2.0' })
+  const f = createBusinessRepository(root, { nativeVersion: '1.0' })
   const variantId = 'VAR-historical'
   const variant = join(f.agent, 'variants', variantId)
-  writeNativeHarnessFixture(f.business, variant, 'alpha', { version: '2.0' })
+  writeNativeHarnessFixture(f.business, variant, 'alpha')
   const harness = join(variant, 'harness.yaml')
   writeFileSync(harness, readFileSync(harness, 'utf8') + codeOnlyBinding)
   f.git(['add', '.'])
-  f.git(['commit', '-m', '固定旧变体资产'])
+  f.git(['commit', '-m', '固定沿用旧父版的原生变体'])
   const fixed = f.git(['rev-parse', 'HEAD'])
   writeFileSync(join(variant, 'variant.json'), JSON.stringify({
     schema_version: 1, id: variantId, agent_id: 'alpha', variant_name: '历史变体',
@@ -79,13 +80,23 @@ test('已登记的 v2 变体继续读取并可重复确认同一登记', async t
   const signal = new AbortController().signal
   const handler = createBusinessAgentsHandler(root)
   const list = await handler('compute-variants/list', {}, signal)
-  const [listed] = list.value.variants
-  assert.equal(businessVariantRuntime(root, listed).profile, 'web')
+  assert.deepEqual(list.value.variants, [])
+  assert.match(list.value.errors[`alpha/${variantId}`], /Harness v3/)
   const retry = await handler('compute-variants/register', {
     agent_id: 'alpha', variant_id: variantId, variant_name: '历史变体', compute_tier: 'low',
-    source_id: listed.source_id, parent_source_id: listed.parent_source_id, confirmed: true,
+    source_id: `business:alpha/variants/${variantId}@${fixed}`, parent_source_id: `business:alpha@${f.commit}`, confirmed: true,
   }, signal)
-  assert.deepEqual(retry, { ok: true, value: listed })
+  assert.equal(retry.error?.code, 'invalid_asset')
+  assert.throws(() => businessSnapshotSelection(f.business, head), /Harness v3/)
+  assert.throws(() => assertStandaloneVersionSupported({ profile: 'web', agent_id: 'alpha', variant_id: variantId,
+    business_repository: f.business, harness_schema_version: '3.0' }), /Harness v3/)
+  const recordPath = join(variant, 'variant.json')
+  const bytes = readFileSync(recordPath)
+  const renamed = await handler('compute-variants/rename', {
+    agent_id: 'alpha', variant_id: variantId, variant_name: '仍然退役', expected_revision: createHash('sha256').update(bytes).digest('hex'),
+  }, signal)
+  assert.equal(renamed.error?.code, 'invalid_asset')
+  assert.deepEqual(readFileSync(recordPath), bytes)
   const runId = 'run-11111111-1111-4111-8111-111111111111'
   const input = variantGenerationInput({
     agent_id: 'alpha', source_id: 'business:alpha', source_commit: f.commit,
@@ -102,6 +113,31 @@ test('已登记的 v2 变体继续读取并可重复确认同一登记', async t
   assert.equal(existsSync(join(f.agent, 'variants', input.variant_id)), false)
   assert.throws(() => service.generationStatus(input.request_id, 'fixture-session'), { code: 'not_found' })
   assert.equal(f.git(['rev-parse', 'HEAD']), head)
+})
+
+test('交付拒绝把变体父提交中的其他退役智能体一起打包', t => {
+  const root = mkdtempSync(join(tmpdir(), 'compute-variant-retired-tree-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const f = createBusinessRepository(root, { nativeVersion: '3.0' })
+  const retired = join(f.business, 'agents/retired/dsh/managed')
+  mkdirSync(retired, { recursive: true })
+  writeFileSync(join(retired, 'main.patch.yml'), '[]\n')
+  f.git(['add', '.'])
+  f.git(['commit', '-m', '保留原生业务与旁支的旧资产'])
+  const parent = f.git(['rev-parse', 'HEAD'])
+  const id = 'VAR-delivery-fixture', variant = join(f.agent, 'variants', id)
+  writeNativeHarnessFixture(f.business, variant, 'alpha')
+  f.git(['add', '.'])
+  f.git(['commit', '-m', '固定原生变体'])
+  const source = f.git(['rev-parse', 'HEAD'])
+  rmSync(join(f.business, 'agents/retired'), { recursive: true })
+  writeFileSync(join(variant, 'variant.json'), JSON.stringify({
+    schema_version: 1, id, agent_id: 'alpha', variant_name: '当前原生变体验收',
+    compute_tier: 'medium', source_commit: source, parent_commit: parent,
+  }))
+  f.git(['add', '.'])
+  f.git(['commit', '-m', '移除旧资产，登记当前变体'])
+  assert.throws(() => businessSnapshotSelection(f.business, f.git(['rev-parse', 'HEAD'])), /固定变体快照含退役业务资产.*agents\/retired/)
 })
 
 test('退休算力变体路线逐项拒绝且保留当前business资产与历史证据', async t => {

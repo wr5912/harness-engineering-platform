@@ -47,11 +47,6 @@ test('完整平台升级从回退原件保留两仓分支、索引和未提交�
   const developer = { githubUserId: 23, repositoryIds: { 'business-agents': 31, 'dsh-business-plugins': 42 } }
   writeFileSync(backup.accounts, JSON.stringify(newPlatformAccountFile()), { mode: 0o600 })
   const { secret } = issuePlatformAccountCode(backup.data, 'admin', 'test', 'invite', { githubLogin: 'test-octocat' })
-  await activatePlatformDeveloper(backup.data, 'test', secret, 'upgrade-fixture-password', async (_, reserve) => {
-    reserve(developer, false)
-    return developer
-  })
-  copyFileSync(backup.accounts, installed.accounts)
   const states = new Map()
   for (const id of developerRepositoryIds) {
     const path = backup.path(id)
@@ -79,6 +74,14 @@ test('完整平台升级从回退原件保留两仓分支、索引和未提交�
       work: readFileSync(join(path, 'agent.md')), draft: readFileSync(join(path, 'draft.md')), cache: readFileSync(join(path, 'cache.txt')),
     })
   }
+  const plans = Object.fromEntries(developerRepositoryIds.map(id =>
+    [id, { base: runGit(backup.path(id), 'rev-parse', 'refs/remotes/origin/test-dev').trim() }]))
+  await activatePlatformDeveloper(backup.data, 'test', secret, 'upgrade-fixture-password', async (_, reserve) => {
+    const reservation = reserve(developer, plans)
+    for (const id of developerRepositoryIds) reservation.confirm(id, plans[id].base)
+    return developer
+  })
+  copyFileSync(backup.accounts, installed.accounts)
   assert.equal(restorePersonalWorktrees(backup.data, installed.data).length, 2)
   for (const [id, state] of states) {
     const path = installed.path(id)

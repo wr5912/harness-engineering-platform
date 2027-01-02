@@ -1,5 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { WebAuthRequest } from '@deepseek-ai/dsh-host-webserver'
+import type { PlatformModuleId } from '@harness-engineering-platform/hep-context/module-state'
 import { bindPlatformEntry, type PlatformStartup } from '@harness-engineering-platform/hep-context/platform-entry'
 import { CHANNEL, PLATFORM_UPDATE_RPC, PLATFORM_UPDATE_UPLOAD } from '@harness-engineering-platform/hep-context/platform-rpc'
 import { createPlatformModules } from '@harness-engineering-platform/hep-web/host-services'
@@ -14,12 +15,12 @@ function readinessAuthentication({ headers }: WebAuthRequest) {
   return hasCredential ? 'required' as const : 'anonymous' as const
 }
 
-export function registerShell(ctx: Context, assetRoot: string, startup: PlatformStartup) {
+export function registerShell(ctx: Context, assetRoot: string, startup: PlatformStartup, requiredModules: readonly PlatformModuleId[] = []) {
   bindPlatformEntry(assetRoot, startup.publicUrl ?? startup.fallback, startup.host)
   const registrationContext = ctx.extend({ webServer: ctx.webServer })
   const events = createPlatformEvents(assetRoot)
   events.register(registrationContext)
-  const modules = createPlatformModules(ctx, assetRoot, startup, events.notify)
+  const modules = createPlatformModules(ctx, assetRoot, startup, events.notify, requiredModules)
   ctx.provide('platformWeb', modules)
   const upgrades = createPlatformUpdateSettings(assetRoot, ctx.webServer.publicPath(PLATFORM_UPDATE_UPLOAD))
   ctx.effect(() => upgrades.dispose)
@@ -33,7 +34,7 @@ export function registerShell(ctx: Context, assetRoot: string, startup: Platform
         res.writeHead(405, { allow: 'GET, HEAD' }); res.end(); return
       }
       const states = path === '/readyz' ? modules.snapshot() : undefined
-      const ready = !states?.some(item => item.state === 'failed' || item.state === 'degraded')
+      const ready = !states?.some(item => item.state !== 'ok' && item.state !== 'disabled')
       res.writeHead(ready ? 200 : 503, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
       const body = states ? { ready, ...(peer ? { modules: states } : {}) } : { alive: true }
       res.end(req.method === 'HEAD' ? undefined : JSON.stringify(body))

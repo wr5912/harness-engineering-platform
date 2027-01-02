@@ -1,10 +1,14 @@
 import { lstatSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { requireDeclaredBusinessRepository, businessRepositoryLocation } from '../../host/hep-assets/contracts/business-repository.ts'
-import { developerRepositoryIds, platformDeveloper } from '../../host/hep-context/contracts/platform-account-store.ts'
+import { developerBranchSuffix, developerRepositoryIds, platformDeveloper } from '../../host/hep-context/contracts/platform-account-store.ts'
+import { workspaceLocalPath } from '../../host/hep-context/contracts/paths.ts'
+import { sameRepositorySource } from '../../host/hep-context/contracts/repository-remotes.ts'
+import { installedWorkspaceGit } from '../../host/hep-context/contracts/installed-workspace-identity.ts'
+import { dataRepositoryUrl } from './bootstrap/repository-draft.ts'
 import { bundlePaths } from './bundle-layout.mts'
 import { copyTree, run } from './fsutil.mts'
-import type { Manifest } from './manifest.mts'
+import { readManifest, type Manifest } from './manifest.mts'
 import { inspectFrozenBundleRevision, readRepositorySnapshot, repositorySnapshotPolicy, restoreRepository } from './repository.mts'
 import { assertFullOfflineManifest } from './workspace.mts'
 
@@ -62,18 +66,32 @@ export function restoreInstallationRepository(bundleRoot: string, repo: Reposito
   return { path: repo.path, declared: repo.commit, actual: restored }
 }
 
+/** 数据仓以 Git 自身登记站点远端，完整更新时沿用现场选择。 */
+export function preserveInstallationDataOrigin(previous: { prefix: string; dataRoot: string }, dataRoot: string) {
+  const { source } = readManifest(workspaceLocalPath(previous.prefix, 'installation.json'))
+  if (!lstatSync(join(previous.dataRoot, '.git'), { throwIfNoEntry: false })) return
+  const origin = run(installedWorkspaceGit(previous.prefix), ['-C', previous.dataRoot, 'remote', 'get-url', '--all', 'origin']).trim()
+  if (!origin || /[\r\n]/u.test(origin)) throw new Error('数据仓须使用唯一的 Git origin')
+  if (!source.dataOrigin || !sameRepositorySource(source.dataOrigin, origin)) {
+    run('git', ['-C', dataRoot, 'remote', 'set-url', '--', 'origin', dataRepositoryUrl(origin)])
+  }
+}
+
 /** 全量升级已把原安装整体搬到回退目录。个人工作树和索引从该原件恢复。 */
 export function inspectPersonalWorktrees(data: string) {
   const developer = platformDeveloper(data)
-  if (!developer) return
+  if (!developer) {
+    assertNoUnboundPersonalWorktrees(data)
+    return
+  }
   const repositories = developerRepositoryIds.map(id => {
-    const { target: path } = requireDeclaredBusinessRepository(data, id)
+    const { owner, target: path } = requireDeclaredBusinessRepository(data, id)
     const gitDirectory = join(path, '.git')
     if (!lstatSync(gitDirectory, { throwIfNoEntry: false })?.isDirectory() || realpathSync(gitDirectory) !== gitDirectory
       || lstatSync(join(gitDirectory, 'objects/info/alternates'), { throwIfNoEntry: false })) {
       throw new Error(`${id} 的 Git 状态须完全保存在可回退的本机工作树中`)
     }
-    const git = (...args: string[]) => run('git', ['--no-optional-locks', '-C', path, ...args]).trim()
+    const git = (...args: string[]) => run(installedWorkspaceGit(join(owner, bundlePaths.program)), ['--no-optional-locks', '-C', path, ...args]).trim()
     if (git('branch', '--show-current') !== developer.branch
       || git('rev-parse', '--abbrev-ref', '@{upstream}') !== 'origin/' + developer.branch) {
       throw new Error(`${id} 当前分支或上游偏离个人绑定，先保全开发现场`)
@@ -81,6 +99,19 @@ export function inspectPersonalWorktrees(data: string) {
     return { id, path, actual: git('rev-parse', 'HEAD') }
   })
   return { developer, repositories }
+}
+
+export function assertNoUnboundPersonalWorktrees(data: string) {
+  for (const id of developerRepositoryIds) {
+    const { owner, target } = businessRepositoryLocation(data, id)
+    if (!lstatSync(join(target, '.git'), { throwIfNoEntry: false })) continue
+    const refs = run(installedWorkspaceGit(join(owner, bundlePaths.program)), ['-C', target, 'for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/hep/installation'])
+    const personal = refs.split('\n').some(ref => ref.startsWith('refs/hep/installation/') ||
+      /^refs\/heads\/[^/]+$/.test(ref) && ref.endsWith(developerBranchSuffix))
+    if (personal) {
+      throw new Error(`${id} 含尚未完成绑定的个人工作树，先保全开发现场并完成双仓绑定`)
+    }
+  }
 }
 
 export function restorePersonalWorktrees(sourceData: string, targetData: string) {

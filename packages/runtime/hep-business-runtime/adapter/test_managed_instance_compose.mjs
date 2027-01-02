@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { readDshSourceLock } from '../../../host/hep-context/contracts/source-lock.ts'
+import { acquireExistingManagedSdkLock, acquireManagedInstanceLifecycleLock } from './managed-instance-host-lock.mts'
 
 const program = fileURLToPath(new URL('../../../../', import.meta.url))
 const version = readDshSourceLock(program).cli_version
@@ -69,8 +70,8 @@ if (argv[0] === 'ps') {
 `, { mode: 0o700 })
   const env = {
     ...process.env, HOME: root, PATH: root + ':' + process.env.PATH, HEP_NODE: process.execPath,
-    HARNESS_PLATFORM_SERVICE_ROOT: '', HEP_DATA_ROOT: '', HARNESS_ASSET_ROOT: root, HARNESS_INSTANCE_STATE_ROOT: join(root, 'state'),
-    HEP_TEST_INSTANCE_REGISTRY: 'file', HEP_PYTHON: join(root, 'missing-python'), HARNESS_PYTHON: join(root, 'missing-python'),
+    HARNESS_PLATFORM_SERVICE_ROOT: root, HEP_DATA_ROOT: '', HARNESS_ASSET_ROOT: root, HARNESS_INSTANCE_STATE_ROOT: join(root, 'state'),
+    HEP_PYTHON: join(root, 'missing-python'), HARNESS_PYTHON: join(root, 'missing-python'),
     DEEPSEEK_API_KEY: 'neutral-shell-fixture', COMPOSE_FILE: '/not-admitted/docker-compose.yaml',
     DSH_MANAGED_PATCH_OVERLAY: '/not-admitted/host.patch.yml',
   }
@@ -163,6 +164,61 @@ test('Compose 交互中断转发给子进程并返回对应退出状态', async 
   } finally { execution.kill('SIGTERM') }
   assert.deepEqual(await closed, [143, null])
   assert.ok(existsSync(join(fx.root, 'compose-terminated')))
+})
+
+test('同目标 Compose 等待启动清理，前台运行不阻塞另一个工作区', { timeout: 25_000 }, async t => {
+  const fx = fixture(t)
+  const other = fixture(t)
+  fx.settings({ wait: true })
+  const release = await acquireManagedInstanceLifecycleLock(fx.root, fx.target, 8_000, AbortSignal.timeout(9_000))
+  const entry = join(program, 'packages/runtime/hep-business-runtime/adapter/managed-instance-compose.mts')
+  const execution = spawn(process.execPath, [entry, 'compose', 'fixture', '--', 'up', 'dsh'], {
+    env: fx.env, cwd: fx.root, stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  t.after(() => { if (execution.exitCode === null && execution.signalCode === null) execution.kill('SIGKILL') })
+  const closed = once(execution, 'close')
+  const fdRoot = '/proc/' + execution.pid + '/fd'
+  const lockName = readlinkSync('/proc/self/fd/' + release.descriptor)
+  const waiting = () => readdirSync(fdRoot, { encoding: 'utf8' }).some(fd => {
+    try { return readlinkSync(join(fdRoot, fd)) === lockName }
+    catch (error) { if (error.code === 'ENOENT') return false; throw error }
+  })
+  try {
+    const deadline = performance.now() + 4_000
+    while (performance.now() < deadline && !waiting()) await new Promise(resolve => setTimeout(resolve, 25))
+    assert.equal(waiting(), true)
+    assert.equal(existsSync(fx.records), false)
+  } finally { release() }
+  try {
+    const started = join(fx.root, 'compose-started')
+    const deadline = performance.now() + 7_000
+    while (performance.now() < deadline && !existsSync(started)) await new Promise(resolve => setTimeout(resolve, 25))
+    assert.ok(existsSync(started))
+    const unrelated = other.run(['compose', 'fixture', '--', 'restart', 'dsh'])
+    assert.equal(unrelated.status, 0, unrelated.stderr)
+    assert.ok(other.calls().some(row => row.argv[0] === 'compose' && row.argv.includes('restart')))
+    for (const action of ['stop', 'delete']) {
+      const blocked = fx.run([action, 'fixture'])
+      assert.equal(blocked.status, 1, blocked.stderr)
+      assert.match(blocked.stderr, /正在启动或执行 Compose 生命周期操作/)
+    }
+    assert.equal(fx.calls().filter(row => row.argv[0] === 'compose').length, 1)
+  } finally { execution.kill('SIGTERM') }
+  assert.deepEqual(await closed, [143, null])
+  assert.ok(existsSync(join(fx.root, 'compose-terminated')))
+})
+
+test('SDK 执行期间 Compose 拒绝重新启动容器', t => {
+  const fx = fixture(t)
+  writeFileSync(fx.manifest, JSON.stringify({ ...JSON.parse(readFileSync(fx.manifest, 'utf8')), profile: 'sdk' }))
+  writeFileSync(join(fx.target, 'sdk.lock'), '')
+  const release = acquireExistingManagedSdkLock(fx.target)
+  try {
+    const result = fx.run(['compose', 'fixture', '--', 'restart', 'dsh'])
+    assert.equal(result.status, 1, result.stderr)
+    assert.match(result.stderr, /SDK 实例仍有执行/)
+    assert.equal(fx.calls().some(row => row.argv[0] === 'compose'), false)
+  } finally { release() }
 })
 
 test('启动镜像探针中断时回收本批探针并且不派发 Compose', async t => {

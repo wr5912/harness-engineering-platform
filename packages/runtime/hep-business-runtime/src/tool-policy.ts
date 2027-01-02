@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { PreToolDecision, ToolExecution, ToolExecutionResult } from '@deepseek-ai/dsh-tools'
 import type { BusinessContext } from '@harness-engineering-platform/hep-business-control/contract'
@@ -9,7 +10,7 @@ import { digest as controlDigest } from '@harness-engineering-platform/hep-busin
 import { installDispatchControl } from '@harness-engineering-platform/hep-business-control-client/dsh-adapter'
 import type { BusinessControlClient } from '@harness-engineering-platform/hep-business-control-client/core'
 import type { BusinessRuntimeConfig, expectedControlBinding } from '../contracts/boot.ts'
-import { assertBusinessWorkspaceTool, businessWorkspacePathError } from './workspace-files.ts'
+import { assertBusinessWorkspaceTool, businessWorkspacePathError, loadedSkillReferenceRoot } from './workspace-files.ts'
 import { intervalScheduleToolName } from './interval-schedule.ts'
 import { assertScheduleOwner, isSavedSchedule, readScheduleStatus, scheduleEditRefusals, scheduleSaveUnknown, scheduleVersion, unconfirmedSchedule,
   writeNativeSchedule, type NativeSchedules, type NativeTask, type ScheduleWriteReceipt } from './native-schedule.ts'
@@ -129,13 +130,29 @@ async function readScheduleToolReceipt(next: () => Promise<ToolExecutionResult>,
   return { value: result, task }
 }
 
+type ToolAgent = NonNullable<ToolExecution['agent']>
+
+function rememberSkillReferences(roots: WeakMap<ToolAgent, Set<string>>, skillsRoot: string,
+  exec: ToolExecution, value: unknown) {
+  if (exec.name !== 'skill' || !exec.agent || exec.definition?.host !== 'independent') return
+  const root = loadedSkillReferenceRoot(skillsRoot, exec.arguments, value)
+  if (!root) return
+  const references = roots.get(exec.agent) ?? new Set<string>()
+  references.add(root)
+  roots.set(exec.agent, references)
+}
+
 export function registerWorkspaceAndScheduleTools(ctx: Context, control: BusinessControl, workspacePath: string,
   schedule: () => NativeSchedules | undefined, connection: BusinessConnection, scheduleAuthority: BusinessConnection['scheduleAdmission']) {
-  const workingDirectory = ctx.get('workingDirectory') as { ensure(agent: NonNullable<ToolExecution['agent']>, signal: AbortSignal): Promise<string> }
+  const workingDirectory = ctx.get('workingDirectory') as { ensure(agent: ToolAgent, signal: AbortSignal): Promise<string> }
+  const skillReferences = new WeakMap<ToolAgent, Set<string>>()
+  const skillsRoot = join(process.env.DSH_HOME ?? '/var/lib/dsh', 'skills')
   ctx.on('tools/pre-execute', async (exec: ToolExecution, next: () => Promise<PreToolDecision>) => {
     try {
+      const references = exec.agent && exec.host === undefined && exec.definition?.host === 'bound'
+        ? skillReferences.get(exec.agent) : undefined
       await assertBusinessWorkspaceTool(ctx.fs, workspacePath, exec.name, exec.arguments, async () =>
-        exec.agent ? workingDirectory.ensure(exec.agent, exec.signal) : undefined, exec.signal)
+        exec.agent ? workingDirectory.ensure(exec.agent, exec.signal) : undefined, exec.signal, references)
     } catch {
       return exec.signal.aborted ? { kind: 'cancel' } : { kind: 'deny', reason: businessWorkspacePathError }
     }
@@ -150,9 +167,10 @@ export function registerWorkspaceAndScheduleTools(ctx: Context, control: Busines
   }, { prepend: true })
   ctx.on('tools/post-execute', async (exec, result, next) => {
     const decision = await next()
+    if (result.isError || decision.kind !== 'accept' || decision.value !== undefined) return decision
     const value = result.value
-    if (exec.name !== 'schedule_view' || result.isError || decision.kind !== 'accept' || decision.value !== undefined
-      || !value || typeof value !== 'object' || Array.isArray(value) || typeof value.id !== 'string') return decision
+    rememberSkillReferences(skillReferences, skillsRoot, exec, value)
+    if (exec.name !== 'schedule_view' || !value || typeof value !== 'object' || Array.isArray(value) || typeof value.id !== 'string') return decision
     const sessionId = exec.agent?.session.id
     const owner = sessionId && control.contextForSession(sessionId)
     const task = await schedule()?.view({ id: value.id })
@@ -233,8 +251,13 @@ export function registerBusinessToolPolicy(ctx: Context, config: BusinessRuntime
       },
       subject(exec) {
         const context = scoped(exec)
-        return {subject:controlDigest({ id:context.subject.id, evidence:context.identity?.evidence ?? null }), scope:context.scope.sessionId!, restrictionVersion:control.currentRestrictionVersion(),
-          expiresAt:context.identity ? Date.parse(context.identity.expiresAt) : Date.now() + binding.requestTimeoutMs}
+        const evidence = context.identity?.evidence
+        const credential = evidence ? { issuer: evidence.issuer, externalSubject: evidence.externalSubject,
+          method: evidence.method, credentialRef: evidence.credentialRef ?? null } : null
+        // 同一凭据的复验时间可以更新，派发句柄仍受签发时的有效期约束。
+        return { subject: controlDigest({ subject: context.subject, credential }), scope: context.scope.sessionId!,
+          restrictionVersion: control.currentRestrictionVersion(),
+          expiresAt: context.identity ? Date.parse(context.identity.expiresAt) : Date.now() + binding.requestTimeoutMs }
       },
       async inspect(exec, signal) {
         const context = scoped(exec)

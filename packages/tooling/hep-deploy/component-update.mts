@@ -1,6 +1,7 @@
-import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
+import { requireInstalledPlatformGeneration } from '../../host/hep-context/contracts/installed-workspace-identity.ts'
 import { retiredAgentRegistryPath, workspaceLocalPath, workspaceScratchDirectory } from '../../host/hep-context/contracts/paths.ts'
 import { platformDeveloper } from '../../host/hep-context/contracts/platform-account-store.ts'
 import { splitWorkspaceForData } from '../../host/hep-context/contracts/directory-layout.ts'
@@ -17,7 +18,7 @@ import { readRepositorySnapshot, repositoryOrigin, repositorySnapshotPolicy, res
   writeRepositorySnapshot } from './repository.mts'
 import { businessSnapshotSelection } from './business-snapshot.mts'
 import { installBusinessAssetHistory } from '../../host/hep-assets/contracts/business-git-history.ts'
-import { inspectWorkspaceBusinessArtifacts, packWorkspaceBusinessArtifacts, restoreWorkspaceBusinessArtifacts } from './workspace-artifacts.mts'
+import { inspectWorkspaceBusinessArtifacts, materializeWorkspaceBusinessArtifacts, packWorkspaceBusinessArtifacts, restoreWorkspaceBusinessArtifacts } from './workspace-artifacts.mts'
 import { workspaceInstallDataPath } from './workspace.mts'
 import { componentBusinessSourceImpact } from './business-source-impact.mts'
 import { installedLocation } from './installation-files.mts'
@@ -160,18 +161,28 @@ function materializeComponentPair(component: Component, source: string, peerSour
   restore(files.peerRoot, files.peerBundle, peerCommit, repositoryOrigin(peerSource))
 }
 
+function componentArchiveOutput(output: string) {
+  const out = resolve(output)
+  if (!out.endsWith('.zip') || existsSync(out) || existsSync(out + '.sha256')) throw new Error('组件输出须为新建的 ZIP 文件')
+  return out
+}
+
+function verifyComponentSource(source: string, commit: string) {
+  assertRepository(source)
+  if (git(source, 'rev-parse', '--verify', `${commit}^{commit}`).trim() !== commit) throw new Error('指定的 Git 提交不存在')
+  const origin = repositoryOrigin(source)
+  verifyOrigin(origin)
+  return origin
+}
+
 export async function packComponent(options: PackOptions) {
   const { component, commit, environment } = options
   if (!isComponent(component) || !commitOf(commit)) throw new Error('更新包须指定组件及完整 Git 提交')
   const data = realpathSync(options.dataRoot), program = realpathSync(options.programRoot)
   const business = realpathSync(splitWorkspaceForData(data)?.business ?? join(dirname(data), 'business-agents'))
   const source = component === businessComponent ? business : data
-  const out = resolve(options.out)
-  if (!out.endsWith('.zip') || existsSync(out) || existsSync(out + '.sha256')) throw new Error('组件输出须为新建的 ZIP 文件')
-  assertRepository(source)
-  if (git(source, 'rev-parse', '--verify', `${commit}^{commit}`).trim() !== commit) throw new Error('指定的 Git 提交不存在')
-  const origin = repositoryOrigin(source)
-  verifyOrigin(origin)
+  const out = componentArchiveOutput(options.out)
+  const origin = verifyComponentSource(source, commit)
   const programCommit = head(program)
   mkdirSync(dirname(out), { recursive: true, mode: 0o700 })
   const temporary = componentScratch(program, 'pack')
@@ -186,32 +197,22 @@ export async function packComponent(options: PackOptions) {
       bundle: file, peerBundle: join(temporary, 'peer.bundle'), candidate, peerRoot,
     })
     const selectedData = component === dataComponent ? candidate : peerRoot
+    const selectedBusiness = component === businessComponent ? candidate : peerRoot
+    const businessCommit = component === businessComponent ? commit : peerCommit
     const arch = componentEnvironment(selectedData, environment)
     const manifest: Bundle = { schema_version: 1, gitSnapshotPolicy: repositorySnapshotPolicy,
       component, commit, program_commit: programCommit, environment, arch, origin, files: [] }
+    if (component === businessComponent) verifyBusinessCatalog(selectedData, selectedBusiness)
+    else immediatelyAvailableData(candidate, relative(data, business))
+    const materialized = materializeWorkspaceBusinessArtifacts(staging, data)
+    await preparePlatformBusinessBuilds(selectedData, {}, { snapshot: { checkout: selectedBusiness, artifactRoot: data } })
+    const variantMedia = component === businessComponent ? staging : undefined
+    copyWorkspaceBusinessOutputs(selectedBusiness, selectedData, businessCommit, selectedBusiness, variantMedia)
+    verifyBusinessImports(selectedData, selectedBusiness)
     if (component === businessComponent) {
-      verifyBusinessCatalog(selectedData, candidate)
-      // 准备过程使用隔离 Git 工作树，物料缓存按内容寻址。
-      const previous = process.env.HARNESS_BUSINESS_AGENTS_ROOT
-      process.env.HARNESS_BUSINESS_AGENTS_ROOT = candidate
-      try { await preparePlatformBusinessBuilds(peerRoot) }
-      finally {
-        if (previous === undefined) delete process.env.HARNESS_BUSINESS_AGENTS_ROOT
-        else process.env.HARNESS_BUSINESS_AGENTS_ROOT = previous
-      }
-      copyWorkspaceBusinessOutputs(candidate, peerRoot, commit, candidate, staging)
-      verifyBusinessImports(selectedData, candidate)
+      for (const path of materialized) unlinkSync(path)
       packWorkspaceBusinessArtifacts(staging, data, candidate)
-    } else {
-      immediatelyAvailableData(candidate, relative(data, business))
-      verifyBusinessImports(candidate, peerRoot)
-      materializeFrozenCompositionSources(candidate, data)
-      manifest.extensions = makeComponentExtensions(staging, program, candidate, peerRoot)
-      const frozen = publishFrozenCompositions(staging)
-      if (frozen.length) manifest.frozenCompositions = frozen
-      rmSync(workspaceLocalPath(candidate), { recursive: true, force: true })
-      rmSync(workspaceLocalPath(candidate, 'mcp'), { recursive: true, force: true })
-    }
+    } else Object.assign(manifest, packageComponentData(staging, program, candidate, peerRoot, data))
     // 介质只提供目标仓。对仓用于打包端闭包核对，始终留在临时目录。
     rmSync(peerRoot, { recursive: true, force: true })
     rmSync(join(candidate, '.git'), { recursive: true, force: true })
@@ -223,6 +224,15 @@ export async function packComponent(options: PackOptions) {
     const sha256 = publishComponentArchive(staging, temporary, out)
     return { component, commit, environment, arch, archive: out, sha256, generation: sha256Text(receipt) }
   } finally { rmSync(temporary, { recursive: true, force: true }) }
+}
+
+function packageComponentData(staging: string, program: string, candidate: string, business: string, originalData: string) {
+  materializeFrozenCompositionSources(candidate, originalData)
+  const extensions = makeComponentExtensions(staging, program, candidate, business)
+  const frozen = publishFrozenCompositions(staging)
+  rmSync(workspaceLocalPath(candidate), { recursive: true, force: true })
+  rmSync(workspaceLocalPath(candidate, 'mcp'), { recursive: true, force: true })
+  return { extensions, ...(frozen.length ? { frozenCompositions: frozen } : {}) }
 }
 
 function verifyPayload(root: string, bundle: Bundle, businessPath: string) {
@@ -515,13 +525,14 @@ export async function updateComponent(options: UpdateOptions) {
   }
   const prefix = resolve(options.prefix), workspace = dirname(prefix)
   if (prefix !== join(workspace, bundlePaths.program) || !existsSync(workspaceLocalPath(prefix, 'applied-platform.json'))) {
-    throw new Error('组件更新需要具有启动快照的平台离线安装，请先完成整包部署迁移')
+    throw new Error('组件更新需要具有启动快照的平台离线安装，请先全新安装当前平台')
   }
   const installed = readManifest(workspaceLocalPath(prefix, 'installation.json'))
   if (!installed.workspace?.repositories.some(item => item.name === 'business') || !installed.data?.commit) {
     throw new Error('当前安装清单没有完整的随包仓库来源')
   }
   const data = join(workspace, workspaceInstallDataPath(installed.workspace.directoryLayoutVersion))
+  requireInstalledPlatformGeneration(prefix, data)
   if (component === businessComponent && platformDeveloper(data)) throw new Error('个人业务工作树通过 Git 协作同步，不能用业务快照替换')
   const business = join(workspace, bundlePaths.business)
   const repository = component === businessComponent ? business : data
@@ -637,8 +648,8 @@ async function applyComponent(input: { component: Component; prefix: string; dat
 async function verifyComponentApplication(component: Component, checkout: string, prefix: string, data: string, business: string) {
   verifyPeer(component, checkout, data, business)
   if (component !== businessComponent) return
-  const impact = await componentBusinessSourceImpact(installedLocation(prefix, data), business, checkout)
-  if (impact.blocked.length || impact.retired.length) throw Error(impact.blocked.join('\n') || '单仓更新后的业务来源无法安全确认')
+  const blocked = await componentBusinessSourceImpact(installedLocation(prefix, data), business, checkout)
+  if (blocked.length) throw Error(blocked.join('\n'))
 }
 
 function commitComponentApplication(input: { prefix: string; data: string; business: string; repository: string },

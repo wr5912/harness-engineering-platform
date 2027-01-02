@@ -6,6 +6,7 @@ import { inspectImageArchive, verifyImageInfo } from '../../../../tooling/hep-de
 import { sha256File, type Arch } from '../../../../tooling/hep-deploy/manifest.mts'
 import { execute, ExecutionError, verifyRuntimeDshVersion } from '../instance-execution.mts'
 import sourceLock from '../source.lock.json' with { type: 'json' }
+export { sourceLock as standaloneDshSourceLock }
 
 const runtimeArchive = 'images/dsh-runtime.tar'
 

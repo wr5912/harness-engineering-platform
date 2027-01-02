@@ -1,106 +1,158 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { spawnSync } from 'node:child_process'
 import { parseArgs } from 'node:util'
-import { nativeRetryScenarioTimeoutMs } from '../../../../../tests/support/resilience-program.mts'
-import { inspectImage } from '../../image.mts'
+import { resilienceSchemaVersion, scenarioIds, targetFor, testArguments, type Scenario } from '../../../../../tests/support/resilience-contract.mts'
+import { errorText, runResilienceChild, stageRecorder, writeReport, type Stage } from '../../../../../tests/support/resilience-run.mts'
 
 const program = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../..')
-const modules = 'tests/platform/hep-web/module-isolation.test.mjs'
-const tests = ['--test', '--test-reporter=tap']
-const testCommand = (file: string, pattern?: string) => {
-  const nodeOptions = file === modules ? ['--experimental-transform-types', ...tests] : tests
-  return [process.execPath, ...nodeOptions, ...(pattern ? ['--test-name-pattern', pattern] : []), join(program, file)]
-}
-const cases = {
-  'module-start': { command: () => testCommand(modules, '可选条目') },
-  'async-reject': { command: () => testCommand(modules, '异步事件') },
-  'mcp-upstream': { command: () => testCommand('tests/platform/hep-mcp/mcp-contracts.test.mjs', 'C-EXT-0[34]|合同探测区分'), requiresBuild: true },
-  // 多次真实容器切换和回退完成后，还需回收两个实例和独立数据库。
-  'optional-plugin': { command: () => testCommand('packages/tooling/hep-deploy/platform-support/test/resilience-plugins.test.mts'), timeout: 1_200_000, requiresBuild: true },
-  'model-429': { command: () => testCommand('packages/tooling/hep-deploy/platform-support/plugin/test/resilience-native.test.mjs'),
-    timeout: nativeRetryScenarioTimeoutMs + 20_000, env: { HEP_RESILIENCE_NATIVE: '1' }, requiresBuild: true },
-  'supervisor-restart': { command: () => testCommand('packages/tooling/hep-deploy/platform-support/test/resilience-supervisor.test.mts'), timeout: 370_000, requiresBuild: true },
-  'evidence-disk': {
-    command: (fixture: string) => ['unshare', '--user', '--map-root-user', '--mount', '--propagation', 'private',
-      'sh', '-eu', '-c',
-      'mount -t tmpfs -o size=64k,mode=0700,nosuid,nodev tmpfs "$1"; shift; exec "$@"',
-      'hep-resilience', fixture, ...testCommand(modules, 'ENOSPC')],
-  },
-  'postgres-offline': { command: () => testCommand('packages/tooling/hep-deploy/platform-support/test/resilience-postgres.test.mts'), timeout: 420_000, requiresBuild: true },
-} as const
-
-type Scenario = keyof typeof cases
 const options = parseArgs({ options: {
-  scenario: { type: 'string', multiple: true },
-  'runtime-image': { type: 'string' },
-  json: { type: 'boolean' },
-  report: { type: 'string' },
+  scenario: { type: 'string', multiple: true }, level: { type: 'string' },
+  'runtime-image': { type: 'string' }, json: { type: 'boolean' }, report: { type: 'string' },
   help: { type: 'boolean', short: 'h' },
 } }).values
 if (options.help) {
-  console.log('用法：hep test resilience [--scenario 场景] [--runtime-image 镜像ID或标签] [--json] [--report 文件]')
-  console.log('场景：' + Object.keys(cases).join('、'))
+  console.log('用法：hep test resilience [--level quick|integration] [--scenario 场景] [--runtime-image 镜像ID或标签] [--json] [--report 文件]')
+  console.log('场景：' + scenarioIds.join('、'))
+  console.log('quick 运行定向回归，--scenario 选择单项。仅未筛选的 integration 全部通过可用于打包。')
   process.exit(0)
 }
-
-const list = [...new Set(options.scenario ?? Object.keys(cases))]
-if (list.some(item => !Object.hasOwn(cases, item))) {
-  console.error('hep resilience: 含未知场景')
+const scenarios = [...new Set(options.scenario ?? scenarioIds)] as Scenario[]
+if (scenarios.some(id => !scenarioIds.includes(id)) || !['quick', 'integration'].includes(options.level ?? 'integration')) {
+  console.error('hep resilience: 未知场景或验证层级')
   process.exit(2)
 }
 
-const scenarios = list as Scenario[]
-const runtimeImage = options['runtime-image'] ? inspectImage(options['runtime-image']).id : undefined
-if (scenarios.some(id => 'requiresBuild' in cases[id])) {
-  const pnpm = process.env.HEP_PNPM
-  if (!pnpm) {
-    console.error('hep resilience: 缺少统一环境提供的 pnpm，无法准备所选场景的制品')
-    process.exit(2)
-  }
-  const build = spawnSync(pnpm, ['run', 'build'], { cwd: join(program, 'packages/tooling/hep-deploy/platform-support/plugin'), stdio: ['inherit', 2, 2] })
-  if (build.error) throw build.error
-  if (build.status !== 0) process.exit(build.status ?? 1)
+const quick = options.level === 'quick'
+const rules = scenarios.map(id => targetFor(id, quick))
+const mode = quick ? 'quick' : options.scenario ? 'targeted' : 'full'
+const runId = randomUUID()
+const stages: Stage[] = [{ name: 'load', startMs: 0, endMs: performance.now(), status: 'passed' }]
+stages[0]!.durationMs = stages[0]!.endMs
+const results: { id: Scenario; runId: string; status: string; passed: number; detail?: string; recoveryMs?: number; healthRecoveryMs?: number }[] = []
+const report = {
+  schemaVersion: resilienceSchemaVersion, runId, mode, observedAt: new Date().toISOString(),
+  commit: '', dirty: true, runtimeImage: undefined as string | undefined, complete: false,
+  status: 'running', error: undefined as string | undefined, stages, results,
 }
+const save = () => { if (options.report) writeReport(resolve(options.report), report) }
+const controller = new AbortController()
+const { signal } = controller
+for (const name of ['SIGINT', 'SIGTERM'] as const) process.on(name, () => {
+  if (signal.aborted) return
+  controller.abort(Error('已取消 ' + name))
+  process.exitCode = name === 'SIGINT' ? 130 : 143
+})
+const measure = stageRecorder(stages, save, signal)
+const timeouts: Partial<Record<Scenario, { run: number; cleanupGraceMs: number }>> = {}
 
 function git(...args: string[]) {
-  const result = spawnSync('git', ['-C', program, ...args], { encoding: 'utf8', timeout: 5000 })
+  const result = spawnSync('git', ['--no-optional-locks', '-C', program, ...args], { encoding: 'utf8', timeout: 5000 })
   if (result.status !== 0) throw Error('无法核对测试时的程序仓提交')
   return result.stdout.trim()
 }
 
-const commit = git('rev-parse', 'HEAD')
-const dirtyAtStart = Boolean(git('--no-optional-locks', 'status', '--porcelain'))
-const results = scenarios.map(id => {
-  const scenario = cases[id]
+async function prepare() {
+  await measure('source', () => {
+    report.commit = git('rev-parse', 'HEAD')
+    report.dirty = Boolean(git('status', '--porcelain'))
+  })
+  if (options['runtime-image']) await measure('runtime-image', async () => {
+    const { inspectImage } = await import('../../image.mts')
+    report.runtimeImage = inspectImage(options['runtime-image']!).id
+  })
+  if (rules.some(rule => rule.dsh)) await measure('dsh', async () => {
+    const entry = process.env.HARNESS_DSH_ENTRY
+    if (!entry) throw Error('韧性验收需要宿主准备同一锁定 DSH，再加载工作区环境')
+    const { runtimeDsh } = await import('../../profile/runtime-dsh.mts')
+    runtimeDsh(program, entry, 'probe')
+    const { runtimeRequire } = await import('../../../../host/hep-context/contracts/dsh-runtime.ts')
+    runtimeRequire('@deepseek-ai/dsh-host-webserver')
+  })
+  if (rules.some(rule => rule.postgres)) await measure('postgres-image', async () => {
+    const { inspectImage } = await import('../../image.mts')
+    const { postgresImage } = await import('../../postgres-archive.mts')
+    inspectImage(process.env.HEP_TEST_POSTGRES_IMAGE ?? postgresImage)
+  })
+  if (rules.some(rule => rule.lfx)) await measure('lfx', async () => {
+    const { prepareLfxRuntime } = await import('../../prepare.mts')
+    await prepareLfxRuntime({ programRoot: program, arch: process.arch === 'arm64' ? 'arm64' : 'amd64', offline: true })
+  })
+  if (rules.some(rule => rule.build)) {
+    const limits = await import('../../../../../tests/support/resilience-program.mts')
+    const cleanupGraceMs = limits.resilienceFixtureCancellationGraceMs
+    timeouts['optional-plugin'] = {
+      run: limits.optionalPluginScenarioTimeoutMs + limits.optionalPluginCleanupTimeoutMs + limits.resilienceControlCommandTimeoutMs,
+      cleanupGraceMs: limits.optionalPluginCancellationGraceMs,
+    }
+    timeouts['model-429'] = { run: limits.nativeRetryScenarioTimeoutMs + limits.resilienceFixtureCleanupTimeoutMs, cleanupGraceMs }
+    timeouts['supervisor-restart'] = { run: limits.supervisorResilienceScenarioTimeoutMs, cleanupGraceMs }
+    timeouts['postgres-offline'] = { run: limits.postgresResilienceScenarioTimeoutMs + limits.resilienceFixtureCleanupTimeoutMs, cleanupGraceMs }
+    const environment = { ...process.env, CI: 'true' }
+    await measure('dependencies', async () => {
+      const { prepareBuildDependencies } = await import('../../build/build-env.mts')
+      await prepareBuildDependencies(program, environment)
+    })
+    await measure('build', async stage => {
+      const { platformBuildEntry } = await import('../../build/platform-build-entry.mts')
+      const { file, cwd } = platformBuildEntry(program)
+      await runResilienceChild([process.execPath, file], cwd, environment, signal, stage, () => {}, { build: true })
+    })
+  }
+}
+
+async function execute(id: Scenario, stage: Stage) {
   const fixture = id === 'evidence-disk' ? mkdtempSync(join(tmpdir(), 'hep-resilience-disk-')) : undefined
   try {
-    const [executable, ...args] = scenario.command(fixture ?? '')
-    const ran = spawnSync(executable!, args, {
-      cwd: program, encoding: 'utf8', timeout: 'timeout' in scenario ? scenario.timeout : 100_000, maxBuffer: 8 * 1024 * 1024,
-      env: { ...process.env, ...('env' in scenario ? scenario.env : {}),
-        ...(runtimeImage ? { HARNESS_TEST_DSH_IMAGE: runtimeImage } : {}),
-        ...(fixture ? { HEP_RESILIENCE_EVIDENCE_ROOT: fixture } : {}) },
-    })
-    const passed = Number(/^# pass (\d+)/m.exec(ran.stdout ?? '')?.[1] ?? 0)
-    if (ran.status === 0 && passed > 0) {
-      const durations = id === 'supervisor-restart' ? /^# 平台进程恢复 (\d+) ms，HTTP 恢复 (\d+) ms/m.exec(ran.stdout) : null
-      return { id, status: 'passed', passed, ...(durations ? { recoveryMs: Number(durations[1]), healthRecoveryMs: Number(durations[2]) } : {}) }
-    }
-    const detail = (ran.error?.message ?? (ran.stderr || ran.stdout || '没有执行断言')).trim().slice(-2000)
-    return { id, status: 'failed', passed, detail }
+    const { passed, stdout } = await runResilienceChild(testArguments(id, quick, fixture), program, {
+      ...process.env, ...(!quick && id === 'model-429' ? { HEP_RESILIENCE_NATIVE: '1' } : {}),
+      ...(report.runtimeImage ? { HARNESS_TEST_DSH_IMAGE: report.runtimeImage } : {}),
+      ...(fixture ? { HEP_RESILIENCE_EVIDENCE_ROOT: fixture } : {}),
+    }, signal, stage, point => {
+      console.error('hep resilience: ' + id + ' ' + point.step + ' +' + point.atMs + ' ms')
+      save()
+    }, { cleanupGraceMs: targetFor(id, quick).ownsResources ? timeouts[id]?.cleanupGraceMs : undefined })
+    const durations = /^# 平台进程恢复 (\d+) ms，HTTP 恢复 (\d+) ms/m.exec(stdout)
+    if (!quick && id === 'supervisor-restart' && !durations) throw Error('缺少平台进程恢复和 HTTP 就绪时间')
+    return { passed, ...(durations ? { recoveryMs: Number(durations[1]), healthRecoveryMs: Number(durations[2]) } : {}) }
   } finally { if (fixture) rmSync(fixture, { force: true, recursive: true }) }
-})
-const dirty = dirtyAtStart || git('rev-parse', 'HEAD') !== commit || Boolean(git('--no-optional-locks', 'status', '--porcelain'))
-const report = {
-  schemaVersion: 1, commit, dirty, observedAt: new Date().toISOString(),
-  ...(runtimeImage ? { runtimeImage } : {}),
-  complete: results.length === Object.keys(cases).length && results.every(result => result.status === 'passed'),
-  results,
 }
-if (options.report) writeFileSync(resolve(options.report), JSON.stringify(report, null, 2) + '\n', { mode: 0o600 })
+
+try {
+  await prepare()
+  for (const id of scenarios) {
+    signal.throwIfAborted()
+    console.error('hep resilience: 执行 ' + id)
+    try {
+      const outcome = await measure(id, stage => execute(id, stage), timeouts[id]?.run ?? 100_000)
+      results.push({ id, runId, status: 'passed', ...outcome })
+    } catch (error) {
+      const detail = errorText(error)
+      results.push({ id, runId, status: 'failed', passed: 0, detail })
+      report.error ??= detail
+      console.error('hep resilience: ' + id + ' 失败\n' + detail)
+      if (quick || signal.aborted) break
+      if (targetFor(id, false).ownsResources && stages.at(-1)?.steps?.at(-1)?.step !== 'cleanup-complete') break
+    }
+  }
+  await measure('source-recheck', () => {
+    const commit = git('rev-parse', 'HEAD')
+    const dirty = Boolean(git('status', '--porcelain'))
+    report.dirty ||= dirty || commit !== report.commit
+    if (commit !== report.commit) throw Error('验收期间程序提交发生变化')
+  })
+  report.status = report.error ? 'failed' : 'passed'
+  report.complete = mode === 'full' && !report.dirty && results.length === scenarioIds.length && report.status === 'passed'
+} catch (error) {
+  report.status = signal.aborted ? 'cancelled' : 'failed'
+  report.error ??= errorText(error)
+  console.error('hep resilience: ' + errorText(error))
+}
+Object.assign(report, { durationMs: performance.now(), runnerResources: process.resourceUsage() })
+save()
 if (options.json) console.log(JSON.stringify(report, null, 2))
-else for (const item of results) console.log([item.id, item.status, 'detail' in item ? item.detail : item.passed].join('  '))
-process.exitCode = results.every(item => item.status === 'passed') ? 0 : 1
+else for (const item of results) console.log([item.id, item.status, item.detail ?? item.passed].join('  '))
+if (report.status !== 'passed') process.exitCode ||= 1

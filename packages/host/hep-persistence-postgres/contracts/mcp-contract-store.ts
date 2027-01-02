@@ -24,6 +24,7 @@ type ContractRow = {
   protocol_version: string | null
   pending_digest?: string | null
   stage?: ContractStatus['stage']
+  change?: ContractStatus['change']
 }
 
 function artifactRelative(digest: string, workspaceId?: string): string {
@@ -42,7 +43,7 @@ async function artifactFile(workspace: Workspace, relative: string, create = fal
   const local = workspaceLocalPath(workspace.root)
   const artifacts = join(local, 'artifacts')
   const target = join(artifacts, relative)
-  const directories = new Set([local, artifacts, join(artifacts, 'mcp-contracts'), dirname(target)])
+  const directories = new Set([dirname(local), local, artifacts, join(artifacts, 'mcp-contracts'), dirname(target)])
   for (const directory of directories) {
     if (create) await createCatalogDirectory(directory)
     if (!(await lstat(directory)).isDirectory()) throw new Error('MCP 目录制品路径含非目录或符号链接')
@@ -87,10 +88,37 @@ async function saveCatalog(workspace: Workspace, catalog: ContractCatalog, diges
 
 function statusOf(row: ContractRow | undefined): ContractStatus | undefined {
   return row?.observed_at ? { at: row.observed_at.toISOString(), state: row.status, drift: row.drifted_tools,
+    ...((row.status === 'spec_drift' || row.status === 'ready') && row.change && row.change.current === (row.status === 'spec_drift' ? row.pending_digest : row.lkg_tools_digest) ? { change: row.change } : {}),
     ...(row.stage ? { stage: row.stage } : {}),
     ...(row.lkg_tools_digest ? { lkgDigest: row.lkg_tools_digest } : {}),
     ...(row.status === 'spec_drift' && row.pending_digest ? { pendingDigest: row.pending_digest } : {}),
     ...(row.protocol_version ? { protocolVersion: row.protocol_version } : {}) } : undefined
+}
+
+function latestChange(sql: PostgresStore['sql']) {
+  return sql`(select jsonb_build_object('at', event.at, 'action', event.action,
+      'previous', event.detail->>'previous', 'current', event.detail->>'current',
+      'changedTools', coalesce(event.detail->'changedTools', '[]'::jsonb),
+      'differences', coalesce(event.detail->'differences', '[]'::jsonb))
+    from hep.audit_events event where event.object_kind = 'mcp_service' and event.object_id = service.id
+      and event.detail->>'workspaceId' = service.workspace_id
+      and event.action in ('mcp_contract_review', 'compatible_catalog_update', 'mcp_contract_accepted')
+    order by event.at desc, (event.action = 'mcp_contract_review') desc, event.id desc limit 1)`
+}
+
+async function auditReview(transaction: ReturnType<PostgresStore['createStore']>, workspace: Workspace,
+  append: ContractStoreDependencies['appendAuditEvent'], id: string, row: ContractRow, state: ContractStatus['state'],
+  previous: ContractCatalog | undefined, candidate: ContractCatalog | undefined, digest: string | null, changes: McpCatalogPolicy['changes']) {
+  if (!candidate || !previous || state !== 'spec_drift' || row.pending_digest === digest && row.status === state) return
+  await append(transaction, workspace.id, { actor: 'mcp-contract-probe', action: 'mcp_contract_review',
+    objectKind: 'mcp_service', objectId: id, outcome: 'pending',
+    detail: { previous: row.lkg_tools_digest, current: digest, ...changes(previous, candidate) } })
+}
+
+function removedTools(previous: ContractCatalog, candidate: ContractCatalog) {
+  const names = new Set(candidate.tools.map(tool => tool.name))
+  return [...new Set([...previous.tools.map(tool => tool.name), ...previous.removed ?? []])]
+    .filter(name => !names.has(name)).sort()
 }
 
 function displayUrl(value: string): string {
@@ -99,7 +127,7 @@ function displayUrl(value: string): string {
 }
 
 export function createMcpContractStore(dataRoot: string, urlFile: string, read: UseReadStore,
-  { sql, createStore, readDatabaseUrl, appendAuditEvent, policy: { compareCatalog, contractDigest } }: ContractStoreDependencies) {
+  { sql, createStore, readDatabaseUrl, appendAuditEvent, policy: { compareCatalog, contractDigest, changes } }: ContractStoreDependencies) {
   const workspace = workspaceIdentity(dataRoot)
   async function use<T>(run: (db: ReturnType<typeof createStore>) => Promise<T>): Promise<T> {
     const db = createStore(readDatabaseUrl(urlFile))
@@ -132,10 +160,11 @@ export function createMcpContractStore(dataRoot: string, urlFile: string, read: 
         where probe.service_id = service.id and service.workspace_id = ${workspace.id}
           and probe.at < now() - interval '30 days'`.execute(db))
     },
-    async status(ids: string[]) {
+    async status(ids: string[], includeChange = false) {
       if (!ids.length) return new Map<string, ContractStatus>()
       const { rows } = await read(urlFile, db => sql<(ContractRow & { service_key: string })>`
         select service_key, observed_at, status, lkg_tools_digest, drifted_tools, protocol_version, ${pendingDigest} as pending_digest,
+          ${includeChange ? latestChange(sql) : sql`null`} as change,
           (select probe.stage from hep.contract_probes probe where probe.service_id = service.id and probe.at = service.observed_at
             and probe.stage != 'tool' limit 1) as stage
         from hep.mcp_services service join hep.workspaces workspace on workspace.id = service.workspace_id
@@ -171,9 +200,7 @@ export function createMcpContractStore(dataRoot: string, urlFile: string, read: 
           for update of service`.execute(transaction)).rows[0]
         if (row?.status !== 'spec_drift' || row.pending_digest !== expected || !row.lkg_tools_digest) throw new McpContractConflict()
         const previous = await readCatalog(workspace, row.lkg_tools_digest, contractDigest)
-        const names = new Set(candidate.tools.map(tool => tool.name))
-        const removed = [...new Set([...previous.tools.map(tool => tool.name), ...previous.removed ?? []])]
-          .filter(name => !names.has(name)).sort()
+        const removed = removedTools(previous, candidate)
         const catalog = { ...candidate, ...(removed.length ? { removed } : {}) }
         const digest = contractDigest(catalog)
         const artifact = await persistCatalog(transaction, id, catalog, digest)
@@ -184,7 +211,7 @@ export function createMcpContractStore(dataRoot: string, urlFile: string, read: 
           returning observed_at, status, lkg_tools_digest, drifted_tools, protocol_version`.execute(transaction)).rows[0]!
         await appendAuditEvent(transaction, workspace.id, { actor, action: 'mcp_contract_accepted', objectKind: 'mcp_service', objectId: id,
           outcome: 'applied', detail: { previous: row.lkg_tools_digest, current: digest, verified: expected,
-            changedTools: row.drifted_tools, removedTools: removed } })
+            ...changes(previous, candidate), removedTools: removed } })
         return statusOf(result)!
       }))
     },
@@ -218,13 +245,14 @@ export function createMcpContractStore(dataRoot: string, urlFile: string, read: 
         let artifactId: string | undefined
         if (comparison && (restoreArtifact || lkgDigest !== row.lkg_tools_digest)) {
           artifactId = await persistCatalog(transaction, id, comparison.lkg, lkgDigest!)
-          if (row.lkg_tools_digest && lkgDigest !== row.lkg_tools_digest) {
+          if (previous && row.lkg_tools_digest && lkgDigest !== row.lkg_tools_digest) {
             await appendAuditEvent(transaction, workspace.id, { actor: 'mcp-contract-probe', action: 'compatible_catalog_update',
-              objectKind: 'mcp_service', objectId: id, outcome: 'applied', detail: { previous: row.lkg_tools_digest, current: lkgDigest } })
+              objectKind: 'mcp_service', objectId: id, outcome: 'applied', detail: { previous: row.lkg_tools_digest, current: lkgDigest, ...changes(previous, comparison.lkg) } })
           }
         }
         const stage = 'stage' in observation ? observation.stage : service.kind === 'openapi' ? 'specification' : 'catalog'
         const candidateDigest = candidate ? contractDigest(candidate) : null
+        await auditReview(transaction, workspace, appendAuditEvent, id, row, state, previous, candidate, candidateDigest, changes)
         await sql`insert into hep.contract_probes (id, service_id, at, stage, outcome, protocol_version, spec_digest, tools_digest, latency_ms, error_class)
           values (${randomUUID()}, ${id}, ${observation.at}, ${stage}, ${state}, ${version}, ${service.kind === 'openapi' ? candidateDigest : null},
             ${candidateDigest}, ${observation.latencyMs}, ${state === 'ready' ? null : state}::hep.probe_error_class)`.execute(transaction)

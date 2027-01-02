@@ -253,7 +253,7 @@ test('真实HTTP管理任务切换保留全部原生工具、Skill和权限决�
   const revision = JSON.parse((await execute('platform_mcp', { action: 'compositionRevision', input: {} })).content[0].text).result
   assert.equal(revision.ok, true, JSON.stringify(revision))
   const writeInput = { revision: revision.value.revision, draft: { toolName: 'native_permission_check', title: '原生权限验收', description: '', connectionId: 'fixture' } }
-  const compositionsFile = join(assetRoot, 'config/mcp-compositions.json')
+  const compositionsFile = join(assetRoot, 'mcp/compositions.json')
   let gate = 'deny'
   const disposeGate = ctx.on('tools/pre-execute', (execution, next) => execution.name === 'platform_mcp'
     ? { kind: gate, reason: 'native-policy-fixture' } : next())

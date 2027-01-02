@@ -6,6 +6,7 @@ import { bindBusinessCommandAuthority, businessSourcePaths } from './business.ts
 import { profileManager } from './evaluation-execution-plugins.mts'
 import { chooseManagedInstancePort } from './managed-instance-ports.mts'
 import { assertManagedReplacementIdentity, managedInstanceDirectory, readManagedStartupTarget } from './managed-instance-target.mts'
+import { registeredInstanceSource } from './managed-instance-switch-input.mts'
 import { prepareManagedBusinessLaunch } from './managed-launch-business.mts'
 import { launchAssetDependencies } from './managed-launch-dependencies.mts'
 import { prepareManagedLaunchRequest } from './managed-launch-request.mts'
@@ -28,6 +29,7 @@ export type ManagedLaunchPrepareOptions = {
   business_provider_bindings?: string | null; expected_provider_config_sha256?: string | null
   migrate_home?: boolean; lan_access?: boolean; unsafe_no_auth?: boolean; trusted_host?: string | null
   plugin_node_modules?: string | null
+  reload_manifest?: JsonMap
 }
 type Current = ReturnType<typeof readManagedStartupTarget>
 type LaunchRequest = ReturnType<typeof prepareManagedLaunchRequest>
@@ -132,7 +134,9 @@ export async function prepareManagedInstanceLaunch(program: string, dataRoot: st
   const analysis = validateAnalysisWorkspace(options.analysis_workspace, dataRoot), request = launchRequest(options, analysis)
   const sourceOptions = { repo: dataRoot, analysis, business: request.businessFile, fixtureFile: options.mcp_fixture,
     switchFrom: options.expected_source_switch_from, replace: options.replace, dryRun: options.dry_run }
-  const contract = resolveSource(options.source, { repo: dataRoot, sourceRef: options.source_ref || undefined })
+  const contract = options.reload_manifest
+    ? registeredInstanceSource(dataRoot, options.reload_manifest)
+    : resolveSource(options.source, { repo: dataRoot, sourceRef: options.source_ref || undefined })
   Object.assign(contract, managedLaunchSource(contract, sourceOptions))
   const name = options.name || `${contract.agent_id}-eval`
   const current = readManagedStartupTarget(program, dataRoot, name, stateRoot)

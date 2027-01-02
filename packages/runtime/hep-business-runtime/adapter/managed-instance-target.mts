@@ -86,7 +86,7 @@ async function requireDockerRegistration(name: string, project: string, file: st
     const { stdout } = await docker('docker', ['ps', '-a', '--filter', 'label=com.docker.compose.project=' + project, '--format', ownershipFormat],
       { encoding: 'utf8', env: composeProcessEnvironment(), maxBuffer: 8 * 1024 * 1024, timeout, signal })
     const rows: unknown[] = stdout.split('\n').filter(line => line.trim()).map(line => JSON.parse(line))
-    if (ownedComposeRows(rows, file, dataRoot, legacyRoots)) return
+    if (ownedComposeRows(rows, file, dataRoot, legacyRoots)) return rows
   } catch {
     signal?.throwIfAborted()
   }

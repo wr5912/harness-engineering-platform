@@ -8,7 +8,7 @@ import { Writable } from 'node:stream'
 import { dump, load, DEFAULT_SCHEMA, Type } from 'js-yaml'
 import platformCatalog from '@harness-engineering-platform/hep-context/plugin-catalog-data' with { type: 'json' }
 import { configPath, configuredServers, readEnvironment, readStandaloneConfig, runtimeRoot, validateStandaloneConfig, writeStandaloneConfig, type StandaloneConfig } from './config.mts'
-import { migrateStandaloneConnections, missingStandaloneMcpServers } from '@harness-engineering-platform/hep-mcp/standalone-connections'
+import { migrateStandaloneConnections, missingStandaloneMcpServers, unshadowedStandaloneMcpServers } from '@harness-engineering-platform/hep-mcp/standalone-connections'
 import { mcpConnectionsFromPatches } from '@harness-engineering-platform/hep-mcp/harness-connections'
 import { projectStandaloneBoundary } from '@harness-engineering-platform/hep-deploy/standalone-projection'
 import { parseHarnessRuntime } from '../../../../host/hep-assets/contracts/harness-runtime-config.ts'
@@ -16,7 +16,7 @@ import { projectHarnessPresets } from '../../../../host/hep-assets/contracts/har
 import { runtimeInstallationClosure, projectRuntimePackages } from '../runtime-packages.mjs'
 import { redactText } from '../../../../host/hep-context/contracts/redaction.ts'
 import { nativeStandaloneProfile, readNativeStandalonePaths, standaloneSourcePatches, type NativeStandalonePaths } from './source.mts'
-import { compatibleProfileBundles, linkManagedProfileBundles, linkProfileBundle, managedProfileBundles } from '../profile-bundles.mts'
+import { linkManagedProfileBundles, linkProfileBundle, managedProfileBundles } from '../profile-bundles.mts'
 
 const patchSchema = DEFAULT_SCHEMA.extend(new (Type as any)('tag:yaml.org,2002:js', { kind: 'scalar', construct: (value: string) => ({ __dshExpression: value }), represent: (value: any) => value.__dshExpression, predicate: (value: any) => Boolean(value && typeof value === 'object' && typeof value.__dshExpression === 'string') }))
 const forbidden = /(?:harness-platform|harness-business-runtime|harness-model-runtime|business-runtime\.js|platform-mcp-manager|business\/mcp-manager|\/business-control\/)/
@@ -62,28 +62,24 @@ export function projectManagedPatch(text: string): any[] {
   }
   return rows.map(project).filter(Boolean)
 }
-function nativeRoot(root: string) { return existsSync(join(root, 'harness/harness.yaml')) ? join(root, 'harness') : join(root, 'assets') }
-function nativeDsh(root: string, name: string) { return join(nativeRoot(root), existsSync(join(root, 'harness/harness.yaml')) ? 'dsh' : '', name) }
-function modelPatchPath(root: string, home: string, profile: 'web' | 'sdk' = 'web') {
-  const declaration = join(nativeRoot(root), 'harness.yaml')
-  const native = existsSync(declaration) ? readNativeStandalonePaths(readFileSync(declaration, 'utf8'), profile) : undefined
-  return native?.home === 'dsh-home' ? join(home, 'standalone/model.patch.yml') : join(home, 'profiles', profile, 'cordis.patch.yml')
-}
+function nativeRoot(root: string) { return join(root, 'harness') }
+function modelPatchPath(home: string) { return join(home, 'standalone/model.patch.yml') }
 function runtimeDirectory(root: string) { return process.env.STANDALONE_RUNTIME || join(root, 'runtime') }
-function seedDirectory(root: string) { return join(root, existsSync(join(root, 'config/seed')) ? 'config/seed' : 'config-seed') }
+function seedDirectory(root: string) { return join(root, 'config/seed') }
 
-function projectStandaloneFile(source: string, target: string, root: string, copyManifest: boolean) {
+function projectStandaloneFile(source: string, target: string, root: string) {
   const result = /\.[mc]?js$/.test(source) ? projectStandaloneBoundary(readFileSync(source, 'utf8'), root) : undefined
   if (result?.changed) write(target, result.content)
-  else if (copyManifest && basename(source) === 'package.json') cpSync(source, target)
+  else if (basename(source) === 'package.json') cpSync(source, target)
   else symlinkSync(source, target)
 }
 
-function prepareNativeAssets(root: string, home: string, native?: NativeStandalonePaths) {
-  if (!existsSync(join(root, 'harness/harness.yaml'))) return
+function prepareNativeAssets(root: string, home: string, native: NativeStandalonePaths) {
+  const harness = nativeRoot(root)
+  const { manifest, name } = nativeStandaloneProfile(harness, native)
+  mkdirSync(home, { recursive: true, mode: 0o700 })
   const bundle = join(home, 'standalone/native-bundle')
-  const managed = join(home, 'standalone/managed')
-  const presets = native ? join(bundle, 'presets') : join(home, 'standalone/presets')
+  const presets = join(bundle, 'presets')
   function project(source: string, target: string) {
     mkdirSync(target, { recursive: true })
     for (const name of readdirSync(target)) rmSync(join(target, name), { recursive: true, force: true })
@@ -91,34 +87,28 @@ function prepareNativeAssets(root: string, home: string, native?: NativeStandalo
       if (entry.name === 'node_modules') continue
       const from = join(source, entry.name), to = join(target, entry.name)
       if (entry.isDirectory()) project(from, to)
-      else if (entry.isFile()) projectStandaloneFile(from, to, root, Boolean(native))
+      else if (entry.isFile()) projectStandaloneFile(from, to, root)
     }
   }
-  if (native) {
-    const { manifest, name } = nativeStandaloneProfile(nativeRoot(root), native)
-    project(join(nativeRoot(root), native.bundle), bundle)
-    const profileHome = join(home, 'profiles', basename(native.profileDirectory))
-    const bundled = join(profileHome, 'harness-bundle'), modules = join(profileHome, 'node_modules')
-    linkProfileBundle(modules, name, bundled, true)
-    linkManagedProfileBundles(modules, managedProfileBundles(manifest), join(bundled, 'plugins'))
-    const source = readFileSync(join(nativeRoot(root), native.bundlePatch), 'utf8')
-    const patch = join(bundle, 'cordis.patch.yml')
-    rmSync(patch, { force: true })
-    write(patch, dump(projectManagedPatch(source), { schema: patchSchema, noRefs: true, lineWidth: -1 } as any))
-  } else {
-    project(nativeDsh(root, 'managed'), managed)
-    symlinkSync(join(home, 'profiles/node_modules'), join(managed, 'node_modules'), 'dir')
-  }
-  const contract = parseHarnessRuntime(readFileSync(join(nativeRoot(root), 'harness.yaml'), 'utf8'))
+  project(join(harness, native.bundle), bundle)
+  const profileHome = join(home, 'profiles', basename(native.profileDirectory))
+  const bundled = join(profileHome, 'harness-bundle'), modules = join(profileHome, 'node_modules')
+  linkProfileBundle(modules, name, bundled, true)
+  linkManagedProfileBundles(modules, managedProfileBundles(manifest), join(bundled, 'plugins'))
+  const source = readFileSync(join(harness, native.bundlePatch), 'utf8')
+  const patch = join(bundle, 'cordis.patch.yml')
+  rmSync(patch, { force: true })
+  write(patch, dump(projectManagedPatch(source), { schema: patchSchema, noRefs: true, lineWidth: -1 } as any))
+  const contract = parseHarnessRuntime(readFileSync(join(harness, 'harness.yaml'), 'utf8'))
   if (contract) {
     rmSync(presets, { recursive: true, force: true })
-    projectHarnessPresets(nativeRoot(root), presets, contract, join(runtimeDirectory(root), 'model-binding-runtime.js'))
-  } else if (!native) project(nativeDsh(root, 'presets'), presets)
+    projectHarnessPresets(harness, presets, contract, join(runtimeDirectory(root), 'model-binding-runtime.js'))
+  }
 }
 function prepareSdkExample(root: string, home: string) {
   const app = join(home, 'standalone/sdk-app')
   mkdirSync(app, { recursive: true })
-  cpSync(join(nativeRoot(root) === join(root, 'assets') ? root : nativeRoot(root), 'sdk/example.ts'), join(app, 'example.ts'))
+  cpSync(join(nativeRoot(root), 'sdk/example.ts'), join(app, 'example.ts'))
   write(join(app, 'package.json'), JSON.stringify({ private: true, type: 'module', peerDependencies: { '@deepseek-ai/dsh-sdk-client': '*' } }) + '\n')
   if (!existsSync(join(app, 'node_modules'))) symlinkSync(join(home, 'profiles/node_modules'), join(app, 'node_modules'), 'dir')
 }
@@ -139,30 +129,14 @@ function writeWebConnection(profileDir: string, connection: string, runtime: str
   if (!existsSync(browserEntry)) symlinkSync(join(dirname(manifest), typeof client === 'string' ? client : client.default), browserEntry)
 }
 
-function writeProfileManifest(profileDir: string, sourceManifest: string, sdk: boolean) {
-  const bundles = ['@deepseek-ai/dsh-base', sdk ? '@deepseek-ai/dsh-sdk-app' : '@deepseek-ai/dsh-web-app']
-  let dependencies: Record<string, string> | undefined
-  if (existsSync(sourceManifest)) {
-    const source = JSON.parse(readFileSync(sourceManifest, 'utf8'))
-    const names = managedProfileBundles(source)
-    linkManagedProfileBundles(join(profileDir, 'node_modules'), names)
-    if (names.length) dependencies = Object.fromEntries(names.map(name => [name, source.dependencies[name]]))
-    bundles.push(...names)
-  }
-  write(join(profileDir, 'package.json'), JSON.stringify({
-    name: 'standalone-agent-profile', private: true, dependencies,
-    dsh: { profile: { bundles, patchReload: 'startup' } },
-  }, null, 2) + '\n')
-}
-
 export function generateProfile(config: StandaloneConfig, home: string, root: string, updateModel = true) {
   const harnessFile = join(nativeRoot(root), 'harness.yaml')
-  const harness = existsSync(harnessFile) ? readFileSync(harnessFile, 'utf8') : undefined
-  const access = harness ? (load(harness) as any)?.standalone?.web?.access : undefined
+  const harness = readFileSync(harnessFile, 'utf8')
+  const access = (load(harness) as any)?.standalone?.web?.access
   if (config.profile !== 'sdk' && access !== undefined && access !== 'anonymous-lan') throw new Error('Harness standalone.web.access 只支持 anonymous-lan')
   const profile = config.profile ?? 'web'
-  const native = harness ? readNativeStandalonePaths(harness, profile) : undefined
-  const runtimeSource = native ? join(nativeRoot(root), native.profilePatch) : join(nativeDsh(root, 'managed'), config.profilePatch)
+  const native = readNativeStandalonePaths(harness, profile)
+  const runtimeSource = join(nativeRoot(root), native.profilePatch)
   const business = projectManagedPatch(readFileSync(runtimeSource, 'utf8'))
   const sdk = config.profile === 'sdk'
   const profileDir = join(home, 'profiles', profile)
@@ -198,28 +172,20 @@ export function generateProfile(config: StandaloneConfig, home: string, root: st
     { id: 'web', config: { fetchProvider: 'harness-offline-knowledge' } } as any,
   )
   write(join(home, 'standalone/runtime.patch.yml'), dump([...sdkBase, ...business, ...runtimePatch], { schema: patchSchema, noRefs: true, lineWidth: -1 } as any))
-  if (native?.home === 'dsh') {
-    const { manifest } = nativeStandaloneProfile(nativeRoot(root), native)
-    manifest.dsh.profile.bundles = compatibleProfileBundles(manifest.dsh.profile.bundles)
-    write(join(profileDir, 'package.json'), JSON.stringify(manifest, null, 2) + '\n')
-  } else if (!native) {
-    writeProfileManifest(profileDir, join(nativeDsh(root, 'managed'), 'web-profile.package.json'), sdk)
-  }
-  if (updateModel) write(modelPatchPath(root, home, config.profile), dump(config.modelPatch, { schema: patchSchema, noRefs: true, lineWidth: -1 } as any))
+  if (updateModel) write(modelPatchPath(home), dump(config.modelPatch, { schema: patchSchema, noRefs: true, lineWidth: -1 } as any))
 }
 export function initializeStandalone({ root = runtimeRoot(), home = process.env.DSH_HOME || '/var/lib/dsh', installAnchor = '/opt/dsh/apps/cli/package.json' } = {}) {
-  mkdirSync(home, { recursive: true, mode: 0o700 })
   const seedFile = join(seedDirectory(root), 'standalone.json')
   const initialized = existsSync(configPath(home)) && existsSync(join(home, 'standalone/initialized.json'))
   const value = JSON.parse(readFileSync(initialized ? configPath(home) : seedFile, 'utf8'))
   const validated = validateStandaloneConfig(value)
   const harness = join(nativeRoot(root), 'harness.yaml')
-  const native = existsSync(harness) ? readNativeStandalonePaths(readFileSync(harness, 'utf8'), validated.profile ?? 'web') : undefined
-  const sourcePatches = (patch: string) => standaloneSourcePatches(nativeRoot(root), nativeDsh(root, 'managed'), patch, native)
+  const native = readNativeStandalonePaths(readFileSync(harness, 'utf8'), validated.profile ?? 'web')
+  const sourcePatches = standaloneSourcePatches(nativeRoot(root), native)
   prepareNativeAssets(root, home, native)
   if (initialized) {
     prepareRuntimePackages(home, installAnchor, runtimeDirectory(root), validated.profile === 'sdk')
-    const current = migrateStandaloneConnections(value, sourcePatches(validated.profilePatch), () =>
+    const current = migrateStandaloneConnections(value, sourcePatches, () =>
       existsSync(seedFile) ? JSON.parse(readFileSync(seedFile, 'utf8')).mcp?.servers ?? [] : [])
     const config = current !== value || !current.mcp?.sharedToken
       ? writeStandaloneConfig(validateStandaloneConfig(current), home) : validated
@@ -227,12 +193,13 @@ export function initializeStandalone({ root = runtimeRoot(), home = process.env.
     generateProfile(config, home, root, false)
     return { initialized: false }
   }
-  const initial = validateStandaloneConfig(migrateStandaloneConnections(value, sourcePatches(validated.profilePatch), () => value.mcp?.servers ?? []))
+  const initial = validateStandaloneConfig(migrateStandaloneConnections(value, sourcePatches, () => value.mcp?.servers ?? []))
   const seed = existsSync(configPath(home)) ? readStandaloneConfig(home) : initial
-  const modelFile = modelPatchPath(root, home, seed.profile)
+  const modelFile = modelPatchPath(home)
   seed.modelPatch = existsSync(modelFile) ? load(readFileSync(modelFile, 'utf8'), { schema: patchSchema }) as unknown[] : initial.modelPatch
-  const connections = mcpConnectionsFromPatches(sourcePatches(seed.profilePatch))
-  seed.mcp.servers.push(...missingStandaloneMcpServers(connections.servers, seed.mcp.servers, () => initial.mcp.servers))
+  const connections = mcpConnectionsFromPatches(sourcePatches)
+  const nativeServers = unshadowedStandaloneMcpServers(connections.servers, seed.mcp.groups)
+  seed.mcp.servers.push(...missingStandaloneMcpServers(nativeServers, seed.mcp.servers, () => initial.mcp.servers))
   prepareRuntimePackages(home, installAnchor, runtimeDirectory(root), seed.profile === 'sdk')
   const saved = writeStandaloneConfig(seed, home)
   const secret = join(seedDirectory(root), 'environment.llm-api-key')
@@ -244,7 +211,7 @@ export function initializeStandalone({ root = runtimeRoot(), home = process.env.
 }
 export async function configureStandalone(file: string | Record<string, unknown>, { root = runtimeRoot(), home = process.env.DSH_HOME || '/var/lib/dsh' } = {}) {
   const previous = readStandaloneConfig(home)
-  const nativeModelPatch = load(readFileSync(modelPatchPath(root, home, readStandaloneConfig(home).profile), 'utf8'), { schema: patchSchema })
+  const nativeModelPatch = load(readFileSync(modelPatchPath(home), 'utf8'), { schema: patchSchema })
   if (Array.isArray(nativeModelPatch)) previous.modelPatch = nativeModelPatch
   const supplied = typeof file === 'string' ? JSON.parse(readFileSync(file === '/dev/stdin' ? 0 : file, 'utf8')) : file
   if (!supplied || typeof supplied !== 'object' || Array.isArray(supplied) || Object.keys(supplied).some(key => !['modelPatch', 'defaultModel', 'mcp', 'environment'].includes(key))) throw new Error('重新配置只接受 modelPatch、defaultModel、mcp 与 environment')
@@ -340,7 +307,7 @@ async function editInteractiveMcp(current: StandaloneConfig['mcp'], ask: Configu
 export async function configureInteractive({ root = runtimeRoot(), home = process.env.DSH_HOME || '/var/lib/dsh' } = {}) {
   if (!process.stdin.isTTY) throw new Error('交互配置需要终端；自动化可使用 ./dsh-dev configure --config-file <JSON>')
   const current = readStandaloneConfig(home)
-  const nativePatch = load(readFileSync(modelPatchPath(root, home, readStandaloneConfig(home).profile), 'utf8'), { schema: patchSchema }) as any[]
+  const nativePatch = load(readFileSync(modelPatchPath(home), 'utf8'), { schema: patchSchema }) as any[]
   const environment = readEnvironment(join(home, 'standalone/environment.llm-api-key'))
   let muted = false
   const output = new Writable({ write(chunk, _encoding, callback) { if (!muted) process.stdout.write(chunk); callback() } })
@@ -361,13 +328,12 @@ export function prepareStandaloneSdk({ root = runtimeRoot(), home = process.env.
   const config = readStandaloneConfig(home)
   if (config.profile !== 'sdk') throw new Error('当前运行包不是 SDK 型智能体')
   const harness = parseHarnessRuntime(readFileSync(join(nativeRoot(root), 'harness.yaml'), 'utf8'))
-  const modelPatch = load(readFileSync(modelPatchPath(root, home, readStandaloneConfig(home).profile), 'utf8'), { schema: patchSchema }) as any[]
+  const modelPatch = load(readFileSync(modelPatchPath(home), 'utf8'), { schema: patchSchema }) as any[]
   const selected = harness?.model_bindings?.main ?? modelPatch.find(row => row?.id === 'agent-default-model')?.config
   if (!selected || typeof selected.provider !== 'string' || typeof selected.model !== 'string') throw new Error('尚未配置 SDK 调用模型，请运行 ./dsh-dev configure --config-file <JSON>')
   const options = { profile: 'sdk', dshHome: home, dshBin: '/opt/dsh/apps/cli/lib/bin.js',
     cwd: process.env.DSH_WORKSPACE_PATH ?? (harness?.project_workspace ? '/work/project' : '/work/harness/workspace'),
-    patches: [...(modelPatchPath(root, home, config.profile) === join(home, 'standalone/model.patch.yml')
-      ? [modelPatchPath(root, home, config.profile)] : []), join(home, 'standalone/runtime.patch.yml')], provider: selected.provider, model: selected.model,
+    patches: [modelPatchPath(home), join(home, 'standalone/runtime.patch.yml')], provider: selected.provider, model: selected.model,
     reasoningEffort: selected.reasoningEffort || 'off' }
   write(join(home, 'standalone/sdk-options.json'), JSON.stringify(options, null, 2) + '\n')
   return options

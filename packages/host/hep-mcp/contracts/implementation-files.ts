@@ -38,7 +38,7 @@ export function mcpImplementationFiles(programRoot: string): string[] {
       'packages/tooling/hep-deploy/build/business-packages.mts', 'packages/runtime/hep-business-runtime/adapter/runtime-package-layout.mts',
       'packages/tooling/hep-deploy/mcp-store-prepare.mts',
       'packages/tooling/hep-deploy/package.json', 'packages/tooling/hep-deploy/mcp-registry-maintenance.mts',
-      'packages/tooling/hep-deploy/mcp-schema-migration.mts',
+      'packages/tooling/hep-deploy/native-mcp-profile.mts',
       'packages/tooling/hep-deploy/mcp-migration-layout.json', nativeMcpManifestSource]
   if (catalogSource) implementationFiles.push(catalogSource)
   for (const directory of ['agent-access', 'external']) {

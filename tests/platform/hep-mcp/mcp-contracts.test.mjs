@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
 import { compareCatalog, mcpCatalogPolicy, mcpContract } from '../../../packages/host/hep-mcp/contracts/contract-catalog.ts'
-import { importAudit, planAuditImport, reconcileAudit } from '@harness-engineering-platform/hep-persistence-postgres/audit'
+import { reconcileAudit } from '@harness-engineering-platform/hep-persistence-postgres/audit'
 import { openMcpContractStore } from '../../../packages/host/hep-persistence-postgres/contracts/mcp-contract-store.ts'
 import { createPlatformPersistence } from '../../../packages/host/hep-persistence-postgres/src/persistence.ts'
 import { migrateMcpRegistry, planMcpRegistryImport } from '@harness-engineering-platform/hep-deploy/mcp-registry-maintenance'
@@ -59,7 +59,8 @@ async function fixture(t, customize) {
       if (replies.units !== undefined) forecast.parameters.push({ name: 'units', in: 'query', required: replies.units, schema: { type: 'string' } })
       return response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
         openapi: '3.0.3', info: { title: '天气与日历', version: '1.0' }, servers: [{ url: base }],
-        paths: { '/forecast': { get: forecast }, '/calendar': { get: get('calendar') } },
+        paths: { '/forecast': { get: forecast }, '/calendar': { get: get('calendar') },
+          ...(replies.operation === 'get_asset' && { '/alerts': { get: get('list_alerts') } }) },
       }))
     }
     if (request.url === '/forecast' || request.url.startsWith('/forecast?')) {
@@ -421,7 +422,8 @@ test('C-EXT-04 实际发布入口阻止涉及漂移的组合，其他组合仍�
   const compositionsFile = join(data, 'compositions.json')
   const make = (tool, connectionId) => ({ id: tool, draft: compositionConfig({ toolName: tool, title: tool, description: '', connectionId }) })
   writeCompositions(compositionsFile, { schema_version: '1.0', compositions: [make('forecast', 'weather'), make('calendar', 'calendar')] }, readCompositions(compositionsFile).revision)
-  const contracts = { status: async () => new Map([['weather', { state: 'spec_drift', drift: ['get_asset'] }]]) }
+  const statuses = new Map([['weather', { state: 'spec_drift', drift: ['get_asset'] }]])
+  const contracts = { status: async () => statuses }
   const handler = createMcpHandler(data, { compositionsFile, servers: () => [openapi, { ...openapi, id: 'calendar' }], contracts })
   const publish = compositionId => managementDispatch(data, () => handler('publishComposition', {
     compositionId, version: 'draft', revision: readCompositions(compositionsFile).revision, input: { asset: 'Demo' },
@@ -431,8 +433,82 @@ test('C-EXT-04 实际发布入口阻止涉及漂移的组合，其他组合仍�
   assert.deepEqual(rejected.error.details.tools, [{ service: 'weather', tool: 'get_asset' }])
   const listed = await managementDispatch(data, () => handler('list', {}))
   assert.deepEqual(listed.value.compositions.find(item => item.id === 'forecast').reviewTools, rejected.error.details.tools)
+  const changes = await managementDispatch(data, () => handler('list', { view: 'contract-updates' }))
+  assert.equal(changes.ok, true, JSON.stringify(changes.error))
+  assert.deepEqual(changes.value.updates[0].consumers.map(item => [item.id, item.impact.state]), [['forecast', 'review']])
   const accepted = await publish('calendar')
+  assert.equal(accepted.value?.publication?.verified, true, JSON.stringify(accepted.error))
   assert.equal(accepted.ok, true, JSON.stringify(accepted.error))
+  statuses.clear()
+  statuses.set('calendar', { state: 'spec_drift', drift: ['get_asset'] })
+  const latest = await managementDispatch(data, () => handler('list', { view: 'contract-updates' }))
+  assert.deepEqual(latest.value.updates[0].consumers.map(item => [item.id, item.version, item.revision, item.impact.state]),
+    [['calendar', 'published', accepted.value.publication.versionId, 'review']], '发布后提醒应落到已回读的版本')
+})
+
+test('同时报告旧目录的发布和草稿，合同复查期间保留在途发布', { timeout: 12000 }, async t => {
+  const { data, root } = isolatedWorkspace(t, 'hep-mcp-publish-running-')
+  const verification = Promise.withResolvers(), finishVerification = Promise.withResolvers()
+  const running = Promise.withResolvers(), finishRun = Promise.withResolvers()
+  const { openapi, replies } = await fixture(t, async (request, response) => {
+    const path = new URL(request.url, 'http://127.0.0.1').pathname
+    if (path !== '/forecast' && path !== '/alerts') return false
+    if (path === '/forecast') { running.resolve(); await finishRun.promise }
+    response.setHeader('Content-Type', 'application/json')
+    response.end(JSON.stringify(path === '/forecast' ? { id: 'asset-1' } : []))
+    return true
+  })
+  replies.operation = 'get_asset'
+  const outfile = await buildMcpHostFixture(root, [
+    "export { createMcpHandler } from '../../../../../packages/host/hep-mcp/src/composition-handler.ts'",
+    "export { managementDispatch } from '@harness-engineering-platform/hep-business-control/runtime-control'",
+  ].join('\n'))
+  const { createMcpHandler, managementDispatch } = await import(outfile)
+  const compositionsFile = join(data, 'compositions.json'), compositionId = 'forecast'
+  const draft = compositionConfig({ toolName: compositionId, title: '天气', description: '', connectionId: openapi.id })
+  writeCompositions(compositionsFile, { schema_version: '1.0', compositions: [{ id: compositionId, draft }] }, readCompositions(compositionsFile).revision)
+  let checkingReplacement = false, drifted = false
+  const contracts = { async status() {
+    if (checkingReplacement) {
+      checkingReplacement = false
+      verification.resolve()
+      await finishVerification.promise
+    }
+    return drifted ? new Map([[openapi.id, { state: 'spec_drift', drift: ['get_asset'] }]]) : new Map()
+  } }
+  const handler = createMcpHandler(data, { compositionsFile, servers: () => [openapi], contracts })
+  const input = { asset: 'Demo' }
+  const call = (endpoint, payload) => managementDispatch(data, () => handler(endpoint, payload, t.signal))
+  const publish = () => call('publishComposition', { compositionId, version: 'draft', revision: readCompositions(compositionsFile).revision, input, receipt: 'compact' })
+  const initial = await publish()
+  assert.equal(initial.ok, true, JSON.stringify(initial.error))
+  const { catalog } = readCompositions(compositionsFile)
+  const versionId = catalog.compositions[0].publishedVersionId
+  catalog.compositions[0].draft = { ...draft, title: '新版天气' }
+  // 旧目录允许保存草稿和发布。当前写入口已禁止生成这种记录，读取仍须保护在途调用。
+  await writeFile(compositionsFile, JSON.stringify(catalog))
+  drifted = true
+  const updates = await call('list', { view: 'contract-updates' })
+  assert.deepEqual(updates.value.updates[0].consumers.map(item => [item.version, item.impact.state]),
+    [['draft', 'review'], ['published', 'review']])
+  drifted = false
+  checkingReplacement = true
+  const replacement = publish()
+  let invocation
+  try {
+    await Promise.race([verification.promise, replacement.then(value => assert.fail(JSON.stringify(value)))])
+    invocation = call('callPublishedComposition', { toolName: compositionId, compositionId, versionId, input })
+    await Promise.race([running.promise, invocation.then(value => assert.fail(JSON.stringify(value)))])
+    finishVerification.resolve()
+    const refused = await replacement
+    assert.equal(refused.error?.code, 'composition_running', JSON.stringify(refused))
+    assert.equal(readCompositions(compositionsFile).catalog.compositions[0].publishedVersionId, versionId)
+  } finally {
+    finishVerification.resolve()
+    finishRun.resolve()
+    await Promise.allSettled([replacement, invocation])
+  }
+  assert.equal((await invocation).ok, true)
 })
 
 const postgresFile = process.env.HEP_TEST_MCP_POSTGRES_FILE
@@ -470,7 +546,7 @@ function readAudit({ data, program, env }) {
   return JSON.parse(result.stdout).events
 }
 
-test('数据库审计入口仅列出本工作区同名 MCP 服务的兼容更新和确认', { skip: !postgresFile }, async t => {
+test('数据库审计入口仅列出本工作区同名 MCP 服务的兼容更新、复核和确认', { skip: !postgresFile }, async t => {
   const workspaces = [isolatedWorkspace(t, 'hep-mcp-audit-first-'), isolatedWorkspace(t, 'hep-mcp-audit-second-')]
   const { openapi, replies } = await fixture(t)
   const service = contractService(openapi)
@@ -495,6 +571,7 @@ test('数据库审计入口仅列出本工作区同名 MCP 服务的兼容更新
     const events = readAudit(workspace)
     assert.deepEqual(events.map(row => [row.action, row.actor, row.object_kind, row.object_id, row.outcome]), [
       ['mcp_contract_accepted', 'owner', 'mcp_service', objectId, 'applied'],
+      ['mcp_contract_review', 'mcp-contract-probe', 'mcp_service', objectId, 'pending'],
       ['compatible_catalog_update', 'mcp-contract-probe', 'mcp_service', objectId, 'applied'],
     ])
   }
@@ -505,10 +582,9 @@ test('数据库审计入口仅列出本工作区同名 MCP 服务的兼容更新
   await writeFile(join(legacy, 'state.json'), JSON.stringify({ events: [
     { id: 'sample-audit', at: '2026-01-01T00:00:00Z', action: 'read', outcome: 'completed' },
   ] }))
-  await importAudit(data, postgresFile, planAuditImport(data).source_digest)
   const reconciled = await reconcileAudit(data, postgresFile)
-  assert.equal(reconciled.active, true)
-  assert.equal(reconciled.database_count, 1)
+  assert.equal(reconciled.active, false)
+  assert.equal(reconciled.database_count, 3)
   assert.deepEqual(reconciled.issues, [])
 })
 
@@ -553,6 +629,14 @@ test('数据库审计按所属工作区读取未标注归属的旧 MCP 事件', 
   } finally { await db.destroy() }
 })
 
+const peerRegistration = "export { registerAuthenticatedUser } from '@harness-engineering-platform/hep-context/authenticated-peer'"
+
+function authenticatedOwner(register, signal) {
+  const owner = { principal: { kind: 'owner' }, signal }
+  register(owner, () => 'platform-account:zz-test-mcp', { platformRole: 'admin' })
+  return owner
+}
+
 test('真实 owner MCP 确认复核指定摘要、审计并按工具继续限制组合发布', { skip: !postgresFile }, async t => {
   const { data, root } = isolatedWorkspace(t, 'hep-mcp-confirm-')
   const { openapi, replies } = await fixture(t)
@@ -562,10 +646,11 @@ test('真实 owner MCP 确认复核指定摘要、审计并按工具继续限制
   replies.operation = independentReplies.operation = 'get_asset'
   const outfile = await buildMcpHostFixture(root, [
     "export { createMcpHandler } from '../../../../../packages/host/hep-mcp/src/composition-handler.ts'",
+    peerRegistration,
     "export { registerMcpRoutes } from '../../../../../packages/host/hep-mcp/src/mcp-routes.ts'",
     "export { contractTools } from '../../../../../packages/host/hep-mcp/src/contract-tools.ts'",
   ].join('\n'))
-  const { createMcpHandler, registerMcpRoutes, contractTools } = await import(outfile)
+  const { createMcpHandler, registerMcpRoutes, contractTools, registerAuthenticatedUser } = await import(outfile)
   const store = await openMcpContractStore(contractStoreProgram, data, mcpCatalogPolicy, postgresFile)
   const compositionsFile = join(data, 'compositions.json')
   const make = (tool, connectionId) => ({ id: tool, draft: compositionConfig({ toolName: tool, title: tool, description: '', connectionId }) })
@@ -583,9 +668,10 @@ test('真实 owner MCP 确认复核指定摘要、审计并按工具继续限制
   registerMcpRoutes({
     platformWeb: { assetRoot: data, notify() {}, register(_ctx, channel, handler) { assert.equal(channel, 'mcp'); route = handler } },
     platformMcp: { compositionHandler, acceptContract: (id, digest, signal) => acceptContract(() => id === openapi.id ? openapi : undefined, digest, signal) },
-    connection: { fetch: { register() {} } }, extend() { return this }, on() {},
+    webServer: { register: () => () => {} }, on() {},
+    effect(register) { t.after(register()) },
   })
-  const owner = { principal: { kind: 'owner' } }
+  const owner = authenticatedOwner(registerAuthenticatedUser, t.signal)
   const call = (endpoint, payload, peer = owner) => route(endpoint, payload, AbortSignal.timeout(7000), peer)
   const draftRequest = compositionId => ({
     compositionId, version: 'draft', revision: readCompositions(compositionsFile).revision, input: { asset: 'Demo' },
@@ -605,6 +691,7 @@ test('真实 owner MCP 确认复核指定摘要、审计并按工具继续限制
   assert.equal(first.state, 'spec_drift')
   assert.match(first.pendingDigest, /^[a-f0-9]{64}$/)
   assert.equal((await accept(first.pendingDigest, { principal: { kind: 'external' } })).error.code, 'forbidden')
+  assert.equal((await accept(first.pendingDigest, { ...owner })).error.code, 'forbidden')
   assert.equal((await publish('forecast')).error.code, 'spec_drift')
   const listed = await call('list', {})
   assert.equal(listed.value.connections.find(item => item.id === openapi.id).contract.pendingDigest, first.pendingDigest)
@@ -705,7 +792,8 @@ test('MCP 合同 CLI 将目录和状态写入隔离 PostgreSQL，迟到结果不
     const workspace = workspaceIdentity(data).id
     const changes = await sql`select detail from hep.audit_events where action = 'compatible_catalog_update'
       and object_id = ${workspace + ':weather'}`.execute(db)
-    assert.deepEqual(changes.rows, [{ detail: { previous: baseline.lkgDigest, current: compatible.lkgDigest, workspaceId: workspace } }])
+    assert.deepEqual(changes.rows, [{ detail: { previous: baseline.lkgDigest, current: compatible.lkgDigest, workspaceId: workspace,
+      changedTools: ['forecast'], differences: ['forecast · units 新增可选'] } }])
   } finally { await db.destroy() }
   replies.units = false
   replies.token = 'fixture-weather-key'
@@ -733,7 +821,7 @@ test('管理端保存天气服务凭据后自动探测并清除 401 授权失效
   const { openapi, replies } = await fixture(t)
   replies.operation = 'weather_credential_check'
   replies.token = 'fixture-weather-key'
-  const outfile = await buildMcpHostFixture(root, "export * from '../../../../../packages/host/hep-mcp/src/index.ts'")
+  const outfile = await buildMcpHostFixture(root, peerRegistration + "\nexport * from '../../../../../packages/host/hep-mcp/src/index.ts'")
   const registryPackage = join(program, 'packages/host/hep-mcp')
   await mkdir(registryPackage, { recursive: true })
   await Promise.all([
@@ -758,20 +846,25 @@ test('管理端保存天气服务凭据后自动探测并清除 401 授权失效
   await refreshMcpRegistry(data, postgresFile)
   setEnvironment({ root: program, entries: ['HEP_MCP_PG_ENABLED=true', 'HEP_DATABASE_URL_FILE=' + postgresFile] })
 
-  const [{ Context }, { default: tools }, { default: prompt }, manager, { createPlatformContext }] = await Promise.all([
-    ...['@deepseek-ai/cordis', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-system-prompt'].map(name => runtimeModule(name)), import(outfile),
+  const [{ Context }, { default: tools }, { default: prompt }, { default: projections }, { default: sessionData },
+    manager, { createPlatformContext }] = await Promise.all([
+    ...['cordis', 'dsh-tools', 'dsh-system-prompt', 'dsh-session-projection', 'dsh-session-data-persisted']
+      .map(name => runtimeModule('@deepseek-ai/' + name)),
+    import(outfile),
     import('../../../packages/host/hep-context/lib/index.js'),
   ])
   const ctx = new Context(), probes = new EventEmitter()
   const nextProbe = message => once(probes, 'observed', { signal: AbortSignal.timeout(5000) }).catch(cause => {
     throw new Error(message, { cause })
   })
-  const previous = { HEP_ROOT: process.env.HEP_ROOT, HARNESS_ASSET_ROOT: process.env.HARNESS_ASSET_ROOT }
+  const previous = { HEP_ROOT: process.env.HEP_ROOT, HARNESS_PROGRAM_ROOT: process.env.HARNESS_PROGRAM_ROOT, HARNESS_ASSET_ROOT: process.env.HARNESS_ASSET_ROOT }
   let route
   process.env.HEP_ROOT = program
+  process.env.HARNESS_PROGRAM_ROOT = program
   process.env.HARNESS_ASSET_ROOT = data
   const persistence = await createPlatformPersistence(() => ({ dataRoot: data, programRoot: program }))
   try {
+    assert.ok(persistence.service.mcpContracts(mcpCatalogPolicy), '隔离工作区应装载 PostgreSQL MCP 合同服务')
     await ctx.plugin({ name: 'fixture-mcp-management-services', apply(inner) {
       inner.provide('platformContext', createPlatformContext(data))
       inner.provide('platformPersistence', persistence.service)
@@ -781,12 +874,21 @@ test('管理端保存天气服务凭据后自动探测并清除 401 授权失效
       inner.provide('platformWeb', { assetRoot: data, notify(domains) {
         // 保存处理器会发出另一个界面通知。这里只等待真实探测通知。
         if (domains.length === 1 && domains[0] === 'mcp') probes.emit('observed')
+      }, degraded(channel, reason) {
+        probes.emit('error', new Error(channel + ' ' + reason))
       }, register(_ctx, channel, handler) { if (channel === 'mcp') route = handler } })
     } })
+    await ctx.plugin(sessionData)
+    await ctx.plugin(projections)
     await ctx.plugin(prompt)
     await ctx.plugin(tools)
-    await Promise.all([nextProbe('未收到初始 MCP 合同探测通知'), ctx.plugin(manager, {})])
-    const call = (endpoint, payload) => route(endpoint, payload, AbortSignal.timeout(5000), { principal: { kind: 'owner' } })
+    const mounted = ctx.plugin(manager, {})
+    await Promise.all([nextProbe('未收到初始 MCP 合同探测通知'), mounted.then(() => {
+      assert.equal(mounted.state, 2, 'MCP 插件应完成原生加载')
+      assert.equal(typeof route, 'function', 'MCP 插件应注册管理路由')
+    })])
+    const owner = authenticatedOwner(manager.registerAuthenticatedUser, t.signal)
+    const call = (endpoint, payload) => route(endpoint, payload, AbortSignal.timeout(5000), owner)
     const status = async () => {
       const result = await call('list', {})
       assert.equal(result.ok, true, JSON.stringify(result.error))

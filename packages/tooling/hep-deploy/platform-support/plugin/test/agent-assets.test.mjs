@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
-import { readFixedAsset } from '@harness-engineering-platform/hep-assets/assets'
 import { createBusinessAgentsHandler } from '../../../../../../apps/cli/agent-management.mts'
 
 const repo = new URL('../../../../../../', import.meta.url).pathname
@@ -22,85 +21,21 @@ function fixture() {
   const commit = git(root, ['rev-parse', 'HEAD'])
   return { root, commit }
 }
-function success(result) { assert.equal(result.ok, true, JSON.stringify(result)); return result.value }
-
-test('智能体 RPC 停用可变 Candidate 比较，仍可回读固定 Git 资产', async () => {
+test('智能体 RPC 拒绝比较或读取已退役 Candidate，即使固定 Git 提交存在', async () => {
   const { root, commit } = fixture()
   try {
     const handler = createBusinessAgentsHandler(root)
-    const signal = new AbortController().signal
     const path = 'change.md'
     const tracked = join(root, `evolution/experiments/${first}/candidate/${path}`)
     write(tracked, '仅工作树中的新内容\n')
     const before = git(root, ['status', '--porcelain'])
-    const compared = await handler('assets/diff', { experiment_id: first, path }, signal)
-    assert.equal(compared.error?.code, 'retired')
-    assert.match(compared.error.message, /business-agents.*Git tag/)
-    const fixed = success(await handler('assets/read-fixed', {
-      agent_id: 'first-agent', experiment_id: first, ref: `git:${commit}`, path,
-    }, signal))
-    assert.equal(fixed.selected.content, 'old\n')
+    for (const action of ['assets/diff', 'assets/read-fixed']) {
+      const result = await handler(action, { agent_id: 'first-agent', experiment_id: first, ref: `git:${commit}`, path }, new AbortController().signal)
+      assert.equal(result.error?.code, 'retired')
+      assert.match(result.error.message, /business-agents.*Git tag/)
+    }
     assert.equal(readFileSync(tracked, 'utf8'), '仅工作树中的新内容\n')
     assert.equal(git(root, ['status', '--porcelain']), before)
-  } finally { rmSync(root, { recursive: true, force: true }) }
-})
-
-test('固定资产读取核对来源身份并保持只读，不受后续工作树变更影响', async () => {
-  const { root, commit } = fixture()
-  try {
-    const payload = { agent_id: 'first-agent', experiment_id: first, ref: `git:${commit}` }
-    write(join(root, `evolution/experiments/${first}/candidate/change.md`), 'dirty working tree\n')
-    const before = git(root, ['status', '--porcelain'])
-    const listing = success(await readFixedAsset(root, payload))
-    assert.equal(listing.commit, commit); assert.equal(listing.files.length, 3)
-    assert.match(listing.candidate_digest, /^[a-f0-9]{64}$/)
-    assert.equal(listing.candidate_digest_basis, 'git-object-path-mode')
-    assert.match(listing.notes.join('\n'), /不能与.*candidate_sha256/)
-    const value = success(await readFixedAsset(root, { ...payload, path: 'change.md' }))
-    assert.equal(value.selected.content, 'old\n'); assert.equal(value.selected.kind, 'text')
-    assert.match(value.selected.sha256, /^[a-f0-9]{64}$/)
-    assert.equal(value.candidate_digest, listing.candidate_digest)
-    assert.equal(git(root, ['status', '--porcelain']), before)
-    for (const input of [{ agent_id: 'other-agent' }, { ref: 'HEAD' }, { path: '../change.yaml' }, { path: '/etc/passwd' }, { path: 'a/../change.md' }, { path: 'a\\b' }]) {
-      assert.equal((await readFixedAsset(root, { ...payload, ...input })).error.code, 'invalid_request')
-    }
-    assert.equal((await readFixedAsset(root, { ...payload, path: 'missing.md' })).error.code, 'not_found')
-    const tree = git(root, ['rev-parse', `${commit}^{tree}`])
-    assert.equal((await readFixedAsset(root, { ...payload, ref: `git:${tree}` })).error?.code, 'invalid_request')
-    assert.equal((await readFixedAsset(root, { ...payload, ref: `git:${'f'.repeat(40)}` })).error.code, 'baseline_unavailable')
-    assert.equal((await readFixedAsset(root, payload, AbortSignal.abort())).error.code, 'aborted')
-    write(join(root, `evolution/experiments/${first}/change.yaml`), 'agent_id: other-agent\n')
-    git(root, ['add', '.']); git(root, ['commit', '-m', 'mismatched identity'])
-    assert.equal((await readFixedAsset(root, { ...payload, ref: `git:${git(root, ['rev-parse', 'HEAD'])}` })).error.code, 'invalid_request')
-  } finally { rmSync(root, { recursive: true, force: true }) }
-})
-
-test('固定资产排除凭据并明确二进制、过大和截断文本，不跟随符号链接', async () => {
-  const { root } = fixture()
-  try {
-    const candidate = join(root, `evolution/experiments/${first}/candidate`)
-    const secret = ['sk', 'c'.repeat(32)].join('-')
-    for (const path of ['.env', '.env.local', 'local.llm-api-key', 'node_modules/ignored.js']) write(join(candidate, path), 'excluded')
-    write(join(candidate, 'token.txt'), `API_KEY=${secret}\n`)
-    write(join(candidate, 'binary.bin'), Buffer.from([0, 1, 2]))
-    write(join(candidate, 'text.txt'), '中文🙂'.repeat(30000))
-    write(join(candidate, 'large.txt'), 'x'.repeat(1024 * 1024 + 1))
-    git(root, ['add', '.']); git(root, ['commit', '-m', 'bounded assets'])
-    const payload = { agent_id: 'first-agent', experiment_id: first, ref: `git:${git(root, ['rev-parse', 'HEAD'])}` }
-    const listing = success(await readFixedAsset(root, payload))
-    assert.equal(listing.files.some(file => /\.env|llm-api-key|node_modules/.test(file.path)), false)
-    assert.equal((await readFixedAsset(root, { ...payload, path: '.env' })).error.code, 'invalid_request')
-    assert.equal(JSON.stringify(success(await readFixedAsset(root, { ...payload, path: 'token.txt' }))).includes(secret), false)
-    const binary = success(await readFixedAsset(root, { ...payload, path: 'binary.bin' })).selected
-    assert.equal(binary.kind, 'binary'); assert.equal(binary.content, null)
-    const large = success(await readFixedAsset(root, { ...payload, path: 'large.txt' })).selected
-    assert.equal(large.kind, 'oversize'); assert.equal(large.content, null); assert.equal(large.truncated, true)
-    const text = success(await readFixedAsset(root, { ...payload, path: 'text.txt' })).selected
-    assert.equal(text.kind, 'text'); assert.equal(text.truncated, true)
-    assert.ok(Buffer.byteLength(text.content, 'utf8') <= 128 * 1024); assert.equal(text.content.includes('\uFFFD'), false)
-    symlinkSync('/etc/passwd', join(candidate, 'link.txt'))
-    git(root, ['add', '.']); git(root, ['commit', '-m', 'reject links'])
-    assert.equal((await readFixedAsset(root, { ...payload, ref: `git:${git(root, ['rev-parse', 'HEAD'])}` })).error.code, 'path_rejected')
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
 

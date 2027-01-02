@@ -71,6 +71,42 @@ function writeRegistryFixture(authority, packageName, key, source) {
   writeFileSync(join(root, target), source)
 }
 
+function installDeleteDatabaseFixture({ authority, pgPath, pgOperations, manifest, projectionFailure }) {
+  const credentials = join(authority, '.hep/state/config/database-url')
+  writeFileSync(credentials, 'postgres://fixture@127.0.0.1:1/fixture\n', { mode: 0o600 })
+  writeFileSync(join(authority, '.hep/state/config/hep-platform.env'), `HEP_INSTANCE_PG_ENABLED=true\nHEP_DATABASE_URL_FILE=${credentials}\n`)
+  writeFileSync(pgPath, JSON.stringify(manifest))
+  writeRegistryFixture(authority, 'hep-persistence-postgres', 'instance-database', `
+import { existsSync, readFileSync } from 'node:fs'
+const row = ${JSON.stringify(pgPath)}
+export async function listInstances() { return existsSync(row) ? [{ payload: JSON.parse(readFileSync(row, 'utf8')) }] : [] }
+`)
+  writeRegistryFixture(authority, 'hep-instances', 'postgres-registry', `
+import assert from 'node:assert/strict'
+import { appendFileSync, existsSync, rmSync } from 'node:fs'
+import { resolve } from 'node:path'
+const row = ${JSON.stringify(pgPath)}
+const events = ${JSON.stringify(pgOperations)}
+export function createPostgresRegistry(programRoot) {
+  assert.equal(resolve(programRoot), ${JSON.stringify(authority)})
+  return {
+    async confirmInstanceLifecycle() {},
+    async deleteInstanceRegistration(dataRoot, urlFile, name, { alreadyCommitted } = {}) {
+      if (alreadyCommitted) {
+        if (existsSync(row)) throw new Error('同名实例已重新登记，保留待删除回执')
+        appendFileSync(events, 'projected\\n')
+        return { deleted: false }
+      }
+      rmSync(row)
+      appendFileSync(events, 'committed\\n')
+      if (${projectionFailure}) throw new Error('实例登记事务已提交，网关路由投影仍不可用，请核对实例登记后重新生成投影')
+      return { deleted: true }
+    },
+  }
+}
+`)
+}
+
 function fixture(t, { home = 'bind', business = false, pg = false, projectionFailure = false, docker = {} } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'hep-managed-delete-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
@@ -108,46 +144,11 @@ function fixture(t, { home = 'bind', business = false, pg = false, projectionFai
       accessMode: 'anonymous', identityMode: 'development' }],
   } }))
   const pgPath = join(root, 'pg-row.json'), pgOperations = join(root, 'pg-operations.log')
-  if (pg) {
-    const credentials = join(authority, '.hep/state/config/database-url')
-    writeFileSync(credentials, 'postgres://fixture@127.0.0.1:1/fixture\n', { mode: 0o600 })
-    writeFileSync(join(authority, '.hep/state/config/hep-platform.env'), `HEP_INSTANCE_PG_ENABLED=true\nHEP_DATABASE_URL_FILE=${credentials}\n`)
-    writeFileSync(pgPath, JSON.stringify(manifest))
-    writeRegistryFixture(authority, 'hep-persistence-postgres', 'instance-database', `
-import { existsSync, readFileSync } from 'node:fs'
-const row = ${JSON.stringify(pgPath)}
-export async function listInstances() { return existsSync(row) ? [{ payload: JSON.parse(readFileSync(row, 'utf8')) }] : [] }
-`)
-    writeRegistryFixture(authority, 'hep-instances', 'postgres-registry', `
-import assert from 'node:assert/strict'
-import { appendFileSync, existsSync, rmSync } from 'node:fs'
-import { resolve } from 'node:path'
-const row = ${JSON.stringify(pgPath)}
-const events = ${JSON.stringify(pgOperations)}
-export function createPostgresRegistry(programRoot) {
-  assert.equal(resolve(programRoot), ${JSON.stringify(authority)})
-  return {
-    async confirmInstanceLifecycle() {},
-    async deleteInstanceRegistration(dataRoot, urlFile, name, { alreadyCommitted } = {}) {
-      if (alreadyCommitted) {
-        if (existsSync(row)) throw new Error('同名实例已重新登记，保留待删除回执')
-        appendFileSync(events, 'projected\\n')
-        return { deleted: false }
-      }
-      rmSync(row)
-      appendFileSync(events, 'committed\\n')
-      if (${projectionFailure}) throw new Error('实例登记事务已提交，网关路由投影仍不可用，请核对实例登记后重新生成投影')
-      return { deleted: true }
-    },
-  }
-}
-`)
-  }
+  if (pg) installDeleteDatabaseFixture({ authority, pgPath, pgOperations, manifest, projectionFailure })
   writeFileSync(state, JSON.stringify({ container: 'running', network: 'empty', fallback: 'owned', namedHome: true, ...docker }))
   writeDockerFixture({ binary, state, dir, form, log })
   const env = { ...process.env, PATH: binary + ':' + process.env.PATH, HARNESS_PLATFORM_SERVICE_ROOT: authority, HARNESS_ASSET_ROOT: dataRoot,
     HEP_PYTHON: join(root, 'missing-python'), HARNESS_PYTHON: join(root, 'missing-python') }
-  delete env.HEP_TEST_INSTANCE_REGISTRY
   delete env.HARNESS_INSTANCE_STATE_ROOT
   function command(operation, ...options) {
     const result = spawnSync(cli, ['instance', '--repo', dataRoot, operation, name, ...options], { env, encoding: 'utf8', timeout: 35_000 })

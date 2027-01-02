@@ -3,8 +3,9 @@ import { closeSync, constants, fchmodSync, fstatSync, lstatSync, openSync, readF
 import { isAbsolute, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { readAppliedPlatform, type AppliedPlatformBinding } from '../../host/hep-context/contracts/applied-platform.ts'
+import { hasPlatformInstallation } from '../../host/hep-context/contracts/installed-workspace-identity.ts'
 import { bootstrapPreflight } from './bootstrap-preflight.mts'
-import { verifyManagerWorkspaceMount } from './manager-workspace-mount.mts'
+import { checkManagerSkillProfile } from './manager-skill-profile.mts'
 import { initializeLocalAccount } from './bootstrap/workspace.ts'
 import { workspaceExtensionPaths } from './extensions/entries.mts'
 import { allocateCommandTemporaryDirectory } from './layout/temporary-gc.mts'
@@ -56,15 +57,18 @@ function asDshCommand(patches: string[], executable: string, host: string, port:
   return command
 }
 
-function startPlan(request: RuntimeRequest, options: StartOptions, workspace: WorkspaceDescriptor, binding?: AppliedPlatformBinding) {
+function startPlan(request: RuntimeRequest, options: StartOptions, workspace: WorkspaceDescriptor,
+  binding: AppliedPlatformBinding | undefined, mark: (phase: string) => void) {
   const { programRoot, dataRoot, home } = request
   requireLayout(requirePlatformLayout(programRoot, dataRoot, home))
   assertDurableRuntimePaths([programRoot, dataRoot], [home, request.managerRoot, request.businessRoot, request.python])
-  verifyManagerWorkspaceMount(request.managerRoot)
+  mark('platform-artifacts')
   const artifacts = inspectManagementArtifacts(programRoot, { required: true })
   const executable = dshExecutable(process.env)
   assertDurableRuntimePaths([programRoot, dataRoot], [executable])
-  const version = runtimeDsh(programRoot, executable, options.applied && options.dryRun ? 'applied-preflight' : 'preflight')
+  mark('dsh-version')
+  const packagedVersion = options.applied && options.dryRun ? runtimeDsh(programRoot, executable, 'applied-preflight') : null
+  const version = packagedVersion
     ?? runtimeDsh(programRoot, executable, 'probe', runtimeEnvironment({ ...request, applied: false }))
   const profile = join(home, 'profiles', profileName)
   const patch = join(profile, overlayName)
@@ -132,8 +136,11 @@ function launchRuntime(request: RuntimeRequest, plan: ReturnType<typeof startPla
     const root = requirePlatformLayout(programRoot, dataRoot, request.home)
     const temporary = allocateCommandTemporaryDirectory(root, dataRoot, process.pid)
     Object.assign(environment, { TMPDIR: temporary, TMP: temporary, TEMP: temporary })
-    return execRuntimeCommand(process.execPath, [join(programRoot, 'apps/cli/manager-process.mts'), ...plan.command], environment)
   } catch (error) { throw new LauncherExit(126, error instanceof Error ? error.message : String(error)) }
+  checkManagerSkillProfile(request.home)
+  const [executable, ...args] = plan.command
+  try { return execRuntimeCommand(executable, args, environment) }
+  catch (error) { throw new LauncherExit(126, error instanceof Error ? error.message : String(error)) }
 }
 
 function protectManagerCredentials(home: string) {
@@ -150,7 +157,17 @@ function protectManagerCredentials(home: string) {
 }
 
 export async function startManager(programRoot: string, options: StartOptions) {
+  const mark = (phase: string) => {
+    if (options.applied && !options.dryRun) {
+      console.error('平台原生启动阶段：' + JSON.stringify({ phase, processMs: Math.round(performance.now()) }))
+    }
+  }
+  mark('applied-platform')
   let dataRoot = defaultAssetRoot()
+  if (hasPlatformInstallation(programRoot)) {
+    const { verifyInstalledDatabaseAuthority } = await import('./fresh-database.mts')
+    await verifyInstalledDatabaseAuthority(programRoot, dataRoot)
+  }
   let home = selectedManagerHome(dataRoot, process.env)
   let binding = readAppliedPlatform(programRoot, dataRoot)
   let initialized = false
@@ -170,14 +187,23 @@ export async function startManager(programRoot: string, options: StartOptions) {
   const roots = binding ? { managerRoot: binding.managerWorkspaceRoot, businessRoot: binding.businessRoot } : authoredManagerRoots(dataRoot)
   const python = process.env.HEP_PYTHON || process.env.HARNESS_PYTHON || ''
   const request = { programRoot, dataRoot, home, python, ...roots, applied: Boolean(binding) }
-  const { plan, extensions, selections, released, overlays } = startPlan(request, options, workspace, binding)
-  await validateHostPluginComposition(home, plan.profile, overlays, plan.dsh, selections, released)
-  if (options.dryRun) return plan
-  if (initialized) {
-    const { nativePlatformRuntimeEnvironment } = await import('./platform-lifecycle.mts')
-    const prepared = await nativePlatformRuntimeEnvironment(programRoot)
-    Object.assign(process.env, { HEP_PNPM: prepared.HEP_PNPM, PATH: prepared.PATH })
+  let runtime: Promise<NodeJS.ProcessEnv> | undefined
+  if (!options.dryRun && (initialized || options.applied)) {
+    const [{ nativePlatformRuntimeEnvironment }, tools] = await Promise.all([
+      import('./platform-lifecycle.mts'), import('./build/build-env.mts'),
+    ])
+    runtime = nativePlatformRuntimeEnvironment(programRoot, process.env, false, tools)
   }
+  const preflight = Promise.resolve().then(async () => {
+    const { plan, extensions, selections, released, overlays } = startPlan(request, options, workspace, binding, mark)
+    mark('plugin-composition')
+    await validateHostPluginComposition(home, plan.profile, overlays, plan.dsh, selections, released)
+    return { plan, extensions }
+  })
+  const [{ plan, extensions }, prepared] = await Promise.all([preflight, runtime])
+  if (options.dryRun) return plan
+  if (prepared) Object.assign(process.env, { HEP_PNPM: prepared.HEP_PNPM, PATH: prepared.PATH })
+  mark('listen-and-home')
   await checkListenPort(plan.host, plan.port)
   initializeLocalAccount(dataRoot)
   protectManagerCredentials(home)
@@ -185,6 +211,7 @@ export async function startManager(programRoot: string, options: StartOptions) {
   linkProfile(programRoot, plan.profile, { includeAggregate: false })
   migrateNativeProfileReferences(plan.profile, dataRoot)
   console.log(`平台地址：${plan.public_url}（打开页面登录）`)
-  console.log('平台运行中；使用 dsh-platform stop 停止，重启复用同一平台 HOME。')
+  console.log('正在启动平台监听。可用 dsh-platform status 查询状态。')
+  mark('exec-native')
   return launchRuntime(request, plan, workspace, extensions, binding)
 }

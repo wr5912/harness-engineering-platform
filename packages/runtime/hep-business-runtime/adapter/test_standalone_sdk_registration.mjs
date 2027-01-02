@@ -8,8 +8,11 @@ import { authoredHarnessFiles, harnessDigest } from '../../../host/hep-assets/co
 import { describeStandaloneSdkAdapter, standaloneSdkAdapterFiles, standaloneSdkAdapterPath } from './standalone-sdk-adapter.mts'
 import { getVerifiedStandaloneSdkRegistration } from './standalone-sdk-registration.mts'
 
-const profilePatch = 'dsh/managed/agent.patch.yml'
-const profileSeed = 'dsh/managed/web-profile.seed.patch.yml'
+const profileDirectory = 'dsh-home/profiles/sdk'
+const bundle = `${profileDirectory}/harness-bundle`
+const profilePatch = `${bundle}/cordis.patch.yml`
+const profileSeed = `${profileDirectory}/cordis.patch.yml`
+const paths = { home: 'harness/dsh-home', profileManifest: `harness/${profileDirectory}/package.json`, profilePatch: `harness/${profilePatch}` }
 const publishedGroup = (id, overrides) => ({ id, nativeBusiness: true, url: `/mcp/groups/${id}/v2`, ...overrides })
 const profile = (servers, overrides) => [{ insert: [{
   id: 'mcp-session-manager', name: 'file:///opt/harness-native-mcp/index.mjs', config: { servers }, ...overrides,
@@ -29,9 +32,10 @@ function fixture(t, { groups = ['read_only'], seed = profile(groups.map(id => pu
     mkdirSync(dirname(path), { recursive: true })
     writeFileSync(path, name + '\n')
   }
-  mkdirSync(join(harness, 'dsh/managed'), { recursive: true })
-  writeFileSync(join(harness, 'harness.yaml'), `agent: {id: zz-test-sdk}\nloadable_assets: {profile_patch: ${profilePatch}}\n`)
-  if (seed !== null) writeFileSync(join(harness, profileSeed), typeof seed === 'string' ? seed : JSON.stringify(seed))
+  mkdirSync(join(harness, bundle), { recursive: true })
+  writeFileSync(join(harness, 'harness.yaml'), "schema_version: '3.0'\nagent: {id: zz-test-sdk}\nloadable_assets: {home: dsh-home, profile: sdk}\n")
+  writeFileSync(join(harness, profileDirectory, 'package.json'), '{}\n')
+  writeFileSync(join(harness, profileSeed), typeof seed === 'string' ? seed : JSON.stringify(seed ?? []))
   writeFileSync(join(harness, profilePatch), JSON.stringify(patch))
   const record = {
     schemaVersion: 1, installRoot: root, installationId: 'local-install-1', workspaceId: 'workspace-standalone',
@@ -48,7 +52,7 @@ function fixture(t, { groups = ['read_only'], seed = profile(groups.map(id => pu
   const manifest = {
     schemaVersion: 3, kind: 'standalone-agent', source: { agentId: record.agentId, profile: 'sdk', dirty: false,
       commit: record.commit, candidateSha256: record.candidateSha256, harnessSha256: record.harnessSha256,
-      paths: { profilePatch: 'harness/' + profilePatch } },
+      paths },
     image: { id: record.image }, sdkAdapter: record.sdkAdapter,
   }
   const writeManifest = (value = manifest) => writeFileSync(join(root, 'manifest.json'), JSON.stringify(value))
@@ -72,27 +76,18 @@ test('独立安装可读取完整本地登记，未登记与已建立控制目�
 
 test('独立 Harness 按实际字节校验大制品并拒绝符号链接', t => {
   const f = fixture(t)
-  const profileDirectory = 'dsh-home/profiles/sdk'
-  const bundle = `${profileDirectory}/harness-bundle`
   const relative = `${bundle}/voice-model.data`
   const binary = join(f.harness, relative)
-  rmSync(join(f.harness, 'dsh'), { recursive: true })
-  mkdirSync(join(f.harness, bundle), { recursive: true })
-  writeFileSync(join(f.harness, 'harness.yaml'), 'schema_version: "3.0"\nloadable_assets: {home: dsh-home, profile: sdk}\n')
-  writeFileSync(join(f.harness, profileDirectory, 'package.json'), '{}\n')
-  writeFileSync(join(f.harness, profileDirectory, 'cordis.patch.yml'), '[]\n')
-  writeFileSync(join(f.harness, bundle, 'cordis.patch.yml'), JSON.stringify(profile([publishedGroup('read_only')])))
   writeFileSync(binary, Buffer.alloc(2 * 1024 * 1024 + 1, 7))
   const authored = authoredHarnessFiles(f.harness)
   const harnessSha256 = harnessDigest(f.harness)
   const record = { ...f.record, harnessSha256 }
-  const paths = { home: 'harness/dsh-home', profileManifest: `harness/${profileDirectory}/package.json`, profilePatch: `harness/${bundle}/cordis.patch.yml` }
   const source = { ...f.manifest.source, paths, files: authored, harnessSha256 }
   f.writeRecord(record)
   f.writeManifest({ ...f.manifest, source })
   assert.throws(() => assertCandidatePath(f.harness, relative), /不可读取/)
   assert.deepEqual(getVerifiedStandaloneSdkRegistration(f.root, f.launch), record)
-  f.writeManifest({ ...f.manifest, source: { ...source, paths: { ...paths, profilePatch: 'harness/' + profilePatch } } })
+  f.writeManifest({ ...f.manifest, source: { ...source, paths: { ...paths, profilePatch: 'harness/dsh/managed/agent.patch.yml' } } })
   assert.throws(() => getVerifiedStandaloneSdkRegistration(f.root, f.launch), /原生 Profile 路径/)
   f.writeManifest({ ...f.manifest, source })
   const saved = join(f.parent, 'voice-model.data')

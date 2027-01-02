@@ -52,17 +52,19 @@ test('原生运行器使用编排挂载的 HOME、工作区与执行暂存', t =
   const root = repository(t), file = join(root, secret)
   const temporary = '/work/project/.tmp/11111111-1111-4111-8111-111111111111'
   const launch = { HOME: '/var/lib/dsh', DSH_HOME: '/var/lib/dsh', DSH_WORKSPACE_PATH: '/work/project',
-    DSH_PERMISSION_MODE: 'read-only', ...taskTemporaryEnvironment(temporary) }
+    DSH_PERMISSION_MODE: 'read-only', DSH_HEP_WEB_BASE_PATH: '/tenant/assistant/',
+    HARNESS_BUSINESS_AGENT_ID: 'fixture-agent', ...taskTemporaryEnvironment(temporary) }
   const keys = Object.keys(launch)
-  writeFileSync(file, JSON.stringify({ ...Object.fromEntries(keys.map(name => [name, 'fixture-override'])), APP_LABEL: 'fixture' }))
+  writeFileSync(file, JSON.stringify({ ...Object.fromEntries(keys.map(name => [name, 'fixture-override'])),
+    HARNESS_BUSINESS_INSTANCE_ID: 'invalid-override', HARNESS_SITES_CONFIG: '/ignored.json', APP_LABEL: 'fixture' }))
   const loader = fileURLToPath(new URL('./runtime-environment.mts', import.meta.url))
-  const selection = 'console.log(JSON.stringify(Object.fromEntries(' + JSON.stringify([...keys, 'APP_LABEL'])
+  const selection = 'console.log(JSON.stringify(Object.fromEntries(' + JSON.stringify([...keys, 'HARNESS_BUSINESS_INSTANCE_ID', 'HARNESS_SITES_CONFIG', 'APP_LABEL'])
     + '.map(name => [name, process.env[name]]))))'
   const result = spawnSync(process.execPath, [loader, '-e', selection], {
     env: { ...launch, HEP_RUNTIME_ENVIRONMENT_FILE: file }, encoding: 'utf8', timeout: 10_000,
   })
   assert.equal(result.status, 0, result.stderr)
-  assert.deepEqual(JSON.parse(result.stdout), { ...launch, APP_LABEL: 'fixture' })
+  assert.deepEqual(JSON.parse(result.stdout), { ...launch, HARNESS_BUSINESS_INSTANCE_ID: '', HARNESS_SITES_CONFIG: '', APP_LABEL: 'fixture' })
 })
 
 test('既有实例和首次启动共用固定仓库的部署配置，排除未声明环境', t => {

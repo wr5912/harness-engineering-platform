@@ -2,6 +2,7 @@ import { lstatSync, realpathSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { readStrictJson } from '../../../host/hep-context/contracts/strict-json.ts'
+import { requirePlatformLayout } from '../../../host/hep-context/contracts/directory-layout.ts'
 import { nativeMcpGroupIds } from '../../../host/hep-business-control/contracts/runtime-transport.ts'
 import { readSdkOperationRecord, readSdkReleasedText } from '../../../host/hep-instances/contracts/sdk-control-receipt.ts'
 import { sdkOperationId, sdkOperationScratchPath } from '../../../host/hep-instances/contracts/sdk-operation-paths.ts'
@@ -28,13 +29,13 @@ export function assertSdkControlFiles(value: unknown, instanceId: string, operat
   }
 }
 
-export function readManagedSdkControl(root: string, instanceId: string, operationId: string, file?: string): Descriptor | undefined {
+export function readManagedSdkControl(root: string, program: string, instanceId: string, operationId: string, file?: string): Descriptor | undefined {
   if (!file) return
   const record = readSdkOperationRecord(root, operationId)
   const temporary = sdkOperationScratchPath(root, record.temporary)
   if (record.id !== operationId || record.instance_id !== instanceId || !['starting', 'running', 'stopping'].includes(record.status)
     || file !== join(temporary, 'control.json') || realpathSync(file) !== file) throw new Error('SDK 控制通道描述文件不属于当前操作')
-  const workspace = dirname(dirname(root))
+  const workspace = requirePlatformLayout(program, root)
   const lease = inspectTemporaryRegistration(workspace, relative(workspace, temporary))
   if (lease?.kind !== 'private' || lease.state !== 'active' || !('command' in lease) || !lease.command.running) {
     throw new Error('SDK 控制通道缺少有效的暂存租约')
@@ -65,7 +66,8 @@ export async function prepareManagedSdkControl(root: string, program: string, so
     throw new Error('受控 SDK 的装载资产摘要与已登记来源不一致')
   }
   const groups = nativeMcpGroupIds(control.native_mcp_group_ids)
-  if (control.native_mcp_group_ids !== undefined && (!groups || !isDeepStrictEqual(sdkNativeMcpGroupIds(root, source.managed), groups))) {
+  if ((control.native_mcp_group_ids !== undefined && !groups)
+    || !isDeepStrictEqual(sdkNativeMcpGroupIds(root, source.native_home?.profile_seed), groups ?? [])) {
     throw new Error('受控 SDK 的 MCP 发布组与已登记来源不一致')
   }
   const { bindSdkControlBundle } = await import('./runtime-bundle.mts')

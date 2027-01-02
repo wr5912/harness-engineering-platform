@@ -36,14 +36,27 @@ async function runPrune(args: string[], signal: AbortSignal) {
 }
 
 async function runTemporaryGc(programRoot: string, dataRoot: string, signal: AbortSignal) {
-  const { stdout } = await execute(process.execPath, [
-    join(programRoot, 'apps/cli/gc.mts'), 'gc', '--tmp', '--apply', '--automatic',
-    '--root', programRoot, '--data-root', dataRoot,
-  ], { signal, timeout: 300_000, maxBuffer: 8 * 1024 * 1024 })
+  try {
+    const { stdout } = await execute(process.execPath, [
+      join(programRoot, 'apps/cli/gc.mts'), 'gc', '--tmp', '--apply', '--automatic',
+      '--root', programRoot, '--data-root', dataRoot,
+    ], { signal, timeout: 300_000, maxBuffer: 8 * 1024 * 1024 })
+    logTemporaryGc(stdout)
+  } catch (error) {
+    if (signal.aborted) return
+    const { code, killed, stdout } = error as { code?: string | number; killed?: boolean; stdout?: string }
+    if (code === 1 && stdout) logTemporaryGc(stdout)
+    else console.warn('temporary-gc 未完成 %s', JSON.stringify({
+      timedOut: killed === true, exitCode: typeof code === 'number' ? code : undefined,
+      commandError: typeof code === 'string' && /^(?:E[A-Z_0-9]+)$/u.test(code) ? code : undefined,
+    }))
+  }
+}
+
+function logTemporaryGc(stdout: string) {
   const result = JSON.parse(stdout)
-  if (result.removed?.length) console.info('temporary-gc %s', JSON.stringify({
-    removed: result.removed.length, receipt: result.receipt,
-  }))
+  const removed = result.removed?.length ?? 0, failed = result.failed?.length ?? 0
+  if (removed || failed) (failed ? console.warn : console.info)('temporary-gc %s', JSON.stringify({ removed, failed, receipt: result.receipt }))
 }
 
 export function registerManagerTaskPrune(ctx: Context, dataRoot: string) {
@@ -51,21 +64,23 @@ export function registerManagerTaskPrune(ctx: Context, dataRoot: string) {
   if (!programRoot) return
   const args = [join(programRoot, 'apps/cli/task-files.mts'), 'prune', '--apply', '--json', '--data-root', dataRoot]
   ctx.effect(() => {
-    const controller = new AbortController()
+    const signal = ctx.fiber.signal
     let running = false
     const prune = () => {
-      if (running || controller.signal.aborted) return
+      if (running || signal.aborted) return
       running = true
-      const options = { signal: controller.signal }
-      void Promise.all([
-        background(name, () => runPrune(args, controller.signal), options),
-        background('temporary-gc', () => runTemporaryGc(programRoot, dataRoot, controller.signal), options),
-      ])
-        .finally(() => { running = false })
+      ctx.fiber.task(async () => {
+        try {
+          await Promise.all([
+            background(name, () => runPrune(args, signal), { signal }),
+            background('temporary-gc', () => runTemporaryGc(programRoot, dataRoot, signal), { signal }),
+          ])
+        } finally { running = false }
+      }).catch(() => console.warn('管理任务清理未能报告结果'))
     }
     // 启动初期在线身份与在途查询尚未就绪，等待平台完成装载。
     const first = setTimeout(prune, 60_000).unref()
     const hourly = setInterval(prune, 3_600_000).unref()
-    return () => { clearTimeout(first); clearInterval(hourly); controller.abort() }
+    return () => { clearTimeout(first); clearInterval(hourly) }
   }, name)
 }

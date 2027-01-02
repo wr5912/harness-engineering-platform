@@ -31,7 +31,6 @@ function fixture(t, { configure = true } = {}) {
   const manifest = join(repo, 'agents', agent, 'manifest.yaml'), defaults = join(repo, 'config/business-model-default.json')
   mkdirSync(service)
   process.env.HARNESS_PLATFORM_SERVICE_ROOT = service
-  process.env.HEP_TEST_INSTANCE_REGISTRY = 'file'
   write(manifest, `agent_id: ${agent}\n`)
   const select = (route, schema_version = '1.2') => json(defaults, { schema_version, default: route })
   if (configure) select(deepseek)
@@ -51,7 +50,6 @@ function fixture(t, { configure = true } = {}) {
 test('执行器从协调器读取已确认模型与唯一实例登记，保留调用进程的根', t => {
   const f = fixture(t, { configure: false }), executor = join(f.root, 'executor'), trace = join(f.root, 'registry-call.json')
   process.env.HEP_ROOT = process.env.HARNESS_PROGRAM_ROOT = executor
-  delete process.env.HEP_TEST_INSTANCE_REGISTRY
   write(join(f.service, '.hep/state/config/hep-platform.env'), 'HEP_LLM_PROVIDER=deepseek-official\nHEP_LLM_MODEL=deepseek-flash\nHEP_LLM_REASONING_EFFORT=off\n')
   write(join(f.service, 'packages/tooling/hep-deploy/platform-support/store/instance-io-cli.mts'), `
     import { writeFileSync } from 'node:fs'
@@ -204,10 +202,10 @@ test('带 Git 标签的真实启动预览绑定冻结身份，工作树漂移不
 })
 
 test('原生 up 预览报告未提供的授权凭据，已过滤的旧模型名称不计入缺项', async t => {
-  const f = fixture(t), business = createBusinessRepository(f.repo, { id: agent })
+  const f = fixture(t), business = createBusinessRepository(f.repo, {
+    id: agent, credentialEnvironmentKeys: ['DEEPSEEK_API_KEY', 'LOCAL_LLM_API_KEY', 'FIXTURE_TOOL_TOKEN'],
+  })
   const manifest = join(business.agent, 'harness.yaml')
-  write(manifest, readFileSync(manifest, 'utf8').replace('credential_environment_keys: []',
-    'credential_environment_keys: [DEEPSEEK_API_KEY, LOCAL_LLM_API_KEY, FIXTURE_TOOL_TOKEN]'))
   json(join(f.repo, 'config/sites.json'), { assistant: '/assistant/' })
   f.select(xiaomi)
   f.project(xiaomi, manifest)

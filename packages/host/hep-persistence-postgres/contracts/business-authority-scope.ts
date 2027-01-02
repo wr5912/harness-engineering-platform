@@ -24,7 +24,7 @@ export function useExternalBusinessAuthority<T>(dataRoot: string, urlFile: strin
     const { rows: [receipt] } = await sql<{ external_access_imported: boolean }>`select external_access_imported
       from hep.domain_imports where workspace_id = ${workspace.id} and domain = 'business-control'`.execute(db)
     if (!receipt?.external_access_imported) {
-      throw Object.assign(new Error('外接会话数据尚未随业务控制域迁移'), { code: 'external_migration_required' })
+      throw Object.assign(new Error('当前工作区的外接会话 PostgreSQL 权威尚未启用'), { code: 'external_migration_required' })
     }
     return operation(db, workspace)
   })

@@ -8,7 +8,6 @@ function checkManagerStartEntrypoints(read: Context['read']): Finding[] {
   const launch = `${deploy}/manager-launch.mts`
   for (const [entry, retired, consumer] of [
     ['manager-start.mts', 'platform/env/manager-start.mts', `${deploy}/platform-lifecycle.mts`],
-    ['manager-process.mts', 'platform/env/manager-process.mts', launch],
     ['manager-initialize.mts', 'platform/bootstrap/start.mts', launch],
   ]) {
     const current = 'apps/cli/' + entry
@@ -42,6 +41,36 @@ function checkManagerStartEntrypoints(read: Context['read']): Finding[] {
     if (targets.some(target => !source.includes(`'${target}'`)) || source.includes('platform/bootstrap/')) {
       findings.push({ path, message: '管理首次启动须使用部署工具的初始化入口' })
     }
+  }
+  return findings
+}
+
+function functionCalls(source: ts.SourceFile, name: string) {
+  const target = source.statements.find(statement =>
+    ts.isFunctionDeclaration(statement) && statement.name?.text === name)
+  const calls = new Set<string>()
+  function visit(node: ts.Node) {
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) calls.add(node.expression.text)
+    ts.forEachChild(node, visit)
+  }
+  if (target) visit(target)
+  return calls
+}
+
+function checkNativeManagerHandoff(read: Context['read']): Finding[] {
+  const findings: Finding[] = []
+  const deploy = 'packages/tooling/hep-deploy'
+  const launch = `${deploy}/manager-launch.mts`
+  const launchText = read(launch)?.toString('utf8') ?? ''
+  for (const retired of ['platform/env/manager-process.mts', 'apps/cli/manager-process.mts', `${deploy}/manager-workspace-mount.mts`]) {
+    if (read(retired)) findings.push({ path: retired, message: '管理助手由部署工具直接交接原生进程' })
+    if (launchText.includes(retired)) findings.push({ path: launch, message: '管理启动引用了已退役的二次启动入口' })
+  }
+  const source = ts.createSourceFile(launch, launchText, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+  const calls = functionCalls(source, 'launchRuntime')
+  if (launchText.includes('manager-workspace-mount.mts')
+    || ['checkManagerSkillProfile', 'requirePlatformLayout', 'execRuntimeCommand'].some(name => !calls.has(name))) {
+    findings.push({ path: launch, message: '管理入口须校验 Skill 和工作区后直接启动原生 DSH' })
   }
   return findings
 }
@@ -197,7 +226,6 @@ function checkBuildToolEntrypoints(read: Context['read']): Finding[] {
     ['scripts/test/run', [`$ROOT/${directory}/platform-bundles.mts`]],
     [`${directory}/build-env.mts`, ["from './platform-build-entry.mts'", 'platformBuildEntry(root)']],
     [`${owner}/compiled-artifacts.mts`, ["from './build/platform-build-entry.mts'", 'platformBuildEntry(programRoot)']],
-    [`${owner}/remote-update.mts`, ["from './build/platform-build-entry.mts'", 'platformBuildEntry(buildRoot)']],
     ['packages/runtime/hep-business-runtime/adapter/build-image.sh', ['--stage-context', 'image-identity.mts']],
     [`${directory}/runtime-bundles.mts`, ["from './business-packages.mts'"]],
     [`${directory}/business-packages.mts`, ['platformPluginTypeSources(programRoot)', "from '../../../runtime/hep-business-runtime/adapter/runtime-package-layout.mts'"]],
@@ -351,8 +379,7 @@ function checkPlatformLifecycleEntrypoint(read: Context['read'], launcher: strin
     [entry, read(entry)?.toString() ?? '', `'../../${lifecycle}'`],
     [shell, read(shell)?.toString() ?? '', `exec "$HEP_NODE" "$HEP_ROOT/${entry}" "$@"`],
     ['apps/cli/hep.mts', launcher, "join(CLI_ROOT, 'platform.mts')"],
-    [`${owner}/remote-update.mts`, read(`${owner}/remote-update.mts`)?.toString() ?? '', 'platformLifecycleEntry(target.prefix)'],
-    [`${owner}/relocate.mts`, read(`${owner}/relocate.mts`)?.toString() ?? '', 'platformLifecycleEntry(prefix)'],
+    [`${owner}/update-activity.mts`, read(`${owner}/update-activity.mts`)?.toString() ?? '', 'platformLifecycleEntry(target.prefix)'],
     [`${owner}/update.mts`, read(`${owner}/update.mts`)?.toString() ?? '', `'${lifecycle}'`],
   ]
   for (const [path, source, expected] of routes) {
@@ -448,18 +475,34 @@ function checkSharedTestSupport(read: Context['read'], allFiles: readonly string
 function checkMaintenanceEntrypoints(read: Context['read']): Finding[] {
   const prepare = 'packages/tooling/hep-deploy/mcp-store-prepare.mts'
   const registry = 'apps/cli/mcp-registry.mts'
-  const imports = ['evaluation', 'business']
-  const required = [prepare, registry, ...imports.map(name => `apps/cli/${name}-import.mts`)]
-    .flatMap(path => read(path) ? [] : [{ path, message: '缺少维护入口' }])
-  const retired = imports.map(name => `packages/tooling/hep-deploy/platform-support/store/${name}-import-cli.mts`)
-    .filter(path => read(path)).map(path => ({ path, message: '数据导入维护入口由产品 CLI 提供' }))
+  const launcher = 'apps/cli/hep.mts'
+  const source = read(launcher)?.toString('utf8') ?? ''
+  const findings: Finding[] = []
+  for (const path of [prepare, registry]) {
+    if (!read(path)) findings.push({ path, message: '缺少维护入口' })
+  }
+  for (const { domain, file, routes } of [
+    { domain: 'evaluation', file: 'evaluation-maintenance.mts', routes: 2 },
+    { domain: 'business', file: 'business-reconcile.mts', routes: 1 },
+  ]) {
+    const path = `apps/cli/${file}`
+    if (!read(path)) findings.push({ path, message: '缺少维护入口' })
+    const oldApplication = `${domain}-import.mts`
+    const oldStore = `store/${domain}-import-cli.mts`
+    for (const retired of [`apps/cli/${oldApplication}`, `platform/${oldStore}`,
+      `packages/tooling/hep-deploy/platform-support/${oldStore}`]) {
+      if (read(retired)) findings.push({ path: retired, message: '数据导入入口已退役' })
+    }
+    if (source.includes(oldApplication) || source.includes(oldStore)
+      || source.split(`join(CLI_ROOT, '${file}')`).length !== routes + 1) {
+      findings.push({ path: launcher, message: `维护命令须调用当前入口 ${path}` })
+    }
+  }
   const callers = [
     ['packages/tooling/hep-deploy/profile/prepare.mts', prepare, "'platform/mcp-store-prepare.mts'"],
-    ['packages/tooling/hep-deploy/native-mcp-home.mts', "new URL('./mcp-store-prepare.mts', import.meta.url)", 'platform/mcp-store-prepare.mts'],
-    ['apps/cli/hep.mts', "join(CLI_ROOT, 'mcp-registry.mts')", 'store/mcp-credentials-cli.mts'],
-    ...imports.map(name => ['apps/cli/hep.mts', `join(CLI_ROOT, '${name}-import.mts')`, `store/${name}-import-cli.mts`]),
+    [launcher, "join(CLI_ROOT, 'mcp-registry.mts')", 'store/mcp-credentials-cli.mts'],
   ]
-  return [...required, ...retired, ...callers.flatMap(([path, target, retired]) => {
+  return [...findings, ...callers.flatMap(([path, target, retired]) => {
     const source = read(path)?.toString('utf8') ?? ''
     return source.includes(target) && !source.includes(retired) ? [] : [{ path, message: `维护命令须调用当前入口 ${target}` }]
   })]
@@ -552,7 +595,7 @@ function checkHostPostgresEntrypoints(read: Context['read']): Finding[] {
   return findings
 }
 
-export function checkProductCli(read: Context['read'], allFiles: readonly string[] = []): Finding[] {
+function checkCoreCliEntrypoints(read: Context['read'], launcher: string): Finding[] {
   const findings: Finding[] = []
   const base = [
     '#!/usr/bin/env bash',
@@ -565,7 +608,6 @@ export function checkProductCli(read: Context['read'], allFiles: readonly string
   }
   if (read('platform/hep.mts')) findings.push({ path: 'platform/hep.mts', message: '旧 CLI 分派实现已迁移到 apps/cli' })
   const config = 'apps/cli/config.mts', retiredConfig = 'platform/env/cli.mts', configDispatcher = 'apps/cli/hep.mts'
-  const launcher = read(configDispatcher)?.toString('utf8') ?? ''
   if (!launcher.includes("join(CLI_ROOT, 'paths.mts')") || launcher.includes('paths-cli.mts')) {
     findings.push({ path: configDispatcher, message: '产品 paths 命令须分派到应用的 TypeScript 入口' })
   }
@@ -574,6 +616,12 @@ export function checkProductCli(read: Context['read'], allFiles: readonly string
   if (!launcher.includes("join(CLI_ROOT, 'config.mts')")) {
     findings.push({ path: configDispatcher, message: `配置命令须使用 ${config}` })
   }
+  return findings
+}
+
+export function checkProductCli(read: Context['read'], allFiles: readonly string[] = []): Finding[] {
+  const launcher = read('apps/cli/hep.mts')?.toString('utf8') ?? ''
+  const findings = checkCoreCliEntrypoints(read, launcher)
   findings.push(...checkEngineeringScripts(read, launcher))
   findings.push(...checkSharedTestSupport(read, allFiles))
   findings.push(...checkMaintenanceEntrypoints(read))
@@ -582,6 +630,7 @@ export function checkProductCli(read: Context['read'], allFiles: readonly string
   findings.push(...checkGcEntrypoints(read, launcher))
   findings.push(...checkHostPostgresEntrypoints(read))
   findings.push(...checkManagerStartEntrypoints(read))
+  findings.push(...checkNativeManagerHandoff(read))
   findings.push(...checkBusinessReadinessEntrypoint(read))
   findings.push(...checkProfileToolLayout(read))
   findings.push(...checkNativePackageLinkTool(read))
@@ -600,15 +649,6 @@ export function checkProductCli(read: Context['read'], allFiles: readonly string
   findings.push(...checkNativeManagerArtifacts(read))
   findings.push(...checkPlatformLifecycleEntrypoint(read, launcher))
   findings.push(...checkCliWorkspaceDeclaration(read))
-  for (const [name, domain, routes] of [['evaluation', '评测域', 2], ['business', '业务控制域', 1]] as const) {
-    const current = `apps/cli/${name}-import.mts`
-    const retired = `store/${name}-import-cli.mts`
-    if (read(`platform/${retired}`)) findings.push({ path: `platform/${retired}`, message: `${domain}维护入口已迁移到 apps/cli` })
-    if (!read(current)) findings.push({ path: current, message: `缺少${domain}维护的 TypeScript 入口` })
-    if (launcher.includes(retired) || launcher.split(`join(CLI_ROOT, '${name}-import.mts')`).length !== routes + 1) {
-      findings.push({ path: configDispatcher, message: `${domain}维护命令须共用产品 CLI 入口` })
-    }
-  }
   const retiredModelCli = 'packages/runtime/hep-business-runtime/adapter/managed-launch-model-policy.mts'
   if (read(retiredModelCli)) findings.push({ path: retiredModelCli, message: '模型策略使用生产读取合同，测试专用命令已退役' })
   for (const entry of ['apps/cli/agent.mts', 'apps/cli/agent-management.mts']) {
@@ -703,10 +743,9 @@ export function checkResearchInspection(read: Context['read']): Finding[] {
   const specifier = './source-inspection'
   const target = './contracts/source-inspection.ts'
   const contract = owner + '/contracts/source-inspection.ts'
-  const compatibility = oldRoot + 'inspect-source.mts'
-  const caller = 'packages/host/hep-engineering/src/legacy-import-inspection.ts'
   const parts = ['report', 'stream', 'tar', 'zip'].map(name => `inspect-source-${name}.mts`)
-  const retired = ['inspect_source.py', 'test_inspect_source.mjs', ...parts].map(name => oldRoot + name)
+  const retired = ['inspect-source.mts', 'inspect_source.py', 'test_inspect_source.mjs', ...parts].map(name => oldRoot + name)
+  retired.push(owner + '/src/legacy-import-inspection.ts')
   const findings: Finding[] = retired.filter(path => read(path)).map(path => ({ path, message: '来源清点已归 H05，移除旧实现和测试' }))
   for (const path of [entry, ...parts.map(name => privateRoot + name)]) {
     if (!read(path)) findings.push({ path, message: '缺少 H05 来源清点的 TypeScript 源码' })
@@ -722,18 +761,9 @@ export function checkResearchInspection(read: Context['read']): Finding[] {
   if (!exposed.includes("from '../src/source-inspection/inspect-source.mts'") || !exposed.includes(cli)) {
     findings.push({ path: contract, message: 'H05 来源清点公开入口应装载本包实现并可由 Node.js 执行' })
   }
-  const forwarder = read(compatibility)?.toString('utf8')
-  const expected = "import { runInspectionCli } from '@harness-engineering-platform/hep-engineering/source-inspection'\n\n" + cli
-  if (forwarder !== undefined && forwarder.replaceAll('\r\n', '\n').trim() !== expected) {
-    findings.push({ path: compatibility, message: '旧来源清点地址只允许转发到 H05 的入口' })
-  }
-  const source = read(caller)?.toString('utf8') ?? ''
-  const historical = `historical: '${compatibility}'`
-  const required = [`owner: '${owner}'`, `specifier: '${specifier}'`, `target: '${target}'`, historical,
-    'return programPackageEntry(program, sourceInspection).file', 'entry = inspectionEntry(program)', 'process.execPath, [entry, path]']
-  if (required.some(part => !source.includes(part)) || source.includes(entry) || source.replace(historical, '').includes(compatibility)
-    || /\b(?:HEP_PYTHON|HARNESS_PYTHON|python(?:3(?:\.\d+)?)?)\b|inspect_source\.py/.test(source)) {
-    findings.push({ path: caller, message: '现行研究来源检查须按所选程序根公开声明解析并由 Node.js 执行' })
+  const rpc = owner + '/src/index.ts'
+  if (read(rpc)?.toString('utf8').includes("'legacy/inspect'")) {
+    findings.push({ path: rpc, message: '历史来源清点使用独立 CLI，平台服务不暴露旧站点资料' })
   }
   return findings
 }

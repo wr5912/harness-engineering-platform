@@ -346,7 +346,7 @@ function sdkLaunchFixture(t, scenario = {}) {
     mkdirSync(directory, { recursive: true })
   }
   stageSdkWorker(source, adapter)
-  writeFileSync(join(program, '.hep/state/config/hep-platform.env'), 'HEP_INSTANCE_PG_ENABLED=true\n')
+  writeFileSync(join(program, '.hep/state/config/hep-platform.env'), `HEP_INSTANCE_PG_ENABLED=${!scenario.file}\n`)
   writeFileSync(join(program, 'apps/cli/package.json'), JSON.stringify({ exports: { './instance-io': './instance-io.mts' } }))
   writeFileSync(join(program, 'apps/cli/instance-io.mts'), `
 import assert from 'node:assert/strict'
@@ -354,16 +354,16 @@ import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
 const [operation, program, data, name, expected] = process.argv.slice(2)
 assert.equal(program, ${JSON.stringify(program)})
 assert.equal(data, ${JSON.stringify(data)})
-if (operation !== 'authority') assert.equal(name, ${JSON.stringify(name)})
+assert.equal(name, ${JSON.stringify(name)})
 const payload = operation === 'write' ? JSON.parse(readFileSync(0, 'utf8')) : null
 appendFileSync(${JSON.stringify(trace)}, JSON.stringify({ operation, expected, payload }) + '\\n')
 const options = ${JSON.stringify(scenario)}
 const database = ${JSON.stringify(database)}
-if (operation === 'authority') console.log(JSON.stringify({ enabled: !options.file }))
-else if (operation === 'read') {
+if (operation === 'read') {
   if (options.unreadable) { console.error('实例登记已断连'); process.exit(1) }
   console.log(readFileSync(database, 'utf8'))
 } else {
+  assert.equal(operation, 'write')
   if (options.cancel && payload.status === 'starting') writeFileSync(${JSON.stringify(marker)}, '')
   if (options.replaceOnCommit && expected !== undefined) {
     writeFileSync(database, JSON.stringify({ profile: 'sdk', sdk_operation_id: 'newer-operation' }))
@@ -447,7 +447,7 @@ test('SDK 登记按工作区权威选择文件或数据库，并只在同代次�
     assert.equal(registered.status, 'completed')
     assert.equal(existsSync(file ? fx.database : fx.oldRegistration), false)
     const calls = fx.calls()
-    assert.equal(calls[0].operation, 'authority')
+    assert.equal(calls.some(call => call.operation === 'authority'), false)
     assert.deepEqual(calls.filter(call => call.operation === 'write').map(call => [call.payload.status, call.expected]),
       file ? [] : [['starting', undefined], ['completed', fx.operationId]])
     const compose = JSON.parse(readFileSync(join(fx.target, 'compose.yaml'), 'utf8'))
@@ -458,10 +458,10 @@ test('SDK 登记按工作区权威选择文件或数据库，并只在同代次�
 
 test('SDK 运行环境的同名变量保留在容器投影中，宿主仍使用已绑定的登记', t => {
   const fx = sdkLaunchFixture(t)
-  const declared = { HARNESS_PLATFORM_SERVICE_ROOT: join(fx.target, 'fixture-value'), HEP_TEST_INSTANCE_REGISTRY: 'file' }
+  const declared = { HARNESS_PLATFORM_SERVICE_ROOT: join(fx.target, 'fixture-value') }
   const worker = fx.run({ environmentNames: Object.keys(declared) }, declared)
   assert.equal(worker.status, 0, worker.stderr)
-  assert.equal(fx.calls()[0].operation, 'authority')
+  assert.equal(fx.calls()[0].operation, 'write')
   assert.equal(JSON.parse(readFileSync(fx.database, 'utf8')).sdk_operation_id, fx.operationId)
   assert.equal(existsSync(fx.oldRegistration), false)
   assert.deepEqual(JSON.parse(readFileSync(join(fx.target, 'sdk-runtime/runtime-environment.secret.json'), 'utf8')), declared)

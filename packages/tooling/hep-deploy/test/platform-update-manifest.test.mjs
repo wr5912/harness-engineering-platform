@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash, generateKeyPairSync, sign } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { execFile, spawnSync } from 'node:child_process'
@@ -10,14 +10,19 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import test from 'node:test'
 import { contract } from '../../../host/hep-context/contracts/directory-layout.ts'
-import { defaultAssetRoot } from '../../../host/hep-context/contracts/paths.ts'
+import { processBirth } from '../../../host/hep-context/contracts/platform-entry.ts'
+import { assertPlatformLaunchReady, blockingPlatformSwitch, platformUpdateBootId, updateLocation } from '../platform-update-receipt.mts'
+import { installedGitDirectory, platformInstallationGeneration } from '../../../host/hep-context/contracts/installed-workspace-identity.ts'
 import { dshSourceLockFile } from '../../../host/hep-context/contracts/source-lock.ts'
 import { bundlePaths, deployToolLayout } from '../bundle-layout.mts'
 import { run, tarCreate, tarList, zipCreate, zipExtract } from '../fsutil.mts'
 import { collectEntries, sha256File, writeManifest } from '../manifest.mts'
-import { platformUpdateTarget, verifyPlatformUpdate } from '../platform-update-manifest.mts'
+import { platformUpdateTarget, platformUpdateTargetMatches, verifyPlatformUpdate } from '../platform-update-manifest.mts'
+import { stagePlatformUpdate } from '../platform-update-stage.mts'
+import { preparePlatformSwitch, switchPlatformFiles, verifyPlatformSwitch } from '../platform-update-switch.mts'
+import { allocateCommandScratch } from '../layout/temporary-gc.mts'
 import { programDependencyProjects } from '../program-dependencies.mts'
-import { snapshotRepository } from '../repository.mts'
+import { repositorySnapshotPolicy, snapshotRepository } from '../repository.mts'
 import { workspaceInstallDataPath } from '../workspace.mts'
 
 function fixture(t, target) {
@@ -46,8 +51,10 @@ function fixture(t, target) {
   return { root, bundle, source, keys, trustedKey, manifest, signed }
 }
 
-const laboratory = { arch: 'amd64', layoutVersion: contract.schemaVersion, programCommit: 'a'.repeat(40),
-  dshCommit: 'b'.repeat(40), dshVersion: '0.3.0-fixture', dshLockSha256: 'c'.repeat(64), dataLayoutSha256: 'd'.repeat(64) }
+const runtime = { id: 'sha256:' + '1'.repeat(64), fingerprint: 'sha256:' + '2'.repeat(64) }
+const laboratory = { installationGeneration: platformInstallationGeneration, runtime,
+  arch: 'amd64', layoutVersion: contract.splitWorkspace.version, programCommit: 'a'.repeat(40),
+  dshCommit: 'b'.repeat(40), dshVersion: '0.4.0-rc.1', dshLockSha256: 'c'.repeat(64), dataLayoutSha256: 'd'.repeat(64) }
 
 test('平台独立升级只接受受信签名和三个完整制品，检查实际目标兼容性', t => {
   const { bundle, source, trustedKey, manifest, signed } = fixture(t, laboratory)
@@ -63,6 +70,14 @@ test('平台独立升级只接受受信签名和三个完整制品，检查实�
   assert.throws(() => check({ ...laboratory, dshCommit: 'c'.repeat(40) }), /不兼容/)
   assert.throws(() => check({ ...laboratory, dshLockSha256: 'd'.repeat(64) }), /不兼容/)
   assert.throws(() => check({ ...laboratory, programCommit: 'd'.repeat(40) }), /不兼容/)
+  assert.ok(platformUpdateTargetMatches(laboratory, report))
+  assert.deepEqual(report.compatibility.runtime, runtime)
+  assert.throws(() => check({ ...laboratory, runtime: { ...runtime, fingerprint: 'sha256:' + '3'.repeat(64) } }), /标准 Runtime 不兼容/)
+  const { installationGeneration, ...oldCompatibility } = manifest.compatibility
+  signed({ ...manifest, compatibility: oldCompatibility })
+  assert.throws(check, /不兼容/)
+  signed({ ...manifest, compatibility: { ...manifest.compatibility, runtime: undefined } })
+  assert.throws(check, /标准 Runtime 不兼容/)
   signed(manifest, generateKeyPairSync('ed25519').privateKey)
   assert.throws(check, /签名不符/)
   signed({ ...manifest, components: { ...manifest.components, data: manifest.components.program } })
@@ -75,23 +90,114 @@ test('平台独立升级只接受受信签名和三个完整制品，检查实�
   assert.throws(check, /普通文件/)
 })
 
-function cliWorkspace() {
-  const programRoot = fileURLToPath(new URL('../../../..', import.meta.url))
-  const dataRoot = defaultAssetRoot()
+function cliWorkspace(t) {
+  const source = fileURLToPath(new URL('../../../..', import.meta.url))
+  const root = mkdtempSync(join(tmpdir(), 'platform-update-installed-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const programRoot = join(root, contract.repositories.program), dataRoot = join(root, contract.splitWorkspace.data)
+  const repositories = [['control', '.'], ['manager-home', contract.repositories.managerHome], ['business', contract.repositories.business]]
+    .map(([name, path]) => ({ name, path, origin: 'https://example.test/' + name + '.git', commit: 'a'.repeat(40) }))
+  for (const path of ['.', contract.repositories.program, contract.splitWorkspace.data, ...repositories.slice(1).map(item => item.path)]) {
+    mkdirSync(join(root, path), { recursive: true })
+    run('git', ['-C', join(root, path), 'init', '-q', '--template='])
+  }
+  const layout = 'packages/host/hep-context/resources/directory-layout.json'
+  for (const path of [layout, dshSourceLockFile, 'packages/host/hep-context/package.json',
+    'packages/runtime/hep-business-runtime/package.json']) write(programRoot, path, readFileSync(join(source, path)))
+  run('git', ['-C', programRoot, 'add', '.'])
+  run('git', ['-C', programRoot, '-c', 'user.email=test@example.invalid', '-c', 'user.name=Update Fixture', 'commit', '-qm', '签名升级基线'])
+  const commit = run('git', ['-C', programRoot, 'rev-parse', 'HEAD']).trim()
+  write(root, 'manager-workspace/.manager-workspace', '')
+  const workspaceId = 'workspace-signed-update-fixture'
+  write(dataRoot, 'workspace.json', JSON.stringify({ schemaVersion: 1, id: workspaceId }))
+  const record = {
+    schemaVersion: 1, installationGeneration: platformInstallationGeneration, image: runtime, files: [],
+    package: { commit }, source: { programOrigin: 'https://example.test/program.git', dataOrigin: 'https://example.test/data.git' },
+    data: { workspaceId }, workspace: { directoryLayoutVersion: contract.splitWorkspace.version, repositories },
+  }
+  write(programRoot, '.hep/state/installation.json', JSON.stringify(record))
   const { target } = platformUpdateTarget(programRoot, dataRoot)
   const command = (name, ...args) => [fileURLToPath(new URL('../cli.mts', import.meta.url)), name, ...args,
     '--program-root', programRoot, '--data-root', dataRoot]
   const cli = (...args) => spawnSync(process.execPath, command(...args), { encoding: 'utf8' })
-  return { cli, command, programRoot, target }
+  return { cli, command, programRoot, dataRoot, target, record }
+}
+
+function withBundledGitOnly(programRoot, work) {
+  const git = join(programRoot, installedGitDirectory, 'git')
+  mkdirSync(dirname(git), { recursive: true })
+  copyFileSync(run('which', ['git']).trim(), git)
+  chmodSync(git, 0o755)
+  const bin = mkdtempSync(join(tmpdir(), 'platform-update-local-path-'))
+  const previous = process.env.PATH
+  try {
+    for (const command of ['tar', 'gzip', 'sync']) symlinkSync(run('which', [command]).trim(), join(bin, command))
+    process.env.PATH = bin
+    assert.equal(spawnSync('git', ['--version']).error?.code, 'ENOENT')
+    return work(git)
+  } finally {
+    process.env.PATH = previous
+    rmSync(bin, { recursive: true, force: true })
+  }
 }
 
 test('部署 CLI 按安装布局、锁版 DSH 和宿主架构核对签名制品', t => {
-  const { cli, target } = cliWorkspace()
+  const { cli, target } = cliWorkspace(t)
   const { bundle, trustedKey, signed } = fixture(t, target)
   signed()
   const result = cli('verify-platform-update', '--bundle-root', bundle, '--trusted-key', trustedKey)
   assert.equal(result.status, 0, result.stderr)
   assert.equal(JSON.parse(result.stdout).status, 'verified')
+})
+
+test('同为第 3 版目录，缺代际回执或数据根身份不符时拒绝升级', t => {
+  const { cli, programRoot, dataRoot, target, record } = cliWorkspace(t)
+  const { bundle, trustedKey, signed } = fixture(t, target)
+  signed()
+  const check = () => cli('verify-platform-update', '--bundle-root', bundle, '--trusted-key', trustedKey)
+  const path = '.hep/state/installation.json'
+  write(programRoot, path, JSON.stringify({ ...record, installationGeneration: undefined }))
+  assert.match(check().stderr, /安装代际/)
+  rmSync(join(programRoot, path))
+  assert.match(check().stderr, /缺少安装回执/)
+  write(programRoot, path, JSON.stringify(record))
+  write(dataRoot, 'workspace.json', JSON.stringify({ schemaVersion: 1, id: 'workspace-other' }))
+  assert.match(check().stderr, /数据根身份不一致/)
+})
+
+test('签名事务中断后禁止混合启动，活跃执行器可启动已核对的回退版本', t => {
+  const { programRoot, dataRoot, target, record } = cliWorkspace(t)
+  const id = '00000000-0000-4000-8000-000000000001'
+  const receipt = {
+    schemaVersion: 1, kind: 'platform-update-preflight', id, attempts: 1,
+    binding: { programRoot, dataRoot, workspaceId: record.data.workspaceId },
+    release: { compatibility: target, manifestSha256: 'e'.repeat(64), components: { program: { commit: 'f'.repeat(40) } } },
+  }
+  const roots = { programRoot, dataRoot }, bootId = platformUpdateBootId()
+  const accept = () => assertPlatformLaunchReady(roots)
+  const saved = (status, birth, boot = bootId) => write(programRoot, `.hep/state/platform-updates/${id}/receipt.json`,
+    JSON.stringify({ ...receipt, status, worker: { pid: process.pid, birth, bootId: boot } }))
+  const birth = processBirth(process.pid)
+  assert.ok(birth)
+  saved('switching', birth)
+  assert.throws(accept, /尚未完成/)
+  saved('starting', birth)
+  assert.throws(accept, /尚未完成/)
+  saved('starting-restored', 'stale')
+  assert.throws(accept, /尚未完成/)
+  saved('starting-restored', birth, 'other-boot')
+  assert.equal(blockingPlatformSwitch(roots)?.running, false)
+  assert.throws(accept, /尚未完成/)
+  saved('starting-restored', birth)
+  assert.throws(accept, /尚未完成/)
+  assert.doesNotThrow(() => assertPlatformLaunchReady(roots, { systemd: false, parent: process.pid }))
+  assert.doesNotThrow(() => assertPlatformLaunchReady(roots, { systemd: true, parent: 0 }))
+  withBundledGitOnly(programRoot, () => {
+    assert.equal(blockingPlatformSwitch(roots), undefined)
+    assert.doesNotThrow(() => assertPlatformLaunchReady(roots, { systemd: true, parent: 0 }))
+  })
+  saved('rolled-back', birth, 'other-boot')
+  assert.doesNotThrow(accept)
 })
 
 function write(root, path, contents) {
@@ -140,7 +246,8 @@ function offlineRelease(root, programRoot, { arch, layoutVersion }) {
     write(release, path, '现场数据')
   }
   const manifest = {
-    schemaVersion: 1, package: { ...p, arch, snapshot: 'HEAD', deployLayout: deployToolLayout }, data: {},
+    schemaVersion: 1, installationGeneration: platformInstallationGeneration, image: runtime, gitSnapshotPolicy: repositorySnapshotPolicy,
+    package: { ...p, arch, snapshot: 'HEAD', deployLayout: deployToolLayout }, data: {},
     source: { programOrigin: p.origin, dataOrigin: 'https://example.test/data.git' },
     workspace: { directoryLayoutVersion: layoutVersion, repositories: [
       { name: 'control', path: '.', origin: 'https://example.test/control.git' },
@@ -170,7 +277,7 @@ async function serveFixture(t, root, archive) {
 }
 
 test('平台升级 CLI 从冻结安装介质选取三个组件，核对离线和在线同一 ZIP', async t => {
-  const { programRoot, cli, command, target } = cliWorkspace()
+  const { programRoot, dataRoot, cli, command, target, record } = cliWorkspace(t)
   const { root, keys, trustedKey } = fixture(t, target)
   const { release, program, home, manifest, plugin } = offlineRelease(root, programRoot, target)
   const signingKey = join(root, 'release.key'), out = join(root, 'update.zip'), expanded = join(root, 'expanded')
@@ -198,6 +305,89 @@ test('平台升级 CLI 从冻结安装介质选取三个组件，核对离线和
   const seed = tarList(join(expanded, 'manager-home.tar')).filter(entry => !entry.endsWith('/') && entry !== './files.json').sort()
   assert.deepEqual(seed, ['./profiles/harness-platform/package.json', './skills/demo/SKILL.md'])
   for (const repo of [program, home]) assert.equal(run('git', ['-C', repo, 'status', '--porcelain']), '')
+
+  await t.test('只有随包 Git 时核对现场漂移并完成签名切换和原址恢复', t => {
+    const location = updateLocation({ programRoot, dataRoot }, '00000000-0000-4000-8000-000000000002')
+    mkdirSync(location.directory, { recursive: true })
+    const installPath = '.hep/state/installation.json'
+    const files = collectEntries(join(programRoot, 'packages')).map(file => ({
+      ...file, path: join(bundlePaths.program, 'packages', file.path),
+    }))
+    const before = JSON.stringify({ ...record, package: { ...record.package, arch: target.arch }, files })
+    write(programRoot, installPath, before)
+    const stage = allocateCommandScratch(location.root, programRoot)
+    const publish = allocateCommandScratch(location.root, programRoot)
+    t.after(() => { publish.close(); stage.close() })
+    withBundledGitOnly(programRoot, git => {
+      const verified = cli('verify-platform-update', '--bundle-root', expanded, '--trusted-key', trustedKey)
+      assert.equal(verified.status, 0, verified.stderr)
+      const report = JSON.parse(verified.stdout)
+      const payload = stagePlatformUpdate(expanded, report, stage.path, programRoot, dataRoot, location.home)
+      const after = manifest.package.commit
+      const transaction = preparePlatformSwitch(location, stage.path, payload, target.programCommit, after, 1)
+      const localGit = (...args) => run(git, ['-C', programRoot, ...args]).trim()
+      const head = () => localGit('rev-parse', 'HEAD')
+      const switchFiles = direction => switchPlatformFiles(location, publish.path, stage.path, transaction, direction)
+      const readReceipt = () => readFileSync(join(programRoot, installPath), 'utf8')
+      const edited = transaction.changes.find(item => item.scope === 'program'
+        && item.before?.type === 'file' && item.after?.type === 'file' && item.before.sha256 !== item.after.sha256)
+      assert.ok(edited)
+      const programFile = join(programRoot, edited.path)
+      const oldContents = readFileSync(programFile)
+      verifyPlatformSwitch(location, transaction)
+
+      localGit('branch', 'parallel-maintenance')
+      localGit('symbolic-ref', 'HEAD', 'refs/heads/parallel-maintenance')
+      assert.throws(() => switchFiles('after'), /Git 分支或提交已发生外部变化/)
+      assert.equal(localGit('symbolic-ref', 'HEAD'), 'refs/heads/parallel-maintenance')
+      assert.equal(readReceipt(), before)
+      assert.deepEqual(readFileSync(programFile), oldContents)
+      localGit('symbolic-ref', 'HEAD', transaction.ref)
+
+      writeFileSync(programFile, '另一次维护留下的暂存修改')
+      localGit('add', '--', edited.path)
+      writeFileSync(programFile, oldContents)
+      const staged = localGit('rev-parse', ':' + edited.path)
+      assert.throws(() => switchFiles('after'), /Git 索引已发生外部变化/)
+      assert.equal(localGit('rev-parse', ':' + edited.path), staged)
+      assert.equal(readReceipt(), before)
+      assert.deepEqual(readFileSync(programFile), oldContents)
+      localGit('reset', '-q', 'HEAD', '--', edited.path)
+
+      const otherReceipt = JSON.stringify({ ...JSON.parse(before), operatorNote: '另一次现场写入' })
+      write(programRoot, installPath, otherReceipt)
+      assert.throws(() => switchFiles('after'), /不能覆盖事务外的现场文件.*installation\.json/)
+      assert.equal(readReceipt(), otherReceipt)
+      assert.deepEqual(readFileSync(programFile), oldContents)
+      write(programRoot, installPath, before)
+
+      const candidateReceipt = join(stage.path, 'installation.json')
+      renameSync(candidateReceipt, candidateReceipt + '.saved')
+      assert.throws(() => switchFiles('after'), /原件缺失或路径不符.*installation\.json/)
+      assert.equal(readReceipt(), before)
+      assert.deepEqual(readFileSync(programFile), oldContents)
+      renameSync(candidateReceipt + '.saved', candidateReceipt)
+
+      switchFiles('after')
+      assert.equal(head(), after)
+      const activeReceipt = readReceipt()
+      const newContents = readFileSync(programFile)
+      assert.equal(JSON.parse(activeReceipt).package.commit, after)
+      assert.notDeepEqual(newContents, oldContents)
+
+      localGit('symbolic-ref', 'HEAD', 'refs/heads/parallel-maintenance')
+      assert.throws(() => switchFiles('before'), /Git 分支或提交已发生外部变化/)
+      assert.equal(readReceipt(), activeReceipt)
+      assert.deepEqual(readFileSync(programFile), newContents)
+      localGit('symbolic-ref', 'HEAD', transaction.ref)
+      writeFileSync(programFile, oldContents)
+      chmodSync(programFile, edited.before.mode)
+      switchFiles('before')
+      verifyPlatformSwitch(location, transaction)
+      assert.equal(head(), target.programCommit)
+      assert.equal(readReceipt(), before)
+    })
+  })
 
   write(expanded, 'manager-home.tar', '发生变化')
   const tampered = join(root, 'modified.zip')

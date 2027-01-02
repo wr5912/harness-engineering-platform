@@ -1,19 +1,19 @@
 import { businessPluginDirectory } from '@harness-engineering-platform/hep-assets/harness-runtime-config'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import { existsSync, lstatSync, readFileSync, rmSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { isBuiltin } from 'node:module'
 import { isDeepStrictEqual } from 'node:util'
 import { dump, load } from 'js-yaml'
-import { dataPath } from '@harness-engineering-platform/hep-assets/asset-files'
+import { atomicWrite, dataPath } from '@harness-engineering-platform/hep-assets/asset-files'
+import { AssetOperationError } from '@harness-engineering-platform/hep-assets/asset-error'
 import { candidateDigest } from '@harness-engineering-platform/hep-assets/candidate-files'
 import { businessSource } from '@harness-engineering-platform/hep-assets/source'
 import { businessAssetRootExclusions } from '@harness-engineering-platform/hep-assets/business-identity'
-import { readBusinessAssetContract, validateBusinessAsset, type AssetContractMajor } from '@harness-engineering-platform/hep-assets/business-asset-contract'
+import { readBusinessAssetContract, validateBusinessAsset } from '@harness-engineering-platform/hep-assets/business-asset-contract'
 import { programRoot } from '@harness-engineering-platform/hep-context/workspace'
-import { writeWorkspaceFile } from '@harness-engineering-platform/hep-context/paths'
+import { businessArtifacts } from '@harness-engineering-platform/hep-deploy/agent-artifacts'
 import { assetCompiler, AssetCompileError, compileManagedAsset, protectedBuildSource, recordedBuildSource } from '@harness-engineering-platform/hep-engineering/asset-compiler'
-import historicalWorkflowSources from '../resources/historical-workflow-sources.json' with { type: 'json' }
 
 type Body = Record<string, any>
 type Result = { ok: true; value: Body } | { ok: false; error: { code: string; message: string } }
@@ -30,58 +30,93 @@ class BuildError extends Error {
   readonly code: string
   constructor(code: string, message: string) { super(message); this.code = code }
 }
+function buildFailure(error: unknown, signal?: AbortSignal): Result {
+  if (signal?.aborted) return { ok: false, error: { code: 'aborted', message: '构建已取消' } }
+  if (error instanceof BuildError || error instanceof AssetCompileError || error instanceof AssetOperationError) {
+    return { ok: false, error: { code: error.code, message: error.message } }
+  }
+  return { ok: false, error: { code: 'build_failed', message: '资产构建失败，请核对 Managed 入口和已准备依赖' } }
+}
 function sourceInfo(root: string, selector: string) {
   if (typeof selector !== 'string' || !selector.startsWith('business:')) throw new BuildError('invalid_request', '请选择 business-agents 中的 Harness 资产')
   const source = businessSource(root, selector), candidate = resolve(source.repository_root, source.candidate_root, '..')
   return { pluginDirectory: businessPluginDirectory(candidate), id: source.source_id as string, candidate, manifest: dataPath(candidate, 'harness.yaml'),
     repository: source.business_repository as string, commit: source.source_commit as string | undefined, readonly: source.tag !== undefined,
-    rootExclusions: businessAssetRootExclusions(source.variant_id) }
+    rootExclusions: businessAssetRootExclusions(source.variant_id), readCandidateInput: candidateBuildInput(root, candidate) }
 }
 const sourceDigest = (source: ReturnType<typeof sourceInfo>) => candidateDigest(source.candidate, source.rootExclusions)
 
 const readCurrentBuildInput = (program: string, path: string) => readFileSync(dataPath(program, path))
 
-function readRecordedBuildInput(program: string, path: string, sha256: string) {
-  const frozen = historicalWorkflowSources.files.find(file => file.path === path && file.sha256 === sha256)
-  return frozen ? Buffer.from(frozen.content, 'utf8') : readCurrentBuildInput(program, path)
+function candidateBuildInput(assetRoot: string, candidate: string) {
+  let artifacts: ReturnType<typeof businessArtifacts> | undefined
+  return (path: string, sha256: string) => {
+    const file = dataPath(candidate, path)
+    const inline = lstatSync(file, { throwIfNoEntry: false })
+    if (inline?.isFile()) return readFileSync(file)
+    if (!inline) {
+      const artifact = (artifacts ??= businessArtifacts(candidate, assetRoot)).get(path)
+      if (artifact?.sha256 === sha256) return readFileSync(artifact.sourcePath)
+    }
+    throw new Error('缺少构建输入普通文件：' + path)
+  }
 }
 
 export function inspectAssetBuild(assetRoot: string, experimentId: string, resolveDependencies: ResolveDependencies, entryPath?: string) {
   return inspectAssetBuildReceipts(assetRoot, experimentId, resolveDependencies, entryPath)
 }
 
+function buildReceiptFormat(receipt: Body, pluginDirectory: string) {
+  const reasons: string[] = []
+  const identityKeys = [...buildInputKeys, 'source_inputs_version']
+  if (receipt.source_inputs_version !== 1) reasons.push('构建回执未完整记录实际输入，需要重新受控构建')
+  if (typeof receipt.entry_path !== 'string' || !receipt.entry_path.startsWith(pluginDirectory + '/') || !receipt.entry_path.endsWith('.ts')
+    || receipt.output_path !== receipt.entry_path.replace(/\.ts$/, '.mjs')
+    || !Array.isArray(receipt.source_files) || !receipt.source_files.length || !receipt.source_files.some((item: Body) => item.path === receipt.entry_path)
+    || receipt.source_inputs_version !== undefined && receipt.source_inputs_version !== 1
+    || hash(JSON.stringify(Object.fromEntries(identityKeys.map(key => [key, receipt[key]])))) !== receipt.build_digest) reasons.push('受控构建输入身份不匹配')
+  if (receipt.schema_version !== 1 || hash(JSON.stringify(receipt.source_files)) !== receipt.source_sha256) reasons.push('构建回执格式或源码清单摘要不匹配')
+  return reasons
+}
+
+function currentPlatformSources(receipt: Body, program: string) {
+  const sources = receipt.platform_sources
+  return Array.isArray(sources) && sources.length > 0
+    && sources.every(item => recordedBuildSource(item.path))
+    && hash(JSON.stringify(sources)) === receipt.platform_sources_sha256
+    && sources.every(item => hash(readCurrentBuildInput(program, item.path)) === item.sha256)
+}
+
+function buildReceiptEvidence(receipt: Body, source: ReturnType<typeof sourceInfo>, program: string,
+  compiler: ReturnType<typeof assetCompiler>['receipt'], resolveDependencies: () => ReturnType<ResolveDependencies>) {
+  const reasons: string[] = []
+  if (!isDeepStrictEqual(receipt.compiler, compiler)) reasons.push('编译器或平台依赖锁已变化')
+  if (!Array.isArray(receipt.source_files) || receipt.source_files.some((item: Body) => hash(source.readCandidateInput(item.path, item.sha256)) !== item.sha256)) {
+    reasons.push('Managed 源码已变化')
+  }
+  if (!currentPlatformSources(receipt, program)) reasons.push('共享运行器已变化')
+  if (hash(readFileSync(dataPath(source.candidate, receipt.output_path))) !== receipt.esm_sha256) reasons.push('ESM 制品已变化')
+  if (receipt.dependencies_sha256 !== null || !Array.isArray(receipt.runtime_imports) || receipt.runtime_imports.some((name: string) => !isBuiltin(name))) {
+    const deps = resolveDependencies()
+    if (deps.status !== 'ready' || !receipt.dependencies_sha256 || deps.receipt?.declarations_sha256 !== receipt.dependencies_sha256) reasons.push('业务依赖尚未准备或声明已变化')
+  }
+  return reasons
+}
+
 function inspectAssetBuildReceipts(assetRoot: string, experimentId: string, resolveDependencies: ResolveDependencies, entryPath: string | undefined,
-  readFrozen = false) {
+  selectedSource?: ReturnType<typeof sourceInfo>) {
   try {
-    const source = sourceInfo(assetRoot, experimentId)
+    const source = selectedSource ?? sourceInfo(assetRoot, experimentId)
     const change = load(readFileSync(source.manifest, 'utf8')) as Body
     const receipts = Object.values(change.asset_builds ?? {}) as Body[]
     const selected = entryPath ? receipts.filter(item => item.entry_path === entryPath) : receipts
     if (!selected.length) return { verified: false, reasons: ['尚未构建该 Managed TypeScript 入口'], receipts: [] }
     const program = programRoot()
-    const reasons: string[] = [], compilers = [assetCompiler(program).receipt]
-    if (readFrozen) compilers.push(historicalWorkflowSources.compiler)
-    const readPlatformInput = readFrozen ? readRecordedBuildInput : readCurrentBuildInput
-    for (const receipt of selected) {
-      const identityKeys = [...buildInputKeys, 'source_inputs_version']
-      if (receipt.source_inputs_version !== 1) reasons.push('构建回执未完整记录实际输入，需要重新受控构建')
-      if (typeof receipt.entry_path !== 'string' || !receipt.entry_path.startsWith(source.pluginDirectory + '/') || !receipt.entry_path.endsWith('.ts')
-        || receipt.output_path !== receipt.entry_path.replace(/\.ts$/, '.mjs')
-        || !Array.isArray(receipt.source_files) || !receipt.source_files.length || !receipt.source_files.some((item: Body) => item.path === receipt.entry_path)
-        || receipt.source_inputs_version !== undefined && receipt.source_inputs_version !== 1
-        || hash(JSON.stringify(Object.fromEntries(identityKeys.map(key => [key, receipt[key]])))) !== receipt.build_digest) reasons.push('受控构建输入身份不匹配')
-      if (receipt.schema_version !== 1 || hash(JSON.stringify(receipt.source_files)) !== receipt.source_sha256) reasons.push('构建回执格式或源码清单摘要不匹配')
-      if (!compilers.some(compiler => isDeepStrictEqual(receipt.compiler, compiler))) reasons.push('编译器或平台依赖锁已变化')
-      if (!Array.isArray(receipt.source_files) || receipt.source_files.some((item: Body) => hash(readFileSync(dataPath(source.candidate, item.path))) !== item.sha256)) reasons.push('Managed 源码已变化')
-      if (!Array.isArray(receipt.platform_sources) || !receipt.platform_sources.length || receipt.platform_sources.some((item: Body) => !recordedBuildSource(item.path))
-        || hash(JSON.stringify(receipt.platform_sources)) !== receipt.platform_sources_sha256
-        || receipt.platform_sources.some((item: Body) => hash(readPlatformInput(program, item.path, item.sha256)) !== item.sha256)) reasons.push('共享运行器已变化')
-      if (hash(readFileSync(dataPath(source.candidate, receipt.output_path))) !== receipt.esm_sha256) reasons.push('ESM 制品已变化')
-      if (receipt.dependencies_sha256 !== null || !Array.isArray(receipt.runtime_imports) || receipt.runtime_imports.some((name: string) => !isBuiltin(name))) {
-        const deps = resolveDependencies(assetRoot, source.id)
-        if (deps.status !== 'ready' || !receipt.dependencies_sha256 || deps.receipt?.declarations_sha256 !== receipt.dependencies_sha256) reasons.push('业务依赖尚未准备或声明已变化')
-      }
-    }
+    const compiler = assetCompiler(program).receipt
+    const reasons = selected.flatMap(receipt => [
+      ...buildReceiptFormat(receipt, source.pluginDirectory),
+      ...buildReceiptEvidence(receipt, source, program, compiler, () => resolveDependencies(assetRoot, source.id)),
+    ])
     return { verified: !reasons.length, reasons: [...new Set(reasons)], receipts: selected }
   } catch { return { verified: false, reasons: ['构建来源、回执或制品无法完整读取'], receipts: [] } }
 }
@@ -104,7 +139,7 @@ export function assetBuildReviewEvidence(assetRoot: string, experimentId: string
     const change = load(changeText) as Body, generated: Body[] = [], sources = new Map<string, Body>()
     for (const candidate of Object.values(change.asset_builds ?? {}) as Body[]) {
       if (typeof candidate?.entry_path !== 'string') continue
-      const checked = inspectAssetBuildReceipts(assetRoot, experimentId, resolveDependencies, candidate.entry_path, true)
+      const checked = inspectAssetBuildReceipts(assetRoot, experimentId, resolveDependencies, candidate.entry_path, source)
       if (!checked.verified || checked.receipts.length !== 1) continue
       const receipt = checked.receipts[0]
       if (receipt.source_inputs_version !== 1) continue
@@ -112,8 +147,8 @@ export function assetBuildReviewEvidence(assetRoot: string, experimentId: string
       if (receipt.dependencies_sha256 !== null && dependencies.status !== 'ready') continue
       const program = programRoot()
       const material = [
-        ...readReviewSources('candidate', receipt.source_files, file => readCurrentBuildInput(source.candidate, file.path)),
-        ...readReviewSources('platform', receipt.platform_sources, file => readRecordedBuildInput(program, file.path, file.sha256)),
+        ...readReviewSources('candidate', receipt.source_files, file => source.readCandidateInput(file.path, file.sha256)),
+        ...readReviewSources('platform', receipt.platform_sources, file => readCurrentBuildInput(program, file.path)),
       ]
       generated.push({ path: receipt.output_path, sha256: receipt.esm_sha256,
         build: { ...Object.fromEntries([...buildInputKeys, 'source_inputs_version', 'build_digest', 'runtime_imports', 'esm_sha256'].map(key => [key, receipt[key]])),
@@ -136,8 +171,8 @@ export function createAssetBuildHandler(assetRoot: string, standardDependencies:
     if (typeof entryPath !== 'string' || !entryPath.startsWith(source.pluginDirectory + '/') || !entryPath.endsWith('.ts') || entryPath.endsWith('.d.ts')) throw new BuildError('invalid_request', '入口必须是 Harness Managed 中的 TypeScript 文件')
     const entry = dataPath(source.candidate, entryPath), outputPath = entryPath.replace(/\.ts$/, '.mjs'), output = dataPath(source.candidate, outputPath)
     const changeFile = source.manifest, changeText = readFileSync(changeFile, 'utf8'), change = load(changeText) as Body
-    const contractMajor: AssetContractMajor = change.schema_version === '3.0' ? 3 : change.schema_version === '2.0' ? 2 : 1
-    const contract = readBusinessAssetContract(source.repository, source.commit, contractMajor)
+    const contract = readBusinessAssetContract(source.repository, source.commit, 3)
+    if (!contract) throw new BuildError('invalid_request', '缺少当前 Harness v3 业务资产合同，请重新预览')
     const program = programRoot(), compilerReceipt = assetCompiler(program).receipt
     let receipts!: Body, buildDigest!: string
     const built = await compileManagedAsset({ program, candidate: source.candidate, entry, output,
@@ -156,10 +191,32 @@ export function createAssetBuildHandler(assetRoot: string, standardDependencies:
       try { validateBusinessAsset(contract, 'harness', updated, 'harness.yaml') }
       catch (error) { throw new BuildError('invalid_request', (error as Error).message) }
     }
-    const value = { experiment_id: source.id, candidate_sha256: before, ...receipt, asset_contract_sha256: contract?.sha256 ?? null,
+    const value = { experiment_id: source.id, candidate_sha256: before, ...receipt, asset_contract_sha256: contract.sha256,
       notes: ['仅完成固定编译和类型检查；未装载插件、启动实例或验证业务行为。'] }
-    return { source, before, updated, changeFile, changeText, output, artifact: built.artifact, receipt, contractMajor,
+    return { source, before, updated, changeFile, changeText, output, artifact: built.artifact, receipt,
       value: { ...value, preview_sha256: hash(JSON.stringify(value)) } }
+  }
+  function publish(prepared: Awaited<ReturnType<typeof prepare>>) {
+    const { output, artifact, changeFile, changeText, updated, receipt } = prepared
+    const previous = existsSync(output) ? readFileSync(output) : null
+    atomicWrite(root, output, artifact)
+    try {
+      if (readFileSync(changeFile, 'utf8') !== changeText) throw new BuildError('conflict', '保存构建回执前 Harness 已变化')
+      atomicWrite(root, changeFile, dump(updated, { lineWidth: -1, noRefs: true }))
+    } catch (error) {
+      if (!existsSync(output) || hash(readFileSync(output)) !== receipt.esm_sha256) throw error
+      if (previous) atomicWrite(root, output, previous)
+      else rmSync(output)
+      throw error
+    }
+  }
+  function assertPublishable(prepared: Awaited<ReturnType<typeof prepare>>, body: Body) {
+    const { source, before, changeFile, changeText, value } = prepared
+    if (source.readonly) throw new BuildError('invalid_request', 'Git tag 或固定提交的 Harness 只读；请在当前工作树构建后再创建版本')
+    if (!body.expected_candidate_sha256 || body.expected_preview_sha256 !== value.preview_sha256) throw new BuildError('conflict', '请先预览并构建同一份资产')
+    if (sourceDigest(source) !== before || readFileSync(changeFile, 'utf8') !== changeText) throw new BuildError('conflict', '保存前 Harness 已变化')
+    const contractSha256 = readBusinessAssetContract(source.repository, undefined, 3)?.sha256
+    if (contractSha256 !== value.asset_contract_sha256) throw new BuildError('conflict', '保存前业务资产合同已变化，请重新预览')
   }
   return async (method: string, body: Body, signal?: AbortSignal): Promise<Result> => {
     if (!['preview', 'build'].includes(method)) return { ok: false, error: { code: 'method_not_found', message: '未知资产构建操作' } }
@@ -169,27 +226,10 @@ export function createAssetBuildHandler(assetRoot: string, standardDependencies:
     try {
       const prepared = await prepare(body, signal)
       if (!lock) return { ok: true, value: prepared.value }
-      if (prepared.source.readonly) throw new BuildError('invalid_request', 'Git tag 或固定提交的 Harness 只读；请在当前工作树构建后再创建版本')
-      if (!body.expected_candidate_sha256 || body.expected_preview_sha256 !== prepared.value.preview_sha256) throw new BuildError('conflict', '请先预览并构建同一份资产')
-      if (sourceDigest(prepared.source) !== prepared.before || readFileSync(prepared.changeFile, 'utf8') !== prepared.changeText) throw new BuildError('conflict', '保存前 Harness 已变化')
-      const contractSha256 = readBusinessAssetContract(prepared.source.repository, undefined, prepared.contractMajor)?.sha256 ?? null
-      if (contractSha256 !== prepared.value.asset_contract_sha256) throw new BuildError('conflict', '保存前业务资产合同已变化，请重新预览')
-      const previous = existsSync(prepared.output) ? readFileSync(prepared.output) : null
-      mkdirSync(dirname(prepared.output), { recursive: true })
-      writeWorkspaceFile(root, prepared.output, prepared.artifact)
-      try {
-        if (readFileSync(prepared.changeFile, 'utf8') !== prepared.changeText) throw new BuildError('conflict', '保存构建回执前 Harness 已变化')
-        const receipt = prepared.receipt
-        writeWorkspaceFile(root, prepared.changeFile, dump(prepared.updated, { lineWidth: -1, noRefs: true }))
-        return { ok: true, value: { experiment_id: prepared.source.id, ...receipt, candidate_sha256: sourceDigest(prepared.source) } }
-      } catch (error) {
-        if (existsSync(prepared.output) && hash(readFileSync(prepared.output)) === prepared.receipt.esm_sha256) {
-          if (previous) writeWorkspaceFile(root, prepared.output, previous)
-          else rmSync(prepared.output)
-        }
-        throw error
-      }
-    } catch (error) { return { ok: false, error: { code: signal?.aborted ? 'aborted' : (error instanceof BuildError || error instanceof AssetCompileError) ? error.code : 'build_failed', message: signal?.aborted ? '构建已取消' : (error instanceof BuildError || error instanceof AssetCompileError) ? error.message : '资产构建失败，请核对 Managed 入口和已准备依赖' } } }
+      assertPublishable(prepared, body)
+      publish(prepared)
+      return { ok: true, value: { experiment_id: prepared.source.id, ...prepared.receipt, candidate_sha256: sourceDigest(prepared.source) } }
+    } catch (error) { return buildFailure(error, signal) }
     finally { if (lock) busy.delete(key) }
   }
 }

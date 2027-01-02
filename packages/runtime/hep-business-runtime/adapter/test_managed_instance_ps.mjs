@@ -4,8 +4,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { writeNativeHarnessFixture } from '../../../../tests/support/business-workspace.mjs'
 import test from 'node:test'
-import { installHistoricalInstanceIoFixture } from './fixtures/managed-instance.mts'
+import { installHistoricalInstanceIoFixture, installInstanceIoFixture } from './fixtures/managed-instance.mts'
 import { observedInstanceState } from './managed-instance-ps-entry.mts'
 
 const program = fileURLToPath(new URL('../../../../', import.meta.url))
@@ -39,8 +40,8 @@ for (const item of observed[command] || []) console.log(JSON.stringify(item))
   })
   const environment = {
     ...process.env, PATH: root + ':' + process.env.PATH, HOME: root, HEP_NODE: process.execPath,
-    HARNESS_PLATFORM_SERVICE_ROOT: '', HARNESS_BUSINESS_AGENTS_ROOT: '', HEP_DATA_ROOT: '', HARNESS_ASSET_ROOT: root, XDG_STATE_HOME: '',
-    HARNESS_INSTANCE_STATE_ROOT: state, HEP_TEST_INSTANCE_REGISTRY: 'file',
+    HARNESS_PLATFORM_SERVICE_ROOT: root, HARNESS_BUSINESS_AGENTS_ROOT: '', HEP_DATA_ROOT: '', HARNESS_ASSET_ROOT: root, XDG_STATE_HOME: '',
+    HARNESS_INSTANCE_STATE_ROOT: state,
     HEP_PYTHON: join(root, 'missing-python'), HARNESS_PYTHON: join(root, 'missing-python'),
   }
   const run = (options, entry = 'apps/cli/hep', extra = {}) => spawnSync(join(program, entry), ['instance', ...options],
@@ -125,25 +126,16 @@ test('托管 ps 批量核对真实工作树及固定 Git 装载，代次与源�
   const fx = fixture(t)
   const business = join(fx.root, 'business')
   const agent = join(business, 'agents/neutral-agent')
-  const workspace = join(agent, 'dsh/workspace')
-  for (const path of ['dsh/workspace', 'dsh/presets/neutral-agent', 'dsh/managed']) mkdirSync(join(agent, path), { recursive: true })
+  const workspace = join(agent, 'dsh-home')
+  writeNativeHarnessFixture(business, agent, 'neutral-agent')
   mkdirSync(join(fx.root, 'config'), { recursive: true })
   writeFileSync(join(fx.root, 'config/repositories.json'), JSON.stringify({ repositories: [{ id: 'business-agents', path: business }] }))
-  writeFileSync(join(business, 'manifest.yaml'), 'agents:\n- {agent_id: neutral-agent, path: agents/neutral-agent, status: active}\n')
-  writeFileSync(join(agent, 'harness.yaml'), `agent: {id: neutral-agent, name: Neutral}
-loadable_assets:
-  workspace: dsh/workspace
-  preset_root: dsh/presets
-  managed_root: dsh/managed
-  preset_id: neutral-agent
-  profile_patch: dsh/managed/main.patch.yml
-`)
+  writeFileSync(join(business, 'manifest.yaml'), JSON.stringify({ schema_version: 1, agents: [
+    { agent_id: 'neutral-agent', path: 'agents/neutral-agent', status: 'active', evaluation_path: 'agents/neutral-agent/evaluation.md' },
+  ] }))
   writeFileSync(join(agent, 'evaluation.md'), '# 本地固定夹具\n')
-  writeFileSync(join(agent, 'dsh/presets/neutral-agent', 'agent.cordis.yml'), '[]\n')
-  writeFileSync(join(agent, 'dsh/managed', 'main.patch.yml'), '[]\n')
   writeFileSync(join(workspace, 'AGENTS.md'), '原装载资产\n')
-  const dependency = join(workspace, 'package.json')
-  writeFileSync(dependency, JSON.stringify({ dependencies: { 'pinyin-pro': '^3.29.0' } }))
+  const profile = join(workspace, 'profiles/web/package.json')
   const git = (...args) => {
     const output = spawnSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgSign=false', '-C', business, ...args],
       { encoding: 'utf8' })
@@ -155,9 +147,6 @@ loadable_assets:
   const { resolveSource } = await import('./source-contract.mts')
   const { sourceAssets } = await import('./instance-assets.ts')
   const source = 'business:neutral-agent'
-  const dependencyState = join(fx.root, '.hep/state/asset-dependencies', source)
-  mkdirSync(dependencyState, { recursive: true })
-  writeFileSync(join(dependencyState, 'current.json'), '{}')
   const buffer = '2020-01-01T00:00:00.000000000Z'
   for (const [name, pinned] of [['current', false], ['pinned', true], ['stale', false]]) {
     const contract = resolveSource(pinned ? source + '@' + ref.slice(4) : source, { repo: fx.root, sourceRef: pinned ? ref : undefined })
@@ -185,8 +174,8 @@ loadable_assets:
   writeFileSync(join(workspace, 'AGENTS.md'), '修改工作树\n')
   const after = fx.report(['ps', '--all']).instances
   assert.deepEqual(status(after), { current: 'pending_reload', pinned: 'current', stale: 'unknown' })
-  assert.deepEqual(after[0].asset_status.changed_files, [{ path: '/work/harness/workspace/AGENTS.md', change: 'modified' }])
-  writeFileSync(dependency, '{')
+  assert.deepEqual(after[0].asset_status.changed_files, [{ path: '/var/lib/dsh/AGENTS.md', change: 'modified' }])
+  writeFileSync(profile, '{')
   assert.deepEqual(status(fx.report(['ps', '--all']).instances), { current: 'unknown', pinned: 'current', stale: 'unknown' })
 })
 
@@ -208,7 +197,7 @@ else console.log(JSON.stringify(payload))
 `)
   writeFileSync(archive, JSON.stringify([{ ...base, name: 'pg-only', route_ready: true, business_control: { identity_mode: 'published' } }]))
   fx.writeDocker({ ps: [fx.row('pg-only', 'running'), fx.row('filesystem-only', 'running')] })
-  const env = { HARNESS_PLATFORM_SERVICE_ROOT: service, HEP_TEST_INSTANCE_REGISTRY: '' }
+  const env = { HARNESS_PLATFORM_SERVICE_ROOT: service }
   const status = fx.report(['ps', '--all', '--lifecycle-only'], 'apps/cli/hep', env)
   assert.equal(status.instances.length, 1)
   assert.equal(status.instances[0].name, 'pg-only')
@@ -224,5 +213,53 @@ else console.log(JSON.stringify(payload))
   const disconnected = fx.run(['ps', '--all'], 'apps/cli/hep', env)
   assert.equal(disconnected.status, 1, disconnected.stderr)
   assert.match(disconnected.stderr, /无法访问 PostgreSQL 实例登记/)
+  assert.equal(fx.calls().length, calls)
+
+  const before = readFileSync(requests, 'utf8')
+  writeFileSync(join(service, '.hep/state/installation.json'), '{}')
+  rmSync(join(service, '.hep/state/config/hep-platform.env'))
+  const missing = fx.run(['ps', '--all'], 'apps/cli/hep', env)
+  assert.equal(missing.status, 1, missing.stderr)
+  assert.match(missing.stderr, /当前安装缺少 PostgreSQL 平台配置文件/)
+  assert.equal(readFileSync(requests, 'utf8'), before)
+  assert.equal(fx.calls().length, calls)
+})
+
+test('当前安装沿用 PostgreSQL 登记，旧测试变量无效，缺少配置时在观察容器前拒绝', t => {
+  const fx = fixture(t)
+  const service = join(fx.root, 'program')
+  const trace = join(fx.root, 'registry-requests.jsonl')
+  const row = { ...fx.saved('filesystem-only'), name: 'pg-only' }
+  installInstanceIoFixture(service, true)
+  writeFileSync(join(service, '.hep/state/installation.json'), '{}')
+  const config = join(service, '.hep/state/config/hep-platform.env')
+  const url = join(service, '.hep/state/config/database-url')
+  writeFileSync(url, 'postgres://fixture@127.0.0.1:1/fixture\n', { mode: 0o600 })
+  writeFileSync(config, [
+    'HEP_INSTANCE_PG_ENABLED=true', 'HEP_BUSINESS_CONTROL_PG_ENABLED=true', 'HEP_EVALUATION_PG_ENABLED=true',
+    'HEP_DATABASE_URL_FILE=' + url, '',
+  ].join('\n'))
+  writeFileSync(join(service, 'apps/cli/instance-io.mts'), `
+import assert from 'node:assert/strict'
+import { appendFileSync } from 'node:fs'
+const [operation, program, data] = process.argv.slice(2)
+appendFileSync(${JSON.stringify(trace)}, JSON.stringify({ operation, program, data }) + '\\n')
+assert.equal(operation, 'list')
+console.log(JSON.stringify(${JSON.stringify([row])}))
+`)
+  fx.writeDocker({ ps: [fx.row('pg-only', 'running'), fx.row('filesystem-only', 'running')] })
+  const environment = { HARNESS_PLATFORM_SERVICE_ROOT: service, HEP_TEST_INSTANCE_REGISTRY: 'file' }
+  const options = ['ps', '--all', '--lifecycle-only']
+  const report = fx.report(options, 'apps/cli/hep', environment)
+  assert.deepEqual(report.instances.map(item => item.name), ['pg-only'])
+  const requests = readFileSync(trace, 'utf8')
+  const calls = fx.calls().length
+  assert.deepEqual(JSON.parse(requests), { operation: 'list', program: service, data: fx.root })
+
+  rmSync(config)
+  const missing = fx.run(options, 'apps/cli/hep', environment)
+  assert.equal(missing.status, 1, missing.stderr)
+  assert.match(missing.stderr, /当前安装缺少 PostgreSQL 平台配置文件/)
+  assert.equal(readFileSync(trace, 'utf8'), requests)
   assert.equal(fx.calls().length, calls)
 })

@@ -145,8 +145,6 @@ minimumReleaseAgeExclude:
   - '@deepseek-ai/dsh-deque@0.4.0-rc.1'
   - '@deepseek-ai/dsh-device-hub@0.4.0-rc.1'
   - '@deepseek-ai/dsh-error@0.4.0-rc.1'
-  - '@deepseek-ai/dsh-exec-host-policy@0.4.0-rc.1'
-  - '@deepseek-ai/dsh-exec-host@0.4.0-rc.1'
   - '@deepseek-ai/dsh-file-reference-local@0.4.0-rc.1'
   - '@deepseek-ai/dsh-file-reference@0.4.0-rc.1'
   - '@deepseek-ai/dsh-frame-forwarding@0.4.0-rc.1'

@@ -3,6 +3,7 @@ import template from './instance.compose.json' with { type: 'json' }
 export const dshCliPath = '/opt/dsh/apps/cli/lib/bin.js'
 export const harnessWorkspacePath = '/work/harness/workspace'
 export const projectWorkspacePath = '/work/project'
+export const instanceComposeStartTimeoutMs = 360_000
 export const fallbackOriginField = 'x-hep-trusted-fallback-origin'
 export const fallbackVolumeReference = '${DSH_FALLBACK_VOLUME:?镜像派生卷由启动器注入}'
 

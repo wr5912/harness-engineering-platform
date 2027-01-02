@@ -43,17 +43,21 @@ if [ -n "${HEP_NODE:-}" ] && { [ ! -f "$HEP_NODE" ] || [ ! -x "$HEP_NODE" ]; }; 
   return 2 2>/dev/null || exit 2
 fi
 . "$HEP_ROOT/packages/tooling/hep-deploy/platform-support/interpreters.sh"
+# hep_find_interpreter 已运行同一兼容性探测。显式指定和新引导的解释器仍须核验。
+hep_node_probed=
 if [ -z "${HEP_NODE:-}" ]; then
-  HEP_NODE=$(hep_find_interpreter node || true)
-  if [ -z "$HEP_NODE" ] && command -v hep_bootstrap_runtime >/dev/null 2>&1; then
+  if HEP_NODE=$(hep_find_interpreter node); then
+    hep_node_probed=yes
+  elif command -v hep_bootstrap_runtime >/dev/null 2>&1; then
     HEP_NODE=$(hep_bootstrap_runtime node) || { return 2 2>/dev/null || exit 2; }
   fi
 fi
 HEP_NODE=$(hep_env_absolute "$HEP_NODE")
-if ! hep_interpreter_compatible node "$HEP_NODE"; then
+if [ -z "$hep_node_probed" ] && ! hep_interpreter_compatible node "$HEP_NODE"; then
   echo "hep: 需要可执行的 Node.js ^24.22.3 || >=26.13.1" >&2
   return 2 2>/dev/null || exit 2
 fi
+unset hep_node_probed
 if [ -z "${HARNESS_ASSET_ROOT:-}" ]; then
   hep_source_workspace=$(CDPATH= cd -- "$HEP_ROOT/.." && pwd -P)
   hep_source_data=$("$HEP_NODE" --disable-warning=ExperimentalWarning --experimental-transform-types --input-type=module -e '
@@ -101,8 +105,13 @@ if [ -n "${HEP_PNPM:-}" ] && [ "$HEP_PNPM" -ef "$HEP_ROOT/packages/tooling/hep-d
 fi
 if [ -n "${HEP_PNPM:-}" ]; then
   if [ ! -f "$HEP_PNPM" ] || [ ! -x "$HEP_PNPM" ]; then
-    echo "hep: HEP_PNPM 指向的文件不可执行：$HEP_PNPM" >&2
-    return 2 2>/dev/null || exit 2
+    if [ "$hep_tool_scope" = --platform-recovery ]; then
+      # 源码服务记录的缓存入口失效时，恢复仍由原生启动器寻找当前锁定工具。
+      unset HEP_PNPM
+    else
+      echo "hep: HEP_PNPM 指向的文件不可执行：$HEP_PNPM" >&2
+      return 2 2>/dev/null || exit 2
+    fi
   fi
 elif [ "$hep_tool_scope" != --platform-recovery ]; then
   # 恢复由 platform-lifecycle 核对一次锁定版本，Shell 不再提前运行 pnpm 探测。

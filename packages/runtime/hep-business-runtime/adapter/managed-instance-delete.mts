@@ -7,7 +7,7 @@ import { managedInstanceCommandArgs, runManagedInstanceCli } from './managed-ins
 import { DeleteResourcesError, deleteInstanceResources } from './managed-instance-delete-resources.mts'
 import { finishDeleteState, loadDeleteState, persistDeleteState, recoverDeletedRegistration,
   removeDeletedRegistration, validateDeleteDirectory } from './managed-instance-delete-state.mts'
-import { acquireExistingManagedSdkLock, acquireManagedInstanceLock } from './managed-instance-host-lock.mts'
+import { acquireExistingManagedSdkLock, acquireManagedInstanceMutationLock } from './managed-instance-host-lock.mts'
 import { managedInstanceContainers, managedInstanceHome } from './managed-instance-stop.mts'
 import { requireRecoveredBinding, managedInstanceDirectory, verifyManagedDockerRegistration } from './managed-instance-target.mts'
 import startupPolicy from './instance-startup.json' with { type: 'json' }
@@ -86,7 +86,8 @@ export async function deleteManagedInstance(programRoot: string, dataRoot: strin
   const { name, expected, evaluation } = options
   const directory = managedInstanceDirectory(dataRoot, name)
   setupStage(evaluation, 'host-startup-lock')
-  const release = await acquireManagedInstanceLock(evaluation ? startupPolicy.evaluationQueueSeconds * 1_000 : 120_000, signal)
+  const release = await acquireManagedInstanceMutationLock(dataRoot, directory,
+    evaluation ? startupPolicy.evaluationQueueSeconds * 1_000 : 120_000, signal)
     .catch(error => {
       if ((error as Error).message.startsWith('等待其它实例完成启动超时')) {
         throw new Error('等待宿主机上的实例操作完成超时，本项删除尚未开始，请稍后重试')

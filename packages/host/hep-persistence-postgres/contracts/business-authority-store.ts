@@ -1,7 +1,6 @@
 import type { workspaceIdentity } from '@harness-engineering-platform/hep-context/workspace'
 import { appendAuditEvent } from './audit.ts'
 import { useBusinessAuthority } from './business-authority-scope.ts'
-import { readExternalImportFlags } from './external-backfill.ts'
 import { sql, type createStore } from './postgres-store.ts'
 
 type Store = ReturnType<typeof createStore>
@@ -34,6 +33,15 @@ export function withBusinessAuthoritySnapshot<Session, Restriction, Result>(data
       const snapshot = { restrictionVersion, sessions: sessions.rows.map(row => row.payload), restrictions: restrictions.rows.map(row => row.payload) }
       return read(snapshot, transaction, workspace)
     }))
+}
+
+type ExternalImportFlags = { external_access_imported: boolean; external_management_imported: boolean; external_audit_imported: boolean }
+
+async function readExternalImportFlags(db: Store, workspaceId: string): Promise<ExternalImportFlags> {
+  const { rows: [flags] } = await sql<ExternalImportFlags>`select external_access_imported, external_management_imported, external_audit_imported
+    from hep.domain_imports where workspace_id = ${workspaceId} and domain = 'business-control' and activated_at is not null`.execute(db)
+  if (!flags) throw new Error('当前工作区的业务控制 PostgreSQL 权威尚未激活')
+  return flags
 }
 
 type ExternalReconciliation = {

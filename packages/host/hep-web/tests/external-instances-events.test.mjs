@@ -11,7 +11,8 @@ import { createPlatformEvents } from '../src/events.ts'
 test('同目录的MCP、接入登记及策略都通知；首次身份目录创建只触发元数据回读', async t => {
   const root = mkdtempSync(join(tmpdir(), 'external-events-'))
   mkdirSync(join(root, 'config'))
-  writeFileSync(join(root, 'config/mcp-compositions.json'), '{}')
+  mkdirSync(join(root, 'mcp'), { recursive: true })
+  writeFileSync(join(root, 'mcp/compositions.json'), '{}')
   const projection = gatewayProjectionPath(root)
   mkdirSync(dirname(projection), { recursive: true })
   writeFileSync(projection, JSON.stringify({ routes: [] }), { mode: 0o400 })

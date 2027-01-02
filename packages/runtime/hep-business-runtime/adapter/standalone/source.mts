@@ -5,7 +5,7 @@ import { validateNativeWiring } from './native-wiring.mts'
 import { assertCandidatePath } from '@harness-engineering-platform/hep-assets/candidate-path'
 import { nativeHarnessBundle, nativeHarnessHome, readHarnessDeclaration } from '@harness-engineering-platform/hep-assets/harness-runtime-config'
 
-export function nativeStandalonePaths(profile: unknown, home: 'dsh' | 'dsh-home' = 'dsh') {
+export function nativeStandalonePaths(profile: unknown, home: 'dsh-home' = 'dsh-home') {
   const bundle = nativeHarnessBundle(profile, home)
   const profileDirectory = dirname(bundle)
   return {
@@ -16,8 +16,8 @@ export function nativeStandalonePaths(profile: unknown, home: 'dsh' | 'dsh-home'
 }
 
 export function standalonePathsForSource(source: { harness_schema_version?: unknown; profile?: unknown }) {
-  const home = nativeHarnessHome(source.harness_schema_version)
-  return home ? nativeStandalonePaths(source.profile, home) : undefined
+  if (source.harness_schema_version !== '3.0') throw new Error('独立包只交付使用 dsh-home 的 Harness v3')
+  return nativeStandalonePaths(source.profile ?? 'web', 'dsh-home')
 }
 
 export type NativeStandalonePaths = ReturnType<typeof nativeStandalonePaths>
@@ -25,23 +25,23 @@ export type NativeStandalonePaths = ReturnType<typeof nativeStandalonePaths>
 export function readNativeStandalonePaths(harness: string, profile: string) {
   const declaration = readHarnessDeclaration(harness)
   const home = nativeHarnessHome(declaration.schema_version)
-  if (!home) return undefined
+  if (!home) throw new Error('当前独立包只能运行使用 dsh-home 的 Harness v3')
   if (declaration.loadable_assets?.home !== home || declaration.loadable_assets.profile !== profile) {
     throw new Error('原生 Harness 的 HOME 与 Profile 须匹配独立包登记')
   }
   return nativeStandalonePaths(profile, home)
 }
 
-export function standaloneSourcePatches(root: string, managed: string, patch: string, native?: NativeStandalonePaths): string[] {
-  return native ? [join(root, native.bundlePatch), join(root, native.profilePatch)]
-    : [join(managed, 'web-profile.seed.patch.yml'), join(managed, patch)]
+export function standaloneSourcePatches(root: string, native: NativeStandalonePaths): string[] {
+  return [join(root, native.bundlePatch), join(root, native.profilePatch)]
 }
 
 export function nativeStandaloneProfile(root: string, native: NativeStandalonePaths, artifactPath?: (path: string) => string | undefined) {
   for (const path of [`${native.home}/AGENTS.md`, native.profilePatch, native.bundlePatch]) assertCandidatePath(root, path)
-  for (const path of ['workspace', 'presets', 'managed'].map(name => `${native.home}/${name}`)) {
-    if (existsSync(join(root, path))) throw new Error(`原生 Harness 包含旧装载目录：${path}`)
-  }
+  const retired = ['workspace', 'presets', 'managed'].map(name => `${native.home}/${name}`)
+  retired.push('dsh')
+  const legacy = retired.find(path => existsSync(join(root, path)))
+  if (legacy) throw new Error(`原生 Harness 包含旧装载目录：${legacy}`)
   const manifest = JSON.parse(readFileSync(assertCandidatePath(root, native.profileManifest), 'utf8'))
   const bundle = JSON.parse(readFileSync(assertCandidatePath(root, native.bundleManifest), 'utf8'))
   const names = manifest?.dsh?.profile?.bundles

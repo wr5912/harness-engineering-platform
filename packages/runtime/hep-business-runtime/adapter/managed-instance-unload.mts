@@ -50,8 +50,10 @@ export async function removeManagedComposeContainers(program: string, target: Ta
   }
 }
 
-export async function unloadRegisteredManagedInstance(program: string, target: Target, timing: Timings, signal: AbortSignal) {
+export async function unloadRegisteredManagedInstance(program: string, target: Target, timing: Timings, signal: AbortSignal, onStopRequest?: () => void) {
   await verifyManagedDockerRegistration(target, signal, timing.probeMs)
+  signal.throwIfAborted()
+  onStopRequest?.()
   await removeManagedComposeContainers(program, target, 'down', timing, signal)
   const containers = await managedInstanceContainers(target, signal, timing.probeMs)
   const home = await managedInstanceHome(target, signal, timing.probeMs)

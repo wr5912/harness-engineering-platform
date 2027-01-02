@@ -17,7 +17,7 @@ export function readMcpSharedToken(scope: McpConfigurationReader): string {
   }
   const file = scope.configFile()
   const document = existsSync(file) ? readJson(file).value : undefined
-  if (document && document.schemaVersion !== 2) throw new Error('MCP 分组凭据不可用；请先运行 hep mcp migrate')
+  if (document && document.schemaVersion !== 2) throw new Error('MCP 分组凭据不可用。请保全原文件并使用当前 MCP 配置')
   const token = document ? document.publicationAuth?.bearerToken : readMcpRuntimeCatalog(scope.assetRoot)?.sharedToken
   if (typeof token !== 'string' || !token) throw new Error('MCP 分组凭据不可用')
   return token

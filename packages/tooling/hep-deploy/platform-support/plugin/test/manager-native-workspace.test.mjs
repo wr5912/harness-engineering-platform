@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
-import { pathToFileURL, fileURLToPath } from 'node:url'
+import { pathToFileURL } from 'node:url'
 import test from 'node:test'
 
 test('真实宿主管理 cwd 保留两个 Git 子仓、原生管理 Skill 和写入归属', t => {
@@ -35,7 +35,7 @@ test('真实宿主管理 cwd 保留两个 Git 子仓、原生管理 Skill 和写
     const ctx = new Context()
     new SkillRegistry(ctx, {})
     let fs
-    ctx.skills.registerProvider(control => fs = new FileSystemSkillProvider(ctx, control, {watch:false}))
+    ctx.skills.registerProvider(control => fs = new FileSystemSkillProvider(ctx, control, {watch:false, includeDefaultRoots:false, customSkillDirs:[process.env.DSH_HOME + '/skills']}))
     try {
       const cwd = process.cwd()
       const skill = await ctx.skills.get('task', {cwd})
@@ -44,11 +44,7 @@ test('真实宿主管理 cwd 保留两个 Git 子仓、原生管理 Skill 和写
       console.log(JSON.stringify({cwd,ino:statSync(cwd).ino, path:skill.path, content:skill.content, repos}))
     } finally { await fs.dispose(); await ctx.fiber.dispose() }
   `
-  // 通过目录链接访问安装后的 CLI，Node 解析模块后仍须执行主入口。
-  const programCli = join(directory, '程序命令')
-  symlinkSync(fileURLToPath(new URL('../../../../../../apps/cli', import.meta.url)), programCli, 'dir')
-  const launch = join(programCli, 'manager-process.mts')
-  const result = spawnSync(process.execPath, [launch, process.execPath, '--input-type=module', '-e', script], {
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
     cwd: manager, env: { ...process.env, DSH_HOME: home, DSH_AGENTS_HOME: shared }, encoding: 'utf8', timeout: 30000,
   })
   assert.equal(result.status, 0, result.stderr)

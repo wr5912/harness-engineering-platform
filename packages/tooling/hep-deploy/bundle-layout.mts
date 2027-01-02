@@ -3,8 +3,8 @@ import { join, resolve } from 'node:path'
 import { programIoEntry } from '../../host/hep-context/contracts/program-io.ts'
 
 export const cliApplicationEntries = ['apps/cli/hep', 'apps/cli/hep.mts', 'apps/cli/package.json', 'apps/cli/retired-instance.mts'] as const
-export const cliDataImport = 'apps/cli/data-import.mts'
-export const retiredDataImports = ['packages/tooling/hep-deploy/platform-support/store/audit-import-cli.mts', 'packages/tooling/hep-deploy/platform-support/store/instance-import-cli.mts'] as const
+const cliDataReconcile = 'apps/cli/data-reconcile.mts'
+const retiredDataImports = ['apps/cli/data-import.mts', 'packages/tooling/hep-deploy/platform-support/store/audit-import-cli.mts', 'packages/tooling/hep-deploy/platform-support/store/instance-import-cli.mts'] as const
 const cliAgentEntries = ['apps/cli/agent.mts', 'apps/cli/agent-management.mts'] as const
 const retiredAgentEntries = ['packages/tooling/hep-deploy/platform-support/plugin/src/agents/cli.ts', 'packages/tooling/hep-deploy/platform-support/plugin/src/agents/index.ts'] as const
 const managerTaskContract = './contracts/manager-task-files.ts'
@@ -21,6 +21,9 @@ export const deployToolDirectory = 'packages/tooling/hep-deploy'
 export const legacyDeployToolDirectory = 'platform/deploy'
 export const deployToolLayout = 'tooling-deploy-v1'
 export const installedToolBin = '.hep/toolchain/installed/bin'
+export { installedGitDirectory } from '../../host/hep-context/contracts/installed-workspace-identity.ts'
+export const installedDshRoot = '.hep/toolchain/installed/dsh'
+export const installedDshCli = installedDshRoot + '/apps/cli/lib/bin.js'
 export const platformKnowledgeDirectory = '.hep/state/artifacts/knowledge/offline'
 
 export function deployToolDirectoryForManifest(manifest: { schemaVersion: number; package: { deployLayout?: unknown } }): string {
@@ -210,18 +213,26 @@ function checkManagerInitialization(program: string) {
   const manager = `${deploy}/manager-launch.mts`
   const launcher = file(manager)?.isFile() ? readFileSync(join(program, manager), 'utf8') : ''
   const routesInitialization = launcher.includes(initializer)
-  const managerMount = launcher.includes('./manager-workspace-mount.mts')
-  if (managerMount) dependencies.push('manager-workspace-mount.mts')
   if (!routesInitialization && !file(initializer) && !dependencies.some(path => file(`${deploy}/${path}`))) return
   const manifest = `${deploy}/package.json`
   const metadata = file(manifest)?.isFile() ? JSON.parse(readFileSync(join(program, manifest), 'utf8')) : {}
   if (!routesInitialization || !file(initializer)?.isFile() || !dependencies.every(path => file(`${deploy}/${path}`)?.isFile())
     || metadata.exports?.['./bootstrap-preflight'] !== './bootstrap-preflight.mts'
     || metadata.exports?.['./bootstrap-server'] !== './bootstrap/server.mts'
-    || managerMount && metadata.exports?.['./manager-workspace-mount'] !== './manager-workspace-mount.mts'
     || ['start.mts', 'inspection.mts', 'server.ts', 'client.ts', 'workspace.ts'].some(path => file(`platform/bootstrap/${path}`))) {
     throw new Error('管理首次初始化入口或部署依赖缺失、声明无效或含退役路径')
   }
+}
+
+export function dataReconciliationCliLayout(launcher: string, entry: (path: string) => 'file' | 'other' | undefined): CliApplicationLayout {
+  const reconciliation = entry(cliDataReconcile)
+  const routesReconciliation = launcher.includes('data-reconcile.mts')
+  if (retiredDataImports.some(path => entry(path) !== undefined)) {
+    throw new Error('CLI 包含已退役的数据导入入口')
+  }
+  if (!routesReconciliation && reconciliation === undefined) return 'apps-cli-v1'
+  if (!routesReconciliation || reconciliation !== 'file') throw new Error('CLI 的数据对账入口缺失或声明不一致')
+  return 'apps-cli-v2'
 }
 
 export function programCliLayout(program: string): CliApplicationLayout | undefined {
@@ -235,7 +246,6 @@ export function programCliLayout(program: string): CliApplicationLayout | undefi
     throw new Error('新程序布局缺少可执行 CLI，或仍含旧分派实现')
   }
   const descriptor = JSON.parse(readFileSync(join(program, 'apps/cli/package.json'), 'utf8'))
-  const dataImport = lstatSync(join(program, cliDataImport), { throwIfNoEntry: false })
   const launcher = readFileSync(join(program, 'apps/cli/hep.mts'), 'utf8')
   checkCliColdHelpers(program, launcher, descriptor.exports)
   if (checkRelocatedCliEntry(program, launcher, 'platform.mts', ['platform/lifecycle.mts'])
@@ -245,8 +255,10 @@ export function programCliLayout(program: string): CliApplicationLayout | undefi
   checkCliTaskFiles(program, launcher)
   checkRelocatedCliEntry(program, launcher, 'mcp.mts', retiredMcpEntries)
   checkRelocatedCliEntry(program, launcher, 'mcp-registry.mts', ['packages/tooling/hep-deploy/platform-support/store/mcp-credentials-cli.mts'])
-  checkRelocatedCliEntry(program, launcher, 'business-import.mts', ['packages/tooling/hep-deploy/platform-support/store/business-import-cli.mts'])
-  checkRelocatedCliEntry(program, launcher, 'evaluation-import.mts', ['packages/tooling/hep-deploy/platform-support/store/evaluation-import-cli.mts'])
+  checkRelocatedCliEntry(program, launcher, 'business-reconcile.mts',
+    ['apps/cli/business-import.mts', 'packages/tooling/hep-deploy/platform-support/store/business-import-cli.mts'])
+  checkRelocatedCliEntry(program, launcher, 'evaluation-maintenance.mts',
+    ['apps/cli/evaluation-import.mts', 'packages/tooling/hep-deploy/platform-support/store/evaluation-import-cli.mts'])
   checkRelocatedCliEntry(program, launcher, 'cutover-check.mts', retiredCutoverEntries)
   checkRelocatedCliEntry(program, launcher, 'gc.mts', retiredGcEntries)
   const backlog = checkRelocatedCliEntry(program, launcher, 'audit-backlog.mts', retiredBacklogEntries)
@@ -259,12 +271,11 @@ export function programCliLayout(program: string): CliApplicationLayout | undefi
     retiredAgentEntries.some(path => lstatSync(join(program, path), { throwIfNoEntry: false })))) {
     throw new Error('CLI 的智能体入口缺件或同时含旧实现')
   }
-  const routesDataImport = launcher.includes('data-import.mts')
-  if (!routesDataImport && !dataImport) return 'apps-cli-v1'
-  if (!routesDataImport || !dataImport?.isFile() || retiredDataImports.some(path => lstatSync(join(program, path), { throwIfNoEntry: false }))) {
-    throw new Error('CLI 的数据迁移入口缺件或同时含旧实现')
-  }
-  return 'apps-cli-v2'
+  return dataReconciliationCliLayout(launcher, path => {
+    const entry = lstatSync(join(program, path), { throwIfNoEntry: false })
+    if (!entry) return undefined
+    return entry.isFile() ? 'file' : 'other'
+  })
 }
 
 /** 打包暂存路径。安装数据根由介质声明的目录版本决定。 */

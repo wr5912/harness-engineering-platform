@@ -72,7 +72,7 @@ async function fixture(t, mode = {}) {
     let rpcResult
     if (request.url === '/hep/harness-platform/inventory') rpcResult = { ok: true, value: { root, workspace } }
     else {
-      assert.equal(request.url, '/hep/api/session/page'); assert.equal(method, 'session/page')
+      assert.equal(request.url, '/hep/api/session/events'); assert.equal(method, 'session/events')
       const q = payload.args.request
       assert.equal(q.throughSeq, cursorCut, '分页cut必须取自follow开帧')
       assert.deepEqual(q.address, { kind: 'session', sessionId: session })

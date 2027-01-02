@@ -2,7 +2,7 @@ import { resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { defaultAssetRoot, defaultProgramRoot } from '../../packages/host/hep-context/contracts/paths.ts'
 import { backupWorkspaceDatabase, corePostgresImage, corePostgresPaths, initializeCorePostgres,
-  restoreAuthoritativePostgres } from '@harness-engineering-platform/hep-deploy/database-lifecycle'
+  restoreWorkspacePostgres } from '@harness-engineering-platform/hep-deploy/database-lifecycle'
 import { databaseUrlFile, inspectStore, migrateStore } from '@harness-engineering-platform/hep-persistence-postgres/postgres-store'
 import { listWorkspaceAudit, recordWorkspaceAudit } from '@harness-engineering-platform/hep-persistence-postgres/audit'
 
@@ -47,12 +47,7 @@ try {
       else {
         if (!values.file) throw new Error('请指定 --file')
         if (action === 'backup') receipt = await backupWorkspaceDatabase(dataRoot, urlFile, values.file, image)
-        else {
-          const archive = await restoreAuthoritativePostgres(root, dataRoot, urlFile, values.file, image)
-          await recordWorkspaceAudit(dataRoot, urlFile, { actor: 'local-operator', action,
-            objectKind: 'postgres-archive', objectId: archive.sha256, outcome: 'succeeded' })
-          receipt = archive
-        }
+        else receipt = await restoreWorkspacePostgres(root, dataRoot, urlFile, values.file, image)
       }
     }
     process.stdout.write(JSON.stringify(receipt, null, 2) + '\n')

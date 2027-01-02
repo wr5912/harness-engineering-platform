@@ -95,11 +95,11 @@ class Fixture extends Service {
   create(request) { this.seen.push(this.ctx.invocation.peer.principal.kind); this.createdRequests.push(request); const sessionId = `session-${this.rows.size + 1}`; this.rows.set(sessionId, { sessionId }); return { sessionId } }
   rename(request) { this.rows.get(request.sessionId).title = request.title; return { title: request.title, seq: 1 } }
   list(request) { return { items: [...this.rows.values()].filter(item => this.ctx.remoteAccess.allows({ kind: 'session', id: item.sessionId })) } }
-  page(request) { return this.rows.get(request.address?.sessionId ?? request.address?.childSessionId ?? request.sessionId) }
+  events(request) { return this.rows.get(request.address.sessionId ?? request.address.childSessionId) }
   updateQueue(request) { this.queued.push(request); return { accepted: true } }
   async *follow(request, signal) { yield { sessionId: request.address?.sessionId ?? request.sessionId, kind: this.ctx.invocation.peer.principal.kind }; await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true })) }
 }
-mark('create'); mark('list'); mark('updateQueue'); mark('rename', { resources: { session: request => request.sessionId } }); mark('page', { resources: { session: request => request.address?.sessionId ?? request.address?.childSessionId ?? request.sessionId } }); mark('follow', { mode: 'stream', resources: { session: request => request.address?.sessionId ?? request.address?.childSessionId ?? request.sessionId } })
+mark('create'); mark('list'); mark('updateQueue'); mark('rename', { resources: { session: request => request.sessionId } }); mark('events', { resources: { session: request => request.address.sessionId ?? request.address.childSessionId } }); mark('follow', { mode: 'stream', resources: { session: request => request.address?.sessionId ?? request.address?.childSessionId ?? request.sessionId } })
 async function setup(t, { localTools = [], emptyWorkspace = false, registrationFailure = false, sharedDevelopment = false, sharedPublished = false, development = sharedDevelopment, noSecret = false, disabled = false, proxyOrigin, nativeSessions = false, runtimeInputsOnly = false, presetId, feedbackMode = false, feedbackStore, nativeFilesystem = feedbackMode, compositionResults } = {}) {
   const sharedAnonymous = sharedDevelopment || sharedPublished
   const fixtureRoot = mkdtempSync(join(tmpdir(), 'business-native-'))
@@ -121,7 +121,7 @@ async function setup(t, { localTools = [], emptyWorkspace = false, registrationF
   writeFileSync(join(assetRoot, 'config/business-access.json'), JSON.stringify({ schemaVersion: 1, enabled: true, authentication: { endpoint: `http://127.0.0.1:${provider.address().port}/auth` }, identityTrust: { endpoint: `http://127.0.0.1:${provider.address().port}/trust` }, riskAssessment: { endpoint: `http://127.0.0.1:${provider.address().port}/risk` }, operations: [{ serverId: 'writes', operationId: 'update', kind: 'write', method: 'POST', target: 'https://business.test/item', confirmation: true }], agents: [{ agentId: 'soc', enabled: true, sourceDigest: binding.sourceDigest, subjects: ['A', 'B'], actions: ['*'] }] }))
   const secret = randomBytes(48); const secretPath = join(fixtureRoot, 'business.secret'); writeFileSync(secretPath, secret)
   if (noSecret) rmSync(secretPath)
-  const mcpFile = join(assetRoot, 'config/mcp-manager.json')
+  const mcpFile = join(assetRoot, 'mcp/manager.json')
   writeMcpFixture(mcpFile, { sharedToken: 'fixture-token', servers: [], groups: [] })
   const setupConfigPath = join(assetRoot, 'config/business-access.json'), setupConfig = JSON.parse(readFileSync(setupConfigPath, 'utf8'))
   setupConfig.gateway = { host: '127.0.0.1', port: 0, publicOrigin: 'http://business.localhost:0', sharedSecretFile: secretPath, instances: [{ agentId: binding.agentId, instanceId: binding.instanceId }] }
@@ -147,7 +147,7 @@ async function setup(t, { localTools = [], emptyWorkspace = false, registrationF
   await ctx.plugin(ApprovalService, { policy: 'ask' })
   const workspacePath = join(fixtureRoot, 'workspace'); mkdirSync(workspacePath)
   await ctx.plugin({ name: 'fixture-business-file-services', apply(inner) {
-    inner.provide('workingDirectory', { ensure: async () => workspacePath })
+    inner.provide('workingDirectory', { ensure: async () => workspacePath, host: () => undefined })
     if (!nativeSessions) inner.provide('fs', { resolve() { assert.fail('路由夹具不得读写文件') } })
   } })
   function workspaceRow(id, path, title) {
@@ -204,7 +204,8 @@ async function setup(t, { localTools = [], emptyWorkspace = false, registrationF
   const gateway = await startBusinessGateway(centerRoot, { ...setupConfig.gateway, sharedSecretFile: secretPath }, undefined,
     () => center?.get('platformFeedback')?.receive, coordinator, () => compositionResults)
   t.after(() => gateway.close())
-  writeFileSync(join(centerRoot, 'config/mcp-manager.json'), readFileSync(mcpFile), { mode: 0o600 })
+  mkdirSync(join(centerRoot, 'mcp'), { recursive: true })
+  writeFileSync(join(centerRoot, 'mcp/manager.json'), readFileSync(mcpFile), { mode: 0o600 })
   const loaded = ctx.plugin(Runtime, { assetRoot, stateRoot: join(fixtureRoot, 'runtime-state'), ...(!noSecret ? { sharedSecretFile: secretPath } : {}), coordinatorOrigin: `http://127.0.0.1:${gateway.server.address().port}`, basePath: gatewayPath, workspacePath, binding, localTools, presetId, feedbackMode,
     ...(compositionResults ? { compositionResultGroupIds: ['inventory', 'unrelated'] } : {}) })
   if (registrationFailure) {
@@ -445,6 +446,56 @@ for (const mode of ['development', 'feedback', 'published']) test(`业务文件�
   assert.equal(readFileSync(join(workspacePath, 'result.md'), 'utf8'), '原生文件工具写入')
 })
 
+test('原生 skill 加载只为当前业务会话开放本技能引用的读取', async t => {
+  const home = temporaryDirectory(t, 'hep-business-skill-home-')
+  const skill = join(home, 'skills', 'reference-fixture')
+  const reference = join(skill, 'references', 'guide.md')
+  mkdirSync(dirname(reference), { recursive: true })
+  writeFileSync(join(skill, 'SKILL.md'), '---\nname: reference-fixture\ndescription: 业务技能引用测试\n---\n读取 references/guide.md。')
+  writeFileSync(reference, '已加载技能的操作指引')
+
+  const previous = process.env.DSH_HOME
+  process.env.DSH_HOME = home
+  let fixture
+  try {
+    fixture = await setup(t, { nativeSessions: true, nativeFilesystem: true, localTools: ['skill', 'read', 'write'] })
+  } finally {
+    if (previous === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previous
+  }
+  const { ctx, control, context, workspacePath } = fixture
+  const [registry, filesystem, skillTool, fileTools] = await Promise.all(
+    ['dsh-skill', 'dsh-skill-filesystem', 'dsh-tool-skill', 'dsh-tool-fs'].map(name => runtimeModule('@deepseek-ai/' + name)))
+  await ctx.plugin(registry.default, {})
+  await ctx.plugin(filesystem, { dshHome: home, agentsHome: join(home, 'agents'), watch: false })
+  await ctx.plugin(skillTool, {})
+  await ctx.plugin(fileTools, { readImage: false, edit: false })
+
+  async function caller(subject) {
+    const { agent, dispose } = await ctx.agents.create({ sessionId: SessionId(`skill-${randomUUID()}`), meta: { cwd: workspacePath } })
+    t.after(dispose)
+    control.bindSession(context(subject), agent.session.id)
+    return (name, args) => executeNative(ctx, { agent, name, arguments: args,
+      callId: `skill-${randomUUID()}`, signal: AbortSignal.timeout(10000) })
+  }
+  const a = await caller('A')
+  const b = await caller('B')
+  const blocked = async call => {
+    const response = await call
+    assert.equal(response.isError, true)
+    assert.match(response.error.message, /必须位于当前业务实例的任务工作区内/u)
+  }
+  await blocked(a('read', { file_path: reference }))
+  const loaded = await a('skill', { name: 'reference-fixture' })
+  assert.equal(Boolean(loaded.isError), false, JSON.stringify(loaded))
+  const read = await a('read', { file_path: reference })
+  assert.equal(Boolean(read.isError), false, JSON.stringify(read))
+  assert.match(read.content.map(part => part.text).join(''), /已加载技能的操作指引/u)
+  await blocked(b('read', { file_path: reference }))
+  await blocked(a('write', { file_path: reference, content: '尝试写入技能引用' }))
+  assert.equal(readFileSync(reference, 'utf8'), '已加载技能的操作指引')
+})
+
 for (const options of [{ sharedDevelopment: true }, { development: true, noSecret: true }]) test('业务原生 Fetch 首页在拒绝和放行时都报告实际接入版本', async t => {
   const { ctx, workspacePath, headers } = await setup(t, options)
   const index = join(workspacePath, 'index.html')
@@ -495,8 +546,9 @@ test('仅配置与 MCP 专用目录可装载真实 Runtime 和 manager，分组�
   origin = `http://127.0.0.1:${upstream.address().port}`
   bindPlatformEntry(root, `${origin}/hep/`)
   writeFileSync(join(root, 'config/sites.json'), JSON.stringify({ platform: '/hep/' }))
-  writeFileSync(join(root, 'config/mcp-compositions.json'), JSON.stringify({ schema_version: '1.0', compositions: [] }))
-  writeMcpFixture(join(root, 'config/mcp-manager.json'), { sharedToken: 'a'.repeat(64), servers: [
+  mkdirSync(join(root, 'mcp'), { recursive: true })
+  writeFileSync(join(root, 'mcp/compositions.json'), JSON.stringify({ schema_version: '1.0', compositions: [] }))
+  writeMcpFixture(join(root, 'mcp/manager.json'), { sharedToken: 'a'.repeat(64), servers: [
     { id: 'source', enabled: true, specUrl: `${origin}/a/spec`, authType: 'credential', apiKey: 'fixture-old-key', tools: { mode: 'all', names: [] } },
   ], groups: [] })
   const previousRoot = process.env.HARNESS_ASSET_ROOT
@@ -582,7 +634,7 @@ for (const sharedDevelopment of [true, false]) test(`原生二进制上传保留
   assert.equal((await upload('A', { sessionId: 'foreign-session', name }, Buffer.alloc(0))).status, 403)
   if (!sharedDevelopment) assert.equal((await upload('B', { sessionId, name }, Buffer.alloc(0))).status, 403)
   assert.equal(stored.length, 1)
-  assert.equal((await rpc('A', 'session/page', { sessionId })).status, 200)
+  assert.equal((await rpc('A', 'session/events', { address: { kind: 'session', sessionId } })).status, 200)
 })
 
 test('门户代理保留路径并使用 HTTPS 来源连接原生 API 与 WebSocket，直连入口仍可用', { timeout: 5000 }, async t => {
@@ -689,13 +741,13 @@ test('原生子 Session 继承已登记父归属，归档后仍按双重归属�
   assert.equal(ctx.get('businessRuntime').isTrustedChildSession(parentId, childId), true)
   assert.equal(toolGuards.at(-1)({ name: 'analyze_threat_incident', agent: { session: { id: childId } } }), undefined)
   const address = { kind: 'subagent', parentSessionId: parentId, childSessionId: childId, mode: 'one-shot' }
-  const active = await (await rpc('A', 'session/page', { address })).json()
+  const active = await (await rpc('A', 'session/events', { address })).json()
   assert.equal(active.result.value.sessionId, childId)
   agents.delete(childId)
-  const archived = await (await rpc('A', 'session/page', { address })).json()
+  const archived = await (await rpc('A', 'session/events', { address })).json()
   assert.equal(archived.result.value.sessionId, childId)
-  assert.equal((await rpc('B', 'session/page', { address })).status, 403)
-  assert.equal((await rpc('A', 'session/page', { address: { ...address, parentSessionId: 'forged-parent' } })).status, 403)
+  assert.equal((await rpc('B', 'session/events', { address })).status, 403)
+  assert.equal((await rpc('A', 'session/events', { address: { ...address, parentSessionId: 'forged-parent' } })).status, 403)
 })
 test('普通 Session 的持久化零层深度可恢复，非零层深度必须有原生子归属', async t => {
   const { ctx, control, context } = await setup(t, { sharedDevelopment: true })
@@ -728,11 +780,9 @@ test('原生 Connection/Remote/Gateway 非 owner 创建持久归属并隔离列�
   assert.equal(a.result.ok, true, JSON.stringify(a)); assert.equal(b.result.ok, true, JSON.stringify(b)); assert.deepEqual(fixture.seen, ['harness-business', 'harness-business'])
   assert.deepEqual(fixture.createdRequests[0], { workspaceId: 'native-fixed-workspace' }); assert.equal(ctx.get('remoteAccess').decide({ principal: { kind: 'harness-business', context: context('A') }, action: 'session/create', resources: [{ kind: 'workspace', id: 'native-hidden-workspace' }], args: { request: { workspaceId: 'native-hidden-workspace' } } }).kind, 'deny')
   const mine = await (await rpc('A', 'session/list', {})).json(); assert.equal(mine.result.ok, true, JSON.stringify(mine)); assert.deepEqual(mine.result.value.items.map(item => item.sessionId), [a.result.value.sessionId])
-  assert.equal((await rpc('A', 'session/page', { sessionId: b.result.value.sessionId })).status, 403)
-  const own = await (await rpc('A', 'session/page', { sessionId: a.result.value.sessionId })).json(); assert.equal(own.result.value.sessionId, a.result.value.sessionId)
-  const ownAddress = await (await rpc('A', 'session/page', { address: { kind: 'session', sessionId: a.result.value.sessionId } })).json(); assert.equal(ownAddress.result.value.sessionId, a.result.value.sessionId)
-  assert.equal((await rpc('A', 'session/page', { address: { kind: 'session', sessionId: b.result.value.sessionId } })).status, 403)
-  assert.equal((await rpc('A', 'session/page', { address: { kind: 'subagent', sessionId: a.result.value.sessionId, subagentId: 'unopened' } })).status, 403)
+  const ownAddress = await (await rpc('A', 'session/events', { address: { kind: 'session', sessionId: a.result.value.sessionId } })).json(); assert.equal(ownAddress.result.value.sessionId, a.result.value.sessionId)
+  assert.equal((await rpc('A', 'session/events', { address: { kind: 'session', sessionId: b.result.value.sessionId } })).status, 403)
+  assert.equal((await rpc('A', 'session/events', { address: { kind: 'subagent', sessionId: a.result.value.sessionId, subagentId: 'unopened' } })).status, 403)
 })
 for (const identityMode of ['development', 'published']) test(`原则：无需登录的 ${identityMode} 实例无签名密钥仍可共享原生会话`, async t => {
   const { ctx, control, context, rpc, fixture, trustCalls, riskCalls } = await setup(t, { sharedDevelopment: identityMode === 'development', sharedPublished: identityMode === 'published', noSecret: true, disabled: true })
@@ -749,7 +799,7 @@ for (const identityMode of ['development', 'published']) test(`原则：无需�
   assert.deepEqual(connection.admit({ method: 'GET', url: '/api', headers: {} }), { rejection: 403 }, '共享 owner 仍须实例上下文')
   const list = await (await rpc('B', 'session/list', {})).json()
   assert.deepEqual(list.result.value.items.map(item => item.sessionId), [created.result.value.sessionId])
-  assert.equal((await rpc('B', 'session/page', { sessionId: created.result.value.sessionId })).status, 200)
+  assert.equal((await rpc('B', 'session/events', { address: { kind: 'session', sessionId: created.result.value.sessionId } })).status, 200)
   assert.equal(trustCalls.size, 0)
   assert.deepEqual(riskCalls, [])
 })
@@ -879,7 +929,7 @@ test('开发实例无需密钥或许可租约，记录同步失败不打断共�
   assert.equal(syncStatus().lastAttemptAt, failed.lastAttemptAt, '开发同步不沿用 500ms 心跳')
   assert.equal(connection.admit({ ...request }).peer, admitted.peer, '旧两秒窗口过后仍可沿用上下文')
   assert.equal(admitted.peer.signal.aborted, false)
-  const page = await (await rpc('B', 'session/page', { sessionId })).json()
+  const page = await (await rpc('B', 'session/events', { address: { kind: 'session', sessionId } })).json()
   assert.equal(page.result.value.sessionId, sessionId)
 })
 test('已认证开发实例无签名仍隔离用户 Session，异实例上下文不得借用本实例绑定', async t => {
@@ -887,7 +937,7 @@ test('已认证开发实例无签名仍隔离用户 Session，异实例上下文
   const a = await (await rpc('A', 'session/create', {})).json(), b = await (await rpc('B', 'session/create', {})).json()
   const list = await (await rpc('A', 'session/list', {})).json()
   assert.deepEqual(list.result.value.items.map(item => item.sessionId), [a.result.value.sessionId])
-  assert.equal((await rpc('A', 'session/page', { sessionId: b.result.value.sessionId })).status, 403)
+  assert.equal((await rpc('A', 'session/events', { address: { kind: 'session', sessionId: b.result.value.sessionId } })).status, 403)
   const valid = readBusinessAssertion(headers('A', '/api'), binding)
   valid.context.scope.instanceId = 'another-instance'
   assert.deepEqual(ctx.get('connection').admit({ method: 'GET', url: '/api', headers: businessAssertionHeaders(valid) }), { rejection: 403 })
@@ -1121,7 +1171,7 @@ test('受控 Runtime 的活 Peer 随身份提供方、实例行及网关配置�
 test('签名绑定方法、路径、实例代次与有效期，拒绝重放', () => {
   const secret = randomBytes(48), issuedAt = Date.now(), assertion = { binding, snapshot: {}, issuedAt, nonce: randomBytes(24).toString('base64url') }, headers = signBusinessAssertion(secret, assertion, 'POST', '/api/session/create')
   assert.equal(verifyBusinessAssertion(secret, headers, 'POST', '/api/session/create', binding, new Map()).nonce, assertion.nonce)
-  for (const [method, path, receiver, now] of [['GET', '/api/session/create', binding, issuedAt], ['POST', '/api/session/page', binding, issuedAt], ['POST', '/api/session/create', { ...binding, runtimeGeneration: 'other' }, issuedAt], ['POST', '/api/session/create', binding, issuedAt + 2001]]) assert.throws(() => verifyBusinessAssertion(secret, headers, method, path, receiver, new Map(), now))
+  for (const [method, path, receiver, now] of [['GET', '/api/session/create', binding, issuedAt], ['POST', '/api/session/events', binding, issuedAt], ['POST', '/api/session/create', { ...binding, runtimeGeneration: 'other' }, issuedAt], ['POST', '/api/session/create', binding, issuedAt + 2001]]) assert.throws(() => verifyBusinessAssertion(secret, headers, method, path, receiver, new Map(), now))
   const seen = new Map(); verifyBusinessAssertion(secret, headers, 'POST', '/api/session/create', binding, seen); assert.throws(() => verifyBusinessAssertion(secret, headers, 'POST', '/api/session/create', binding, seen))
 })
 test('业务 Profile 替换连接，保留来源对原生工具和自动化任务的控制', () => {
@@ -1325,7 +1375,7 @@ for (const mode of ['allow', 'queued', 'deny-after', 'reject', 'cancel', 'versio
 
 test('网关默认转发业务智能体请求，实例内业务 Runtime 继续做身份与动作校验', () => {
   for (const path of ['/api/files/download', '/api/schedule/list', '/api/remoteEvents/result', '/api/$events/result', '/connect', '/download', '/api/mcp-manager']) assert.equal(allowedBusinessPath(path, 'POST', 'http'), true)
-  assert.equal(allowedBusinessPath('/api/remote.mux', 'GET', 'websocket'), true); assert.equal(allowedBusinessPath('/api/session/page', 'POST', 'http'), true)
+  assert.equal(allowedBusinessPath('/api/remote.mux', 'GET', 'websocket'), true); assert.equal(allowedBusinessPath('/api/session/events', 'POST', 'http'), true)
 })
 
 
@@ -1537,7 +1587,7 @@ test('匿名实例发布后仍无签名密钥经网关聊天，切回需要登�
   mkdirSync(join(assetRoot, '.hep/state/instances/soc-business'), { recursive: true })
   writeFileSync(join(assetRoot, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: binding.workspaceId }))
   const devBinding = { ...binding, sourceDigest: 'sha256:' + 'd'.repeat(64) }
-  writeMcpFixture(join(assetRoot, 'config/mcp-manager.json'), { sharedToken: 'fixture-token', servers: [], groups: [] })
+  writeMcpFixture(join(assetRoot, 'mcp/manager.json'), { sharedToken: 'fixture-token', servers: [], groups: [] })
   const config = { schemaVersion: 1, enabled: false, agents: [], gateway: { host: '127.0.0.1', port: 0,
     publicOrigin: 'http://business.localhost:0',
     instances: [{ agentId: 'soc', instanceId: 'soc-business', sourceDigest: devBinding.sourceDigest,

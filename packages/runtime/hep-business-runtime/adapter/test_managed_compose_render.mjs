@@ -38,7 +38,19 @@ for (const analysis of [false, true]) {
   })
 }
 
-test('旧登记 Compose 项目与 HOME 卷保留，并固定监听、日志及 Web 适配器挂载', () => {
+test('托管 Web 用发布基址装配入口与健康检查', () => {
+  const base = '/custom/assistant/'
+  const { dsh } = render({ healthPath: base, runtimeEnvNames: ['DSH_HEP_WEB_BASE_PATH'] }).services
+  assert.deepEqual(dsh.environment.filter(value => value.startsWith('DSH_HEP_WEB_BASE_PATH')), ['DSH_HEP_WEB_BASE_PATH=' + base])
+  assert.equal(mount(dsh, '/opt/harness-config/sites.json'), undefined)
+  assert.ok(dsh.healthcheck.test.includes(base))
+  assert.throws(() => render({ healthPath: '/invalid//path/' }), /无效实例 Web 基址/)
+  const analysis = render({ analysisWorkspace: true }).services.dsh
+  assert.ok(!analysis.environment.some(value => value.startsWith('DSH_HEP_WEB_BASE_PATH=')))
+  assert.ok(analysis.healthcheck.test.includes('/'))
+})
+
+test('使用旧项目名渲染时保留项目、HOME 卷、监听、日志及 Web 适配器挂载', () => {
   const compose = render(), runtime = compose.services.dsh, home = compose.services['home-init']
   assert.equal(compose.name, 'dsh-dev-probe')
   assert.equal(runtime.container_name, 'probe')
@@ -53,7 +65,8 @@ test('旧登记 Compose 项目与 HOME 卷保留，并固定监听、日志及 W
   assert.match(mount(runtime, '/opt/dsh-web').source, /^\$\{DSH_WEB_ADAPTER_HOST:\?/)
   assert.equal(mount(runtime, '/opt/dsh-web').read_only, true)
   assert.deepEqual(runtime.logging.options, { 'max-size': '10m', 'max-file': '3' })
-  assert.deepEqual(runtime.healthcheck.test.slice(-3), ['3081', '/', '127.0.0.1'])
+  assert.ok(runtime.environment.includes('DSH_HEP_WEB_BASE_PATH=/assistant/'))
+  assert.deepEqual(runtime.healthcheck.test.slice(-3), ['3081', '/assistant/', '127.0.0.1'])
 })
 
 for (const projectWorkspaceReadOnly of [false, true]) {

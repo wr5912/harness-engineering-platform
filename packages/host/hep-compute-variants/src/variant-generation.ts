@@ -14,6 +14,7 @@ import { prepareSelectedBusinessBuilds } from '@harness-engineering-platform/hep
 import { assertVariantMainBinding, commitBusinessVariantRegistration, commitVariantPath, registerPreparedBusinessVariant,
   variantGit, withVariantWrite, type BusinessVariant } from './business-variants.ts'
 import { nativeHarnessBundle, nativeHarnessHome } from '@harness-engineering-platform/hep-assets/harness-runtime-config'
+import { readFixedBusinessHarness } from '@harness-engineering-platform/hep-compute-variants/declarations'
 
 type Fields = Record<string, unknown>
 type Generation = {
@@ -121,6 +122,7 @@ export function prepareVariantGeneration(root: string, input: ReturnType<typeof 
     const previous = existsSync(path) ? own(root, input.request_id, session) : undefined
     if (previous && Object.entries(input).some(([key, value]) => JSON.stringify(previous[key as keyof Generation]) !== JSON.stringify(value)))
       fail('conflict', '同一变体请求的父版、代表 Run 或目标发生变化')
+    readFixedBusinessHarness(repository, input.agent_id, businessIdentity(input.parent_source_id).tag!)
     if (previous?.variant || previous?.asset_commit) return output(previous)
     const parent = businessDetail(root, input.parent_source_id)
     if (parent.digest !== 'sha256:' + input.parent_sha256) fail('conflict', '父版资产与所选 Run 不一致')

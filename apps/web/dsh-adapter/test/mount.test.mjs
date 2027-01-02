@@ -229,7 +229,7 @@ test('业务 Agent 与实例身份派生入口，历史 Agent 入口及平台站
   process.env.HARNESS_BUSINESS_INSTANCE_ID = 'business-test'
   assert.equal(sitePath('assistant'), '/agents/security-operations-expert/instances/business-test/')
   assert.equal(sitePath('platform'), '/Ops/hep_1/')
-  for (const invalid of ['', '../other', 'instance/other', 'instance--other', 'Instance', '1instance']) {
+  for (const invalid of ['../other', 'instance/other', 'instance--other', 'Instance', '1instance']) {
     process.env.HARNESS_BUSINESS_INSTANCE_ID = invalid
     assert.throws(() => sitePath('assistant'), /无效业务实例 ID/)
   }
@@ -240,8 +240,15 @@ test('业务 Agent 与实例身份派生入口，历史 Agent 入口及平台站
   }
   delete process.env.HARNESS_BUSINESS_AGENT_ID
   assert.throws(() => sitePath('assistant'), /无效业务 Agent ID/)
-  delete process.env.HARNESS_BUSINESS_INSTANCE_ID
+  process.env.HARNESS_BUSINESS_AGENT_ID = process.env.HARNESS_BUSINESS_INSTANCE_ID = ''
   assert.equal(sitePath('assistant'), '/existing-assistant/')
+  assert.equal(sitePath('platform', '/container/'), '/Ops/hep_1/')
+  process.env.HARNESS_SITES_CONFIG = join(root, 'unavailable-host-config.json')
+  assert.equal(sitePath('assistant', '/isolated/assistant/'), '/isolated/assistant/')
+  assert.throws(() => sitePath('assistant', '/isolated//assistant/'), /无效 assistant 站点基址/)
+  process.env.HARNESS_BUSINESS_AGENT_ID = 'security-operations-expert'
+  process.env.HARNESS_BUSINESS_INSTANCE_ID = 'business-test'
+  assert.equal(sitePath('assistant', '/isolated/assistant/'), '/isolated/assistant/')
 })
 
 test('站点挂载拒绝根路径、空路径段及缺失末尾斜线', () => {

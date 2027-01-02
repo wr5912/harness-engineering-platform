@@ -8,8 +8,6 @@ import { McpConfigStore } from '../../../packages/host/hep-mcp/contracts/configu
 import { mcpRuntimeCatalogPath } from '../../../packages/host/hep-mcp/contracts/runtime-catalog.ts'
 import { readPlatformMcpSharedToken as readMcpSharedToken, platformMcpConfigurationScope } from '@harness-engineering-platform/hep-mcp/mcp-configuration-scope'
 import { useFileMcpRegistries, writeConvertedMcpFixture, writeMcpFixture } from '../../support/mcp.mts'
-import { applyMcpSchemaMigration, planMcpSchemaMigration } from '../../../packages/tooling/hep-deploy/mcp-schema-migration.mts'
-import { migrateMcp } from '../../../packages/tooling/hep-deploy/mcp-migrate.mts'
 import migrationLayout from '../../../packages/tooling/hep-deploy/mcp-migration-layout.json' with { type: 'json' }
 import { initializeTestWorkspace, useInstallationFixtureIdentity } from '../../support/resilience-program.mts'
 import { spawnSync } from 'node:child_process'
@@ -183,10 +181,10 @@ test('Runtime Store 构造和读取不修改目录权限、凭据归属或其他
   assert.deepEqual(snapshot(), before)
 })
 
-test('普通 Store 和 prepare 拒绝 v1，显式迁移使用正确 sidecar 并投影 v2', async t => {
+test('普通 Store 和 prepare 拒绝 v1 并保留原始配置和凭据', t => {
   const workspace = createWorkspaceOperation(new URL('../../..', import.meta.url).pathname, 'test-mcp-migrate')
   t.after(() => rmSync(workspace, { recursive: true, force: true }))
-  const { program, data } = initializeTestWorkspace(workspace)
+  const { data } = initializeTestWorkspace(workspace)
   useInstallationFixtureIdentity(workspace)
   const { root, publicFile, secretFile, store } = fixture(t, data)
   const canonicalSidecar = join(root, migrationLayout.sidecars.previous)
@@ -194,29 +192,19 @@ test('普通 Store 和 prepare 拒绝 v1，显式迁移使用正确 sidecar 并�
   for (const path of [canonicalSidecar, retiredSidecar]) mkdirSync(dirname(path), { recursive: true })
   renameSync(secretFile, retiredSidecar)
   const before = store.view()
-  const reader = new McpConfigStore(platformMcpConfigurationScope(root), () => {})
   writeFileSync(publicFile, JSON.stringify({ schemaVersion: 1, servers: [], groups: [] }))
   writeFileSync(canonicalSidecar, JSON.stringify({ schemaVersion: 1, sharedToken: 'fixture-active-token', servers: {} }), { mode: 0o600 })
-  assert.throws(() => store.view(), /hep mcp migrate/)
-  assert.throws(() => readMcpSharedToken(root), /hep mcp migrate/)
-  assert.throws(() => store.mutate([], before.revision), /hep mcp migrate/)
+  assert.throws(() => store.view(), /MCP 配置须为 v2/)
+  assert.throws(() => readMcpSharedToken(root), /MCP 分组凭据不可用/)
+  assert.throws(() => store.mutate([], before.revision), /MCP 配置须为 v2/)
   assert.equal(existsSync(canonicalSidecar), true)
   assert.equal(existsSync(retiredSidecar), true)
   const sources = [publicFile, retiredSidecar, canonicalSidecar]
   const old = sources.map(path => readFileSync(path))
   const prepared = spawnSync(process.execPath, [new URL('../../../packages/tooling/hep-deploy/mcp-store-prepare.mts', import.meta.url).pathname, root], { encoding: 'utf8' })
   assert.notEqual(prepared.status, 0)
-  assert.match(prepared.stderr, /hep mcp migrate/)
+  assert.match(prepared.stderr, /MCP 配置须为 v2/)
   assert.deepEqual(sources.map(path => readFileSync(path)), old)
-  const result = await migrateMcp({ programRoot: program, dataRoot: root })
-  assert.equal(result.status, 'applied')
-  assert.doesNotMatch(JSON.stringify(result), /fixture-active-token/)
-  const value = reader.view().value
-  assert.equal(value.sharedToken, 'fixture-active-token')
-  assert.equal(readMcpSharedToken(root), value.sharedToken)
-  assert.equal(existsSync(canonicalSidecar), false)
-  assert.equal(existsSync(retiredSidecar), false)
-  assert.equal(JSON.parse(readFileSync(mcpRuntimeCatalogPath(root), 'utf8')).publicationAuth.bearerToken, value.sharedToken)
 })
 
 test('MCP 保存锁阻止并行写；未知字段与地址凭据不能进入公开配置', t => {
@@ -262,32 +250,6 @@ test('可装载未配置凭据的 v2 服务，GUI 保存时只写同一文件', 
   assert.deepEqual(store.view(), saved)
   assert.equal(statSync(publicFile).mode & 0o777, 0o600)
   assert.ok(readFileSync(publicFile, 'utf8').includes('fixture-private'))
-})
-
-test('旧静态 Header 迁移去除令牌响应路径，换取令牌的服务保留显式路径', t => {
-  const { root, publicFile } = fixture(t)
-  const secretFile = join(root, migrationLayout.sidecars.previous)
-  mkdirSync(dirname(secretFile), { recursive: true })
-  const openapi = { enabled: true, specUrl: 'https://service.example/spec', tools: { mode: 'all', names: [] } }
-  writeFileSync(publicFile, JSON.stringify({ schemaVersion: 1, groups: [], servers: [
-    { ...openapi, id: 'header', authType: 'credential', authHeader: 'X-API-Key', loginUrl: '', loginTokenPath: 'data.token' },
-    { ...openapi, id: 'login', authType: 'login', loginUrl: 'https://service.example/token', loginTokenPath: 'data.access_token' },
-  ] }))
-  writeFileSync(secretFile, JSON.stringify({ schemaVersion: 1, sharedToken: 'a'.repeat(64), servers: {
-    header: { apiKey: 'fixture-key' }, login: { loginUsername: 'fixture-user', loginPassword: 'fixture-password' },
-  } }))
-  const store = new McpConfigStore(platformMcpConfigurationScope(root), validateConfiguration)
-  applyMcpSchemaMigration(planMcpSchemaMigration(root))
-  const migrated = store.view()
-  const { servers } = JSON.parse(readFileSync(publicFile, 'utf8'))
-  assert.deepEqual(servers[0].auth, { type: 'header', name: 'X-API-Key', value: 'fixture-key' })
-  assert.deepEqual(servers[1].auth, { type: 'passwordToken', tokenEndpoint: 'https://service.example/token',
-    username: 'fixture-user', password: 'fixture-password', tokenResponsePath: 'data.access_token' })
-  assert.equal(migrated.value.servers[0].loginTokenPath, undefined)
-  assert.equal(migrated.value.servers[1].loginTokenPath, 'data.access_token')
-  assert.equal(applyMcpSchemaMigration(planMcpSchemaMigration(root)), undefined)
-  assert.deepEqual(store.view(), migrated)
-  assert.ok(!readFileSync(mcpRuntimeCatalogPath(root), 'utf8').includes('fixture-'))
 })
 
 test('真实配置校验允许待补充登录和无授权来源，仍拒绝非法结构', () => {

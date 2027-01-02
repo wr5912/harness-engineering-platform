@@ -41,7 +41,7 @@ function fixture(t, { postgres = false } = {}) {
     requiredEnvironment: ['FIXTURE_RUNTIME'], runtimeEnvironmentNames: ['FIXTURE_RUNTIME', 'OPTIONAL_FIXTURE'],
     runtimeEnvironment: { FIXTURE_RUNTIME: 'fixture-private-value' } }
   const env = { PATH: process.env.PATH, HOME: root, DOCKER_HOST: 'unix://' + join(root, 'blocked.sock'),
-    HARNESS_PLATFORM_SERVICE_ROOT: program, ...(!postgres ? { HEP_TEST_INSTANCE_REGISTRY: 'file' } : {}) }
+    HARNESS_PLATFORM_SERVICE_ROOT: program }
   const call = (changes = {}) => {
     const result = spawnSync(process.execPath, [entry], { input: JSON.stringify({ ...input, ...changes }), encoding: 'utf8', env, timeout: 15_000 })
     if (result.error) throw result.error
@@ -148,7 +148,7 @@ test('托管实例的凭据入口使用数据仓暂存并拒绝暂存链接', t 
   const call = (target = directory) => spawnSync(process.execPath, [entry, 'secret'], {
     input: JSON.stringify({ repository, directory: target, values: { FIXTURE_RUNTIME: 'updated' },
       owner: { uid: process.geteuid?.() ?? 1000, gid: process.getegid?.() ?? 1000 } }),
-    env: { PATH: process.env.PATH, HOME: f.root, HEP_TEST_INSTANCE_REGISTRY: 'file' },
+    env: { PATH: process.env.PATH, HOME: f.root },
     encoding: 'utf8', timeout: 15_000,
   })
   const missing = call()

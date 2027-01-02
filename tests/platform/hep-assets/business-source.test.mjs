@@ -3,10 +3,11 @@ import { spawnSync } from 'node:child_process'
 import { statSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createRequire } from 'node:module'
 import test from 'node:test'
 import { runtimeModule, runtimeRequire } from '@harness-engineering-platform/hep-context/dsh-runtime'
+import { nativeManagementPackages } from '@harness-engineering-platform/hep-context/plugin-catalog'
 import { candidateDigest } from '@harness-engineering-platform/hep-assets/candidate-files'
 import { resolveHarnessRuntime } from '@harness-engineering-platform/hep-assets/harness-runtime'
 import { createBusinessRepository, isolateBusinessEnvironment, workspaceSnapshot, writeNativeHarnessFixture } from '../../support/business-workspace.mjs'
@@ -18,7 +19,7 @@ test.after(() => sources.deregister())
 const { businessCatalogAsync, businessList, businessListAsync, businessDetail, businessDetailAsync, businessRead, businessSource, businessSourceSelector,
   runtimeSource, businessAsset, businessEdit } = await import('@harness-engineering-platform/hep-assets/source')
 const { frozenBusinessRunIdentity } = await import('@harness-engineering-platform/hep-evaluation/run-owner')
-const { readEvaluationRun } = await import('@harness-engineering-platform/hep-evaluation/legacy-evaluation')
+const { readEvaluationRun } = await import('@harness-engineering-platform/hep-evaluation/evaluation-files')
 
 isolateBusinessEnvironment(test)
 
@@ -30,8 +31,8 @@ test('业务目录是主线事实源，Git 和工作树变化可区分，Git tag
   writeFileSync(join(data, 'config/repositories.json'), JSON.stringify({ repositories: [{ id: 'business-agents', path: business }] }))
   mkdirSync(agent, { recursive: true })
   writeFileSync(join(business, 'manifest.yaml'), 'agents:\n- {agent_id: test-agent, path: agents/test-agent, status: active}\n- {agent_id: retired, path: agents/retired, status: archived}\n')
-  const harness = 'agent: {id: test-agent, name: 当前业务}\nloadable_assets:\n  workspace: dsh/workspace\n  preset_root: dsh/presets\n  managed_root: dsh/managed\n  preset_id: test-agent\n  profile_patch: dsh/managed/main.patch.yml\n'
-  writeFileSync(join(agent, 'harness.yaml'), harness)
+  writeNativeHarnessFixture(business, agent, 'test-agent', { name: '当前业务' })
+  const harness = readFileSync(join(agent, 'harness.yaml'), 'utf8')
   const git = args => { const value = spawnSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgSign=false', ...args], { cwd: business, encoding: 'utf8' }); assert.equal(value.status, 0, value.stderr); return value.stdout.trim() }
   git(['init', '-b', 'main']); git(['config', 'user.name', 'Fixture']); git(['config', 'user.email', 'fixture@example.invalid']); git(['add', '.']); git(['commit', '-m', 'business main'])
   const commit = git(['rev-parse', 'HEAD']), list = businessList(data)
@@ -40,7 +41,7 @@ test('业务目录是主线事实源，Git 和工作树变化可区分，Git tag
   const current = list.agents[0]
   assert.equal(current.commit, commit); assert.equal(current.asset_commit, commit); assert.equal(current.dirty, false)
   assert.equal(current.path, agent); assert.equal(current.digest, `sha256:${candidateDigest(agent)}`)
-  assert.equal(runtimeSource(data, 'business:test-agent').candidate_root, 'agents/test-agent/dsh')
+  assert.equal(runtimeSource(data, 'business:test-agent').candidate_root, 'agents/test-agent/dsh-home')
   const temporaryRoot = join(data, '.tmp')
   symlinkSync(business, temporaryRoot, 'dir')
   assert.throws(() => runtimeSource(data, `business:test-agent@${commit}`, commit), /存储位置须为实体目录/)
@@ -50,7 +51,7 @@ test('业务目录是主线事实源，Git 和工作树变化可区分，Git tag
   assert.equal(existsSync(join(temporaryRoot, 'work')), true)
   assert.equal(pinned.source_id, `business:test-agent@${commit}`)
   assert.equal(pinned.source_commit, commit)
-  assert.equal(pinned.candidate_root, 'agents/test-agent/dsh')
+  assert.equal(pinned.candidate_root, 'agents/test-agent/dsh-home')
   assert.notEqual(pinned.repository_root, business)
   assert.equal(businessSource(data, 'test-agent').repository_root, business)
   assert.equal(businessRead(data, 'test-agent', 'harness.yaml').content, harness)
@@ -60,9 +61,9 @@ test('业务目录是主线事实源，Git 和工作树变化可区分，Git tag
   const experiment = join(data, 'evolution/experiments/EXP-test-agent-001')
   mkdirSync(join(experiment, 'candidate'), { recursive: true })
   writeFileSync(join(experiment, 'change.yaml'), 'agent_id: test-agent\nexperiment_id: EXP-test-agent-001\n')
-  writeFileSync(join(experiment, 'candidate/harness.yaml'), harness.replace('main.patch.yml', 'research.patch.yml'))
+  writeFileSync(join(experiment, 'candidate/harness.yaml'), harness.replace('当前业务', '退役研究'))
   assert.throws(() => runtimeSource(data, 'experiment:EXP-test-agent-001'), /研究版本已停用/)
-  assert.equal(runtimeSource(data, 'business:test-agent').patch, 'main.patch.yml')
+  assert.equal(runtimeSource(data, 'business:test-agent').patch, 'cordis.patch.yml')
   assert.throws(() => runtimeSource(data, 'business:test-agent', commit), /当前工作树不接受 source_ref/)
   git(['tag', 'release/v1'])
   git(['tag', '-a', 'release/annotated', '-m', 'annotated release'])
@@ -93,7 +94,9 @@ test('业务目录是主线事实源，Git 和工作树变化可区分，Git tag
   const original = businessAsset(data, 'business:test-agent', 'harness.yaml')
   const declaration = join(agent, 'harness.yaml')
   writeNativeHarnessFixture(business, agent, 'test-agent', { name: '当前业务' })
-  const authored = readFileSync(declaration, 'utf8')
+  const next = yaml.load(readFileSync(declaration, 'utf8'))
+  next.agent.name = '修改后业务'
+  const authored = yaml.dump(next)
   writeFileSync(declaration, original.content)
   const edits = [{path: original.path, content: authored, expected_sha256: original.sha256}]
   await businessEdit(data, 'business:test-agent', edits, true)
@@ -139,10 +142,10 @@ function businessFixture(t, agentId = 'alpha') {
   write(business.business, '.gitignore', 'node_modules/\n')
   write(candidate, 'evaluation.md', '# 评测\n\n#### U-BASIC-001 固定输入\n\n**用户输入**\n\n> 原始问题\n\n**预期**\n\n原始回答\n')
   const harness = yaml.load(readFileSync(join(candidate, 'harness.yaml'), 'utf8'))
-  harness.role_instructions = { [agentId]: 'dsh/workspace/AGENTS.md' }
+  harness.role_instructions = { [agentId]: 'dsh-home/AGENTS.md' }
   write(candidate, 'harness.yaml', yaml.dump(harness))
-  write(candidate, 'dsh/workspace/AGENTS.md', '原角色\n')
-  write(candidate, 'dsh/managed/web-profile.seed.patch.yml', '- insert:\n  - id: mcp-session-manager\n    config:\n      servers:\n      - id: readonly\n        serverName: readonly\n        enabled: false\n        url: http://old.test/mcp\n        headers: [{name: Authorization, value: ""}]\n        tools: {mode: selected, names: [get_asset]}\n      groups: [{id: original, members: [{serverId: readonly, names: [get_asset]}]}]\n')
+  write(candidate, 'dsh-home/AGENTS.md', '原角色\n')
+  write(candidate, 'dsh-home/profiles/web/cordis.patch.yml', '- insert:\n  - id: mcp-session-manager\n    config:\n      servers:\n      - id: readonly\n        serverName: readonly\n        enabled: false\n        url: http://old.test/mcp\n        headers: [{name: Authorization, value: ""}]\n        tools: {mode: selected, names: [get_asset]}\n      groups: [{id: original, members: [{serverId: readonly, names: [get_asset]}]}]\n')
   business.git(['add', '.']); business.git(['commit', '-m', '固定评测来源'])
   business.git(['tag', 'evaluation/v1'])
   return { ...business, candidate, id: agentId, source: `business:${agentId}@evaluation%2Fv1`,
@@ -152,9 +155,9 @@ function businessFixture(t, agentId = 'alpha') {
 test('不同业务身份从各自 Git tag 恢复 Harness，不借用另一角色', t => {
   for (const role of ['m', 'f']) {
     const f = businessFixture(t, `alpha-${role}`)
-    write(f.candidate, 'dsh/workspace/AGENTS.md', '当前未提交角色\n')
+    write(f.candidate, 'dsh-home/AGENTS.md', '当前未提交角色\n')
     const fixed = businessSource(f.root, f.source)
-    assert.equal(readFileSync(join(fixed.repository_root, 'agents', f.id, 'dsh/workspace/AGENTS.md'), 'utf8'), '原角色\n')
+    assert.equal(readFileSync(join(fixed.repository_root, 'agents', f.id, 'dsh-home/AGENTS.md'), 'utf8'), '原角色\n')
     assert.equal(fixed.agent_id, f.id)
     assert.equal(fixed.source_commit, f.ref.slice(4))
   }
@@ -165,8 +168,8 @@ test('同提交中的两个变体分开装载，主线资产与变体登记不�
   const parent = `business:${f.id}`, lower = `${parent}/variants/VAR-lower`, other = `${parent}/variants/VAR-other`
   const firstPath = `agents/${f.id}/variants/VAR-lower`
   const harness = readFileSync(join(f.candidate, 'harness.yaml'))
-  const role = 'dsh/workspace/AGENTS.md'
-  const realNestedAsset = 'dsh/workspace/variants/reference.md'
+  const role = 'dsh-home/AGENTS.md'
+  const realNestedAsset = 'dsh-home/references/variants/reference.md'
   write(f.candidate, realNestedAsset, '业务自己的同名目录\n')
   f.git(['add', '.']); f.git(['commit', '-m', '固定父版资产'])
   const baseline = await businessDetailAsync(f.root, parent)
@@ -185,7 +188,7 @@ test('同提交中的两个变体分开装载，主线资产与变体登记不�
   f.git(['add', '.']); f.git(['commit', '-m', '固定两个算力变体'])
   const commit = f.git(['rev-parse', 'HEAD']), fixedLower = `${lower}@${commit}`, fixedOther = `${other}@${commit}`
   const snapshot = businessSource(f.root, fixedLower)
-  assert.equal(snapshot.candidate_root, `agents/${f.id}/dsh`)
+  assert.equal(snapshot.candidate_root, `agents/${f.id}/dsh-home`)
   assert.equal(snapshot.asset_root, `agents/${f.id}`)
   assert.equal(snapshot.source_path, firstPath)
   assert.equal(snapshot.variant_id, 'VAR-lower')
@@ -241,17 +244,17 @@ test('封存 Run 的证据和导入保留变体身份，固定提交冲突时拒
 
 test('固定来源从同一业务 Git tag 恢复角色与 Case，当前工作树和分支不改写', async t => {
   const f = businessFixture(t), before = f.git(['rev-parse', 'HEAD'])
-  write(f.candidate, 'dsh/workspace/AGENTS.md', '当前新角色\n')
+  write(f.candidate, 'dsh-home/AGENTS.md', '当前新角色\n')
   write(f.candidate, 'evaluation.md', '当前评测草稿\n')
   const sourceBefore = workspaceSnapshot(f.business), fixed = businessSource(f.root, f.source)
   const frozenAgent = join(fixed.repository_root, 'agents', f.id)
-  assert.equal(readFileSync(join(frozenAgent, 'dsh/workspace/AGENTS.md'), 'utf8'), '原角色\n')
+  assert.equal(readFileSync(join(frozenAgent, 'dsh-home/AGENTS.md'), 'utf8'), '原角色\n')
   assert.match(readFileSync(join(frozenAgent, 'evaluation.md'), 'utf8'), /原始问题/)
-  assert.equal(readFileSync(join(f.candidate, 'dsh/workspace/AGENTS.md'), 'utf8'), '当前新角色\n')
+  assert.equal(readFileSync(join(f.candidate, 'dsh-home/AGENTS.md'), 'utf8'), '当前新角色\n')
   assert.equal(f.git(['rev-parse', 'HEAD']), before)
   assert.equal(businessSource(f.root, f.source).source_commit, fixed.source_commit)
-  assert.equal(resolveHarnessRuntime(f.root, f.id, frozenAgent).role_instructions[f.id], 'dsh/workspace/AGENTS.md')
-  const path = 'dsh/workspace/AGENTS.md', asset = businessAsset(f.root, f.source, path)
+  assert.equal(resolveHarnessRuntime(f.root, f.id, frozenAgent).role_instructions[f.id], 'dsh-home/AGENTS.md')
+  const path = 'dsh-home/AGENTS.md', asset = businessAsset(f.root, f.source, path)
   assert.equal(asset.editable, false)
   await assert.rejects(businessEdit(f.root, f.source, [{ path, expected_sha256: asset.sha256, content: '不能改写固定来源\n' }]), /Git tag.*只读/)
   assert.equal(readFileSync(join(frozenAgent, path), 'utf8'), '原角色\n')
@@ -260,7 +263,7 @@ test('固定来源从同一业务 Git tag 恢复角色与 Case，当前工作树
 
 test('固定业务来源保留自身依赖锁，不混入当前工作树安装物或漂移后的锁', async t => {
   for (const drift of [false, true]) {
-    const f = businessFixture(t), folder = 'dsh/managed/business-plugin'
+    const f = businessFixture(t), folder = 'dsh-home/profiles/web/harness-bundle/plugins/business-plugin'
     write(f.candidate, folder + '/package.json', JSON.stringify({ dependencies: { 'fixture-lib': '1.0.0' }, packageManager: 'npm@10.0.0' }))
     write(f.candidate, folder + '/package-lock.json', '{"lockfileVersion":3,"packages":{}}\n')
     write(f.candidate, folder + '/node_modules/fixture-lib/index.js', 'exports.value = 24\n')
@@ -308,14 +311,15 @@ test('原生 H02 资产服务保留单一写入、冲突回读与卸载边界', 
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const fixture = createBusinessRepository(root, { id: 'zz-test-assets', tag: 'before' })
   await host.plugin(Loader)
-  await host.loader.create({ id: 'hep-context', name: '@harness-engineering-platform/hep-context' })
-  const entry = await host.loader.create({ id: 'hep-assets', name: '@harness-engineering-platform/hep-assets' })
+  const plugins = new Map(nativeManagementPackages(fileURLToPath(program)).map(item => [item.name, fileURLToPath(new URL(item.source, program))]))
+  await host.loader.create({ id: 'hep-context', name: plugins.get('hep-context') })
+  const entry = await host.loader.create({ id: 'hep-assets', name: plugins.get('hep-assets') })
   await host.loader.await()
   assert.equal(host.loader.resolve(entry).fiber.state, 2)
   const signal = new AbortController().signal
   assert.throws(() => host.platformAssets.forManagement({ principal: { kind: 'guest' } }, signal), { code: 'forbidden' })
   const assets = host.platformAssets.forManagement({ principal: { kind: 'owner' } }, signal)
-  const source = 'business:zz-test-assets', path = 'dsh/workspace/AGENTS.md'
+  const source = 'business:zz-test-assets', path = 'dsh-home/AGENTS.md'
   const first = assets.readFile(source, path)
   assert.equal(assets.diff(source + '@before', source, path).changed, false)
   const changes = [{ path, expected_sha256: first.sha256, content: '# 业务说明\n仅对合成资产执行只读检查。\n' }]

@@ -9,20 +9,26 @@ import { once } from 'node:events'
 import { createServer } from 'node:http'
 import test, { after } from 'node:test'
 import { rollbackRuntimeInstance, updateRuntimeInstance } from '../runtime-image.mts'
+import { retainPlatformRuntimeArchive } from '../runtime-image-archive.mts'
 import { prepareResilienceProgram } from '../../../../tests/support/resilience-program.mts'
+import { writeNativeHarnessFixture } from '../../../../tests/support/business-workspace.mjs'
 import { standardImage } from '../../../runtime/hep-business-runtime/adapter/image-identity.mts'
+import { managedRuntimeFileRoot } from '../../../runtime/hep-business-runtime/adapter/instance-assets.ts'
 
 const repo = new URL('../../../..', import.meta.url).pathname
 const standardBuild = standardImage({ platform: 'linux/amd64' })
 const identity = { tag: standardBuild.local_image_tag, fingerprint: standardBuild.build_fingerprint }
 const fileRegistryProgram = mkdtempSync(join(tmpdir(), 'hep-runtime-image-program-'))
 after(() => rmSync(fileRegistryProgram, { recursive: true, force: true }))
-prepareResilienceProgram(fileRegistryProgram, repo)
-symlinkSync(join(repo, 'node_modules'), join(fileRegistryProgram, 'node_modules'), 'dir')
-mkdirSync(join(fileRegistryProgram, 'config'))
-// 文件登记用例与部署现场的正式 PostgreSQL 配置独立。
-mkdirSync(join(fileRegistryProgram, '.hep/state/config'), { recursive: true })
-writeFileSync(join(fileRegistryProgram, '.hep/state/config/hep-platform.env'), 'HEP_INSTANCE_PG_ENABLED=false\n')
+function prepareFileRegistryProgram(program) {
+  prepareResilienceProgram(program, repo)
+  symlinkSync(join(repo, 'node_modules'), join(program, 'node_modules'), 'dir')
+  mkdirSync(join(program, 'config'))
+  // 文件登记用例与部署现场的正式 PostgreSQL 配置独立。
+  mkdirSync(join(program, '.hep/state/config'), { recursive: true })
+  writeFileSync(join(program, '.hep/state/config/hep-platform.env'), 'HEP_INSTANCE_PG_ENABLED=false\nHEP_EVALUATION_PG_ENABLED=false\n')
+}
+prepareFileRegistryProgram(fileRegistryProgram)
 const id = char => `sha256:${char.repeat(64)}`
 function workspaceTag(root, imageId) {
   const identity = createHash('sha256').update(root).digest('hex').slice(0, 20)
@@ -84,7 +90,7 @@ if (state.instance && args[0] === 'compose') {
   if (args.includes('config')) process.exit(0);
   const instance = state.instance, selected = process.env.DSH_IMAGE_TAG;
   if (args.includes('up') && args.includes('--force-recreate') && !args.includes('--always-recreate-deps') && selected) {
-    const expectedFile = instance.directory+'/asset-load/expected.json';
+    const expectedFile = instance.expectedLoad;
     const expected = existsSync(expectedFile) && JSON.parse(readFileSync(expectedFile, 'utf8'));
     instance.boots.push({id:selected,nonce:expected?.nonce,digest:expected?.configuration_digest,fallback:process.env.DSH_FALLBACK_VOLUME,home:process.env.DSH_HOME_HOST});
     if (!instance.rebuildFailures?.includes(selected)) {
@@ -99,7 +105,7 @@ if (state.instance && args[0] === 'compose') {
   process.exit(2);
 }
 if (state.instance && args[0] === 'exec' && args.at(-1) === '/tmp/hep-asset-load.json') {
-  const instance = state.instance, expected = JSON.parse(readFileSync(instance.directory+'/asset-load/expected.json','utf8'));
+  const instance = state.instance, expected = JSON.parse(readFileSync(instance.expectedLoad,'utf8'));
   if (instance.loadFailures?.includes(instance.running)) console.log(JSON.stringify({ok:false,nonce:expected.nonce,error:'模拟目标原生装载失败'}));
   else console.log(JSON.stringify({ok:true,nonce:expected.nonce,source_id:expected.source_id,digest:expected.digest,preset_id:expected.preset_id,
     files_digest:'sha256:'+createHash('sha256').update(JSON.stringify(expected.files)).digest('hex'),loaded_at:instance.startedAt,pid:123}));
@@ -113,7 +119,7 @@ if (args[0]==='image' && args[1]==='inspect') {
   if (state.inspectError) { console.error(state.inspectError); process.exit(1) }
   const image=state.images.find(image=>image.Id===args[2] || image.RepoTags.includes(args[2]));
   if (!image) { console.error(state.missingImageErrors?.[args[2]] ?? 'No such image: ' + args[2]); process.exit(1) }
-  console.log(JSON.stringify(args.includes('--format')?image:[image])); process.exit(0)
+  console.log(args.includes('{{.Id}}') ? image.Id : JSON.stringify(args.includes('--format') ? image : [image])); process.exit(0)
 }
 if (args[0] === 'image' && args[1] === 'tag' && args[2] === state.failCacheFor && args[3].startsWith('hep-runtime-cache:')) {
   console.error('fixture cannot cache old reference'); process.exit(1);
@@ -362,13 +368,17 @@ test('部署命令按新实例实际使用的默认 ID 检查镜像，不扫描�
   f.state({ selected: { ...selection, id: id('d') } })
   assert.match(f.call('runtime-image-readiness').message, /实际 windows\/amd64/)
   f.state({ selected: { ...selection, id: id('b'), fingerprint: id('a') } })
-  assert.equal(f.call('runtime-image-readiness').state, 'warning')
+  const wrongFingerprint = f.call('runtime-image-readiness')
+  assert.equal(wrongFingerprint.state, 'unavailable')
+  assert.match(wrongFingerprint.message, /构建指纹与工作区登记不符/)
   f.state({ verifiedById: { [id('b')]: { id: id('b'), source: { kind: 'build-evidence' } } } })
   const standard = f.call('runtime-image-readiness')
   assert.equal(standard.state, 'ready')
   assert.equal(standard.reference, identity.tag)
   writeFileSync(f.registry, '{')
-  assert.deepEqual(f.call('runtime-image-readiness'), standard)
+  const damagedRegistry = f.call('runtime-image-readiness')
+  assert.equal(damagedRegistry.state, 'unavailable')
+  assert.match(damagedRegistry.message, /无法读取工作区 Runtime 镜像登记/)
   assert.equal(readFileSync(f.registry, 'utf8'), '{')
   assert.equal(existsSync(join(f.root, '.hep/state/artifacts/runtime-images/proofs')), false)
 })
@@ -380,7 +390,7 @@ test('Docker 权限、连接及代理故障保持不可用状态', t => {
     ['proxy error while reading Docker response: No such image', /无法读取默认镜像信息/],
   ]) {
     const f = fixture(t, [], { noPython: true, inspectError })
-    f.state({ selected: { id: id('a'), arch: 'amd64' } })
+    f.state({ selected: { id: id('a'), arch: 'amd64', fingerprint: identity.fingerprint } })
     const readiness = f.call('runtime-image-readiness')
     assert.equal(readiness.state, 'unavailable')
     assert.equal(readiness.reference, id('a'))
@@ -394,7 +404,9 @@ test('实例镜像检查从 hep 和产品 CLI 直接进入 Node，支持选定�
   f.state({ selected: { id: id('b'), tag: identity.tag, arch: 'amd64', fingerprint: identity.fingerprint } })
   const alternate = join(f.root, 'alternate')
   mkdirSync(join(alternate, '.hep/state/artifacts/runtime-images'), { recursive: true })
-  writeFileSync(join(alternate, '.hep/state/artifacts/runtime-images/registry.json'), JSON.stringify({ selected: { id: id('a'), arch: 'amd64' } }))
+  writeFileSync(join(alternate, '.hep/state/artifacts/runtime-images/registry.json'), JSON.stringify({
+    schemaVersion: 1, selected: { id: id('a'), arch: 'amd64', fingerprint: identity.fingerprint },
+  }))
   const unavailable = join(f.root, 'missing-python')
   const call = (entry, args) => spawnSync(join(repo, entry), ['instance', ...args], {
     cwd: f.root, encoding: 'utf8', env: { ...f.environment, HEP_NODE: process.execPath, HEP_PYTHON: unavailable, HARNESS_PYTHON: unavailable },
@@ -417,7 +429,7 @@ test('实例镜像检查从 hep 和产品 CLI 直接进入 Node，支持选定�
 
 test('Docker 镜像预检以同一截止时间终止迟到的查询', t => {
   const f = fixture(t, [metadata('a', identity.tag, identity.fingerprint)], { noPython: true, inspectDelay: 9000 })
-  f.state({ selected: { id: id('a'), arch: 'amd64' } })
+  f.state({ selected: { id: id('a'), arch: 'amd64', fingerprint: identity.fingerprint } })
   const readiness = f.call('runtime-image-readiness')
   assert.equal(readiness.state, 'unavailable')
   assert.equal(readiness.reference, id('a'))
@@ -484,7 +496,9 @@ test('无通用 Python 时部署入口仍在实例锁内同步真实数据根并
   const cache = 'hep-runtime-cache:' + id('f').slice(7)
   assert.deepEqual(observed.find(image => image.Id === id('f')).RepoTags, [cache])
   assert.deepEqual(observed.find(image => image.Id === id('1')).RepoTags, [outsideTag])
-  assert.deepEqual(f.calls().slice(-2), [['image', 'tag', id('f'), cache], ['image', 'rm', staleTag]])
+  assert.deepEqual(f.calls().slice(-3), [
+    ['image', 'tag', id('f'), cache], ['image', 'inspect', staleTag, '--format', '{{.Id}}'], ['image', 'rm', staleTag],
+  ])
 
   rmSync(f.registry)
   rmSync(directory, { recursive: true })
@@ -725,6 +739,26 @@ test('显式构建证据固定旧标准版本，选择不受当前源码指纹�
   assert.equal(f.call('runtime-image-list', ['--arch', 'amd64']).items[0].exportable, false)
 })
 
+test('按镜像 ID 交付的离线 Runtime 通过原始归档验证来源', t => {
+  const image = metadata('a', undefined, identity.fingerprint)
+  image.Id = runtimeArchiveFixture(undefined, image.Config)
+  const f = fixture(t, [image])
+  const args = ['--image', image.Id, '--arch', 'amd64']
+  const inspect = () => f.call('runtime-image-inspect', args).image
+  assert.equal(inspect().standard, false)
+  const archive = join(f.root, 'runtime.tar')
+  runtimeArchiveFixture(archive, image.Config)
+  const retained = retainPlatformRuntimeArchive(f.root, { id: image.Id, arch: 'amd64', fingerprint: identity.fingerprint }, archive)
+  writeFileSync(retained.path, 'tampered')
+  assert.equal(inspect().standard, false)
+  copyFileSync(archive, retained.path)
+  assert.equal(inspect().standard, true)
+  const { selected } = f.call('runtime-image-select', args)
+  assert.equal(selected.source.kind, 'current-build')
+  assert.equal(f.call('runtime-image-list').items[0].standard, true)
+  assert.equal(f.calls().some(args => args[0] === 'image' && args[1] === 'tag' && args.at(-1) === identity.tag), false)
+})
+
 test('错误架构、历史用途镜像和缺少基础物件都拒绝替换既有默认值', t => {
   const managed = metadata('e', 'runtime:managed-fixture')
   managed.Config.Labels['io.hep.runtime-role'] = 'managed'
@@ -744,17 +778,15 @@ test('错误架构、历史用途镜像和缺少基础物件都拒绝替换既�
   assert.equal(f.calls().some(args => args[0] === 'run' && args.includes(managed.Id)), false)
 })
 
-test('无proof和构建指纹的镜像仍可设为默认，列表保留选择并报告差异', t => {
+test('缺构建指纹的镜像不能覆盖工作区已登记默认镜像', t => {
   const image = metadata('a', 'local/hep_standard_image:editable'); image.Config.Labels = {}
-  const f = fixture(t, [image])
-  const selected = f.call('runtime-image-select', ['--image', image.Id])
-  assert.equal(selected.selected.id, image.Id)
-  assert.equal(selected.selected.fingerprint, '')
-  assert.ok(selected.warnings.some(value => value.includes('指纹不符')))
-  const listed = f.call('runtime-image-list')
-  assert.equal(listed.selected.id, image.Id)
-  assert.equal(listed.items[0].standard, false)
-  assert.ok(listed.items[0].compatibility.checkedAt)
+  const existing = metadata('b', identity.tag, identity.fingerprint)
+  const f = fixture(t, [image, existing])
+  f.state({ selected: { id: existing.Id, tag: identity.tag, arch: 'amd64', fingerprint: identity.fingerprint } })
+  const before = readFileSync(f.registry)
+  assert.throws(() => f.call('runtime-image-select', ['--image', image.Id]), /缺少有效的构建指纹/)
+  assert.deepEqual(readFileSync(f.registry), before)
+  assert.equal(f.call('runtime-image-readiness').image_id, existing.Id)
 })
 
 test('构建证据错误只提醒，实际镜像可选择且不伪造已验证来源', t => {
@@ -779,25 +811,45 @@ test('可选来源记录目录不可用时只提醒，仍保存用户默认镜�
   assert.equal(readFileSync(proofs, 'utf8'), '保留已有文件\n')
 })
 
-test('清理派生真实候选，保护默认/回退/停止容器/登记引用，实际删除不使用force', t => {
-  const images = 'abcdef'.split('').map(char => metadata(char, `hep_standard_image:${char}`))
+test('清理保护默认镜像、实例、停止容器、发布回退和 Run 引用，只删除过期镜像标签', t => {
+  const images = 'abcdef12'.split('').map(char => metadata(char, `hep_standard_image:${char}`))
+  const runDigest = 'hep_standard_image@' + id('3')
+  images.at(-1).RepoDigests = [runDigest]
   const f = fixture(t, images, { containers: [id('c')] })
-  const proof = Object.fromEntries(images.slice(0,5).map(image => [image.Id, { id: image.Id, arch: 'amd64', fingerprint: image.Config.Labels['org.harness-engineering-platform.dsh.image-build-fingerprint'], source: { kind: 'build-evidence' } }]))
+  const proof = Object.fromEntries(images.filter(image => image.Id !== id('f')).map(image => [image.Id, {
+    id: image.Id, arch: 'amd64', fingerprint: image.Config.Labels['org.harness-engineering-platform.dsh.image-build-fingerprint'], source: { kind: 'build-evidence' },
+  }]))
   f.state({ selected: { id: id('a') }, previousByInstance: { previous: { id: id('b') } }, verifiedById: proof })
+  const program = join(f.root, 'harness-engineering-platform')
+  mkdirSync(program)
+  prepareFileRegistryProgram(program)
+  const release = join(f.root, '.hep', 'releases', 'retained')
+  mkdirSync(release, { recursive: true })
+  mkdirSync(join(f.root, 'tools'))
+  writeFileSync(join(f.root, 'tools/hep-lab'), '')
+  writeFileSync(join(f.root, '.hep/sources.json'), '{}')
+  writeFileSync(join(release, 'config.snapshot.json'), '{"environment":"lab"}')
+  writeFileSync(join(release, 'release.manifest.yaml'), JSON.stringify({
+    status: 'completed', finishedAt: new Date().toISOString(), image: { tag: 'hep_standard_image:1' },
+  }))
+  const run = join(f.root, '.hep/state/mcp/runs/fixture')
+  mkdirSync(run, { recursive: true })
+  writeFileSync(join(run, 'manifest.json'), JSON.stringify({ image: runDigest }))
   const instance = join(f.root, '.hep/state/instances/stopped')
   mkdirSync(instance, { recursive: true }); writeFileSync(join(instance, 'instance.json'), JSON.stringify({ image_id: id('d') }))
   const prior = join(f.root, '.hep/state/instances/previous')
   mkdirSync(prior, { recursive: true }); writeFileSync(join(prior, 'instance.json'), JSON.stringify({ image_id: id('a') }))
-  const preview = f.call('runtime-image-prune', ['--dry-run'])
+  const preview = f.call('runtime-image-prune', ['--program-root', program, '--dry-run'])
+  assert.deepEqual(preview.warnings, [])
   assert.deepEqual(preview.candidates.map(item => item.id), [id('e')])
   assert.equal(preview.dry_run, true)
   assert.deepEqual(preview.deleted, [])
   assert.ok(!f.calls().some(args => args[0] === 'image' && args[1] === 'rm'))
-  const actual = f.call('runtime-image-prune')
+  const actual = f.call('runtime-image-prune', ['--program-root', program])
   assert.deepEqual(actual.deleted, [id('e')])
   assert.equal(actual.dry_run, false)
   assert.ok(f.calls().filter(args => args[0] === 'image' && args[1] === 'rm').every(args => !args[2].startsWith('sha256:')), '只删除精确别名，不用ID抹掉并发引用')
-  assert.deepEqual(actual.protected_image_ids.sort(), ['a','b','c','d'].map(id).sort())
+  assert.deepEqual(actual.protected_image_ids.sort(), ['a','b','c','d','1','2'].map(id).sort())
 })
 
 test('启用 PostgreSQL 登记后镜像引用采用登记查询，查询失败不回退到旧文件或删除镜像', t => {
@@ -840,31 +892,30 @@ test('Runtime 实例切换拒绝路径穿越名称', async () => {
 function switchState(f, before, images) {
   const directory = join(f.root, '.hep/state/instances/runtime-fixture')
   const config = join(f.root, 'config')
-  const asset = join(f.root, 'business-agents/agents/runtime-fixture')
-  const dsh = join(asset, 'dsh'), home = join(directory, 'dsh-home')
+  const business = join(f.root, 'business-agents'), asset = join(business, 'agents/runtime-fixture')
+  const project = join(asset, 'project'), bundle = join(asset, 'dsh-home/profiles/web/harness-bundle')
+  const home = join(directory, 'dsh-home')
   mkdirSync(directory, { recursive: true })
   mkdirSync(config)
   mkdirSync(join(home, 'sessions'), { recursive: true, mode: 0o700 })
   writeFileSync(join(home, 'sessions/session.json'), '{"messages":["保留原生会话"]}\n')
-  for (const name of ['workspace', 'managed', 'presets/runtime-fixture']) mkdirSync(join(dsh, name), { recursive: true })
-  writeFileSync(join(dsh, 'workspace/AGENTS.md'), '固定测试角色\n')
-  writeFileSync(join(dsh, 'managed/runtime.patch.yml'), '[]\n')
-  writeFileSync(join(dsh, 'presets/runtime-fixture/agent.cordis.yml'), '[]\n')
-  writeFileSync(join(asset, 'harness.yaml'), JSON.stringify({ schema_version: '1.0',
-    agent: { id: 'runtime-fixture', name: 'Runtime Fixture' },
-    loadable_assets: { workspace: 'dsh/workspace', preset_root: 'dsh/presets', managed_root: 'dsh/managed',
-      preset_id: 'runtime-fixture', profile_patch: 'dsh/managed/runtime.patch.yml' } }))
+  writeNativeHarnessFixture(business, asset, 'runtime-fixture', { name: 'Runtime Fixture' })
+  const declaration = join(asset, 'harness.yaml')
+  writeFileSync(declaration, readFileSync(declaration, 'utf8') + 'project_workspace: {path: project}\n')
+  mkdirSync(project)
+  mkdirSync(join(bundle, 'plugins'))
   writeFileSync(join(config, 'repositories.json'), JSON.stringify({ repositories: [{ id: 'business-agents', path: '../business-agents' }] }))
   const manifest = { name: 'runtime-fixture', source_id: 'business:runtime-fixture', port: 23841,
-    asset_root: f.root, home_directory: home, mode: 'verification', session_preset: 'runtime-fixture',
-    mounts: { workspace: join(dsh, 'workspace'), presets: join(dsh, 'presets'), managed: join(dsh, 'managed') },
+    asset_root: f.root, home_directory: home, mode: 'verification', session_preset: 'runtime-fixture', harness_schema_version: '3.0',
+    mounts: { workspace: project, presets: join(bundle, 'presets'), managed: join(bundle, 'plugins') },
     ...(f.options.previous === undefined ? snapshot(before) : f.options.previous),
   }
   if (f.options.actual) Object.assign(manifest, snapshot(before))
   writeFileSync(join(directory, 'instance.json'), JSON.stringify(manifest))
   writeFileSync(join(directory, 'compose.yaml'), 'name: dsh-dev-runtime-fixture\nservices:\n  dsh:\n    image: ${DSH_IMAGE_TAG}\n')
   const state = JSON.parse(readFileSync(f.docker, 'utf8'))
-  state.instance = { directory, home, boots: [], ...(f.options.fixtureInstance ?? {}),
+  const expectedLoad = join(managedRuntimeFileRoot(directory, '3.0'), 'asset-load/expected.json')
+  state.instance = { directory, home, expectedLoad, boots: [], ...(f.options.fixtureInstance ?? {}),
     running: f.options.actual && id(f.options.actual), container: '1'.repeat(64), startedAt: '2026-11-15T00:00:00Z' }
   writeFileSync(f.docker, JSON.stringify(state))
   f.environment.HARNESS_BUSINESS_AGENTS_ROOT = join(f.root, 'business-agents')
@@ -1011,7 +1062,8 @@ test('公开 hep instance 切换预览使用 Node 和已应用凭据来源，期
   writeFileSync(join(directory, 'runtime-environment.secret.json'), JSON.stringify({ FIXTURE_RUNTIME_TOKEN: secret }), { mode: 0o600 })
   writeFileSync(join(f.root, 'config/deployment.yaml'), 'runtimeEnvironment: 无效但已应用环境不应读取\n')
   const registry = readFileSync(f.registry, 'utf8'), manifest = readFileSync(join(directory, 'instance.json'), 'utf8')
-  const environment = { ...f.environment, HEP_TEST_INSTANCE_REGISTRY: 'file', HEP_PYTHON: join(f.root, 'missing-python'), HARNESS_PYTHON: join(f.root, 'missing-python') }
+  const environment = { ...f.environment, HARNESS_PLATFORM_SERVICE_ROOT: fileRegistryProgram,
+    HEP_PYTHON: join(f.root, 'missing-python'), HARNESS_PYTHON: join(f.root, 'missing-python') }
   const command = spawnSync(join(repo, 'apps/cli/hep'), ['instance', '--repo=' + f.root, 'image-switch', 'runtime-fixture', '--image-id', id('b'), '--dry-run'],
     { encoding: 'utf8', env: environment })
   assert.equal(command.status, 0, command.stderr)
@@ -1165,7 +1217,8 @@ test('实际回环原生会话仍在运行时拒绝镜像切换且不写入回�
   const directory = switchState(f, 'a', images)
   setSwitchManifest(directory, { port, web_base_path: '/assistant/' })
   const child = spawn(join(repo, 'apps/cli/hep'), ['instance', '--repo', f.root, 'image-switch', 'runtime-fixture', '--image-id', id('b')], {
-    env: { ...f.environment, HEP_TEST_INSTANCE_REGISTRY: 'file', HEP_PYTHON: join(f.root, 'missing-python') }, stdio: ['ignore', 'ignore', 'pipe'],
+    env: { ...f.environment, HARNESS_PLATFORM_SERVICE_ROOT: fileRegistryProgram, HEP_PYTHON: join(f.root, 'missing-python') },
+    stdio: ['ignore', 'ignore', 'pipe'],
   })
   let stderr = ''
   child.stderr.setEncoding('utf8')

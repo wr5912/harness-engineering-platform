@@ -74,13 +74,19 @@ export function evaluationImplementation() {
 }
 
 export const businessRootExclusions = (contract: JsonMap) => contract.variant_id ? ['variant.json'] : ['variants']
+const harnessTreeNames = ['workspace', 'presets', 'managed'] as const
 
-function workspaceTree(contract: JsonMap) {
-  const { workspace } = businessSourcePaths(contract)
-  if (workspace) return externalTreeDigest(workspace)
-  // 空目录清单表示原生 Harness 省略了项目种子。
-  const empty = 'sha256:' + digest('[]')
-  return { tree_sha256: empty, directory_sha256: empty, file_count: 0, total_bytes: 0, files: [], directories: [] }
+function harnessTree(contract: JsonMap, name: typeof harnessTreeNames[number]) {
+  const source = businessSourcePaths(contract)
+  const path = source[name]
+  const missingWorkspace = name === 'workspace' && path === undefined
+  const missingOptionalPlugins = name === 'managed' && source.optionalManaged && (!path || !pathInfo(path))
+  if (missingWorkspace || missingOptionalPlugins) {
+    const empty = 'sha256:' + digest('[]')
+    return { tree_sha256: empty, directory_sha256: empty, file_count: 0, total_bytes: 0, files: [], directories: [] }
+  }
+  if (!path) throw new Error('评测资产目录缺失：' + name)
+  return externalTreeDigest(path)
 }
 
 export function validateRequiredMcpTools(value: string[], executor?: string | null) {
@@ -382,7 +388,7 @@ function freezeRunInputs(repo: string, run: string, args: Init, plan: Awaited<Re
     schema_version: '2.0', run_id: runId, source_id: source, source_kind: contract.source_kind, ...variant,
     baseline_ref: baseline, candidate_sha256: frozenDigest, runtime_image: contract.image ?? {},
     ...(args.instanceName ? { evaluation_instance: contract.evaluation_instance } : {}), created_at: utcNow(),
-    harness_trees: { workspace: workspaceTree(contract), presets: externalTreeDigest(contract.presets), managed: externalTreeDigest(contract.managed) },
+    harness_trees: Object.fromEntries(harnessTreeNames.map(name => [name, harnessTree(contract, name)])),
     reference_tree: contract.reference_root ? externalTreeDigest(contract.reference_root, exclusions) : null,
     evaluation_sha256: casesDigest(cases), evaluation_cases: cases, case_catalog: evaluation.catalog, selection_mode: args.selectionMode, review_mode: reviewMode,
     ...(sourceDiagnosis !== 'always' ? { source_diagnosis_mode: sourceDiagnosis } : {}), ...(requiredMcpTools.length ? { required_mcp_tools: requiredMcpTools } : {}),
@@ -524,11 +530,11 @@ function verifyRunSource(repo: string, manifest: JsonMap, inputs: JsonMap) {
       { sharedEvaluationStore: evaluationPgEnabled() }).receipt.evaluation_sha256)
   }
   if (inputs.mcp_fixture) check('mcp_fixture', inputs.mcp_fixture.sha256, () => digest(readFileSync(join(runsRoot(repo), manifest.run_id, 'evidence/mcp-fixture.json'))))
-  for (const name of ['workspace', 'presets', 'managed']) {
+  for (const name of harnessTreeNames) {
     const tree = inputs.harness_trees?.[name]
     check(name, isObject(tree) ? digest(sortedJson(tree)) : null, () => {
       if (!selected) throw new Error('Run source can no longer be resolved')
-      return digest(sortedJson(name === 'workspace' ? workspaceTree(selected) : externalTreeDigest(selected[name])))
+      return digest(sortedJson(harnessTree(selected, name)))
     })
   }
   if (isObject(inputs.evaluation_implementation)) check('evaluation_implementation', digest(sortedJson(inputs.evaluation_implementation)), () => digest(sortedJson(evaluationImplementation())))

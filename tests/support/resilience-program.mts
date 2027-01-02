@@ -1,20 +1,63 @@
-import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { execFileSync } from 'node:child_process'
-import { basename, dirname, join, relative, resolve } from 'node:path'
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { execFileSync, type ChildProcess } from 'node:child_process'
+import { once } from 'node:events'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { nativeManagementPackages, nativePlugins, platformSupportSources, programToolPackages } from '../../packages/host/hep-context/contracts/plugin-catalog.ts'
 import { contract as directoryContract, workspaceDirectoryLayout } from '../../packages/host/hep-context/contracts/directory-layout.ts'
+import { platformInstallationGeneration } from '../../packages/host/hep-context/contracts/installed-workspace-identity.ts'
+import { instanceComposeStartTimeoutMs } from '../../packages/runtime/hep-business-runtime/adapter/instance-compose.mts'
+import { foregroundReadyTimeoutMs, platformStartPreflightTimeoutMs } from '../../packages/tooling/hep-deploy/platform-readiness.mts'
+import { managedState, stopPlatformProcess } from '../../packages/tooling/hep-deploy/platform-service-state.mts'
 
 const source = fileURLToPath(new URL('../../', import.meta.url))
-// 离线 prepare 内部的镜像同步有 120 秒预算，测试的准备阶段要等到实际回执。
-export const offlinePrepareTimeoutMs = 150_000
-export const nativeRetryScenarioTimeoutMs = offlinePrepareTimeoutMs + 90_000
+// 离线准备包含 DSH 与 LFX 冷装载，以及最长 120 秒的镜像同步。
+export const offlinePrepareTimeoutMs = 240_000
+// 控制命令须先完成 Node.js 冷装载，再执行实际的实例或 systemd 操作。
+export const resilienceControlCommandTimeoutMs = 60_000
+// 首次启动沿用正式入口的预检和前台就绪时限，并计入冷装载。
+export const initialPlatformReadyTimeoutMs = resilienceControlCommandTimeoutMs + platformStartPreflightTimeoutMs + foregroundReadyTimeoutMs
+export const nativeRetryScenarioTimeoutMs = offlinePrepareTimeoutMs + initialPlatformReadyTimeoutMs
+  + 2 * resilienceControlCommandTimeoutMs + 90_000
+export const postgresResilienceScenarioTimeoutMs = offlinePrepareTimeoutMs + 2 * initialPlatformReadyTimeoutMs + 240_000
+export const supervisorResilienceScenarioTimeoutMs = offlinePrepareTimeoutMs + resilienceControlCommandTimeoutMs
+  + initialPlatformReadyTimeoutMs + 240_000 + 90_000 + instanceComposeStartTimeoutMs
+export const resilienceFixtureCleanupTimeoutMs = 6 * resilienceControlCommandTimeoutMs
+export const optionalPluginScenarioTimeoutMs = 1_500_000
+// 两次实例删除、镜像引用核对和独立 PostgreSQL 清理各有自己的操作上限。
+export const optionalPluginCleanupTimeoutMs = 2 * resilienceFixtureCleanupTimeoutMs
+export const resilienceFixtureCancellationGraceMs = offlinePrepareTimeoutMs + resilienceFixtureCleanupTimeoutMs
+export const optionalPluginCancellationGraceMs = optionalPluginScenarioTimeoutMs + optionalPluginCleanupTimeoutMs
+// 打包外层等待最重的夹具完成在途操作和清理，再等执行器写出终态。
+export const resilienceCancellationGraceMs = Math.max(resilienceFixtureCancellationGraceMs, optionalPluginCancellationGraceMs)
+  + resilienceControlCommandTimeoutMs
+
+export async function cancelPendingResiliencePlatform(child: ChildProcess, program: string, data: string) {
+  const state = managedState(data, program)
+  if (state?.phase === 'running') return
+  if (state) await stopPlatformProcess(state)
+  else if (child.pid && child.exitCode === null && child.signalCode === null) {
+    // 预检尚未发布平台进程登记，只终止夹具创建的独立前台进程组。
+    try { process.kill(-child.pid, 'SIGTERM') }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error }
+  }
+  // 前台入口退出后才释放启动持有的锁，随后由正式 stop 收尾。
+  if (child.exitCode === null && child.signalCode === null) {
+    await once(child, 'exit', { signal: AbortSignal.timeout(resilienceControlCommandTimeoutMs) })
+  }
+}
 
 function projectPackageDependencies(program: string, sourceRoot: string, packages: Set<string>) {
   const privatePackages = new Map([...packages].map(path => [realpathSync(join(sourceRoot, path)), join(program, path)]))
-  for (const directory of ['', 'apps/cli', ...packages]) {
+  for (const directory of new Set(['', 'apps/cli', ...packages])) {
     const input = join(sourceRoot, directory, 'node_modules')
     if (!existsSync(input)) continue
+    const installedLock = join(input, '.pnpm/lock.yaml')
+    if (existsSync(installedLock)) {
+      const output = join(program, directory, 'node_modules/.pnpm/lock.yaml')
+      mkdirSync(dirname(output), { recursive: true })
+      copyFileSync(installedLock, output)
+    }
     for (const entry of readdirSync(input)) {
       if (entry.startsWith('.')) continue
       const names = entry.startsWith('@') ? readdirSync(join(input, entry)).map(name => join(entry, name)) : [entry]
@@ -23,8 +66,10 @@ function projectPackageDependencies(program: string, sourceRoot: string, package
         if (!existsSync(installed)) continue
         const resolved = realpathSync(installed)
         const target = join(program, directory, 'node_modules', name)
+        const relativePackage = relative(sourceRoot, resolved)
+        const copiedPackage = !isAbsolute(relativePackage) && !relativePackage.startsWith('..') && join(program, relativePackage)
         mkdirSync(dirname(target), { recursive: true })
-        symlinkSync(privatePackages.get(resolved) ?? resolved, target)
+        symlinkSync(privatePackages.get(resolved) ?? (copiedPackage && existsSync(copiedPackage) ? copiedPackage : resolved), target)
       }
     }
   }
@@ -44,7 +89,7 @@ export function prepareResilienceProgram(program: string, sourceRoot = source, {
   // 入口按自身路径定位程序配置。私有程序根隔离正式配置，仅复用源码和已构建制品。
   project('apps', [], ['cli', 'web'])
   project('apps/cli', ['package.json', 'hep', 'hep.mts', 'agent.mts', 'agent-management.mts',
-    'manager-start.mts', 'manager-process.mts', 'manager-initialize.mts', 'mcp.mts', 'paths.mts', 'platform.mts', 'task-files.mts',
+    'manager-start.mts', 'manager-initialize.mts', 'mcp.mts', 'paths.mts', 'platform.mts', 'task-files.mts',
     'instance-io.mts', 'evaluation-io.mts'], workspaceDependencies ? ['node_modules'] : [])
   project('apps/web', [])
   const managedPackages = nativeManagementPackages(sourceRoot)
@@ -139,9 +184,12 @@ export function useInstallationFixtureIdentity(root: string) {
   const { repositories, version } = workspaceDirectoryLayout(root)
   const commit = 'a'.repeat(40), origin = 'file:///workspace-fixture'
   const path = join(root, repositories.program, '.hep/state/installation.json')
-  const layout = version === directoryContract.splitWorkspace.version ? { directoryLayoutVersion: version } : {}
+  const current = version === directoryContract.splitWorkspace.version
+  const layout = current ? { directoryLayoutVersion: version } : {}
+  const workspaceId = current ? JSON.parse(readFileSync(join(root, repositories.data, 'workspace.json'), 'utf8')).id : undefined
   mkdirSync(dirname(path), { recursive: true })
-  writeFileSync(path, JSON.stringify({ schemaVersion: 1, package: { commit }, data: { commit },
+  writeFileSync(path, JSON.stringify({ schemaVersion: 1, ...(current && { installationGeneration: platformInstallationGeneration }),
+    package: { commit }, data: { commit, workspaceId },
     source: { programOrigin: origin, dataOrigin: origin }, workspace: { ...layout, repositories: [
       { name: 'control', path: repositories.control, commit, origin },
       { name: 'manager-home', path: repositories.managerHome, commit, origin },
@@ -154,8 +202,10 @@ export function useInstallationFixtureIdentity(root: string) {
 function linkPreparedRuntimeTools(program: string, sourceRoot: string) {
   const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
   const prepared = join('.hep/state/deploy-platform-assets', arch)
+  const names = ['dsh', 'node', 'pnpm', 'python', 'standard-node']
   const tools = [
-    ...['dsh', 'node', 'pnpm', 'python', 'prepared.json', 'standard-node'].map(name => join(prepared, name)),
+    ...names.filter(name => !existsSync(join(sourceRoot, prepared, name))).map(name => join('.hep/toolchain/installed', name)),
+    ...[...names, 'prepared.json'].map(name => join(prepared, name)),
     join('.hep/state/lfx-runtime', arch, 'python'),
   ]
   // 离线场景复用已校验的解释器与依赖，平台状态和制品写入仍留在本次验收根。
@@ -184,14 +234,20 @@ export function prepareResilienceWorkspace(root: string, sourceRoot = source) {
     mkdirSync(dirname(join(root, file)), { recursive: true })
     copyFileSync(join(control, file), join(root, file))
   }
-  const copy = (relative: string) => {
-    const input = join(sourceRoot, relative), output = join(paths.program, relative)
+  const packageOwners = new Set<string>()
+  const copy = (relativePath: string) => {
+    const input = join(sourceRoot, relativePath), output = join(paths.program, relativePath)
     if (!existsSync(input)) return
     mkdirSync(dirname(output), { recursive: true })
-    execFileSync('/bin/cp', ['-a', '--reflink=auto', '--', input, output])
+    cpSync(input, output, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true, filter(path) {
+      if (basename(path) !== 'node_modules') return true
+      packageOwners.add(relative(sourceRoot, dirname(path)))
+      return false
+    } })
   }
   for (const entry of readdirSync(sourceRoot)) {
     if (!['.git', '.hep', '.tmp', '.env', '.local'].includes(entry)) copy(entry)
   }
+  projectPackageDependencies(paths.program, sourceRoot, packageOwners)
   linkPreparedRuntimeTools(paths.program, sourceRoot)
 }

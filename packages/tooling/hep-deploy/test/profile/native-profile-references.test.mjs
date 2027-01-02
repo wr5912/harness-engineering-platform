@@ -9,7 +9,7 @@ import test from 'node:test'
 import { appliedPlatformPath, readAppliedPlatform } from '../../../../host/hep-context/contracts/applied-platform.ts'
 import { lfxRuntimeDirectory } from '../../../../host/hep-mcp/contracts/lfx-runtime-layout.ts'
 import { migrateNativeProfileReferences, migrateProfileSource } from '../../native-profile-references.mts'
-import { initializeTestWorkspace, prepareResilienceProgram } from '../../../../../tests/support/resilience-program.mts'
+import { initializeTestWorkspace, prepareResilienceProgram, useInstallationFixtureIdentity } from '../../../../../tests/support/resilience-program.mts'
 
 const entry = fileURLToPath(new URL('../../native-profile-references.mts', import.meta.url))
 const programSource = fileURLToPath(new URL('../../../../../', import.meta.url))
@@ -128,13 +128,15 @@ const nativeProviderSource = '- id: llm-pi-ai\n  config:\n    providers:\n'
 function modelLauncher(t, { applied = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'zz-test-native-profile-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const { program, data, home, managerWorkspace } = initializeTestWorkspace(join(root, 'workspace with spaces'), { split: true })
+  const workspace = join(root, 'workspace with spaces')
+  const { program, data, home, managerWorkspace } = initializeTestWorkspace(workspace, { split: true })
   const directory = join(home, 'profiles/harness-platform'), patch = join(directory, 'cordis.patch.yml')
   const cwd = join(root, 'unrelated cwd'), bin = join(root, 'bin')
   const trace = join(root, 'dsh-start.jsonl'), pnpmTrace = join(root, 'pnpm.jsonl')
   prepareResilienceProgram(program)
   const plugin = join(program, 'packages/tooling/hep-deploy/platform-support/plugin'), web = join(program, 'apps/web/dsh-adapter')
   for (const path of [plugin, web]) rmSync(path)
+  rmSync(join(program, '.hep/state/deploy-platform-assets'), { force: true })
   rmSync(lfxRuntimeDirectory(program), { recursive: true })
   for (const path of [cwd, bin, directory, join(data, 'config'), plugin, join(web, 'lib')]) {
     mkdirSync(path, { recursive: true })
@@ -148,10 +150,7 @@ function modelLauncher(t, { applied = false } = {}) {
   writeFileSync(join(plugin, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n")
   writeFileSync(join(web, 'lib/platform-webserver.mjs'), 'export default class FixtureWebServer {}\n')
   symlinkSync(join(programSource, 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'), join(plugin, 'node_modules'), 'dir')
-  if (applied) {
-    mkdirSync(join(program, '.hep/state'), { recursive: true })
-    writeJson(join(program, '.hep/state/installation.json'), { workspace: { repositories: [] }, data: { commit: 'fixture' } })
-  }
+  if (applied) useInstallationFixtureIdentity(workspace)
   for (const name of ['package.json', 'pnpm-workspace.yaml']) copyFileSync(join(program, 'packages/tooling/hep-deploy/platform-support/profile', name), join(directory, name))
   writeFileSync(join(directory, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n")
   writeFileSync(patch, source)
@@ -169,7 +168,7 @@ if (args === '--version') { console.log(${JSON.stringify(packageManager.split('@
 if (!['install --frozen-lockfile', 'install --no-frozen-lockfile', 'run build'].includes(args)) process.exit(92)
 appendFileSync(${JSON.stringify(pnpmTrace)}, args + '\\n')
 `, { mode: 0o700 })
-  const env = { HOME: join(root, 'user'), PATH: `${bin}:/usr/bin:/bin`, HEP_ROOT: program, HEP_DATA_ROOT: data,
+  const env = { HOME: join(root, 'user'), PATH: `${bin}:/usr/bin:/bin`, COREPACK_HOME: join(root, 'corepack'), HEP_ROOT: program, HEP_DATA_ROOT: data,
     HEP_NODE: process.execPath, HEP_DSH: dsh, HEP_PNPM: pnpm, HARNESS_MANAGER_DSH_HOME: home }
   const run = (file, ...args) => spawnSync(process.execPath, [join(program, file), ...args], { cwd, env, encoding: 'utf8', timeout: 15_000 })
   const prepare = (...args) => run('packages/tooling/hep-deploy/profile/prepare.mts', 'prepare', ...args)
@@ -178,7 +177,7 @@ appendFileSync(${JSON.stringify(pnpmTrace)}, args + '\\n')
   assert.equal(prepared.status, 0, prepared.stderr || prepared.stdout)
   assert.equal(Boolean(readAppliedPlatform(program, data)), applied)
   const sites = applied ? appliedPlatformPath(program) : join(data, 'config/sites.json')
-  return { root, patch, directory, trace, pnpmTrace, prepare, start, sites, managerRoot: managerWorkspace }
+  return { root, patch, directory, trace, pnpm, pnpmTrace, prepare, start, sites, managerRoot: managerWorkspace }
 }
 
 async function localPort() {
@@ -330,6 +329,17 @@ test('已应用启动遇到存活的原生写锁时保留原件且未派发 DSH'
   assert.notEqual(result.status, 0)
   assert.match(result.stderr, /原生 Profile 正在写入/)
   assert.deepEqual(snapshot(), before)
+  assert.equal(existsSync(f.trace), false)
+})
+
+test('已应用启动缺少锁定 pnpm 时不改写配置或执行 DSH', async t => {
+  const f = modelLauncher(t, { applied: true }), port = await localPort()
+  writeFileSync(f.pnpm, '#!/bin/sh\nprintf "9.0.0\\n"\n')
+  const before = treeSnapshot(f.root, f.directory)
+  const result = f.start(port, '--applied')
+  assert.equal(result.status, 78, result.stderr || result.stdout)
+  assert.match(result.stderr, /原生 DSH 缺少锁定的 pnpm@/)
+  assert.deepEqual(treeSnapshot(f.root, f.directory), before)
   assert.equal(existsSync(f.trace), false)
 })
 

@@ -2,16 +2,21 @@ import assert from 'node:assert/strict'
 import { execFile, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
 import { buildNativeRuntimeFixture } from './business-startup.mjs'
+import { managedRuntimeFileRoot } from '../instance-assets.ts'
+import { writeNativeHarnessFixture } from '../../../../../tests/support/business-workspace.mjs'
+import { initializeTestWorkspace, prepareResilienceProgram } from '../../../../../tests/support/resilience-program.mts'
 
 const fixtureKey = '1'.repeat(64)
 const digest = char => 'sha256:' + char.repeat(64)
 
 export function publicFixture(t, { apply = false, occupied = false, requireConfiguration = false } = {}) {
-  const program = resolve(import.meta.dirname, '../../../../..'), root = mkdtempSync(join(tmpdir(), 'hep-up-confirm-'))
+  const sourceProgram = resolve(import.meta.dirname, '../../../../..'), root = mkdtempSync(join(tmpdir(), 'hep-up-confirm-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const data = join(root, 'data'), git = join(root, 'business-agents'), bin = join(root, 'bin'), home = join(root, 'home')
+  const { program, data, business: git } = initializeTestWorkspace(root, { split: true })
+  prepareResilienceProgram(program, sourceProgram, { workspaceDependencies: true })
+  const bin = join(root, 'bin'), home = join(root, 'home')
   const service = join(root, 'service')
   const id = 'zz-test-confirmation', agent = join(git, 'agents', id), envName = 'CONFIRMATION_FIXTURE_TOKEN'
   const image = digest('2'), deployment = join(data, 'config/deployment.yaml'), log = join(root, 'docker.jsonl'), imageFile = join(root, 'image.json')
@@ -20,7 +25,7 @@ export function publicFixture(t, { apply = false, occupied = false, requireConfi
   const python = join(bin, 'absent-python')
   const env = { PATH: bin + ':' + process.env.PATH, HOME: home, GIT_CONFIG_NOSYSTEM: '1', DOCKER_HOST: 'unix://' + join(root, 'blocked-docker.sock'),
     HEP_NODE: join(bin, 'node'), HARNESS_NODE: join(bin, 'node'), HEP_PYTHON: python, HARNESS_PYTHON: python, HARNESS_ASSET_ROOT: data,
-    HARNESS_BUSINESS_AGENTS_ROOT: git, HARNESS_PLATFORM_SERVICE_ROOT: service, HEP_TEST_INSTANCE_REGISTRY: 'file',
+    HARNESS_BUSINESS_AGENTS_ROOT: git, HARNESS_PLATFORM_SERVICE_ROOT: service,
     HEP_INSTANCE_PREVIEW_KEY: fixtureKey, XDG_CONFIG_HOME: join(root, 'xdg') }
   const runOptions = { env, cwd: root, encoding: 'utf8', timeout: 45_000 }
   const run = (entry, args) => spawnSync(entry, args, runOptions)
@@ -28,28 +33,26 @@ export function publicFixture(t, { apply = false, occupied = false, requireConfi
   const json = (path, value) => file(path, JSON.stringify(value) + '\n')
   mkdirSync(home); mkdirSync(bin); symlinkSync(process.execPath, env.HEP_NODE)
   mkdirSync(service)
-  for (const name of ['platform', 'runtime', 'packages']) symlinkSync(join(program, name), join(service, name), 'dir')
+  symlinkSync(join(program, 'packages'), join(service, 'packages'), 'dir')
   json(join(data, 'workspace.json'), { schemaVersion: 1, id: 'workspace-confirmation-fixture', legacyRoots: [] })
-  json(join(data, 'config/repositories.json'), { schemaVersion: 1, repositories: [{ id: 'business-agents', path: '../business-agents' }] })
+  json(join(data, 'config/repositories.json'), { schemaVersion: 1, repositories: [{ id: 'business-agents', path: relative(data, git) }] })
   json(join(data, 'config/sites.json'), { assistant: '/assistant/' })
   json(join(data, 'config/business-model-default.json'), { schema_version: '1.2', default: { provider: 'deepseek-official', model: 'deepseek-flash' } })
   json(existing, { name: 'zz-test-confirmation-other', asset_root: data, source_id: `business:${id}`, profile: 'sdk', image_id: digest('9') })
-  json(join(git, 'manifest.yaml'), { schema_version: 1, agents: [{ agent_id: id, path: `agents/${id}`, status: 'active' }] })
-  json(join(agent, 'harness.yaml'), { schema_version: '1.0', agent: { id, name: 'Confirmation Fixture' }, loadable_assets: {
-    workspace: 'dsh/workspace', preset_root: 'dsh/presets', managed_root: 'dsh/managed', preset_id: id,
-    preset_file: `${id}/agent.cordis.yml`, profile_patch: `dsh/managed/${id}.patch.yml`,
-  }, credential_environment_keys: [envName] })
-  file(join(agent, 'dsh/workspace/AGENTS.md'), '固定的验收身份\n')
-  file(join(agent, 'dsh/presets', id, 'agent.cordis.yml'), '[]\n')
-  file(join(agent, 'dsh/managed', `${id}.patch.yml`), '[]\n')
+  json(join(git, 'manifest.yaml'), { schema_version: 1, agents: [
+    { agent_id: id, path: `agents/${id}`, status: 'active', evaluation_path: `agents/${id}/evaluation.md` },
+  ] })
+  writeNativeHarnessFixture(git, agent, id, { name: 'Confirmation Fixture', credentialEnvironmentKeys: [envName] })
+  file(join(agent, 'dsh-home/AGENTS.md'), '固定的验收身份\n')
   file(join(agent, 'evaluation.md'), '# 固定验收\n')
-  for (const args of [['init', '--quiet', git], ['-C', git, 'add', '.'],
+  for (const args of [['-C', git, 'add', '.'],
     ['-C', git, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'core.hooksPath=/dev/null', 'commit', '--quiet', '-m', 'fixture']]) {
     const result = run('git', args)
     assert.equal(result.status, 0, result.stderr)
   }
   const lock = JSON.parse(readFileSync(join(program, 'packages/runtime/hep-business-runtime/adapter/source.lock.json'), 'utf8'))
   const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
+  const assetReceipt = join(managedRuntimeFileRoot(dirname(instance), '3.0'), 'asset-load/expected.json')
   json(imageFile, image)
   if (requireConfiguration) file(configuration, 'waiting')
   writeFileSync(join(bin, 'docker'), `#!${process.execPath}
@@ -91,7 +94,7 @@ else if (${JSON.stringify(apply)} && args[0] === 'inspect' && args[1] === contai
   console.log(JSON.stringify([{Id:container,Image:image,State:{Running:true,StartedAt:startedAt}}]))
 } else if (${JSON.stringify(apply)} && args[0] === 'exec' && args[1] === container && args[2] === 'node') process.exit(0)
 else if (${JSON.stringify(apply)} && args[0] === 'exec' && args[1] === container && args[2] === 'cat') {
-  const { nonce, source_id, digest, preset_id, files } = JSON.parse(readFileSync(join(dir,'asset-load/expected.json'),'utf8'))
+  const { nonce, source_id, digest, preset_id, files } = JSON.parse(readFileSync(${JSON.stringify(assetReceipt)},'utf8'))
   console.log(JSON.stringify({ok:true,nonce,source_id,digest,preset_id,pid:42,loaded_at:startedAt,
     files_digest:'sha256:'+createHash('sha256').update(JSON.stringify(files)).digest('hex')}))
 }

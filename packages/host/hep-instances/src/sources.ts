@@ -1,4 +1,5 @@
 import { resolve } from 'node:path'
+import { gatewayHttpsStatus } from '@harness-engineering-platform/hep-business-control/gateway-https-control'
 import { businessSources, businessVersionCatalogAsync } from '@harness-engineering-platform/hep-assets/source'
 import type { GatewayProviderRegistration, InstanceProviderBindings } from '@harness-engineering-platform/hep-business-control/contract'
 import { redactInstanceText as redact } from '@harness-engineering-platform/hep-context/redaction'
@@ -70,11 +71,12 @@ export async function listSources(assetRoot: string, signal?: AbortSignal, direc
   const sources = [...ordinarySources(business, versions, variantSources), ...variants.map(variantSource)]
   const access = await businessAccess(assetRoot).then(value => value, () => undefined)
   const businessGatewayAvailable = !!access
+  const https = await gatewayHttpsStatus(assetRoot, access?.gateway.https, signal)
   const installed = directory?.()?.listServices()
   const providerRegistrations = (access?.gateway as { providerRegistrations?: ProviderRegistration[] } | undefined)?.providerRegistrations
   return { sources: sources.sort((a, b) => a.agent_id.localeCompare(b.agent_id)
       || Number(b.source_id.startsWith('business:')) - Number(a.source_id.startsWith('business:'))
       || b.experiment_id.localeCompare(a.experiment_id, 'en', { numeric: true })),
-    business_gateway_available: businessGatewayAvailable, business_https_available: !!access?.gateway.https,
+    business_gateway_available: businessGatewayAvailable, business_https_available: !['unconfigured', 'unavailable'].includes(https.state),
     ...(providerRegistrations ? { provider_registrations: installed ?? providerRegistrations.map(({ id, kind, name, description }) => ({ id, kind, ...(name ? { name } : {}), ...(description ? { description } : {}), ...(directory ? { available: false } : {}) })) } : {}) }
 }

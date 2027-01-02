@@ -2,14 +2,16 @@ import { chmodSync, closeSync, constants, copyFileSync, fsyncSync, lstatSync, mk
   rmdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, relative } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
+import { installedWorkspaceGit, platformBuildVersion } from '../../host/hep-context/contracts/installed-workspace-identity.ts'
 import { isCoveredByLayout, isDeclaredDirectory, withPhysicalDirectory } from '../../host/hep-context/contracts/directory-layout.ts'
 import { ensurePublicationParent, publishStagedFile } from '../../host/hep-context/contracts/migration-file.ts'
 import { bundlePaths } from './bundle-layout.mts'
-import { isSubpath, run } from './fsutil.mts'
+import { isSubpath, run, withInstallationGit } from './fsutil.mts'
 import { readManifest, type FileEntry } from './manifest.mts'
 import { managerSeedPaths, matches, observed, programUpdatePath, scopedPath, validUpdateFile, type UpdateChange, type UpdateScope } from './platform-update-preview.mts'
 import { syncUpdateDirectory, type updateLocation } from './platform-update-receipt.mts'
-import { availableUpdateBytes, programMigrationPath, type stagePlatformUpdate } from './platform-update-stage.mts'
+import { programMigrationPath } from './platform-update-manifest.mts'
+import { availableUpdateBytes, type stagePlatformUpdate } from './platform-update-stage.mts'
 import { restoreRepository } from './repository.mts'
 import { verifyUpdateScratch } from './update-recovery.mts'
 
@@ -21,7 +23,7 @@ const installationPath = '.hep/state/installation.json'
 
 export type PlatformSwitch = { before: string; after: string; ref: string; paths: string[]; changes: Change[]; backupAttempt: number }
 
-const git = (root: string, ...args: string[]) => run('git', ['-c', 'core.hooksPath=/dev/null', '-C', root, ...args], {
+const git = (root: string, ...args: string[]) => run(installedWorkspaceGit(root), ['-c', 'core.hooksPath=/dev/null', '-C', root, ...args], {
   env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))), GIT_OPTIONAL_LOCKS: '0' },
 })
 const scopedUnder = (path: string, parent: string) => path === parent || path.startsWith(parent + '/')
@@ -88,7 +90,7 @@ function stageInstallationManifest(stage: string, location: Location, payload: S
   files.push(...changedProgram.map(entry => ({ ...entry, path: join(bundlePaths.program, entry.path) })),
     ...payload.inventories.managerHome.map(entry => ({ ...entry, path: join(bundlePaths.managerHome, entry.path) })))
   writeFileSync(join(stage, 'installation.json'), JSON.stringify({ ...installed, files, package: { ...installed.package, commit,
-    actual_commit: commit, branch: ref === 'HEAD' ? null : ref.slice('refs/heads/'.length) } }) + '\n', { mode: before.mode, flag: 'wx' })
+    actual_commit: commit, version: platformBuildVersion(commit), branch: ref === 'HEAD' ? null : ref.slice('refs/heads/'.length) } }) + '\n', { mode: before.mode, flag: 'wx' })
   chmodSync(join(stage, 'installation.json'), before.mode!)
   const after = observed(stage, 'installation.json')
   if (!after || after === 'occupied') throw new Error('升级安装清单尚未就位')
@@ -100,7 +102,7 @@ function importCandidate(program: string, stage: string, bundle: string, to: str
   const source = join(stage, 'git-source')
   mkdirSync(source)
   try {
-    restoreRepository(source, bundle, to, bundle, false, null)
+    withInstallationGit(installedWorkspaceGit(program), () => restoreRepository(source, bundle, to, bundle, false, null))
     git(program, 'fetch', '--quiet', '--no-tags', '--update-shallow', '--no-write-fetch-head', '--', source, 'HEAD')
     if (git(program, 'rev-parse', '--verify', `${to}^{commit}`).trim() !== to) throw new Error('目标 Git 未收到签名程序提交')
   } finally { rmSync(source, { recursive: true }) }
@@ -182,12 +184,18 @@ function indexMatches(program: string, commit: string, paths: string[]) {
   return !paths.some(path => changed.has(path))
 }
 
-function verifyGit(location: Location, transaction: PlatformSwitch, direction: 'before' | 'after') {
+function inspectGitTransition(location: Location, transaction: PlatformSwitch, direction: 'before' | 'after') {
   const program = location.binding.programRoot, { before, after, ref, paths } = transaction
   const current = head(program), wanted = transaction[direction], other = direction === 'before' ? after : before
   if (branch(program) !== ref || current !== wanted && current !== other) throw new Error('平台程序 Git 分支或提交已发生外部变化')
-  if (!indexMatches(program, wanted, paths)) {
-    if (!indexMatches(program, other, paths)) throw new Error('平台程序 Git 索引已发生外部变化')
+  const updateIndex = !indexMatches(program, wanted, paths)
+  if (updateIndex && !indexMatches(program, other, paths)) throw new Error('平台程序 Git 索引已发生外部变化')
+  return { program, ref, current, wanted, other, updateIndex }
+}
+
+function switchGit(location: Location, transaction: PlatformSwitch, direction: 'before' | 'after') {
+  const { program, ref, current, wanted, other, updateIndex } = inspectGitTransition(location, transaction, direction)
+  if (updateIndex) {
     // 文件已按回执发布。这里只移动受影响的索引项并保留其他暂存改动。
     git(program, 'read-tree', '-i', '-m', other, wanted)
   }
@@ -223,16 +231,23 @@ function removeEmptyParents(location: Location, change: Change) {
 
 /** 平台停机期间逐文件发布。恢复只接受已记账的新旧内容。 */
 export function switchPlatformFiles(location: Location, scratch: string, candidate: string, transaction: PlatformSwitch, direction: 'before' | 'after') {
+  inspectGitTransition(location, transaction, direction)
   const other = direction === 'after' ? 'before' : 'after'
-  for (const [index, item] of transaction.changes.entries()) {
+  const writes = transaction.changes.flatMap((item, index) => {
     const actual = observedChange(location, item), wanted = item[direction]
-    if (matches(actual, wanted)) continue
+    if (matches(actual, wanted)) return []
     if (!matches(actual, item[other])) throw new Error(`不能覆盖事务外的现场文件：${item.path}`)
     const source = direction === 'after' ? candidateFile(candidate, item) : join(backupDirectory(location, transaction.backupAttempt), String(index))
+    if (wanted?.type === 'file' && (!lstatSync(source, { throwIfNoEntry: false })?.isFile() || realpathSync(source) !== source)) {
+      throw new Error(`平台切换所需原件缺失或路径不符：${item.path}`)
+    }
+    return [{ item, wanted, source, actual }]
+  })
+  for (const { item, wanted, source, actual } of writes) {
     changePath(location, scratch, item, wanted, source, actual)
   }
   for (const item of transaction.changes.filter(change => !change[direction])) removeEmptyParents(location, item)
-  verifyGit(location, transaction, direction)
+  switchGit(location, transaction, direction)
   requireMatches(location, transaction.changes, direction)
   for (const item of transaction.changes) if (item[direction]?.type === 'symlink') {
     const root = rootOf(location, item)

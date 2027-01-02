@@ -3,7 +3,6 @@ import { lstat, readFile, readdir } from 'node:fs/promises'
 import { lstatSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { sha256 } from './asset-files.ts'
-import { programRoot } from '../../hep-context/contracts/workspace.ts'
 
 const EXCLUDED = new Set(['runs', 'history', 'RuntimeHOME', 'sessions', 'cache', '.git', 'node_modules', '__pycache__'])
 
@@ -53,13 +52,10 @@ export function candidateFiles(candidate: string, extraExcluded: readonly string
   return files
 }
 
-export const BOOTSTRAP_ENV = 'dsh/workspace/.env'
-export function assertAssetPath(path: string, content?: string | Buffer): void {
-  if (path.split('/').some(name => EXCLUDED.has(name) || (name === '.env' && path !== BOOTSTRAP_ENV) || name.startsWith('.env.') || name.endsWith('.llm-api-key'))) {
+export function assertAssetPath(path: string): void {
+  if (path === 'dsh' || path.startsWith('dsh/')) throw new Error('Harness 资产路径须使用当前 dsh-home 布局')
+  if (path.split('/').some(name => EXCLUDED.has(name) || name === '.env' || name.startsWith('.env.') || name.endsWith('.llm-api-key'))) {
     throw new Error('运行状态、依赖、环境凭据和 LLM API Key 不能作为装配资产')
-  }
-  if (path === BOOTSTRAP_ENV && content !== undefined && !Buffer.from(content).equals(readFileSync(join(programRoot(), 'packages/runtime/hep-business-runtime/adapter/verification-home-controls/locked-bootstrap.env')))) {
-    throw new Error('dsh/workspace/.env 必须与 Runtime 注释型占位模板逐字节一致，不能写入环境变量或凭据')
   }
 }
 

@@ -20,13 +20,13 @@ import { managedPluginDependencies, profileManager, verifyLegacyMcpClosure } fro
 import { compose, execute, startWeb, verifyRuntimeDshVersion } from './instance-execution.mts'
 import { harnessWorkspacePath, projectWorkspacePath } from './instance-compose.mts'
 import { managedRuntimeFileRoot } from './instance-assets.ts'
-import { initializeManagedWorkspace } from './instance-workspace.mts'
+import { initializeManagedWorkspace, normalizeHomeOwner } from './instance-workspace.mts'
 import startupPolicy from './instance-startup.json' with { type: 'json' }
 import { prepareManagedMount } from './managed-artifacts.mts'
 import { renderManagedCompose } from './managed-compose.mts'
-import { acquireManagedInstanceLock, withManagedLaunchLocks } from './managed-instance-host-lock.mts'
+import { acquireManagedInstanceMutationLock, withManagedLaunchLocks } from './managed-instance-host-lock.mts'
 import { launchAssetDependencies } from './managed-launch-dependencies.mts'
-import { managedPatchSource, nativeMcpRuntimeMount, normalizeHomeOwner } from './managed-launch-assembly.mts'
+import { managedPatchSource, nativeMcpRuntimeMount } from './managed-launch-assembly.mts'
 import { prepareManagedLaunchPresets } from './managed-launch-presets.mts'
 import { retireManagedLaunchTemporary, validateAnalysisWorkspace } from './managed-launch-workspace.mts'
 import { disableUnavailablePlugins } from './managed-plugins.mts'
@@ -407,6 +407,7 @@ async function start(repo: string, registry: InstanceRegistry, name: string, dir
   const project = evaluationProject(repo, name), progress = flags['startup-progress']
   return withManagedLaunchLocks(repo, { signal: new AbortController().signal, policyWait: 120_000,
     hostWait: flags['evaluation-startup'] ? startupPolicy.evaluationQueueSeconds * 1000 : 120_000,
+    instanceDirectory: directory,
     stage: value => startupStage(progress, value) },
   () => provisionWithAvailablePort(repo, registry, name, directory, project, contract, flags, { analysis, businessFile, progress, instanceId }))
 }
@@ -466,7 +467,7 @@ function evaluationInstanceManifest({ repo, workspace, home, name, project, port
     status: 'creating', route_ready: false, listen_host: '127.0.0.1', unsafe_no_auth: Boolean(fixture), lan_access: false,
     skip_testing_notice: !analysis, trusted_host: null, port, image_tag: image.image_tag, image_id: image.image_id,
     image_build_fingerprint: image.image_build_fingerprint, image_platform: image.platform, adapter_root: adapter, web_adapter_root: webAdapter,
-    web_base_path: base, sites_config_file: sitesConfig(repo), runtime_environment_secret: secretFile, runtime_environment_sources: environment.sources,
+    web_base_path: base, runtime_environment_secret: secretFile, runtime_environment_sources: environment.sources,
     web_profile_manifest: profiles.profile, web_profile_runtime_manifest: profiles.webProfile, web_profile_seed_directory: profiles.seed,
     evaluation_patch: contract.evaluation_patch, managed_patch: analysis ? null : profiles.managedPatch && !contract.native_home ? '/opt/dsh-profile-compat/managed.patch.yml' : contract.patch,
     ...(profiles.managedPatch ? { runtime_managed_patch_host: profiles.managedPatch, original_managed_patch: contract.patch } : {}),
@@ -509,11 +510,8 @@ function privateRuntimeMounts(repo: string, contract: Json, analysis?: string) {
 }
 
 function prepareEvaluationDirectory(repo: string, name: string, directory: string, contract: Json, analysis?: string) {
+  if (contract.harness_schema_version !== '3.0') throw new Error('评测实例要求使用 dsh-home 的 Harness v3')
   requireDirectory(directory)
-  if (contract.harness_schema_version !== '3.0') {
-    mkdirSync(directory, { recursive: true, mode: 0o755 })
-    return
-  }
   const root = requirePlatformLayout(PROGRAM_ROOT, repo)
   if (directory !== join(repo, '.hep/state/instances', name)) throw new Error('原生评测实例必须使用目录合同中的实例根')
   const seedPath = analysis ? undefined : contract.harness_runtime?.project_workspace?.path
@@ -547,8 +545,8 @@ async function provision(repo: string, registry: InstanceRegistry, name: string,
   const layout = prepareEvaluationDirectory(repo, name, directory, contract, analysis)
   writeJson(repo, join(directory, ownerFile), { schema_version: '1.0', name, project, workspace_id: workspace, asset_root: repo,
     instance_id: instanceId, ...(analysis ? { analysis_workspace: analysis } : {}),
-    ...(layout ? { harness_schema_version: contract.harness_schema_version } : {}) })
-  const temporary = layout && allocateTaskTemporaryDirectory(layout.root, relative(layout.root, join(layout.projectWorkspace, '.tmp')),
+    harness_schema_version: contract.harness_schema_version })
+  const temporary = allocateTaskTemporaryDirectory(layout.root, relative(layout.root, join(layout.projectWorkspace, '.tmp')),
     'workspace', undefined, user)
   try {
     return await launchPreparedEvaluation(repo, registry, directory, contract, policy, image, {
@@ -572,7 +570,7 @@ async function launchPreparedEvaluation(repo: string, registry: InstanceRegistry
   makeUserDirectory(home, user)
   makeUserDirectory(join(home, 'profiles/web'), user)
   const profiles = nativeProfile(repo, contract, directory, analysis, Boolean(businessFile))
-  prepareRuntimeConfiguration(repo, sitesConfig(repo), user.uid, user.gid, Boolean(businessFile))
+  if (businessFile) prepareRuntimeConfiguration(repo, user.uid, user.gid)
 
   const dependencyMounts = privateRuntimeMounts(repo, contract, analysis)
   const nativeHome = !analysis ? evaluationNativeHome(contract, body.presets, profiles.managedPatch) : undefined
@@ -603,7 +601,7 @@ async function launchPreparedEvaluation(repo: string, registry: InstanceRegistry
   const manifest = evaluationInstanceManifest({ repo, workspace, home, name, project, port, containerName, contract: mounted, policy, image,
     analysis, fixture, body, profiles, instanceId, preset, environment, workspacePath, base, business, businessFile })
   const composeEnv = { DSH_IMAGE_TAG: image.image_id, DSH_RUNTIME_UID: String(user.uid), DSH_RUNTIME_GID: String(user.gid),
-    DSH_ADAPTER_HOST: adapter, DSH_HOME_HOST: home, DSH_SITES_CONFIG_HOST: sitesConfig(repo), DSH_WEB_ADAPTER_HOST: webAdapter,
+    DSH_ADAPTER_HOST: adapter, DSH_HOME_HOST: home, DSH_WEB_ADAPTER_HOST: webAdapter,
     DSH_MODEL_RUNTIME_HOST: join(plugin, 'model-runtime.js'), DSH_MODEL_PATCH_HOST: join(directory, 'model.patch.yml'),
     DSH_EVALUATION_WAIT_HOST: join(plugin, 'evaluation-wait.mjs'), DSH_EVAL_TARGET_PRESET: preset, DSH_WORKSPACE_PATH: workspacePath,
     DSH_EVALUATION_PATCH: contract.evaluation_patch, DSH_WEB_PROFILE_MANIFEST_HOST: profiles.profile,
@@ -707,7 +705,8 @@ function ownedCleanupResources(repo: string, name: string, project: string, mani
 }
 
 async function cleanup(repo: string, registry: InstanceRegistry, name: string, directory: string, expected: string | undefined, remove: boolean, queued = false) {
-  const release = await acquireManagedInstanceLock(queued ? startupPolicy.evaluationQueueSeconds * 1000 : 120_000, new AbortController().signal)
+  const release = await acquireManagedInstanceMutationLock(repo, directory,
+    queued ? startupPolicy.evaluationQueueSeconds * 1000 : 120_000, new AbortController().signal)
   try {
     if (queued) startupStage(true, 'prepare')
     const manifest = readManifest(registry, directory)

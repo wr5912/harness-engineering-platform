@@ -24,7 +24,6 @@ function fixture(t, { versioned = false } = {}) {
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const workspaceRoot = join(root, 'workspace with spaces')
   const { program, data, home } = initializeTestWorkspace(workspaceRoot, { split: true })
-  const installation = versioned ? undefined : useInstallationFixtureIdentity(workspaceRoot)
   const bin = join(root, 'tool bin'), cwd = join(root, 'unrelated cwd'), profile = join(home, 'profiles/harness-platform')
   const plugin = join(program, 'packages/tooling/hep-deploy/platform-support/plugin'), templates = join(program, 'packages/tooling/hep-deploy/platform-support/profile')
   const overlay = join(profile, 'harness-platform.patch.yml'), pnpmTrace = join(root, 'pnpm.jsonl'), npmTrace = join(root, 'npm.jsonl')
@@ -38,6 +37,7 @@ function fixture(t, { versioned = false } = {}) {
     write(join(templates, name), readFileSync(join(source, 'packages/tooling/hep-deploy/platform-support/profile', name)))
   }
   putJson(descriptor, workspace)
+  const installation = versioned ? undefined : useInstallationFixtureIdentity(workspaceRoot)
   putJson(join(data, 'config/sites.json'), { platform: '/hep/', assistant: '/assistant/' })
   putJson(join(data, 'config/assistant-workspace.json'), { workspaceRoot: '../manager-workspace', defaultRepositoryId: 'manager-workspace' })
   const { cli_version: version, package_manager: manager } = json(join(program, lockFile))

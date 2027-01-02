@@ -3,6 +3,11 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { processBirth } from '../../host/hep-context/contracts/platform-entry.ts'
 import type { PlatformServiceState } from './platform-service-state.mts'
 
+export const foregroundReadyTimeoutMs = 10 * 60_000
+export const platformStartPreflightTimeoutMs = 60_000
+export const defaultReadyTimeoutMs = 60_000
+export const readyTimeoutExitCode = 124
+
 export function remainingReadyTime(deadline: number, max = 1000): number {
   return Math.max(0, Math.min(max, Math.ceil(deadline - performance.now())))
 }
@@ -56,26 +61,30 @@ export async function platformHealthEndpointsMissing(url: string): Promise<boole
   return missing.every(Boolean)
 }
 
-export async function waitForPlatformModules(url: string, checkProcess: () => void, timeoutMs = 30_000): Promise<void> {
+async function probeModules(endpoint: URL, timeoutMs: number) {
+  const response = await fetch(endpoint, {
+    redirect: 'manual', headers: { connection: 'close' }, signal: AbortSignal.timeout(timeoutMs),
+  }).catch(() => undefined)
+  if (response?.status !== 200) {
+    await response?.body?.cancel().catch(() => {})
+    return { status: response?.status, ready: false }
+  }
+  const body = await response.json().catch(() => undefined)
+  return { status: 200, ready: body?.ready === true }
+}
+
+export async function waitForPlatformModules(url: string, checkProcess: () => void | false, timeoutMs = 30_000): Promise<void> {
   const endpoint = new URL('readyz', url)
   const deadline = performance.now() + timeoutMs
-  const remaining = (max: number) => Math.max(0, Math.min(max, Math.ceil(deadline - performance.now())))
   let status: number | undefined
-  let requestTimeout
-  while ((requestTimeout = remaining(1500)) > 0) {
-    checkProcess()
-    const response = await fetch(endpoint, {
-      redirect: 'manual', headers: { connection: 'close' }, signal: AbortSignal.timeout(requestTimeout),
-    }).catch(() => undefined)
-    if (response) status = response.status
-    if (response?.status === 200) {
-      const body = await response.json().catch(() => undefined)
-      if (body?.ready === true) {
-        checkProcess()
-        return
-      }
-    } else await response?.body?.cancel().catch(() => {})
-    await new Promise(resolve => setTimeout(resolve, remaining(100)))
+  let remaining: number
+  while ((remaining = remainingReadyTime(deadline, 1500)) > 0) {
+    if (checkProcess() !== false) {
+      const probe = await probeModules(endpoint, remaining)
+      status = probe.status ?? status
+      if (probe.ready && checkProcess() !== false) return
+    }
+    await delay(remainingReadyTime(deadline, 100))
   }
   throw new Error(`平台模块未就绪${status ? `（HTTP ${status}）` : ''}`)
 }
@@ -110,7 +119,7 @@ export function startupDiagnostic(log: string, offset = 0): string {
   }
 }
 
-export class ReadyTimeoutError extends Error { code = 'ETIMEDOUT'; exitCode = 124 }
+export class ReadyTimeoutError extends Error { code = 'ETIMEDOUT'; exitCode = readyTimeoutExitCode }
 
 export async function existingHttpPhase(state: PlatformServiceState, timeoutMs: number | undefined, systemd: boolean,
   ownsListener: () => boolean): Promise<'running' | 'initializing'> {
@@ -171,7 +180,7 @@ export function preflightSummary(output: string, dataRoot: string, programRoot: 
 }
 export async function waitForDirectHttp(state: PlatformServiceState, explicitTimeout: number | undefined, foreground: boolean,
   ownsListener: () => boolean, checkProcess: () => Promise<void>, logOffset: number, defaultTimeout: number) {
-  const timeout = explicitTimeout ?? (foreground ? 10 * 60_000 : defaultTimeout)
+  const timeout = explicitTimeout ?? (foreground ? foregroundReadyTimeoutMs : defaultTimeout)
   console.log(`平台启动中：${state.publicUrl ?? state.url}\nPID：${state.pid}\n日志：${state.log}`)
   const phase = await waitForPlatformHttp({
     url: state.url, timeout, full: explicitTimeout !== undefined, ownsListener,

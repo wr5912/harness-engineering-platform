@@ -108,11 +108,14 @@ if (existsSync(source)) { mkdirSync(dirname(branding.pathname), {recursive:true}
   const advice = 'export const label = "固定离线报告"'
   const specifier = '@hep-extension/report-advice'
   const moduleSource = new URL('../../../host/hep-assets/contracts/business-module.ts', import.meta.url).href
-  const binding = { source: 'business:sample-agent', package: 'dsh/managed/report', export: './advice',
+  const businessAgent = join(f.root, 'manager-workspace/business-agents/agents/sample-agent')
+  const packagePath = 'dsh-home/profiles/web/harness-bundle/plugins/report'
+  const binding = { source: 'business:sample-agent', package: packagePath, export: './advice',
     sha256: createHash('sha256').update(advice).digest('hex') }
-  f.write(join(f.root, 'manager-workspace/business-agents/agents/sample-agent/dsh/managed/report/package.json'),
+  f.write(join(businessAgent, 'harness.yaml'), "schema_version: '3.0'\nagent: {id: sample-agent}\nloadable_assets: {home: dsh-home, profile: web, preset_id: sample-agent}\n")
+  f.write(join(businessAgent, packagePath, 'package.json'),
     JSON.stringify({ exports: { './advice': './advice.mjs' } }))
-  f.write(join(f.root, 'manager-workspace/business-agents/agents/sample-agent/dsh/managed/report/advice.mjs'), advice)
+  f.write(join(businessAgent, packagePath, 'advice.mjs'), advice)
   f.write(join(f.data, 'workspace.json'), JSON.stringify({ extensions: [
     { id: 'fixture-extension', path: 'mcp', imports: { [specifier]: binding } },
   ] }))

@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { isSubpath, run } from './fsutil.mts'
+import { requireInstalledPlatformGeneration } from '../../host/hep-context/contracts/installed-workspace-identity.ts'
 import { readManifest, sha256File } from './manifest.mts'
 import { workspaceInstallDataPath, workspaceTargets } from './workspace.mts'
 import { managerTasksRelativePath } from '../../host/hep-context/contracts/manager-task-files.ts'
@@ -12,8 +13,9 @@ import { bundlePaths } from './bundle-layout.mts'
 import { workspaceIdentity } from '../../host/hep-context/contracts/workspace.ts'
 import { verifyFrozenLfxSources } from '../../host/hep-mcp/contracts/lfx-frozen-assets.ts'
 import { createWorkspaceOperation, workspaceLocalPath } from '../../host/hep-context/contracts/paths.ts'
-import { requireLayoutIdentity } from '../../host/hep-context/contracts/directory-layout.ts'
+import { contract, requireLayoutIdentity } from '../../host/hep-context/contracts/directory-layout.ts'
 import { restoreTemporaryState, withCommandArchiveExclusions } from '../../host/hep-context/contracts/temporary-gc.ts'
+import { installationHome } from '../../runtime/hep-business-runtime/adapter/install-location.mts'
 
 export interface InstallationLocation {
   prefix: string
@@ -31,6 +33,32 @@ export interface ArchiveFile {
 }
 
 export const containedBy = (parent: string, path: string) => path === parent || isSubpath(parent, path)
+
+export type DirectoryStamp = { device: number; inode: number; mode: number }
+
+export function stampDirectory(path: string) {
+  const entry = lstatSync(path, { throwIfNoEntry: false })
+  if (!entry) return
+  if (!entry.isDirectory() || realpathSync(path) !== path || process.geteuid && entry.uid !== process.geteuid()) {
+    throw new Error(`安装事务目录须为当前账户拥有的实体目录：${path}`)
+  }
+  return { device: entry.dev, inode: entry.ino, mode: entry.mode & 0o777 }
+}
+
+export function sameDirectory(left?: DirectoryStamp, right?: DirectoryStamp) {
+  return Boolean(left && right && left.device === right.device && left.inode === right.inode)
+}
+
+export function installationWorkspaceRoot(location: InstallationLocation, layoutVersion: number) {
+  const [root] = location.roots
+  if (location.roots.length !== 1 || root?.id !== 'workspace' || root.path !== resolve(root.path) || containedBy(root.path, installationHome())
+    || location.prefix !== join(root.path, bundlePaths.program) || location.home !== join(root.path, bundlePaths.managerHome)
+    || layoutVersion !== contract.splitWorkspace.version
+    || location.dataRoot !== join(root.path, workspaceInstallDataPath(layoutVersion))) {
+    throw new Error('待恢复操作的平台安装路径无效')
+  }
+  return root.path
+}
 
 export function installationRoots(prefix: string, dataRoot: string, workspace?: string): InstallationLocation['roots'] {
   return workspace ? [{ id: 'workspace', path: workspace }] : [{ id: 'program', path: prefix }, { id: 'data', path: dataRoot }]
@@ -174,13 +202,14 @@ function verifyStagedRoots(location: InstallationLocation, pending: RestoreRoot[
   if (declared?.root !== workspace) throw new Error('备份归档的安装根与安装清单不符')
   if (workspace) {
     requireLayoutIdentity(workspace)
+    requireInstalledPlatformGeneration(prefix, data)
   }
   if (workspaceIdentity(data).id !== location.workspaceId) throw new Error('备份数据根工作区身份与清单不符')
   verifyFrozenLfxSources(data)
   return workspace
 }
 
-function sameDirectory(left: Stats | undefined, right: Stats | undefined) {
+function sameRestoreDirectory(left: Stats | undefined, right: Stats | undefined) {
   return left?.ino === right?.ino && left?.dev === right?.dev && left?.isDirectory() === right?.isDirectory()
 }
 
@@ -193,7 +222,7 @@ function physicalRestoreParent(target: string) {
 function publishRestoreRoot(item: RestoreRoot) {
   physicalRestoreParent(item.target)
   const current = emptyRestoreTarget(item.target)
-  if (!sameDirectory(current, item.previous) || current?.mode !== item.previous?.mode) {
+  if (!sameRestoreDirectory(current, item.previous) || current?.mode !== item.previous?.mode) {
     throw new Error(`恢复期间目标目录已变化：${item.target}`)
   }
   const publication = lstatSync(item.staged)
@@ -208,7 +237,7 @@ function publishRestoreRoot(item: RestoreRoot) {
 
 function rollBackRestoreRoot(item: RestoreRoot) {
   if (item.published) {
-    if (!sameDirectory(lstatSync(item.target, { throwIfNoEntry: false }), item.published)) {
+    if (!sameRestoreDirectory(lstatSync(item.target, { throwIfNoEntry: false }), item.published)) {
       throw new Error('已发放目录已变化')
     }
     renameSync(item.target, item.staged)

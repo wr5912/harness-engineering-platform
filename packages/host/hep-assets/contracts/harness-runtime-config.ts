@@ -35,29 +35,51 @@ export function readHarnessDeclaration(text: string): Record<string, any> {
   return object(load(text))
 }
 
-export function nativeHarnessBundle(profile: unknown, home: unknown = 'dsh'): string {
+export function nativeHarnessBundle(profile: unknown, home: unknown = 'dsh-home'): string {
   if (profile !== 'web' && profile !== 'sdk') throw Error('原生 DSH HOME Profile 必须是 web 或 sdk')
-  if (home !== 'dsh' && home !== 'dsh-home') throw Error('原生 DSH HOME 路径无效')
+  if (home !== 'dsh-home') throw Error('原生 DSH HOME 应使用 dsh-home')
   return `${home}/profiles/${profile}/harness-bundle`
 }
 
 export function nativeHarnessHome(version: unknown) {
-  if (version === '2.0') return 'dsh'
   if (version === '3.0') return 'dsh-home'
 }
 
-export function businessPluginDirectory(candidate: string): string {
-  let text: string
-  try { text = readFileSync(join(candidate, 'harness.yaml'), 'utf8') }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'dsh/managed'
-    throw error
+/** 检查实际装载的业务目录。Profile 的原生依赖由锁定的 DSH 安装解析。 */
+export function runtimeDependencyRoots(schemaVersion: unknown, profile: unknown, project?: string): string[] {
+  const home = nativeHarnessHome(schemaVersion)
+  if (!home) throw Error('依赖检查要求使用 dsh-home 的 Harness v3')
+  const roots = [nativeHarnessBundle(profile, home), `${home}/skills`, `${home}/references`]
+  if (project && !roots.some(root => project === root || project.startsWith(root + '/'))) roots.push(project)
+  return roots
+}
+
+export function businessPluginDirectory(candidate: string, read?: (path: string) => Buffer | undefined): string {
+  const declaration = read ? read('harness.yaml')?.toString('utf8') : readFileSync(join(candidate, 'harness.yaml'), 'utf8')
+  if (declaration === undefined) throw new Error('检查快照缺少 Harness 声明')
+  const harness = readHarnessDeclaration(declaration)
+  if (!nativeHarnessHome(harness.schema_version) || harness.loadable_assets?.home !== 'dsh-home') throw Error('业务插件要求使用 dsh-home 的 Harness v3')
+  return `${nativeHarnessBundle(harness.loadable_assets.profile, harness.loadable_assets.home)}/plugins`
+}
+
+export function requiredBusinessPlugin(manifest: Record<string, unknown>, file: string) {
+  if (!Object.hasOwn(manifest, 'hep')) return true
+  const options = manifest.hep
+  if (!options || typeof options !== 'object' || Array.isArray(options)) throw new Error(`插件 ${file} 的 hep 配置须为对象`)
+  const required = Object.hasOwn(options, 'required') ? (options as Record<string, unknown>).required : true
+  if (typeof required !== 'boolean') throw new Error(`插件 ${file} 的 hep.required 须为布尔值`)
+  return required
+}
+
+function readHarnessModelBindings(input: unknown, main: string) {
+  const bindings = object(input)
+  if (Object.keys(bindings).some(key => !['main', 'presets'].includes(key))) throw new Error('model_bindings 只支持 main 与 presets')
+  const presets: Record<string, HarnessModelSelection> = {}
+  for (const [id, value] of Object.entries(bindings.presets === undefined ? {} : object(bindings.presets))) {
+    if (!ID.test(id) || id === main) throw new Error('子 Preset 绑定 ID 无效，主模型只在 main 维护')
+    presets[id] = model(value)
   }
-  const harness = load(text) as Record<string, any> | undefined
-  if (harness?.schema_version === '2.0' || harness?.schema_version === '3.0') {
-    return `${nativeHarnessBundle(harness.loadable_assets?.profile, harness.loadable_assets?.home)}/plugins`
-  }
-  return 'dsh/managed'
+  return { main: model(bindings.main), presets }
 }
 
 export function parseHarnessRuntime(text: string): HarnessRuntime | undefined {
@@ -65,20 +87,14 @@ export function parseHarnessRuntime(text: string): HarnessRuntime | undefined {
   if (harness.model_bindings === undefined && harness.project_workspace === undefined && harness.role_instructions === undefined) return undefined
   const assets = object(harness.loadable_assets), main = assets.preset_id
   if (typeof main !== 'string' || !ID.test(main)) throw new Error('Harness 主 Preset ID 无效')
-  const native = harness.schema_version === '2.0' || harness.schema_version === '3.0'
-  const presetsRoot = native ? `${nativeHarnessBundle(assets.profile, assets.home)}/presets` : 'dsh/presets'
+  const presetsRoot = `${nativeHarnessBundle(assets.profile, assets.home)}/presets`
   const runtime: HarnessRuntime = { harness_sha256: sha256(text), main_preset: main,
     preset_files: { [main]: path(`${presetsRoot}/${assets.preset_file ?? `${main}/agent.cordis.yml`}`) }, role_instructions: {} }
   if (harness.model_bindings !== undefined) {
-    const bindings = object(harness.model_bindings)
-    if (Object.keys(bindings).some(key => !['main', 'presets'].includes(key))) throw new Error('model_bindings 只支持 main 与 presets')
-    const presets: Record<string, HarnessModelSelection> = {}
-    for (const [id, value] of Object.entries(bindings.presets === undefined ? {} : object(bindings.presets))) {
-      if (!ID.test(id) || id === main) throw new Error('子 Preset 绑定 ID 无效，主模型只在 main 维护')
-      presets[id] = model(value)
+    runtime.model_bindings = readHarnessModelBindings(harness.model_bindings, main)
+    for (const id of Object.keys(runtime.model_bindings.presets)) {
       runtime.preset_files[id] = `${presetsRoot}/${id}/agent.cordis.yml`
     }
-    runtime.model_bindings = { main: model(bindings.main), presets }
   }
   if (harness.project_workspace !== undefined) {
     const workspace = object(harness.project_workspace)

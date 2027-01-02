@@ -4,17 +4,18 @@ import { createRequire } from 'node:module'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { BUSINESS_RUNTIME_STATE_DIRECTORY, BUSINESS_TRANSPORT_HEADER, BUSINESS_TRANSPORT_VERSION, isUnrestrictedBusinessAccess, type BusinessAccessProtocol, type BusinessGatewayConfig, type BusinessGatewayInstance, type InstanceProviderBindings, type OperationRule } from '../../../host/hep-business-control/contracts/contract.ts'
-import { gatewayHttps, gatewayInstanceAccessUrl, validAccessProtocol } from '../../../host/hep-business-control/contracts/gateway-https.ts'
+import { gatewayHttps, gatewayInstanceAccessUrl, instanceAccessProtocol } from '../../../host/hep-business-control/contracts/gateway-https.ts'
 import { createBusinessRuntimePatch } from '../contracts/boot.ts'
-import { businessProviderBindingDigest } from '../../../host/hep-business-control/contracts/configuration.ts'
+import { businessProviderBindingDigest, validateCoordinatorOrigin } from '../../../host/hep-business-control/contracts/configuration.ts'
 import { platformGroupUrl } from '../../../host/hep-mcp/contracts/platform-links.ts'
 import { businessGatewayEntry, effectiveBusinessAccess } from '@harness-engineering-platform/hep-instances/business-access'
 import { platformEntryProjectionPath, preparePlatformEntryProjection } from '../../../host/hep-context/contracts/platform-entry.ts'
 import { resolveBusinessInstance } from '../../../host/hep-instances/contracts/business-instance.ts'
 import { preflightGatewayRegistration, updateGatewayRegistration } from '@harness-engineering-platform/hep-instances/gateway-registration'
 import { postgresInstanceRegistry, readInstanceRegistration } from '../../../host/hep-persistence-postgres/contracts/instance-registration.ts'
-import { defaultProgramRoot, platformServiceRoot } from '../../../host/hep-context/contracts/paths.ts'
+import { defaultProgramRoot, managedWebBasePathEnv, platformServiceRoot } from '../../../host/hep-context/contracts/paths.ts'
 import { writeMigrationFile } from '../../../host/hep-context/contracts/migration-file.ts'
+import { withProfileLock } from '../../../host/hep-context/contracts/profile-files.ts'
 import { bindPlatformGroupConnection, COMPOSITION_SERVICE_ID, isPlatformGroupReference, isPublishedCompositionGroup, isReservedCompositionToolName } from '../../../host/hep-mcp/contracts/connections.ts'
 import { createCompositionReader, publishedCompositionReadBinding } from '../../../host/hep-mcp/contracts/composition-catalog.ts'
 import { workspaceConfigPath } from '../../../host/hep-context/contracts/workspace.ts'
@@ -86,12 +87,11 @@ export function initializeBusinessWebProfile(assetRoot: string, settings: string
 }
 
 /** 实际启动时准备私有挂载；只处理 Runtime 直接读取的配置，不改动 Harness 或其他数据。 */
-export function prepareRuntimeConfiguration(assetRoot: string, sitesFile: string, uid: number, gid: number, business: boolean) {
+export function prepareRuntimeConfiguration(assetRoot: string, uid: number, gid: number) {
   const projection = mcpRuntimeCatalogPath(assetRoot)
-  if (business) preparePlatformEntryProjection(assetRoot)
-  const projected = existsSync(projection)
-  const directories = business ? [join(assetRoot, 'config'), ...(projected ? [dirname(projection)] : [])].filter(existsSync) : []
-  const files = [sitesFile, ...(business ? [join(assetRoot, 'config/business-access.json'), ...(projected ? [projection] : [])].filter(existsSync) : [])]
+  preparePlatformEntryProjection(assetRoot)
+  const files = [join(assetRoot, 'config/business-access.json'), projection].filter(existsSync)
+  const directories = [join(assetRoot, 'config'), ...(files.includes(projection) ? [dirname(projection)] : [])].filter(existsSync)
   for (const path of [...directories, ...new Set(files)]) {
     try {
       if (process.geteuid?.() === 0) chownSync(path, uid, gid)
@@ -106,17 +106,22 @@ export function prepareRuntimeConfiguration(assetRoot: string, sitesFile: string
 }
 
 /** 显式重载时只同步来源的连接列表，不覆盖其他原生运行设置。 */
-export function syncSourceMcp(assetRoot: string, settings: string, seed: string, apply = false, expectedDigest?: string) {
+export function syncSourceMcp({ asset_root: assetRoot, native_home }: Record<string, any>, settings: string,
+  expected?: { before_digest: string; after_digest: string }) {
+  const seed = native_home?.profile_seed
+  if (typeof assetRoot !== 'string' || typeof seed !== 'string') throw new Error('当前业务来源缺少原生 Web Profile 配置')
   for (const file of [settings, seed]) {
-    const state = lstatSync(file)
-    if (!state.isFile() || state.isSymbolicLink()) throw new Error('MCP 设置必须是普通文件')
+    const state = lstatSync(file, { throwIfNoEntry: false })
+    if (!state?.isFile() || state.isSymbolicLink()) throw new Error('原生 MCP 设置与来源必须是普通文件')
   }
   const original = readFileSync(settings, 'utf8')
   const digest = (text: string) => `sha256:${createHash('sha256').update(text).digest('hex')}`
   const beforeDigest = digest(original)
-  if (expectedDigest && expectedDigest !== beforeDigest) throw new Error('MCP 运行设置已变化，请重新预览重载')
+  if (expected && expected.before_digest !== beforeDigest) throw new Error('MCP 运行设置已变化，请重新预览重载')
   const readManager = (text: string) => {
-    const rows = yaml.load(text, { schema: patchSchema })
+    let rows: unknown
+    try { rows = yaml.load(text, { schema: patchSchema }) }
+    catch { throw new Error('原生 Web Profile 的 MCP 配置无法解析') }
     if (!Array.isArray(rows)) throw new Error('MCP 配置种子无效')
     const managers = rows.flatMap(item => [item, ...(item?.insert ?? [])])
       .filter(item => item?.id === 'mcp-session-manager' || typeof item?.name === 'string' && /(?:^|\/)mcp-manager\/index\.(?:mjs|js|ts)$/.test(item.name))
@@ -130,17 +135,21 @@ export function syncSourceMcp(assetRoot: string, settings: string, seed: string,
   const changed = JSON.stringify(current.manager.config.servers) !== JSON.stringify(desired.manager.config.servers)
   current.manager.config.servers = desired.manager.config.servers
   const content = changed ? yaml.dump(current.rows, { schema: patchSchema, lineWidth: -1 }) : original
-  if (apply && changed) {
-    const state = lstatSync(settings)
-    const owner = process.geteuid?.() === 0 ? { uid: state.uid, gid: state.gid } : undefined
-    writeMigrationFile(assetRoot, settings, content, { mode: state.mode & 0o777, deferCollection: true }, false, target => {
-      const current = lstatSync(target)
-      if (!current.isFile() || current.dev !== state.dev || current.ino !== state.ino || readFileSync(target, 'utf8') !== original) {
-        throw new Error('MCP 运行设置已变化，请重新预览重载')
-      }
-    }, owner)
+  const afterDigest = digest(content)
+  if (expected && expected.after_digest !== afterDigest) throw new Error('MCP 来源配置已变化，请重新预览重载')
+  if (expected && changed) {
+    withProfileLock(dirname(settings), ownsLock => {
+      const state = lstatSync(settings)
+      const owner = process.geteuid?.() === 0 ? { uid: state.uid, gid: state.gid } : undefined
+      writeMigrationFile(assetRoot, settings, content, { mode: state.mode & 0o777, deferCollection: true }, false, target => {
+        const current = lstatSync(target)
+        if (!ownsLock() || !current.isFile() || current.dev !== state.dev || current.ino !== state.ino || readFileSync(target, 'utf8') !== original) {
+          throw new Error('MCP 运行设置已变化，请重新预览重载')
+        }
+      }, owner)
+    })
   }
-  return { changed, applied: apply, before_digest: beforeDigest, after_digest: digest(content), previous_server_ids: previousIds,
+  return { changed, applied: Boolean(expected), before_digest: beforeDigest, after_digest: afterDigest, previous_server_ids: previousIds,
     server_ids: desired.manager.config.servers.map((server: any) => server.id) }
 }
 
@@ -217,13 +226,13 @@ export function businessSourceDigest({ optionalManaged, ...paths }: BusinessSour
 
 /** 启动配置只定位程序、事实源和受信通道，不复制授权规则或连接清单。 */
 export function readBusinessLaunchConfig(file: string, target?: BusinessTarget): BusinessLaunchConfig {
-  const saved = effectiveBusinessAccess(dirname(dirname(file)), JSON.parse(readFileSync(file, 'utf8'))) as BusinessLaunchConfig & { gateway?: { publicOrigin?: string; sharedSecretFile?: string } }
+  const saved = effectiveBusinessAccess(dirname(dirname(file)), JSON.parse(readFileSync(file, 'utf8'))) as BusinessLaunchConfig & { gateway?: Partial<BusinessGatewayConfig> }
   // 平台以业务访问配置作为唯一可编辑来源；历史独立 launch 文件仍可用于既有实例。
   const assetRoot = dirname(dirname(file)), secretFile = saved.gateway?.sharedSecretFile
   const config: BusinessLaunchConfig = saved.gateway ? {
     assetRoot,
     sharedSecretFile: typeof secretFile === 'string' && !isAbsolute(secretFile) ? resolve(assetRoot, secretFile) : secretFile!,
-    coordinatorOrigin: saved.gateway.publicOrigin!, pluginRoot: join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin'),
+    coordinatorOrigin: saved.gateway.coordinatorOrigin ?? saved.gateway.publicOrigin!, pluginRoot: join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin'),
   } : saved
   for (const key of ['assetRoot'] as const) {
     const path = config[key]
@@ -236,9 +245,7 @@ export function readBusinessLaunchConfig(file: string, target?: BusinessTarget):
   const unrestricted = isUnrestrictedBusinessAccess(modes)
   if (!access.enabled && (!unrestricted || modes.accessMode !== 'anonymous')) throw new Error('业务访问配置尚未启用')
   if (!unrestricted) validateSigningKey(config)
-  const origin = new URL(config.coordinatorOrigin)
-  if (!['http:', 'https:'].includes(origin.protocol) || origin.username || origin.password || origin.pathname !== '/' || origin.search || origin.hash) throw new Error('协调器必须使用不含路径和凭据的 HTTP 来源地址')
-  if (['127.0.0.1', 'localhost', '[::1]'].includes(origin.hostname)) throw new Error('bridge 容器不能使用宿主回环地址访问协调器；请配置可达宿主地址')
+  validateCoordinatorOrigin(config.coordinatorOrigin)
   const pluginRoot = config.pluginRoot ?? join(programRoot, 'packages/tooling/hep-deploy/platform-support/plugin')
   if (!isAbsolute(pluginRoot) || !existsSync(pluginRoot) || !statSync(pluginRoot).isDirectory() || realpathSync(pluginRoot) !== pluginRoot) throw new Error('业务插件根路径无效')
   const fixed = verifiedRuntimeBundleRoot(config.assetRoot, target?.runtimeBundle)
@@ -297,11 +304,7 @@ function assertLaunchMode(previous: string | undefined, desired: string | undefi
 }
 
 function launchAccessProtocol(gateway?: Partial<BusinessGatewayConfig>, selected?: BusinessGatewayInstance, target?: Partial<BusinessTarget>) {
-  const saved = (selected || target?.startupModes) ? selected?.accessProtocol ?? target?.startupModes?.access_protocol ?? 'http' : undefined
-  const protocol = saved ?? target?.accessProtocol ?? 'http'
-  if (!validAccessProtocol(protocol) || target?.accessProtocol && protocol !== target.accessProtocol) {
-    throw new Error('既有业务实例不能切换访问协议')
-  }
+  const protocol = instanceAccessProtocol(selected, target?.startupModes, target?.accessProtocol)
   if (protocol === 'https-only' && !gatewayHttps(gateway?.https)) throw new Error('业务网关未配置固定 IP 和 HTTPS 签发方式')
   return protocol
 }
@@ -329,7 +332,7 @@ function businessLaunchModes(access: any, target?: Partial<BusinessTarget>) {
 
 function readRuntimeBusinessAccess(assetRoot: string) {
   const config = JSON.parse(readFileSync(join(assetRoot, 'config/business-access.json'), 'utf8'))
-  return postgresInstanceRegistry(defaultProgramRoot()) ? effectiveBusinessAccess(assetRoot, config) : config
+  return effectiveBusinessAccess(assetRoot, config, { recoverInstances: postgresInstanceRegistry(defaultProgramRoot()) })
 }
 
 /** 只修改受控启动文件中的提供方绑定、运行代次和启动认证挂载。 */
@@ -418,8 +421,8 @@ function nativeReadGroup(catalog: NonNullable<ReturnType<typeof readMcpRuntimeCa
   })
 }
 
-export function sdkNativeMcpGroupIds(assetRoot: string, managed: string): string[] {
-  const config = readManager(join(managed, 'web-profile.seed.patch.yml'))?.config
+export function sdkNativeMcpGroupIds(assetRoot: string, profileSeed: string | undefined): string[] {
+  const config = readManager(profileSeed)?.config
   if (config === undefined) return []
   const ids = sdkNativeMcpGroupDeclarations(config)
   if (!ids.length) return []
@@ -552,9 +555,8 @@ function prepareBusinessNetwork(compose: any, service: any, input: BusinessRende
   // CLI 禁止 wildcard；受管 WebServer 只在本实例 bridge 内监听全部接口。
   command[host + 1] = '127.0.0.1'
   command.splice(tail, 0, '--patch', containerPatch)
-  service.environment.push(`HARNESS_ASSET_ROOT=${containerAssets}`)
-  service.environment.push(`HARNESS_BUSINESS_AGENT_ID=${input.agentId}`)
-  service.environment.push(`HARNESS_BUSINESS_INSTANCE_ID=${input.name}`)
+  service.environment = service.environment.filter((value: string) => !value.startsWith(managedWebBasePathEnv + '='))
+  service.environment.push(`HARNESS_ASSET_ROOT=${containerAssets}`, `${managedWebBasePathEnv}=${businessBasePath}`)
 }
 
 function mountBusinessRuntime(service: any, config: BusinessLaunchConfig, input: BusinessRenderInput,
@@ -573,7 +575,7 @@ function mountBusinessRuntime(service: any, config: BusinessLaunchConfig, input:
   }) : undefined
   // 管理面完整配置留在宿主，容器只读取已准备的运行投影。
   const configMounts = scoped || existsSync(managementMcpFile)
-    ? ['business-access.json', 'sites.json'].filter(name => existsSync(join(configDirectory, name))).map(name => ({
+    ? ['business-access.json', ...(scoped ? [] : ['sites.json'])].filter(name => existsSync(join(configDirectory, name))).map(name => ({
       type: 'bind', source: join(configDirectory, name), target: `${containerAssets}/config/${name}`, read_only: true,
     }))
     : [{ type: 'bind', source: configDirectory, target: `${containerAssets}/config`, read_only: true }]
@@ -613,9 +615,9 @@ function projectBusinessMcpLinks(assetRoot: string, value: any): any {
 }
 
 function businessWebUrl(config: BusinessLaunchConfig, input: BusinessRenderInput, gateway: Partial<BusinessGatewayConfig> | undefined,
-  protocol: BusinessAccessProtocol, basePath: string) {
-  if (protocol === 'http') return new URL(basePath, config.coordinatorOrigin).href
-  return gatewayInstanceAccessUrl({ ...gateway, publicOrigin: config.coordinatorOrigin },
+  protocol: BusinessAccessProtocol) {
+  if (gateway?.coordinatorOrigin && !gateway.publicOrigin) throw new Error('业务网关缺少浏览器公开来源')
+  return gatewayInstanceAccessUrl({ publicOrigin: gateway?.publicOrigin ?? config.coordinatorOrigin, https: gateway?.https },
     { agentId: input.agentId, instanceId: input.name, accessProtocol: protocol })
 }
 
@@ -670,7 +672,7 @@ export function renderBusinessInstance(config: BusinessLaunchConfig, input: Busi
   const patch = [
     { id: 'webserver', config: { host: '0.0.0.0', port: input.port, compression: 'gzip', compressionLevel: 1, compressionThresholdBytes: 1024 } },
     ...connectionPatches,
-    { id: 'web-runtime', config: { publicUrl: businessWebUrl(config, input, access.gateway, modes.accessProtocol, businessBasePath) } },
+    { id: 'web-runtime', config: { publicUrl: businessWebUrl(config, input, access.gateway, modes.accessProtocol) } },
     ...(manager ? [{ id: manager.id, disabled: true }] : []),
     ...createBusinessRuntimePatch(runtimeConfig, `${containerPlugin}/${runtimeEntry}`,
       needsCompatibilityManager ? `${containerPlugin}/business/mcp-manager.js` : undefined, managerConfig),
@@ -721,7 +723,7 @@ const businessStartupErrors = new Set([
 ])
 
 export function businessStartupFailure(error: unknown, command?: string) {
-  if (error instanceof Error && (businessStartupErrors.has(error.message) || command === '--prepare-mounts' || command === '--prepare-managed')) return error.message
+  if (error instanceof Error && (businessStartupErrors.has(error.message) || command === '--prepare-managed')) return error.message
   if (command === '--entry' || command === '--check-entry') return '业务网页入口配置或实例登记读取失败，请核对当前数据工作区与网关登记'
   return '业务启动配置或来源文件解析失败'
 }
@@ -733,20 +735,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       console.log(JSON.stringify(prepareManagedMount(candidate, resolve(process.argv[3]!), dryRun === true, sourceRef, sourcePath)))
       process.exit(0)
     }
-    if (process.argv[2] === '--prepare-mounts') {
-      const input = JSON.parse(readFileSync(0, 'utf8'))
-      console.log(JSON.stringify(prepareRuntimeConfiguration(resolve(process.argv[3]!), input.sitesFile, input.uid, input.gid, input.business)))
-      process.exit(0)
-    }
     if (process.argv[2] === '--initialize-web-profile') {
       const input = JSON.parse(readFileSync(0, 'utf8'))
       initializeBusinessWebProfile(input.assetRoot, input.settings, input.profileManifest, input.uid, input.gid, input.seed)
       console.log('{}')
-      process.exit(0)
-    }
-    if (process.argv[2] === '--sync-source-mcp') {
-      const input = JSON.parse(readFileSync(0, 'utf8'))
-      console.log(JSON.stringify(syncSourceMcp(input.assetRoot, input.settings, input.seed, input.apply === true, input.expected_digest)))
       process.exit(0)
     }
     if (process.argv[2] === '--capabilities') {

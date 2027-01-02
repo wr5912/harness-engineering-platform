@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { hasPlatformInstallation, requireInstalledPlatformGeneration } from '../../../host/hep-context/contracts/installed-workspace-identity.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { accessSync, appendFileSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
@@ -11,44 +12,22 @@ import { allocatePublicationScratch, ensurePublicationParent, writeMigrationFile
 import { newPlatformAccountFile, readPlatformAccountFile } from '../../../host/hep-context/contracts/platform-account-store.ts'
 import { defaultBusinessAccess } from '../../../host/hep-business-control/contracts/configuration.ts'
 import { businessRepositoryReceipt, prepareBusinessCheckout, previewBusinessRepository, publishBusinessCheckouts,
-  type BusinessRepositoryPlan, type BusinessRepositoryRequest, type PreparedBusinessCheckout } from '../../../host/hep-assets/contracts/business-repository.ts'
+  type BusinessRepositoryPlan, type PreparedBusinessCheckout } from '../../../host/hep-assets/contracts/business-repository.ts'
 import { businessPluginRepositoryId } from '../../../host/hep-context/contracts/business-plugin-source.ts'
 import { verifyBusinessCheckout } from './business-repository.ts'
+import { dataRepositoryUrl, readBootstrapRepositoryDraft, type BootstrapRepositories } from './repository-draft.ts'
 import { prepareSourceBootstrapServicePath, sourceBootstrapSeed } from './source-layout.mts'
 import type { PlatformServiceState } from '../platform-service-state.mts'
 
 const execute = promisify(execFile)
 export type Check = { id: string; label: string; status: 'ok' | 'missing' | 'invalid'; detail: string }
-export type SetupRequest = { action: 'existing' | 'clone' | 'new'; root: string; repositoryUrl?: string; previewRevision?: string;
-  account?: { username: string; password: string }; businessRepository?: BusinessRepositoryRequest | null;
-  businessPluginRepository?: BusinessRepositoryRequest | null }
-
-export function bootstrapRepositoryDefaults(): Pick<SetupRequest, 'repositoryUrl' | 'businessRepository' | 'businessPluginRepository'> {
-  const directory = dirname(workspaceLocator())
-  const path = join(directory, 'bootstrap.repositories.json')
-  if (!lstatSync(path, { throwIfNoEntry: false })) return {}
-  readable(path, directory)
-  const value = JSON.parse(readFileSync(path, 'utf8'))
-  if (!value || typeof value !== 'object' || Object.keys(value).some(key => !['repositoryUrl', 'businessRepository', 'businessPluginRepository'].includes(key))
-    || value.repositoryUrl !== undefined && typeof value.repositoryUrl !== 'string') {
-    throw new Error('首次初始化的 Git 仓库配置无效')
-  }
-  function checkout(input: unknown) {
-    if (input === undefined || input === null) return
-    if (typeof input !== 'object') throw new Error('首次初始化的业务 Git 仓库配置无效')
-    const { url, baseBranch, credentialRef } = input as Partial<BusinessRepositoryRequest>
-    if (typeof url !== 'string' || baseBranch !== undefined && typeof baseBranch !== 'string'
-      || credentialRef !== undefined && typeof credentialRef !== 'string') throw new Error('请核对首次初始化的仓库地址和凭据引用')
-    return { url, baseBranch: baseBranch ?? 'main', credentialRef }
-  }
-  return { repositoryUrl: value.repositoryUrl, businessRepository: checkout(value.businessRepository),
-    businessPluginRepository: checkout(value.businessPluginRepository) }
-}
-function configurations(root: string): Record<string, { label: string; value: () => unknown; valid: (value: any) => boolean }> { return {
+export type SetupRequest = BootstrapRepositories & { action: 'existing' | 'clone' | 'new'; root: string; previewRevision?: string;
+  account?: { username: string; password: string } }
+const configurations: Record<string, { label: string; value: () => unknown; valid: (value: any) => boolean }> = {
   'workspace.json': { label: '工作区身份', value: () => ({ schemaVersion: 1, id: `workspace-${randomUUID()}`, legacyRoots: [], extensions: [] }), valid: v => v?.schemaVersion === 1 && typeof v.id === 'string' && /^workspace-[a-zA-Z0-9-]+$/.test(v.id) && Array.isArray(v.legacyRoots ?? []) && (v.legacyRoots ?? []).every((p: unknown) => typeof p === 'string' && isAbsolute(p)) },
   'config/sites.json': { label: '站点配置', value: () => ({ assistant: '/assistant/', platform: '/hep/' }), valid: v => ['assistant', 'platform'].every(k => typeof v?.[k] === 'string' && /^\/[a-z][a-z0-9-]*\/$/.test(v[k])) },
-  [existsSync(join(root, 'config/mcp-compositions.json')) && !existsSync(join(root, 'mcp/compositions.json')) ? 'config/mcp-compositions.json' : 'mcp/compositions.json']: { label: '组合目录', value: () => ({ schema_version: '2.0', compositions: [] }), valid: v => ['1.0', '2.0'].includes(v?.schema_version) && Array.isArray(v.compositions) },
-} }
+  'mcp/compositions.json': { label: '组合目录', value: () => ({ schema_version: '2.0', compositions: [] }), valid: v => v?.schema_version === '2.0' && Array.isArray(v.compositions) },
+}
 const accountFile = workspaceLocalRelativePath('credentials', 'admin.json')
 const mcpManagerFile = 'mcp/manager.json'
 
@@ -64,7 +43,7 @@ function inspectAccountStatus(root: string): Check['status'] {
 }
 
 function inspectConfigurations(root: string): Check[] {
-  return Object.entries(configurations(root)).map(([relative, spec]) => {
+  const checks = Object.entries(configurations).map(([relative, spec]): Check => {
     const path = join(root, relative)
     let status: Check['status'] = 'missing'
     if (existsSync(path)) {
@@ -75,6 +54,12 @@ function inspectConfigurations(root: string): Check[] {
     }
     return { id: relative, label: spec.label, status, detail: status === 'invalid' ? `${relative} 无效；保留原文件，请先修复` : relative }
   })
+  for (const path of ['config/mcp-manager.json', 'config/mcp-compositions.json']) {
+    if (lstatSync(join(root, path), { throwIfNoEntry: false })) {
+      checks.push({ id: path, label: 'MCP 配置来源', status: 'invalid', detail: `${path} 已退役。请独立归档原文件。` })
+    }
+  }
+  return checks
 }
 
 export function selectedRoot(value: string) {
@@ -156,18 +141,6 @@ export function extensionDigest(root: string, extensions: WorkspaceExtension[]) 
   return digest.digest('hex')
 }
 
-function repositoryUrl(value?: string) {
-  const url = value?.trim() ?? ''
-  if (!url) throw new Error('请选择数据 Git 仓库地址')
-  if (isAbsolute(url)) return url
-  if (/^[a-z][a-z0-9-]*@[a-zA-Z0-9.-]+:[a-zA-Z0-9_./-]+$/.test(url)) return url
-  try {
-    const parsed = new URL(url)
-    if (['http:', 'https:', 'ssh:'].includes(parsed.protocol) && !parsed.password && !parsed.search && !parsed.hash && (!parsed.username || parsed.protocol === 'ssh:' && parsed.username === 'git')) return url
-  } catch { /* 返回统一错误，不回显可能包含凭据的输入。 */ }
-  throw new Error('仓库地址须为 SSH、无凭据的 HTTP(S) 地址或本地 Git 绝对目录；请通过已有 Git 认证访问私有仓库')
-}
-
 function missingIgnoreRules(root: string) {
   const file = join(root, '.gitignore')
   readable(file, root)
@@ -186,7 +159,7 @@ function checkDataSelection(input: SetupRequest, root: string) {
   const populated = existsSync(root) && readdirSync(root).length > 0
   if (input.action !== 'existing') {
     if (populated) throw new Error('克隆或新建只能使用不存在或空的目录，不会覆盖已有内容')
-    return input.action === 'clone' ? repositoryUrl(input.repositoryUrl) : undefined
+    return input.action === 'clone' ? dataRepositoryUrl(input.repositoryUrl) : undefined
   }
   if (!populated || !['workspace.json', 'config', 'agents'].some(path => existsSync(join(root, path)))) {
     throw new Error('请选择已有数据工作区；空目录请使用新建或克隆')
@@ -198,7 +171,7 @@ function plannedWorkspaceChanges(action: SetupRequest['action'], state: Awaited<
   const { root } = state
   const plannedChanges = action === 'clone' ? ['克隆完整 Git 历史到临时目录，检查结构后移动到目标位置'] : []
   if (state.checks.find(c => c.id === 'repository')?.status !== 'ok' && action !== 'clone') plannedChanges.push('在目标数据目录执行 git init，不添加或提交已有文件')
-  for (const c of state.checks) if (c.status === 'missing' && c.id in configurations(root)) plannedChanges.push(`仅在不存在时创建 ${c.id}`)
+  for (const c of state.checks) if (c.status === 'missing' && c.id in configurations) plannedChanges.push(`仅在不存在时创建 ${c.id}`)
   if (action === 'new') plannedChanges.push(`创建 ${mcpManagerFile}`)
   if (ignore.missing.length) plannedChanges.push(`保留已有 .gitignore，追加必要忽略规则：${ignore.missing.join('、')}`)
   if (state.needsAccount) plannedChanges.push(`仅在不存在时创建本地账号文件 ${accountFile}（权限 0600）`)
@@ -224,8 +197,13 @@ function requirePlannedSources(source: SourceSeed, action: SetupRequest['action'
 async function workspacePlan(input: SetupRequest, programRoot?: string) {
   if (!input || !['existing', 'clone', 'new'].includes(input.action)) throw new Error('请选择已有工作区、克隆仓库或新建工作区')
   if (input.account !== undefined) throw new Error('请通过本机命令初始化平台账号和密码')
-  const selected = { ...bootstrapRepositoryDefaults(), ...input }
+  const draft = readBootstrapRepositoryDraft()
+  const selected = { ...draft.repositories, ...input }
   const root = selectedRoot(selected.root)
+  if (programRoot && hasPlatformInstallation(programRoot)) {
+    if (input.action !== 'existing') throw new Error('已安装平台仅接受其登记的数据根')
+    requireInstalledPlatformGeneration(programRoot, root)
+  }
   const source = programRoot ? sourceBootstrapSeed(programRoot, root) : undefined
   const state = await inspectWorkspace(root)
   const dataRepository = checkDataSelection(selected, root)
@@ -240,11 +218,11 @@ async function workspacePlan(input: SetupRequest, programRoot?: string) {
   const plannedChanges = plannedWorkspaceChanges(input.action, state, ignore, repositories)
   const extensionsDigest = extensionDigest(root, state.extensions)
   const revision = createHash('sha256').update(JSON.stringify({ root, action: input.action, repositoryUrl: dataRepository,
-    checks: state.checks, normalUrl: state.normalUrl, extensionsDigest, gitignore: ignore.content, repositories,
+    checks: state.checks, normalUrl: state.normalUrl, extensionsDigest, gitignore: ignore.content, repositories, repositoryDraftRevision: draft.revision,
     pendingSources: source ? [...source.pending] : undefined,
     workspace: existsSync(join(root, 'workspace.json')) ? readFileSync(join(root, 'workspace.json'), 'utf8') : null })).digest('hex')
   const canApply = state.checks.every(c => c.status !== 'invalid') && state.checks.find(c => c.id === 'git')?.status === 'ok'
-  return { repositories, dataRepository, preview: { ...state, action: input.action, plannedChanges, revision, extensionsDigest, canApply,
+  return { repositories, dataRepository, preview: { ...state, action: input.action, plannedChanges, revision, extensionsDigest, canApply, repositoryDraftRevision: draft.revision,
     businessRepository, businessPluginRepository } }
 }
 
@@ -338,7 +316,7 @@ async function initializeDataFiles(root: string, action: SetupRequest['action'],
     mkdirSync(root, { recursive: true })
     if (!hasRepository) await git(['init', '--', root])
   }
-  for (const [relative, spec] of Object.entries(configurations(root))) writeMissing(root, relative, spec.value())
+  for (const [relative, spec] of Object.entries(configurations)) writeMissing(root, relative, spec.value())
   writeMissing(root, 'config/business-access.json', defaultBusinessAccess())
   if (action === 'new') writeMissing(root, mcpManagerFile, {
     schemaVersion: 2, servers: [], groups: [], publicationAuth: { bearerToken: '' },
@@ -384,6 +362,7 @@ export async function initializeWorkspace(input: SetupRequest, confirmedRevision
   const working = stageData && scratch ? join(scratch.path, 'data') : root
   try {
     const selected = await prepareWorkspaceCheckouts(working, repositories, scratch?.path, dataRepository)
+    if (programRoot && hasPlatformInstallation(programRoot)) requireInstalledPlatformGeneration(programRoot, root)
     await initializeDataFiles(working, input.action, plan.checks.some(c => c.id === 'repository' && c.status === 'ok'))
     if (source && service && working !== root) {
       writePlatformServiceRecord(working, workspaceLocalPath(working, 'platform-service', 'state.json'), { ...service, dataRoot: root })

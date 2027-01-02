@@ -4,7 +4,7 @@ import { redactText } from '../../../host/hep-context/contracts/redaction.ts'
 import { registerStartedBusinessInstance } from './business.ts'
 import { InstanceRegistry } from './evaluation-workspace.mts'
 import { composeProcessEnvironment } from '../../../host/hep-context/contracts/docker-process-environment.ts'
-import { webComposeArgs } from './instance-compose.mts'
+import { webComposeArgs, instanceComposeStartTimeoutMs } from './instance-compose.mts'
 import { composeArguments, ExecutionError } from './instance-execution.mts'
 import startupPolicy from './instance-startup.json' with { type: 'json' }
 import { runManagedInstanceWorker, type ManagedInstanceWorkerRequest } from './managed-instance-cli.mts'
@@ -55,7 +55,7 @@ function failLaunch(report: Json, message: string): never {
 }
 
 async function startCompose(target: SwitchTarget, environment: NodeJS.ProcessEnv, signal: AbortSignal) {
-  const commands = [{ args: ['config', '--quiet'], timeout: 120 }, { args: webComposeArgs(), timeout: 360 }]
+  const commands = [{ args: ['config', '--quiet'], timeout: 120 }, { args: webComposeArgs(), timeout: instanceComposeStartTimeoutMs / 1000 }]
   const env = composeProcessEnvironment(environment)
   for (const { args, timeout } of commands) {
     const result = await runCancellableProcess(['docker', ...composeArguments(target, args)], { signal, env, timeout })
@@ -87,11 +87,37 @@ function sameRegistration(target: SwitchTarget, current: SwitchTarget) {
     && target.manifest.image_id === current.manifest.image_id && expected.generation === actual.generation
 }
 
-async function stopFailedStart(program: string, target: SwitchTarget, generation: Generation, signal: AbortSignal) {
+function currentLaunchTarget(program: string, target: SwitchTarget, signal: AbortSignal) {
   const current = readManagedInstanceTarget(program, target.dataRoot, target.name, signal)
   if (!sameRegistration(target, current)) throw new Error('实例登记已变化，保留当前容器与 HOME')
+  return current
+}
+
+async function stopFailedStart(program: string, target: SwitchTarget, signal: AbortSignal, generation: Generation) {
+  const current = currentLaunchTarget(program, target, signal)
   await sameGeneration(current, generation, signal)
   await unloadRegisteredManagedInstance(program, current, managedUnloadTiming, signal)
+}
+
+async function stopCancelledStart(program: string, target: SwitchTarget, wasEmpty: boolean, generation: Generation | undefined) {
+  try {
+    const signal = AbortSignal.timeout(managedUnloadTiming.probeMs)
+    const current = currentLaunchTarget(program, target, signal)
+    const containers = await verifyManagedDockerRegistration(current, signal)
+    if (containers.length && !wasEmpty) {
+      console.error('实例启动已取消，保留启动前已有容器与 HOME')
+      return
+    }
+    if (containers.length) {
+      if (generation) await sameGeneration(current, generation, signal)
+      await unloadRegisteredManagedInstance(program, current, managedUnloadTiming, signal)
+    } else {
+      new InstanceRegistry(program, current.dataRoot).confirm(current.directory, 'stopped', current.manifest.business_control?.runtime_generation)
+    }
+    console.error('实例启动已取消，已确认停止并保留 HOME')
+  } catch (error) {
+    console.error('实例启动已取消，停止状态待核对：' + redactText((error as Error).message))
+  }
 }
 
 function recordAssetAttempt(registry: InstanceRegistry, target: SwitchTarget, status: 'unknown' | 'failed', message: string) {
@@ -110,7 +136,7 @@ async function finishAssets(program: string, target: SwitchTarget, registry: Ins
     return await verifyManagedAssetReceipt(current, registry, request.assetContract!, generation, expected, signal)
   } catch (error) {
     if (error instanceof RequiredManagedAssetLoadError) {
-      await stopFailedStart(program, target, generation, signal)
+      await stopFailedStart(program, target, signal, generation)
       recordAssetAttempt(registry, target, 'failed', error.message)
       throw new Error(error.message + '；已停止本次容器并保留 HOME')
     }
@@ -131,29 +157,37 @@ export async function startRegisteredManagedInstance(program: string, request: R
   }
   const configRevision = manifest.business_control?.mcp_config_revision
   if (configRevision !== undefined) verifyManagedMcpCatalog(program, target.dataRoot, target.name, configRevision)
-  await verifyManagedDockerRegistration(target, signal)
   const registry = new InstanceRegistry(program, request.dataRoot)
   const report = launchReport(target, request)
   const environment = managedLaunchComposeEnvironment({ ...request.compose, program: resolve(import.meta.dirname, '../../../..'),
     repository: target.dataRoot, directory, project: target.project, imageId: request.identity.image_id })
   const expected = request.assetContract && prepareManagedAssetExpectation(target, request.assetContract)
-  stage(request, 'compose-up')
-  await startCompose(target, environment, signal)
-  const generation = await readyInstance(target, request, report, signal)
-  registry.confirm(directory, 'running', request.business?.runtime_generation)
-  if (request.business) {
-    stage(request, 'gateway-registration')
-    try { report.base_url = await registerStartedBusinessInstance(program, request.dataRoot, request.name, request.previousDigest,
-      AbortSignal.any([signal, AbortSignal.timeout(30_000)])) }
-    catch {
-      signal.throwIfAborted()
-      await stopFailedStart(program, target, generation, signal)
-      throw new Error('业务网关登记失败，已停止本次实例并保留 HOME；修复登记后以同名重试')
+  let generation: Generation | undefined
+  let wasEmpty = false
+  try {
+    wasEmpty = !(await verifyManagedDockerRegistration(target, signal)).length
+    stage(request, 'compose-up')
+    await startCompose(target, environment, signal)
+    generation = await readyInstance(target, request, report, signal)
+    registry.confirm(directory, 'running', request.business?.runtime_generation)
+    if (request.business) {
+      stage(request, 'gateway-registration')
+      try { report.base_url = await registerStartedBusinessInstance(program, request.dataRoot, request.name, request.previousDigest,
+        AbortSignal.any([signal, AbortSignal.timeout(30_000)])) }
+      catch {
+        signal.throwIfAborted()
+        await stopFailedStart(program, target, signal, generation)
+        throw new Error('业务网关登记失败，已停止本次实例并保留 HOME；修复登记后以同名重试')
+      }
+      report.access_url = report.base_url
+      report.business_control = request.business
     }
-    report.access_url = report.base_url
-    report.business_control = request.business
+    if (expected) report.asset_status = await finishAssets(program, target, registry, request, generation, expected, signal)
+    signal.throwIfAborted()
+  } catch (error) {
+    if (signal.aborted) await stopCancelledStart(program, target, wasEmpty, generation)
+    throw error
   }
-  if (expected) report.asset_status = await finishAssets(program, target, registry, request, generation, expected, signal)
   const { capability, ...workspace } = managedWorkspaceReport({ stateDir: directory,
     workspacePath: manifest.workspace_path, projectPath: manifest.project_workspace_path, workspaceMode: manifest.workspace_mode, business: request.business })
   return { report: { ...report, ...capability }, workspace }

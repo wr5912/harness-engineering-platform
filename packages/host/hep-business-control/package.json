@@ -18,7 +18,6 @@
     "./http-assessment-wire": "./contracts/http-assessment-wire.ts",
     "./http-identity-wire": "./contracts/http-identity-wire.ts",
     "./http-policy-wire": "./contracts/http-policy-wire.ts",
-    "./legacy-business-control": "./contracts/legacy-business-control.ts",
     "./local-assessment-settings": "./contracts/local-assessment-settings.ts",
     "./local-identity-settings": "./contracts/local-identity-settings.ts",
     "./local-policy-settings": "./contracts/local-policy-settings.ts",

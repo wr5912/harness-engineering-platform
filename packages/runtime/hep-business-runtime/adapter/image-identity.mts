@@ -9,6 +9,7 @@ const recipeFiles = [
   'Dockerfile',
   'dsh-cli.sh',
   'omit-dsh-mcp-test-deps.mts',
+  'dsh-native-prebuilds.mjs',
   'apt-snapshot.sources',
   'apt-snapshot.sha256',
   'standalone-deps/package.json',

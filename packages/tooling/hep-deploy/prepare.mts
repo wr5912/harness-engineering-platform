@@ -19,6 +19,7 @@ import { selectedRuntimeImage } from './runtime-image.mts'
 import { copyPlatformRuntimeArchive, platformRuntimeArchive } from './runtime-image-archive.mts'
 import { deploymentBuildEnvironment } from './release-config.mts'
 import { assertStandardRuntimeImage } from './standard-runtime.mts'
+import { assertDshNativePrebuilds } from '../../runtime/hep-business-runtime/adapter/dsh-native-prebuilds.mjs'
 import { preparePlatformBusinessBuilds } from './business-build.mts'
 import { allocateDshWork } from './dsh/scratch.mts'
 import { assertOfflineManagerProfileDependencies, assertOfflineProgramDependencies, managerProfileAssets, managerProfileProject,
@@ -33,21 +34,21 @@ function preparationWarning(message: string, hooks: AgentPackageHooks = {}) {
 }
 
 /** 完整平台包从构建机缓存准备浏览器工具，离线时只接收已导入的匹配镜像。 */
-export async function prepareBrowserTools(programRoot: string, arch: Arch, hooks: AgentPackageHooks = {}) {
+export async function prepareBrowserTools(programRoot: string, dataRoot: string, arch: Arch, hooks: AgentPackageHooks = {}) {
   hooks.signal?.throwIfAborted()
   const expected = browserToolsForProgram(programRoot, arch)
   if (!expected) return
   const entry = join(programRoot, 'packages/runtime/hep-business-runtime/adapter/browser-tools.mts')
   if (expected.id) {
     hooks.onProgress?.({ stage: 'resources', message: `正在复用浏览器工具镜像 ${expected.tag}` })
-    await agentCommand(process.execPath, [entry, 'verify-tools', '--arch', arch, '--json'],
+    await agentCommand(process.execPath, [entry, 'verify-tools', '--arch', arch, '--data-root', dataRoot, '--json'],
       { signal: hooks.signal, cwd: programRoot, capture: false })
     return
   }
   if (hooks.offline) throw new Error(`离线准备缺少浏览器工具镜像 ${expected.tag}。请先导入指纹为 ${expected.fingerprint} 的镜像`)
   await ensureBuildHost(programRoot, hooks)
   hooks.onProgress?.({ stage: 'resources', message: `正在打包机准备浏览器工具镜像 ${expected.tag}` })
-  await agentCommand(process.execPath, [entry, 'build-tools', '--arch', arch, '--json'],
+  await agentCommand(process.execPath, [entry, 'build-tools', '--arch', arch, '--data-root', dataRoot, '--json'],
     { signal: hooks.signal, cwd: programRoot, capture: false })
   const built = browserToolsForProgram(programRoot, arch)
   if (!built?.id || built.fingerprint !== expected.fingerprint) throw new Error('浏览器工具镜像构建结果与准备时的源码身份不一致')
@@ -197,12 +198,23 @@ export function collectPython(python: string, target: string): { version: string
 }
 
 /** 标准镜像的业务依赖也是宿主编译的类型来源，不能用 DSH 自身依赖替代。 */
+type StandardNodeImage = { id: string; arch: string; fingerprint?: string }
+const standardNodeReceipt = (image: StandardNodeImage) => JSON.stringify({ imageId: image.id, arch: image.arch, fingerprint: image.fingerprint })
+
+export function preparedStandardNodeResources(target: string, image: StandardNodeImage) {
+  const receipt = join(target, 'image.json'), nodeModules = join(target, 'node_modules')
+  if (existsSync(receipt) && readFileSync(receipt, 'utf8') === standardNodeReceipt(image) && existsSync(nodeModules)) {
+    return { root: target, nodeModules }
+  }
+}
+
 export async function prepareStandardNodeResources(input: { programRoot: string; arch: Arch; imageArchive?: string; target?: string; dataRoot?: string; imageId?: string; archiveSha256?: string }, hooks: AgentPackageHooks = {}) {
   const archive = input.imageArchive ?? workspaceLocalPath(input.programRoot, 'runtime-images', input.arch, 'dsh-runtime.tar')
   let image = await prepareRuntimeImage(input.programRoot, input.arch, archive, undefined, hooks, input.dataRoot, input.imageId, input.archiveSha256)
   const target = input.target ?? dirname(standardNodeModulesRoot(input.programRoot, input.arch))
-  const marker = JSON.stringify({ imageId: image.id, arch: image.arch, fingerprint: image.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'] })
-  if (existsSync(join(target, 'image.json')) && readFileSync(join(target, 'image.json'), 'utf8') === marker && existsSync(join(target, 'node_modules'))) return { root: target, nodeModules: join(target, 'node_modules') }
+  const identity = { id: image.id, arch: image.arch, fingerprint: image.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'] }
+  const prepared = preparedStandardNodeResources(target, identity)
+  if (prepared) return prepared
   let local
   try { local = inspectImage(image.id) } catch { /* 归档尚未导入当前打包机。 */ }
   if (!local) image = loadImageArchive(archive, { id: image.id, arch: input.arch })
@@ -213,7 +225,7 @@ export async function prepareStandardNodeResources(input: { programRoot: string;
     const container = run('docker', ['create', '--network', 'none', '--entrypoint', 'true', image.id]).trim()
     try { await agentCommand('docker', ['cp', `${container}:/opt/dsh-standalone/dependencies/node_modules`, join(staging, 'node_modules')], { signal: hooks.signal }) }
     finally { run('docker', ['rm', container]) }
-    writeFileSync(join(staging, 'image.json'), JSON.stringify({ imageId: image.id, arch: image.arch, fingerprint: image.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint'] }))
+    writeFileSync(join(staging, 'image.json'), standardNodeReceipt(identity))
     replaceWorkspaceDirectory(input.programRoot, staging, target)
     return { root: target, nodeModules: join(target, 'node_modules') }
   } finally { rmSync(staging, { recursive: true, force: true }) }
@@ -412,10 +424,11 @@ function verifyPlatformDependencyAssets(programRoot: string, home: string, asset
   offlineManagerSkillModules(home, assets)
 }
 
-function reusePlatformResources(programRoot: string, home: string, assets: string, receipt: () => string, hooks: AgentPackageHooks) {
+function reusePlatformResources(programRoot: string, home: string, assets: string, arch: Arch, receipt: () => string, hooks: AgentPackageHooks) {
   const ready = join(assets, 'prepared.json')
   if (!existsSync(ready) || readFileSync(ready, 'utf8') !== receipt()) return false
   try {
+    assertDshNativePrebuilds(join(assets, 'dsh'), arch, { load: true })
     verifyPlatformDependencyAssets(programRoot, home, assets)
     return true
   } catch (error) {
@@ -432,6 +445,7 @@ function verifyPreparedPlatformResources(input: PlatformResources, home: string)
     throw Error('完整平台依赖须在目标架构的打包机准备；跨架构请导入已准备的 assetsDir')
   }
   assertPackagedNativePnpm(programRoot, join(assetsDir, 'pnpm'))
+  assertDshNativePrebuilds(join(assetsDir, 'dsh'), arch)
   verifyPlatformDependencyAssets(programRoot, home, assetsDir)
   assertStandardRuntimeImage(programRoot, dataRoot, arch, { archive: imageArchive, id: imageId })
 }
@@ -505,7 +519,7 @@ export async function preparePlatformResources(input: PlatformResources, hooks: 
   const pnpmDigest = (executable: string) => sha256File(join(pnpmPackageRoot(executable), 'package.json'))
   const digest = () => JSON.stringify({ format: 4, arch: input.arch, image: image.id, python, node: process.version,
     pnpm: pnpmDigest(nativePnpm), buildPnpm: pnpmDigest(buildPnpm), contracts: contracts.map(file => sha256File(file)) })
-  if (reusePlatformResources(programRoot, home, assetsDir, digest, hooks)) return
+  if (reusePlatformResources(programRoot, home, assetsDir, input.arch, digest, hooks)) return
   mkdirSync(dirname(assetsDir), { recursive: true })
   const staging = allocateDshWork(programRoot, 'program', 'platform-resources', { destination: dirname(assetsDir) })
   try {
@@ -522,6 +536,7 @@ export async function preparePlatformResources(input: PlatformResources, hooks: 
     const container = run('docker', ['create', '--network', 'none', '--entrypoint', 'true', image.id]).trim()
     try { await agentCommand('docker', ['cp', `${container}:/opt/dsh`, join(staging, 'dsh')], { signal: hooks.signal }) }
     finally { run('docker', ['rm', container]) }
+    assertDshNativePrebuilds(join(staging, 'dsh'), input.arch, { load: true })
     await installPlatformResourcePackages({ programRoot, profile, skill, staging, buildPnpm, nativePnpm }, hooks)
     verifyPlatformDependencyAssets(programRoot, home, staging)
     writeFileSync(join(staging, 'prepared.json'), digest())

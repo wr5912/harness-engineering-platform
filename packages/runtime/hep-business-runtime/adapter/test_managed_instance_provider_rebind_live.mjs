@@ -13,6 +13,7 @@ import { writeGatewayProjection } from '../../../host/hep-instances/contracts/ro
 import { buildNativeRuntimeFixture, yaml } from './fixtures/business-startup.mjs'
 import { installInstanceIoFixture } from './fixtures/managed-instance.mts'
 import { installPathsCliFixture } from '../../../../apps/cli/tests/fixtures/paths.mts'
+import { switchedSource } from './managed-instance-switch-input.mts'
 
 isolateBusinessEnvironment(test)
 
@@ -139,7 +140,7 @@ else if (args[0] === 'inspect') {
   if (args[2] === 'node') assert.equal(args.at(-1), String(f.port))
   else {
     assert.equal(args[2], 'cat')
-    const expected = JSON.parse(fs.readFileSync(f.target + '/asset-load/expected.json', 'utf8'))
+    const expected = JSON.parse(fs.readFileSync(f.target + '/dsh-home/profiles/web/asset-load/expected.json', 'utf8'))
     const digest = createHash('sha256').update(JSON.stringify(expected.files)).digest('hex')
     console.log(JSON.stringify({ ...expected, ok: true, files_digest: 'sha256:' + digest, loaded_at: time, pid: 42 }))
   }
@@ -189,16 +190,18 @@ async function fixture(t) {
   const data = join(root, 'data'), program = join(root, 'platform-authority'), view = join(root, 'cli-install')
   const database = join(root, 'registration.json'), storeLog = join(root, 'registry.jsonl')
   const runtime = await sourceAndRuntime(t, root, data, database)
-  const { agent, source, port, gateway, httpLog } = runtime
+  const { source, port, gateway, httpLog } = runtime
   const target = join(data, '.hep/state/instances', name), home = join(target, 'dsh-home')
-  const workspaceRoot = join(agent, 'dsh/workspace'), presets = join(agent, 'dsh/presets'), managed = join(agent, 'dsh/managed')
   const web = '/agents/' + name + '/instances/' + name + '/', project = 'hep-' + workspace + '-' + name
   const manifest = { name, agent_id: name, source_id: source, source_kind: 'business', asset_root: data, workspace_id: workspace,
     instance_id: 'retained-instance-id', profile: 'web', mode: 'eval', port, web_base_path: web, route_ready: true, status: 'running',
     image_id: image, image_tag: 'retained-runtime', home_directory: home, project, container_name: project + '-dsh',
-    session_preset: name, target_preset: name, mounts: { workspace: workspaceRoot, presets, managed }, required_env_names: ['FIXTURE_ONLY_DECLARED'],
+    session_preset: name, target_preset: name, required_env_names: ['FIXTURE_ONLY_DECLARED'],
     business_control: { access_mode: 'anonymous', identity_mode: 'development', runtime_generation: previousRevision,
       source_digest: 'sha256:' + 'd'.repeat(64), origin: 'http://127.0.0.1:' + port } }
+  const contract = switchedSource(data, manifest)
+  Object.assign(manifest, { harness_schema_version: contract.harness_schema_version, native_home: contract.native_home,
+    mounts: { workspace: contract.workspace, presets: contract.presets, managed: contract.managed } })
   write(join(data, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspace }))
   write(join(data, 'config/business-access.json'), JSON.stringify({ schemaVersion: 1, enabled: true, gateway: {
     host: '127.0.0.2', port, publicOrigin: 'http://127.0.0.2:' + gateway, instances: [
@@ -220,8 +223,9 @@ async function fixture(t) {
   stageAuthority({ program, data, database, storeLog })
   const dockerLog = stageDocker({ root, target, home, port })
   const lock = join(root, 'private-lock.mts'), hook = join(root, 'preload.mjs')
-  write(lock, `import { acquireManagedInstanceLock as actual } from ${JSON.stringify(pathToFileURL(join(repo, adapter, 'managed-instance-host-lock.mts')).href)}
-export const acquireManagedInstanceLock = (timeout, signal) => actual(timeout, signal, ${JSON.stringify(join(root, 'startup.lock'))})
+  write(lock, `import { acquireManagedInstanceMutationLock as actual } from ${JSON.stringify(pathToFileURL(join(repo, adapter, 'managed-instance-host-lock.mts')).href)}
+export const acquireManagedInstanceMutationLock = (dataRoot, directory, timeout, signal) =>
+  actual(dataRoot, directory, timeout, signal, ${JSON.stringify(join(root, 'startup.lock'))})
 `)
   write(hook, `import { registerHooks } from 'node:module'
 registerHooks({ resolve(specifier, context, next) {
@@ -266,7 +270,7 @@ test('provider-rebind 公开执行保留原环境，且真实网关拒绝后按 
   assert.match(applied.stderr, /provider_binding_recovery_required/)
   const changes = events(f.storeLog).filter(event => event.action !== 'read')
   const published = changes.find(event => event.action === 'confirm' && event.status === 'running')
-  assert.ok(published, JSON.stringify(changes))
+  assert.ok(published, applied.stderr + '\n' + JSON.stringify(changes))
   assert.match(published.generation, /^[0-9a-f]{32}$/)
   assert.notEqual(published.generation, previousRevision)
   assert.deepEqual(changes.filter(event => event.action === 'confirm').map(event => [event.status, event.generation]),

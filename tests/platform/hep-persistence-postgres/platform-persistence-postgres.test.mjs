@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { registerHooks } from 'node:module'
 import { hostname, tmpdir } from 'node:os'
 import { isAbsolute, join, relative } from 'node:path'
@@ -83,6 +83,105 @@ async function applyInjectedPostgres(directory, local, program) {
   setEnvironment({ root: program, entries: [`HEP_DATABASE_URL_FILE=${local.appUrlFile}`] })
 }
 
+async function verifyInterruptedFusion(eng, business, program, data) {
+  const donorPath = 'dsh-home/AGENTS.md'
+  const changes = ['partial-first.md', 'partial-second.md', 'partial-third.md'].map(file => 'dsh-home/' + file)
+  const [first, second, third] = changes.map(path => join(business.agent, path))
+  const originalFirst = '等待融合的工作树文件'
+  const originalSecond = '用户原有的未提交内容'
+  await writeFile(first, originalFirst)
+  await writeFile(second, originalSecond)
+  const prepared = await eng.prepareFusion({ operation_id: 'fusion-interrupted', target: 'business:alpha',
+    donor: 'business:alpha@' + business.commit, files: changes.map(path => ({ donor_path: donorPath, path })) })
+  const input = { operation_id: prepared.operation_id, expected_plan_sha256: prepared.plan_sha256 }
+  const run = mode => spawnSync(process.execPath, ['--input-type=module', '-e', `
+import fs from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
+import { basename, dirname, join } from 'node:path'
+import { registerProgramPluginSources } from './tests/support/program-plugin-sources.mjs'
+registerProgramPluginSources(new URL('./', import.meta.url))
+const [program, data, first, second, input, mode] = process.argv.slice(1)
+const rename = fs.renameSync
+let publishedFirst = false
+fs.renameSync = (temporary, target) => {
+  rename(temporary, target)
+  if (!publishedFirst && basename(target) === basename(first) && join(fs.realpathSync(dirname(target)), basename(target)) === first) {
+    publishedFirst = true
+    if (mode === 'crash') process.kill(process.pid, 'SIGKILL')
+    fs.writeFileSync(second, '首份发布后的并发保存')
+  }
+}
+syncBuiltinESMExports()
+const { createAssetOperations } = await import('@harness-engineering-platform/hep-assets/assets')
+const { createEngineeringOperations } = await import('@harness-engineering-platform/hep-engineering')
+const { openEngineeringRepository } = await import('@harness-engineering-platform/hep-persistence-postgres/engineering-operations')
+const signal = new AbortController().signal
+const assets = createAssetOperations(() => data, signal)
+try {
+  await createEngineeringOperations(data, () => assets, signal, {
+    repository: () => openEngineeringRepository(program, data),
+  }).applyFusion(JSON.parse(input))
+} catch (error) {
+  if (mode !== 'edit' || error.code !== 'conflict') throw error
+  console.log(error.code)
+}
+`, program, data, first, second, JSON.stringify(input), mode], { cwd: fileURLToPath(programRoot), encoding: 'utf8', timeout: 15_000 })
+  const concurrent = run('edit')
+  assert.equal(concurrent.status, 0, concurrent.stderr)
+  assert.equal(concurrent.stdout.trim(), 'conflict')
+  assert.equal(await readFile(first, 'utf8'), originalFirst, '同一批中已发布的文件需要恢复')
+  assert.equal(await readFile(second, 'utf8'), '首份发布后的并发保存')
+  await assert.rejects(stat(third), { code: 'ENOENT' })
+  await writeFile(second, originalSecond)
+  const result = run('crash')
+  assert.equal(result.signal, 'SIGKILL', result.stderr)
+  assert.equal((await eng.readEngineeringOperation(prepared.operation_id)).state, 'applying')
+  const donor = await readFile(join(business.agent, donorPath), 'utf8'), firstInode = (await stat(first)).ino
+  assert.equal(await readFile(first, 'utf8'), donor)
+  assert.equal(await readFile(second, 'utf8'), originalSecond)
+  await writeFile(second, '中断后新增的并发修改')
+  await assert.rejects(eng.applyFusion(input), { code: 'conflict' })
+  assert.equal(await readFile(second, 'utf8'), '中断后新增的并发修改')
+  await assert.rejects(stat(third), { code: 'ENOENT' })
+  await writeFile(second, originalSecond)
+  assert.equal((await eng.applyFusion(input)).state, 'applied')
+  assert.equal((await stat(first)).ino, firstInode)
+  for (const path of [first, second, third]) assert.equal(await readFile(path, 'utf8'), donor)
+}
+
+test('融合写入中断后按 PostgreSQL 原计划续跑并保留并发修改', { timeout: 90_000 }, async t => {
+  if (spawnSync('docker', ['image', 'inspect', image], { stdio: 'ignore', timeout: 2000 }).status !== 0) {
+    return t.skip('本地缺少 PostgreSQL 测试镜像')
+  }
+  const { data, program } = isolatedWorkspace(t, 'hep-fusion-recovery-')
+  const keys = ['HARNESS_ASSET_ROOT', 'HARNESS_BUSINESS_AGENTS_ROOT', 'HARNESS_MANAGER_DSH_HOME']
+  const previous = Object.fromEntries(keys.map(key => [key, process.env[key]]))
+  const workspaceId = 'workspace-fusion-' + randomUUID()
+  await writeFile(join(data, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: workspaceId }))
+  const local = corePostgresPaths(data)
+  t.after(() => {
+    try { purgeCorePostgres(local, image) }
+    finally {
+      for (const key of keys) {
+        if (previous[key] === undefined) delete process.env[key]
+        else process.env[key] = previous[key]
+      }
+    }
+  })
+  assert.equal((await initializeCorePostgres(program, data, image)).status.state, 'ready')
+  const store = createStore(readDatabaseUrl(local.adminUrlFile))
+  try { await sql`insert into hep.workspaces (id, root, host) values (${workspaceId}, ${data}, ${hostname()})`.execute(store) }
+  finally { await store.destroy() }
+  const business = createBusinessRepository(data)
+  const { createAssetOperations } = await import('@harness-engineering-platform/hep-assets/assets')
+  const { createEngineeringOperations } = await import('@harness-engineering-platform/hep-engineering')
+  const { openEngineeringRepository } = await import('@harness-engineering-platform/hep-persistence-postgres/engineering-operations')
+  const signal = new AbortController().signal
+  const assets = createAssetOperations(() => data, signal)
+  const eng = createEngineeringOperations(data, () => assets, signal, { repository: () => openEngineeringRepository(program, data) })
+  await verifyInterruptedFusion(eng, business, program, data)
+})
+
 test('H14 在真实 Loader 中共享并轮换 PostgreSQL 池，卸载后收尾并拒绝旧句柄', { timeout: 60_000 }, async t => {
   if (!injectedPostgres && spawnSync('docker', ['image', 'inspect', image], { stdio: 'ignore', timeout: 2000 }).status !== 0) {
     return t.skip('本地缺少 PostgreSQL 测试镜像')
@@ -109,7 +208,7 @@ test('H14 在真实 Loader 中共享并轮换 PostgreSQL 池，卸载后收尾�
     }
   })
   await writeFile(join(data, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id }))
-  await mkdir(join(program, 'packages/tooling/hep-deploy/platform-support'))
+  await mkdir(join(program, 'packages/tooling/hep-deploy/platform-support'), { recursive: true })
   await symlink(fileURLToPath(new URL('packages/tooling/hep-deploy/platform-support/plugin', programRoot)), join(program, 'packages/tooling/hep-deploy/platform-support/plugin'))
   installPackageContracts(program, 'hep-compute-variants', ['./training-provider'])
   await root.plugin(Loader)
@@ -220,7 +319,23 @@ test('H14 在真实 Loader 中共享并轮换 PostgreSQL 池，卸载后收尾�
   const queryRuns = repository => repository.evaluation.recent(['fixture-agent'], 10)
   assert.equal((await queryRuns(service))[0].id, 'run-fixture')
   assert.deepEqual(await service.instances.list(), [{ name: 'fixture', agent_id: 'fixture-agent' }])
-  assert.equal((await service.mcpContracts(mcpCatalogPolicy).status(['fixture-missing'])).size, 0)
+  const contracts = service.mcpContracts(mcpCatalogPolicy)
+  assert.equal((await contracts.status(['fixture-missing'])).size, 0)
+  const upstream = { id: 'zz-test-notices', kind: 'mcp', url: 'http://localhost/mcp', authKind: 'none' }
+  const observe = fixed => contracts.observe(upstream, { at: new Date().toISOString(), latencyMs: 1, catalog: {
+    tools: [{ name: 'read', fixed }], protocolVersion: '2025-06-18' } })
+  const currentChange = async () => (await contracts.status([upstream.id], true)).get(upstream.id).change
+  await observe('before')
+  assert.equal(await currentChange(), undefined)
+  const pendingContract = await observe('after')
+  const change = await currentChange()
+  assert.equal(change.action, 'mcp_contract_review')
+  assert.deepEqual(change.changedTools, ['read'])
+  assert.equal(change.current, pendingContract.pendingDigest)
+  await observe('after')
+  assert.deepEqual(await currentChange(), change)
+  await observe('before')
+  assert.equal(await currentChange(), undefined)
   const engineering = service.engineeringOperations(), operationId = 'fixture-engineering'
   const planText = JSON.stringify({ kind: 'improvement', goal: '整理示例资料' })
   assert.equal(await engineering.read(operationId), undefined)
@@ -339,11 +454,11 @@ test('H14 在真实 Loader 中共享并轮换 PostgreSQL 池，卸载后收尾�
   assert.deepEqual(await eng.prepareImprovement(improvement), prepared)
   assert.equal((await root.platformPersistence.feedback().get(evidence.feedback.id)).state, 'received')
   const selection = {operation_id:'fusion-1', target:'business:alpha', donor:'business:alpha@'+business.commit,
-    files:[{donor_path:'dsh/workspace/AGENTS.md',path:'dsh/workspace/fused.md'}]}
+    files:[{donor_path:'dsh-home/AGENTS.md',path:'dsh-home/fused.md'}]}
   const original = await eng.prepareFusion(selection)
   assert.equal(original.state, 'prepared')
   await assert.rejects(eng.applyFusion({operation_id:'fusion-1',expected_plan_sha256:'a'.repeat(64)}), {code:'conflict'})
-  const targetFile = join(business.agent,'dsh/workspace/fused.md')
+  const targetFile = join(business.agent,'dsh-home/fused.md')
   await writeFile(targetFile,'并行编辑')
   await assert.rejects(eng.applyFusion({operation_id:'fusion-1',expected_plan_sha256:original.plan_sha256}), {code:'conflict'})
   assert.equal(await readFile(targetFile,'utf8'),'并行编辑')
@@ -352,15 +467,15 @@ test('H14 在真实 Loader 中共享并轮换 PostgreSQL 池，卸载后收尾�
   assert.deepEqual((await Promise.all([eng.applyFusion(applyInput), eng.applyFusion(applyInput)])).map(result => result.state), ['applied','applied'])
   assert.equal((await eng.prepareFusion(selection)).state, 'applied')
   assert.equal((await eng.applyFusion(applyInput)).state, 'applied')
-  assert.equal(await readFile(targetFile,'utf8'), await readFile(join(business.agent,'dsh/workspace/AGENTS.md'),'utf8'))
+  assert.equal(await readFile(targetFile,'utf8'), await readFile(join(business.agent,'dsh-home/AGENTS.md'),'utf8'))
   const inspected = await eng.inspectMigration({source:{kind:'text',filename:'note.md',text:'迁入测试材料'}})
   const input = {operation_id:'migration-1',target:'business:alpha',donor:inspected.source_id,fingerprint:inspected.fingerprint,
-    files:[{donor_path:inspected.entries[0].path,path:'dsh/workspace/imported.md'}]}
+    files:[{donor_path:inspected.entries[0].path,path:'dsh-home/imported.md'}]}
   await assert.rejects(eng.prepareMigration({ ...input, operation_id:'invalid-evaluation',
     files:[{donor_path:inspected.entries[0].path,path:'evaluation.md'}] }), {code:'invalid_request'})
   const migration = await eng.prepareMigration(input)
   assert.equal((await eng.applyMigration({operation_id:input.operation_id,expected_plan_sha256:migration.plan_sha256})).state,'applied')
-  assert.equal(await readFile(join(business.agent,'dsh/workspace/imported.md'),'utf8'),'迁入测试材料')
+  assert.equal(await readFile(join(business.agent,'dsh-home/imported.md'),'utf8'),'迁入测试材料')
   root.loader.remove(engFiber)
   await root.loader.await()
   await assert.rejects(eng.readEngineeringOperation('fusion-1'), {code:'unavailable'})

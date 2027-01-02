@@ -45,7 +45,7 @@ test('版本查询和编辑合同沿用业务 Harness 与 Git tag 的真实来�
   assert.match(edit.instructions, /Git tag 只读/)
 })
 
-test('固定业务版本与历史实验使用各自的真实读取入口', () => {
+test('固定读取使用业务 Git 版本，历史 Experiment 入口已退役', () => {
   for (const action of ['business/detail', 'business/read']) {
     const contract = assistantActionContract('agents', action)
     assert.equal(contract.input_schema.properties.source.type, 'string')
@@ -54,10 +54,8 @@ test('固定业务版本与历史实验使用各自的真实读取入口', () =>
   const asset = assistantActionContract('agents', 'edit/read')
   assert.equal(asset.input_schema.properties.source_id.type, 'string')
   assert.match(asset.instructions, /source_id=business:<agent-id>@<tag或commit>/)
-  const historical = assistantActionContract('agents', 'assets/read-fixed')
-  assert.deepEqual(Object.keys(historical.input_schema.properties), ['agent_id', 'experiment_id', 'ref', 'path'])
-  assert.match(historical.instructions, /历史 Experiment 或 Variant/)
-  assert.match(historical.instructions, /business\/detail 与 business\/read/)
+  assert.equal(assistantActions.agents.includes('assets/read-fixed'), false)
+  assert.throws(() => assistantActionContract('agents', 'assets/read-fixed'), /已停用/)
 })
 
 test('评测动作提供开发按需源码诊断，保留正式评测默认方式', () => {

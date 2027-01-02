@@ -19,7 +19,6 @@ import { createAssetDependenciesHandler } from '@harness-engineering-platform/he
 import type { EngineeringRecord, EngineeringRepository } from '@harness-engineering-platform/hep-persistence-postgres/engineering-operations'
 import {
   canonical,
-  inspectLegacy,
   inspectMigrationSource,
   loadMigrationSource,
   migrationSourceBytes,
@@ -126,12 +125,12 @@ function integrationOperations(root: string, assets: () => AssetOperations, file
       try { await assets().previewChanges(target, edits) }
       catch (error) {
         const latest = await read(saved.operation_id)
-        if (latest.state === 'prepared' || !matches()) throw error
+        if (latest.state === 'prepared') throw error
       }
       await store.mark(saved.operation_id, saved.plan_sha256, 'applying')
     }
     if (!matches()) {
-      try { await assets().applyChanges(target, edits) }
+      try { await assets().applyChanges(target, edits, true) }
       catch (error) { if (!matches()) throw error }
     }
   }
@@ -245,7 +244,6 @@ export function createEngineeringRequest(assetRoot: string, operations?: (peer: 
         const result = await assetDependencies(body, signal)
         return result.ok ? ok(result.value) : failure(new RpcError(result.error.code, result.error.message))
       }
-      case 'legacy/inspect': return ok(await inspectLegacy(root, body.path, signal))
       default: return failure(new RpcError('not_found', '未知的智能体操作', { endpoint }))
     }
   })

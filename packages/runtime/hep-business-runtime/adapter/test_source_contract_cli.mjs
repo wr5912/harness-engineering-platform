@@ -28,9 +28,9 @@ test('来源 CLI 解析默认 Harness 和公开环境模板，排除宿主凭据
   const root = directory(t), id = 'security-operations-expert'
   const { agent, source } = createBusinessRepository(root, { id })
   const manifest = join(agent, 'harness.yaml'), original = readFileSync(manifest, 'utf8')
-  writeFileSync(manifest, original.replace('credential_environment_keys: []', 'credential_environment_keys: [SAMPLE_API_KEY]'))
+  writeFileSync(manifest, original + 'credential_environment_keys: [SAMPLE_API_KEY]\n')
   writeFileSync(join(agent, 'evaluation.md'), '# 固定评测\n')
-  writeFileSync(join(agent, 'dsh/workspace/deployment.env.example'), 'NOTIFICATIONS_URL=nats://notifications.test:4222\nOPTIONAL_MODEL=\n')
+  writeFileSync(join(agent, 'deployment.env.example'), 'NOTIFICATIONS_URL=nats://notifications.test:4222\nOPTIONAL_MODEL=\n')
   delete process.env.HARNESS_BUSINESS_AGENTS_ROOT
   const options = ['--repo', root, '--source', source], env = { SAMPLE_API_KEY: 'source-cli-example-secret' }
   const text = invoke(sourceTool, options, env)
@@ -39,9 +39,9 @@ test('来源 CLI 解析默认 Harness 和公开环境模板，排除宿主凭据
   assert.equal(contract.source_kind, 'business')
   assert.equal(contract.source_id, source)
   assert.equal(contract.agent_id, id)
-  assert.equal(contract.candidate_root, join(agent, 'dsh'))
-  assert.equal(contract.patch, '/opt/dsh-managed/main.patch.yml')
-  assert.equal(contract.preset, `/opt/dsh-presets/${id}/agent.cordis.yml`)
+  assert.equal(contract.candidate_root, join(agent, 'dsh-home'))
+  assert.equal(contract.patch, '/var/lib/dsh/profiles/web/harness-bundle/cordis.patch.yml')
+  assert.equal(contract.preset, `/var/lib/dsh/profiles/web/harness-bundle/presets/${id}/agent.cordis.yml`)
   assert.deepEqual(contract.required_env_names, [])
   assert.deepEqual(contract.optional_env_names, ['SAMPLE_API_KEY', 'NOTIFICATIONS_URL', 'OPTIONAL_MODEL'])
   assert.deepEqual(contract.environment_defaults, { NOTIFICATIONS_URL: 'nats://notifications.test:4222', OPTIONAL_MODEL: '' })

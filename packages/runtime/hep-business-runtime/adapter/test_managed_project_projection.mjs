@@ -6,11 +6,14 @@ import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { parseHarnessRuntime } from '../../../host/hep-assets/contracts/harness-runtime.ts'
+import { managedRuntimeFileRoot } from './instance-assets.ts'
 import { InstanceRegistry } from './evaluation-workspace.mts'
 import { managedProjectOrigin, prepareManagedProjectProjection, usesManagedProjectWorkspace } from './managed-project-projection.mts'
 
 const program = resolve(import.meta.dirname, '../../../..')
-const candidateProject = 'dsh/workspace/project'
+const candidateProject = 'project'
+const bundle = 'dsh-home/profiles/web/harness-bundle'
+const role = 'dsh-home/skills/fixture/AGENTS.md'
 const originalModel = { provider: 'source', model: 'original', reasoningEffort: 'high' }
 const selectedModel = { provider: 'replacement', model: 'selected', reasoningEffort: 'off' }
 const childModel = { provider: 'review', model: 'independent' }
@@ -22,24 +25,27 @@ const total = async file => (await import(pathToFileURL(file).href)).total
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'hep-managed-project-test-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  t.mock.property(process, 'env', { ...process.env, HEP_TEST_INSTANCE_REGISTRY: 'file' })
+  t.mock.property(process, 'env', { ...process.env, HARNESS_PLATFORM_SERVICE_ROOT: root })
   const repository = join(root, 'data'), candidate = join(root, 'candidate'), directory = join(repository, '.hep/state/instances/zz-test-project')
   const workspace = join(directory, 'project-workspace'), origin = join(directory, 'project-workspace-source.json')
   const seed = join(candidate, candidateProject, 'source.ts'), target = join(workspace, 'source.ts')
   mkdirSync(directory, { recursive: true })
-  put(join(candidate, 'dsh/workspace/AGENTS.md'), '固定角色正文')
+  put(join(candidate, role), '固定角色正文')
   put(seed, 'export const total = 1\n')
-  for (const id of ['main', 'reviewer']) put(join(candidate, 'dsh/presets', id, 'agent.cordis.yml'), '[]\n')
-  const declaration = JSON.stringify({ loadable_assets: { preset_id: 'main', preset_file: 'main/agent.cordis.yml' },
+  for (const id of ['main', 'reviewer']) put(join(candidate, bundle, 'presets', id, 'agent.cordis.yml'), '[]\n')
+  const declaration = JSON.stringify({ schema_version: '3.0',
+    loadable_assets: { home: 'dsh-home', profile: 'web', preset_id: 'main', preset_file: 'main/agent.cordis.yml' },
     model_bindings: { main: originalModel, presets: { reviewer: childModel } },
-    role_instructions: { main: 'dsh/workspace/AGENTS.md' }, project_workspace: { path: candidateProject } })
+    role_instructions: { main: role }, project_workspace: { path: candidateProject } })
   put(join(candidate, 'harness.yaml'), declaration)
   const runtime = parseHarnessRuntime(declaration)
-  const contract = { agent_id: 'sample', candidate_source_root: candidate, harness_runtime: runtime }
+  const contract = { agent_id: 'sample', harness_schema_version: '3.0', candidate_source_root: candidate, harness_runtime: runtime }
   const registry = new InstanceRegistry(program, repository)
-  const prepare = (source = contract, policy = { default: selectedModel }) => prepareManagedProjectProjection(program, repository, directory, source, policy, true)
+  const prepare = (source = contract, policy = { default: selectedModel }, copy = true) =>
+    prepareManagedProjectProjection(program, repository, directory, source, policy, copy)
   const inspect = (source = contract) => managedProjectOrigin(registry, directory, source)
-  return { root, candidate, directory, workspace, origin, seed, target, runtime, contract, prepare, inspect }
+  const runtimeReceipt = join(managedRuntimeFileRoot(directory, contract.harness_schema_version), 'harness-runtime.json')
+  return { root, candidate, directory, workspace, origin, seed, target, runtime, runtimeReceipt, contract, prepare, inspect }
 }
 
 test('原生投影只覆盖显式主模型，子模型与来源不变，保留可写工作副本', async t => {
@@ -47,12 +53,12 @@ test('原生投影只覆盖显式主模型，子模型与来源不变，保留�
   chmodSync(f.seed, 0o444)
   const { runtime_presets_host: presets, project_workspace_host: workspace } = f.prepare()
   assert.equal(workspace, f.workspace)
-  const registration = json(join(f.directory, 'harness-runtime.json'))
+  const registration = json(f.runtimeReceipt)
   assert.deepEqual(registration.model_bindings, { main: selectedModel, presets: { reviewer: childModel } })
   assert.deepEqual(f.runtime.model_bindings.main, originalModel)
   const main = readFileSync(join(presets, 'main/agent.cordis.yml'), 'utf8')
   assert.match(main, /replacement/)
-  assert.match(main, /\/opt\/harness-candidate\/dsh\/workspace\/AGENTS\.md/)
+  assert.ok(main.includes('/opt/harness-candidate/' + role))
   assert.ok(statSync(f.target).mode & 0o200)
   writeFileSync(f.target, 'export const total = 2\n')
   f.prepare()
@@ -65,7 +71,7 @@ test('原生模型目录投影默认 off，保持冻结来源的子模型声明'
   const { runtime_presets_host: presets } = f.prepare(f.contract, {
     resolved_model_bindings: { main: selectedModel, presets: { reviewer: effectiveChild } },
   })
-  const resolved = json(join(f.directory, 'harness-runtime.json')).model_bindings.presets
+  const resolved = json(f.runtimeReceipt).model_bindings.presets
   assert.deepEqual(resolved.reviewer, effectiveChild)
   assert.deepEqual(f.runtime.model_bindings.presets.reviewer, childModel)
   assert.match(readFileSync(join(presets, 'reviewer/agent.cordis.yml'), 'utf8'), /reasoningEffort: ['"]?off['"]?/)
@@ -162,11 +168,11 @@ test('业务无种子建空持久副本，同 Agent 新增种子后保留已有�
   assert.equal(updated.project_workspace_origin.project_path, null)
 })
 
-test('已发布业务使用种子且保留任务；普通 Web 来源保持只读，SDK 仍可选择副本', t => {
+test('原生 Web 和 SDK 使用持久副本，预览不创建工作副本，发布实例保留任务', t => {
   const f = fixture(t), preview = { ...f.contract, profile: 'web' }
-  assert.equal(usesManagedProjectWorkspace(preview), false)
+  assert.equal(usesManagedProjectWorkspace(preview), true)
   assert.equal(usesManagedProjectWorkspace({ ...f.contract, profile: 'sdk' }), true)
-  assert.equal(f.prepare(preview).project_workspace_host, undefined)
+  assert.equal(f.prepare(preview, undefined, false).project_workspace_host, f.workspace)
   assert.equal(existsSync(f.workspace), false)
   const published = { ...preview, business_control: { identity_mode: 'published' } }
   assert.equal(f.prepare(published).project_workspace_host, f.workspace)

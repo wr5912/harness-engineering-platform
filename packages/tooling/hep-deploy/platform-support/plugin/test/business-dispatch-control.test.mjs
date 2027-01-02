@@ -12,6 +12,7 @@ import { createControlClient } from '../../../../../runtime/hep-business-control
 import { digest, managedBinding } from '../../../../../runtime/hep-business-control-client/contracts/binding.ts'
 import { installDispatchControl } from '../../../../../runtime/hep-business-control-client/lib/dsh-adapter.js'
 import { createNativeMcpSessions, loadNativeMcpClient } from '../../../../../runtime/hep-business-runtime/src/native-mcp.ts'
+import { registerBusinessToolPolicy } from '../../../../../runtime/hep-business-runtime/src/tool-policy.ts'
 
 const require = createRequire(createRequire(import.meta.url).resolve('@deepseek-ai/dsh-api-session-controller'))
 const sdk = name => import(pathToFileURL(require.resolve(name)).href)
@@ -21,7 +22,7 @@ const [{ Context }, { ToolRuntime }, { ToolExecutionPipeline }, { apply: native 
 ])
 const identity = {workspaceId:'workspace-a',instanceId:'instance-a',agentId:'notes',runtimeGeneration:'run-1',sourceDigest:'sha256:'+'1'.repeat(64)}
 const binding = managedBinding(identity,'rev-1',{},true)
-async function fixture(t) {
+async function fixture(t, businessContext) {
   const ctx = new Context()
   await ctx.plugin(Loader)
   new SystemPrompt(ctx, SystemPrompt.Config({}))
@@ -47,8 +48,14 @@ async function fixture(t) {
   const install = () => installDispatchControl(ctx,{binding,currentClient:()=>ctx.get('businessControlClient'),subject:()=>state,
     reportRejectedPrecheck:stage=>rejectedPrechecks.push(stage),
     inspect:async(_exec,signal)=>signal.throwIfAborted()})
-  const releaseHost = install()
-  t.after(releaseHost)
+  if (businessContext) {
+    registerBusinessToolPolicy(ctx, { binding: identity }, {
+      contextForSession: id => id === agent.session.id ? businessContext : undefined,
+      isUnrestrictedInstance: () => false, isUnrestrictedContext: () => false,
+      assert() {}, config: () => ({}), currentRestrictionVersion: () => state.restrictionVersion,
+      async revalidateIdentity(_context, signal) { signal.throwIfAborted() },
+    }, binding, () => ctx.get('businessControlClient'), new Set(['note_count']), new Set(), new Set(), () => false)
+  } else t.after(install())
   const pipeline = new ToolExecutionPipeline(ctx.tools.ctx, { get: (name, scope) => ctx.tools.get(name, scope) })
   const input = (signal = new AbortController().signal) => ({name:'note_count',callId:'same-visible-id',arguments:{rows:[1]},agent,signal})
   return {ctx,agent,calls,state,releaseTool,tool,mount,id,pipeline,input,rejectedPrechecks,
@@ -99,6 +106,38 @@ test('原生 guard 后等待期间撤权、取消、主体变化和后装派发�
   assert.equal(rejected.error.message,'业务工具本次检查未满足')
   assert.deepEqual(f.rejectedPrechecks,['listener-order'])
   assert.deepEqual(f.calls,[])
+})
+
+test('同一凭据复验可继续派发，更换凭据或初次检查过期须拒绝', async t => {
+  t.mock.timers.enable({ apis: ['Date'] })
+  const expiresAt = new Date(Date.now() + 60_000).toISOString()
+  const context = { subject: { id: 'member-a', kind: 'human', identitySource: 'issuer-a' },
+    scope: { ...identity, sessionId: 'session-a' }, sourceDigest: identity.sourceDigest,
+    identity: { evidence: { issuer: 'issuer-a', externalSubject: 'member-a', method: 'bearer', credentialRef: 'first',
+      verifiedAt: new Date().toISOString(), expiresAt }, expiresAt } }
+  const f = await fixture(t, context)
+  const refresh = () => {
+    context.identity.evidence.verifiedAt = new Date().toISOString()
+    context.identity.evidence.expiresAt = context.identity.expiresAt = new Date(Date.now() + 60_000).toISOString()
+  }
+
+  const ready = await f.pipeline.prepare(f.input())
+  assert.equal(ready.kind, 'dispatch')
+  t.mock.timers.tick(1)
+  refresh()
+  assert.equal((await f.pipeline.dispatch(ready.exec)).result.value.count, 1)
+
+  const replaced = await f.pipeline.prepare(f.input())
+  assert.equal(replaced.kind, 'dispatch')
+  context.identity.evidence.credentialRef = 'second'
+  assert.equal((await f.pipeline.dispatch(replaced.exec)).result.isError, true)
+
+  const expired = await f.pipeline.prepare(f.input())
+  assert.equal(expired.kind, 'dispatch')
+  t.mock.timers.tick(binding.requestTimeoutMs)
+  refresh()
+  assert.equal((await f.pipeline.dispatch(expired.exec)).result.isError, true)
+  assert.equal(f.calls.length, 1)
 })
 
 test('启动期原生派发包装在 R02 宿主之后装载时仍受实际派发检查', async t => {
@@ -162,7 +201,7 @@ test('两个 Session 通过原生 MCP 客户端各自使用宿主绑定的身份
   const ctx = new HostContext()
   let ambientLookups = 0
   ctx.provide('credentials', { async resolve() { ambientLookups++; return undefined } })
-  new HostPrompt(ctx, {})
+  new HostPrompt(ctx, HostPrompt.Config({}))
   new HostTools(ctx)
   hostExecutor(ctx)
   await ctx.plugin(HostResources)

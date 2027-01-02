@@ -10,10 +10,16 @@ import { allocatePublicationScratch, publishStagedDirectory } from '@harness-eng
 import { dataPath, sha256 } from '@harness-engineering-platform/hep-assets/asset-files'
 import { assetText } from '@harness-engineering-platform/hep-assets/assets'
 
-export { inspectLegacy } from './legacy-import-inspection.ts'
 
 export type MigrationMap = Record<string, any>
-export class MigrationError extends Error { constructor(readonly code: string, message: string) { super(message) } }
+export class MigrationError extends Error {
+  readonly code: string
+
+  constructor(code: string, message: string) {
+    super(message)
+    this.code = code
+  }
+}
 export function migrationFail(message: string, code = 'invalid_request'): never { throw new MigrationError(code, message) }
 export const canonical = (value: unknown): string => JSON.stringify(value, (_key, item) => item && typeof item === 'object' && !Array.isArray(item) ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item)
 const execute = promisify(execFile)

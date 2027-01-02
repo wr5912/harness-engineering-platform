@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { createBusinessRepository, isolateBusinessEnvironment, runManifest, workspaceSnapshot } from '../../../../tests/support/business-workspace.mjs'
 
-isolateBusinessEnvironment(test)
+isolateBusinessEnvironment(test, { workspaceDependencies: true })
 
 test('API 评测执行器支持免认证入口并保留历史 Token 握手校验', async () => {
   let mode = 'plain', rpcCalls = 0, basePath = '/'
@@ -79,13 +79,9 @@ function writeHistoricalRun(data, source, runId) {
 function addEvaluationAssets(data, agent) {
   writeFileSync(join(data, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id: 'workspace-fixture' }))
   writeFileSync(join(data, 'config/business-model-default.json'), JSON.stringify({ schema_version: '1.2', default: {
-    provider: 'fixture-direct', model: 'fixture-model', reasoningEffort: 'off',
+    provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'off',
   } }))
   writeFileSync(join(agent, 'evaluation.md'), '# 评测\n\n#### U-BASIC-001 核对\n\n**用户输入**\n\n> 核对固定材料。\n\n**预期**\n\n回读固定记录。\n')
-  writeFileSync(join(agent, 'dsh/managed/main.patch.yml'), [
-    '- id: agent-default-model', '  config:', '    provider: fixture-direct', '    model: fixture-model',
-    '- id: llm-pi-ai', '  config:', '    providers:', '      fixture-direct:', '        models:', '          - id: fixture-model', '',
-  ].join('\n'))
 }
 
 function selectedNode(root, bin) {
@@ -112,24 +108,12 @@ function actualCli(t) {
   const { node, calls } = selectedNode(root, bin), python = join(bin, 'missing-python')
   writeFileSync(join(bin, 'docker'), `#!/bin/sh\nprintf '%s\\n' "$*" >> "$EVAL_TEST_DOCKER_TRACE"\nexit 91\n`, { mode: 0o700 })
   const privateProgram = process.env.HARNESS_PROGRAM_ROOT
-  const persistence = 'packages/host/hep-persistence-postgres'
-  for (const file of ['apps/cli/package.json', 'apps/cli/paths.mts', 'apps/cli/evaluation-io.mts', 'apps/cli/instance-io.mts',
-    'packages/host/hep-context/contracts/paths.ts', `${persistence}/package.json`,
-    `${persistence}/contracts/evaluation-registration.ts`, `${persistence}/contracts/evaluation-runs.ts`, `${persistence}/contracts/evaluation-artifacts.ts`]) {
-    const target = join(privateProgram, file)
-    mkdirSync(dirname(target), { recursive: true })
-    copyFileSync(join(program, file), target)
-  }
-  symlinkSync(join(program, 'node_modules'), join(privateProgram, 'node_modules'), 'dir')
-  const plugin = 'packages/tooling/hep-deploy/platform-support/plugin'
-  mkdirSync(join(privateProgram, plugin), { recursive: true })
-  symlinkSync(join(program, plugin, 'node_modules'), join(privateProgram, plugin, 'node_modules'), 'dir')
   const sourceLoader = join(root, 'program-sources.mjs')
   writeFileSync(sourceLoader, `import { registerProgramPluginSources } from ${JSON.stringify(new URL('../../../../tests/support/program-plugin-sources.mjs', import.meta.url).href)}
 registerProgramPluginSources(new URL(${JSON.stringify(new URL('../../../../', import.meta.url).href)}))
 `)
   const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, HEP_NODE: node, HARNESS_NODE: node,
-    HEP_PYTHON: python, HARNESS_PYTHON: python, HEP_TEST_INSTANCE_REGISTRY: 'file',
+    HEP_PYTHON: python, HARNESS_PYTHON: python, DEEPSEEK_API_KEY: 'fixture-credential',
     HEP_ROOT: privateProgram, HARNESS_PLATFORM_SERVICE_ROOT: privateProgram,
     NODE_OPTIONS: `--import=${pathToFileURL(sourceLoader).href} --disable-warning=MODULE_TYPELESS_PACKAGE_JSON`,
     DOCKER_HOST: `unix://${join(root, 'unused-docker.sock')}`, EVAL_TEST_DOCKER_TRACE: dockerTrace }
@@ -156,7 +140,7 @@ test('真实 agent 与 H06 预览和拒绝路径使用选定 Node，保留已确
   const frozen = workspaceSnapshot(runs)
   const detail = agent('business/detail', { source: business.source })
   assert.equal(detail.id, 'fixture')
-  const asset = { experiment_id: business.source, path: 'dsh/workspace/AGENTS.md' }
+  const asset = { experiment_id: business.source, path: 'dsh-home/AGENTS.md' }
   const previous = agent('edit/read', asset), content = '# 固定公开 CLI 回读示例\n'
   const edits = { experiment_id: business.source, edits: [{ path: asset.path, expected_sha256: previous.sha256, content }] }
   agent('edit/preview', edits)

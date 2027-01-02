@@ -23,7 +23,7 @@ export function redactAssistant(value: any): any {
 }
 export function wireValue(value: any) {
   const document = value?.domain === 'agents' && value.action === 'documents/read'
-  const source = document || value?.domain === 'agents' && ['edit/read', 'edit/preview', 'assets/read-fixed', 'features/read-source'].includes(value.action)
+  const source = document || value?.domain === 'agents' && ['business/read', 'edit/read', 'edit/preview'].includes(value.action)
   const decisionFragment = value?.domain === 'agents' && value.action === 'datasets/source' && value.result?.value?.kind === 'decision_fragment'
   const view = (item: any, key = ''): any => {
     if (document && item && typeof item === 'object' && ['page', 'paragraph'].includes(item.kind) && typeof item.text === 'string') {

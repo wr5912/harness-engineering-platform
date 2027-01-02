@@ -85,7 +85,7 @@ function fixture({ actualProgram = false } = {}) {
   mkdirSync(process.env.HARNESS_MANAGER_DSH_HOME, { recursive: true })
   for (const rel of [
     'packages/runtime/hep-business-runtime/adapter/dsh-eval.mts', 'packages/runtime/hep-business-runtime/adapter/version-source.mts',
-    'packages/host/hep-assets/contracts/version-source.ts', 'packages/host/hep-assets/contracts/version-id.ts',
+    'packages/host/hep-assets/contracts/version-id.ts',
     'packages/host/hep-assets/contracts/candidate-files.ts', 'packages/host/hep-context/contracts/redaction.ts',
     'packages/host/hep-assets/contracts/asset-error.ts', 'packages/host/hep-assets/contracts/asset-files.ts',
     'packages/host/hep-context/contracts/paths.ts', 'apps/cli/package.json', 'apps/cli/paths.mts',

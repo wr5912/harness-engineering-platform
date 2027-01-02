@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFile, spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { closeSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -10,6 +10,9 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import { ensurePlatformEnvironment, loadEnvironment, parseEnv, platformEnvPath } from '../../../../host/hep-context/contracts/environment.ts'
 import { nativeModelEnvironment, platformInjectedModelRefEnv } from '../../../../host/hep-context/contracts/model-credential.ts'
+import { contract } from '../../../../host/hep-context/contracts/directory-layout.ts'
+import { platformInstallationGeneration } from '../../../../host/hep-context/contracts/installed-workspace-identity.ts'
+import { workspaceLocalPath } from '../../../../host/hep-context/contracts/paths.ts'
 import { nativePlatformRuntimeEnvironment, platformRuntimeEnvironment, processBirth } from '../../platform-lifecycle.mts'
 import { isolatedWorkspace } from '../../../../../tests/support/testkit.mts'
 import { resilienceWorkspacePaths } from '../../../../../tests/support/resilience-program.mts'
@@ -31,7 +34,8 @@ test('H01 公开配置合同支撑冷安装 CLI 的解释、写锁和拒绝行�
   const files = ['apps/cli/hep.mts', 'apps/cli/retired-instance.mts', 'apps/cli/config.mts',
     'packages/tooling/hep-deploy/workspace-layout-lock.mts',
     ...['package.json', 'contracts/paths.ts', 'contracts/environment.ts', 'contracts/environment-schema.ts', 'contracts/config-lock.ts',
-      'contracts/migration-file.ts', 'contracts/directory-layout.ts', 'contracts/directory-layout-error.ts', 'contracts/temporary-gc.ts', 'contracts/temporary-gc-tree.ts',
+      'contracts/migration-file.ts', 'contracts/directory-layout.ts', 'contracts/directory-layout-contract.ts',
+      'contracts/directory-layout-error.ts', 'contracts/temporary-gc.ts', 'contracts/temporary-gc-tree.ts',
       'contracts/business-plugin-source.ts',
       'contracts/installed-workspace-identity.ts', 'contracts/strict-json.ts', 'resources/directory-layout.json', 'resources/plugin-catalog.json']
       .map(file => relative + '/' + file)]
@@ -72,7 +76,7 @@ test('H01 公开配置合同支撑冷安装 CLI 的解释、写锁和拒绝行�
   assert.deepEqual(readFileSync(setting), before)
 })
 
-test('Node 运维入口在无 Python 的工作区显示帮助、核对数据库、统计存储和预演 MCP 迁移', t => {
+test('Node 运维入口在无 Python 时核对当前配置并拒绝已退役的部署命令', t => {
   const { root, env } = isolatedWorkspace(t, 'hep-native-maintenance-')
   const { program, data, home, business, managerWorkspace } = resilienceWorkspacePaths(root)
   for (const directory of [root, program, data, home, business]) {
@@ -99,14 +103,20 @@ test('Node 运维入口在无 Python 的工作区显示帮助、核对数据库�
   const storage = JSON.parse(run('hep', ['doctor', 'storage', '--root', program, '--data-root', data]))
   assert.equal(storage.workspace, 'workspace-zz-test-native-maintenance')
   const dataArgs = ['--root', program, '--data-root', data]
-  const evaluation = JSON.parse(run('hep', ['data', 'migrate-domain', 'evaluation', '--dry-run', ...dataArgs]))
-  assert.equal(evaluation.status, 'planned')
+  assert.match(run('hep', ['data', 'reconcile', 'evaluation', '--help', ...dataArgs]), /hep data reconcile evaluation/)
+  const legacyEvaluation = spawnSync(join(project, 'apps/cli/hep'),
+    ['data', 'migrate-domain', 'evaluation', '--dry-run', ...dataArgs, '--json'], options)
+  assert.equal(legacyEvaluation.status, 2, legacyEvaluation.error?.message)
+  assert.equal(JSON.parse(legacyEvaluation.stdout).error.code, 'unknown_command')
   const tasks = JSON.parse(run('hep', ['data', 'task-files', 'open', '--data-root', data, '--json']))
   assert.equal(tasks.task_root, join(managerWorkspace, '.tmp', tasks.task_id))
   assert.match(run('hep', ['eval', 'export-decision', 'fixture', '--help']), /hep eval export-decision/)
   assert.match(run('dsh-deploy', ['--help']), /dsh-deploy/)
-  const migration = JSON.parse(run('dsh-deploy', ['mcp-migrate', '--dry-run', '--json', '--program-root', program, '--data-root', data]))
-  assert.equal(migration.status, 'unchanged')
+  for (const args of [['mcp-migrate'], ['relocate'], ['update', '--remote-data-root', data]]) {
+    const deprecated = spawnSync(join(project, 'packages/tooling/hep-deploy/platform-support/dsh-deploy'), args, options)
+    assert.notEqual(deprecated.status, 0)
+    assert.match(deprecated.stderr, /未知命令|不支持的选项/)
+  }
 })
 
 function workspace(t) {
@@ -278,8 +288,61 @@ test('原生管理子进程按 PATH 运行 DSH 锁定的 pnpm，父级构建工�
   assert.equal(parent.HEP_PNPM, old)
 })
 
+test('源码自启动交接已准备的原生 pnpm 入口', async t => {
+  const { program, data, home, env } = isolatedWorkspace(t, 'hep-source-autostart-pnpm-')
+  const lock = join(program, 'packages/runtime/hep-business-runtime/adapter')
+  const userTools = join(home, 'bin')
+  const runtime = join(home, 'native tools')
+  for (const directory of [lock, userTools, runtime]) mkdirSync(directory, { recursive: true })
+  const pnpm = join(runtime, 'pnpm.mjs')
+  writeFileSync(pnpm, '#!/bin/sh\nprintf "11.28.5\\n"\n', { mode: 0o700 })
+  writeFileSync(join(userTools, 'loginctl'), '#!/bin/sh\nprintf "Linger=yes\\n"\n', { mode: 0o700 })
+  writeFileSync(join(userTools, 'systemctl'), '#!/bin/sh\nexit 0\n', { mode: 0o700 })
+  writeFileSync(join(lock, 'source.lock.json'), '{"package_manager":"pnpm@11.28.5"}')
+  const id = 'workspace-zz-test-autostart-pnpm'
+  writeFileSync(join(data, 'workspace.json'), JSON.stringify({ schemaVersion: 1, id }))
+  const ready = await nativePlatformRuntimeEnvironment(program, { ...env, PATH: '/usr/bin:/bin', HEP_PNPM: pnpm })
+  assert.equal(ready.HEP_PNPM, pnpm)
+  const result = spawnSync(process.execPath, [join(project, 'apps/cli/platform.mts'), 'autostart', 'enable'], {
+    env: { ...env, HEP_PNPM: pnpm, PATH: [userTools, '/usr/bin', '/bin'].join(':') },
+    encoding: 'utf8', timeout: 10_000,
+  })
+  assert.equal(result.status, 0, result.stdout + result.stderr)
+  const unit = readFileSync(join(home, '.config/systemd/user', 'hep-platform-' + id + '.service'), 'utf8')
+  const assignment = unit.split('\n').find(line => line.startsWith('Environment="HEP_PNPM='))
+  assert.ok(assignment, '源码服务必须记录已准备的包管理器入口')
+  const selected = JSON.parse(assignment.slice('Environment='.length)).slice('HEP_PNPM='.length)
+  const restored = await nativePlatformRuntimeEnvironment(program, { ...env, PATH: '/usr/bin:/bin', HEP_PNPM: selected })
+  assert.equal(restored.HEP_PNPM, pnpm)
+
+  const local = workspaceLocalPath(program, 'toolchain/pnpm', '11.28.5', 'node_modules/pnpm')
+  const localPnpm = join(local, 'bin/pnpm.mjs')
+  mkdirSync(dirname(localPnpm), { recursive: true })
+  copyFileSync(pnpm, localPnpm)
+  writeFileSync(join(local, 'package.json'), '{"name":"pnpm","version":"11.28.5","bin":{"pnpm":"bin/pnpm.mjs"}}')
+  unlinkSync(pnpm)
+  const recovered = spawnSync('/bin/sh', ['-ec', `
+    load() { . "$(dirname -- "$0")/tool-env.sh"; }
+    load --platform-recovery
+    "$HEP_NODE" --input-type=module -e '
+      const { preparedNativePnpmAsync } = await import(process.argv[1])
+      console.log(JSON.stringify({ pnpm: await preparedNativePnpmAsync(process.argv[2], process.env),
+        state: process.env.HEP_PROGRAM_LOCAL }))
+    ' "$1" "$2"
+  `, join(project, 'packages/tooling/hep-deploy/platform-support/dsh-platform'),
+  join(project, 'packages/tooling/hep-deploy/build/build-env.mts'), program], {
+    env: { ...env, HARNESS_PROGRAM_ROOT: project, HEP_NODE: process.execPath, HEP_PNPM: selected, PATH: '/usr/bin:/bin',
+      HEP_PROGRAM_LOCAL: workspaceLocalPath(program), HEP_AUTOSTART_STATE_ROOT: '' },
+    encoding: 'utf8', timeout: 10_000,
+  })
+  assert.equal(recovered.status, 0, recovered.stdout + recovered.stderr)
+  assert.deepEqual(JSON.parse(recovered.stdout), { pnpm: localPnpm, state: workspaceLocalPath(project) })
+})
+
 test('已初始化平台检查锁定 pnpm 后再重启，引导和纯平台构建仍可运行', async t => {
-  const { program, data, home, env } = isolatedWorkspace(t, 'hep-env-lifecycle-pnpm-')
+  const { root, home, env } = isolatedWorkspace(t, 'hep-env-lifecycle-pnpm-')
+  const program = join(root, contract.repositories.program), data = join(root, contract.splitWorkspace.data)
+  Object.assign(env, { HARNESS_PROGRAM_ROOT: program, HEP_ROOT: program, HARNESS_ASSET_ROOT: data, HEP_DATA_ROOT: data })
   const lockDir = join(program, 'packages/runtime/hep-business-runtime/adapter')
   const service = join(data, '.hep/state/platform-service')
   for (const directory of [lockDir, service, join(data, 'config')]) mkdirSync(directory, { recursive: true })
@@ -337,6 +400,34 @@ test('已初始化平台检查锁定 pnpm 后再重启，引导和纯平台构�
   mkdirSync(join(runtime, 'bin'), { recursive: true })
   writeFileSync(join(runtime, 'package.json'), '{"name":"pnpm","version":"11.28.5","bin":"bin/pnpm"}')
   writeFileSync(join(runtime, 'bin/pnpm'), '#!/bin/sh\nprintf "11.28.5\\n"\n', { mode: 0o755 })
+  const installedTools = join(program, '.hep/toolchain/installed/bin')
+  mkdirSync(installedTools, { recursive: true })
+  writeFileSync(join(installedTools, 'hep-env.sh'), '#!/bin/sh\n')
+  const missingReceipt = run(['start', '--dry-run'])
+  assert.notEqual(missingReceipt.status, 0)
+  assert.match(missingReceipt.stderr, /缺少安装回执/)
+  const stateRoot = join(program, '.hep/state')
+  mkdirSync(stateRoot, { recursive: true })
+  const dependencies = 'packages/tooling/hep-deploy/platform-support/plugin/node_modules'
+  mkdirSync(join(program, dependencies))
+  symlinkSync(realpathSync(join(project, dependencies, 'zod')), join(program, dependencies, 'zod'), 'dir')
+  const commit = 'a'.repeat(40), origin = 'https://example.invalid/platform-fixture.git'
+  writeFileSync(join(stateRoot, 'installation.json'), JSON.stringify({
+    schemaVersion: 1,
+    installationGeneration: platformInstallationGeneration,
+    package: { commit },
+    data: { workspaceId: 'workspace-pnpm-lifecycle-test' },
+    source: { programOrigin: origin, dataOrigin: origin },
+    workspace: { directoryLayoutVersion: contract.splitWorkspace.version,
+      repositories: [['control', '.'], ['manager-home', contract.repositories.managerHome], ['business', contract.repositories.business]]
+        .map(([name, path]) => ({ name, path, commit, origin })) },
+  }))
+  const config = join(stateRoot, 'config')
+  mkdirSync(config, { recursive: true })
+  writeFileSync(join(config, 'hep-platform.env'), [
+    'HEP_INSTANCE_PG_ENABLED=true', 'HEP_BUSINESS_CONTROL_PG_ENABLED=true', 'HEP_EVALUATION_PG_ENABLED=true',
+    'HEP_DATABASE_URL_FILE=' + join(config, 'fixture.url'),
+  ].join('\n') + '\n')
   const ready = run(['start', '--dry-run'])
   assert.equal(ready.status, 0, ready.stdout + ready.stderr)
   const prebuilt = run(['prepare', '--offline', '--use-prebuilt'])
@@ -508,4 +599,43 @@ test('C-CFG-01 与 C-CFG-05 使用 Git 暂存区文本执行同一解析规则',
   assert.deepEqual(JSON.parse(result.stdout).repositories[0].checks.map(rule => [rule.id, rule.status]), [
     ['C-CFG-01', 'fail'], ['C-CFG-05', 'fail'],
   ])
+})
+
+test('systemd 启动终态区分配置错误、排队和自动恢复', async () => {
+  const { assertSystemdStartup } = await import('../../platform-lifecycle.mts')
+  const failed = { ActiveState: 'failed', SubState: 'failed', Result: 'exit-code', ExecMainStatus: '78' }
+  const restarting = { ActiveState: 'activating', SubState: 'auto-restart', Result: 'exit-code', ExecMainStatus: '1' }
+  for (const recovering of [true, false]) {
+    assert.throws(() => assertSystemdStartup(failed, 'journal', recovering),
+      error => error.exitCode === 78 && /ExecMainStatus=78/.test(error.message))
+    assert.throws(() => assertSystemdStartup({ ...failed, ExecMainStatus: '1' }, 'journal', recovering), /启动失败/)
+    assert.doesNotThrow(() => assertSystemdStartup({ ActiveState: 'inactive', Job: '42' }, 'journal', recovering))
+    assert.doesNotThrow(() => assertSystemdStartup({ ActiveState: 'active', SubState: 'running' }, 'journal', recovering))
+  }
+  assert.throws(() => assertSystemdStartup(restarting, 'journal'), /启动失败/)
+  assert.doesNotThrow(() => assertSystemdStartup(restarting, 'journal', true))
+  assert.throws(() => assertSystemdStartup({ ...restarting, ExecMainStatus: '78' }, 'journal', true), { exitCode: 78 })
+})
+
+test('自启动工具配置无效时返回阻止重复重启的退出码', t => {
+  const { root } = isolatedWorkspace(t, 'hep-recovery-bad-tool-')
+  const launcher = join(project, 'packages/tooling/hep-deploy/platform-support/dsh-platform')
+  const env = { ...process.env, HEP_NODE: join(root, 'missing-node') }
+  const recovery = spawnSync(launcher, ['start', '--foreground', '--recover'], { env, encoding: 'utf8' })
+  assert.equal(recovery.status, 78, recovery.stderr)
+  assert.match(recovery.stderr, /HEP_NODE 指向的文件不可执行/)
+  const interactive = spawnSync(launcher, ['start'], { env, encoding: 'utf8' })
+  assert.equal(interactive.status, 2, interactive.stderr)
+})
+
+test('就绪探测拒绝旧监听的 HTTP，确认响应后再次核对进程', async t => {
+  const { waitForPlatformHttp } = await import('../../platform-readiness.mts')
+  const request = t.mock.method(globalThis, 'fetch', async () => new Response('running'))
+  const options = { timeout: 1000, url: 'http://127.0.0.1/', full: true, ownsListener: () => false }
+  await assert.rejects(waitForPlatformHttp({ ...options, checkProcess() { throw Error('已退出') } }), /已退出/)
+  assert.equal(request.mock.callCount(), 0)
+  let checked = 0
+  await assert.rejects(waitForPlatformHttp({ ...options, ownsListener: () => true,
+    checkProcess() { if (++checked === 2) throw Error('已被替换') } }), /已被替换/)
+  assert.equal(request.mock.callCount(), 1)
 })

@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import {
   chmodSync, closeSync, constants, cpSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync,
-  readdirSync, realpathSync, renameSync, rmdirSync, rmSync,
+  readdirSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync,
 } from 'node:fs'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -9,9 +9,9 @@ import { parseArgs } from 'node:util'
 
 import { contract, type LayoutContract } from './directory-layout-contract.ts'
 import pluginCatalog from '../resources/plugin-catalog.json' with { type: 'json' }
-import { readMountEntries, retiredAgentRegistryPath, sameDirectoryMount, type MountEntry } from './paths.ts'
+import { readMountEntries, sameDirectoryMount } from './paths.ts'
 import { businessPluginRepositoryPath, declaredBusinessPluginSource } from './business-plugin-source.ts'
-import { installedHistoricalAgentRegistry, readInstallationIdentity, type InstalledWorkspaceIdentity } from './installed-workspace-identity.ts'
+import { installedWorkspaceGit, readInstallationIdentity, type InstalledWorkspaceIdentity } from './installed-workspace-identity.ts'
 import { DirectoryLayoutError, failLayout as fail, type LayoutIssue } from './directory-layout-error.ts'
 
 export { contract } from './directory-layout-contract.ts'
@@ -30,8 +30,9 @@ type Rule = {
 }
 type FileRule = { pattern: Segment[]; kind: 'file' | 'socket' }
 type Layout = { rules: Rule[]; roots: Rule[]; files: FileRule[] }
-export type TemporaryGcRule = GcRuleDefinition & { parent: string; matches(path: string): boolean }
+export type TemporaryGcRule = LayoutContract['gc']['temporary'][number] & { parent: string; matches(path: string): boolean }
 type WorkspaceSeed = { seed?: string }
+export type InstanceProjectOrigin = { agent_id: string; candidate_source_root?: string | null; project_path?: string | null }
 
 function segments(path: string) {
   if (typeof path !== 'string' || !path || isAbsolute(path) || /[\\:\u0000-\u001f\u007f]/u.test(path)) {
@@ -264,18 +265,17 @@ function readIdentity(path: string) {
   catch (error) { fail('invalid_manifest', path, `无法核对安装清单 ${(error as Error).message}`) }
 }
 
-export const managerControlGitKey = 'HEP_MANAGER_CONTROL_GIT_DIRECTORY'
-
-function verifyGitRoots(base: string, maskedControl?: string, pending?: ReadonlySet<string>) {
+function verifyGitRoots(base: string, pending?: ReadonlySet<string>) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')))
-  const identities = new Set(maskedControl ? [maskedControl] : [])
-  let control = maskedControl
-  for (const [name, path] of Object.entries(workspaceDirectoryLayout(base).repositories)) {
-    if ((name === 'control' && maskedControl) || pending?.has(name)) continue
+  const { repositories } = workspaceDirectoryLayout(base)
+  const gitTool = installedWorkspaceGit(join(base, repositories.program))
+  const identities = new Set<string>()
+  for (const [name, path] of Object.entries(repositories)) {
+    if (pending?.has(name)) continue
     const directory = join(base, path)
     const git = stat(join(directory, '.git'))
     if (!git?.isDirectory() && !git?.isFile()) fail('repository_identity', path, '缺少 Git 工作树身份')
-    const result = spawnSync('git', [
+    const result = spawnSync(gitTool, [
       '-C', directory, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir',
     ], { env, encoding: 'utf8', timeout: 10_000 })
     const [root, common] = (result.stdout ?? '').trimEnd().split('\n')
@@ -284,25 +284,7 @@ function verifyGitRoots(base: string, maskedControl?: string, pending?: Readonly
       fail('repository_identity', path, '须使用独立的 Git 工作树')
     }
     identities.add(identity)
-    if (name === 'control') control = identity
   }
-  return control!
-}
-
-export function verifyManagerControlGit(root: string) {
-  return verifyGitRoots(realRoot(root))
-}
-
-function maskedManagerControlGit(base: string, mounts?: MountEntry[]) {
-  const control = process.env[managerControlGitKey]
-  if (!control || !isAbsolute(control) || process.env.HARNESS_MANAGER_WORKSPACE_ROOT !== join(base, 'manager-workspace')
-    || process.env.HARNESS_PROGRAM_ROOT !== join(base, contract.repositories.program)) return
-  const masked = (mounts ?? readMountEntries()).some(entry => entry.path === base && entry.type === 'tmpfs' && entry.readOnly)
-  if (masked) return control
-}
-
-export function managerControlGitMasked(root: string) {
-  return Boolean(maskedManagerControlGit(resolve(root)))
 }
 
 const sha256 = /^[a-f0-9]{64}$/u
@@ -343,13 +325,10 @@ function requireWorkspaceIdentity(base: string, bootstrap = false) {
     else if (!present) fail('required_directory_missing', path, '缺少仓库根')
   }
   checkFile(join(base, 'manager-workspace/.manager-workspace'))
-  // 管理进程挂载前核对控制仓，挂载后继续核对子仓。
-  if (bootstrap || stat(join(base, '.git'))) verifyGitRoots(base, undefined, pending)
+  if (bootstrap || stat(join(base, '.git'))) verifyGitRoots(base, pending)
   else {
     const installation = join(base, contract.repositories.program, '.hep/state/installation.json')
-    const masked = stat(installation) ? undefined : maskedManagerControlGit(base)
-    if (masked) verifyGitRoots(base, masked)
-    else verifyWorkspaceInstallation(installation)
+    verifyWorkspaceInstallation(installation)
   }
   return { root: base, repositories, pending }
 }
@@ -408,7 +387,7 @@ function mkdirChecked(base: string, relativePath: string, layout: Layout) {
   const parts = segments(relativePath)
   requireRule(layout, parts)
   const temp = parts.indexOf('.tmp')
-  if (temp !== -1) assertNoTempMount(base, join(base, ...parts.slice(0, temp + 1)), join(base, relativePath))
+  if (temp !== -1) assertNoTempMount(join(base, ...parts.slice(0, temp + 1)), join(base, relativePath))
   let path = base
   for (let i = 0; i < parts.length; i++) {
     const prefix = parts.slice(0, i + 1)
@@ -466,12 +445,6 @@ function inspectDirectoryEntry(base: string, path: string, relativePath: string,
   fail('directory_changed', relativePath, '目录在检查时发生变化')
 }
 
-function isHistoricalRegistryDirectory(root: string, parent: string, name: string, child: string) {
-  if (name !== 'workspace' || child !== dirname(retiredAgentRegistryPath)) return false
-  const roots = workspaceDirectoryLayout(root).repositories
-  return parent === join(root, roots.data) && installedHistoricalAgentRegistry(join(root, roots.program), parent)
-}
-
 export function inspectLayout(root: string, name = 'workspace') {
   const issues: LayoutIssue[] = []
   const delegated: { path: string; owner: string; ownerId: string; status: 'not_checked' }[] = []
@@ -508,13 +481,12 @@ export function inspectLayout(root: string, name = 'workspace') {
       if (entry.name === '.git' && entry.isFile() && directoryRule?.owner === 'Git') continue
       collect(() => {
         const path = join(parent, entry.name)
-        if (!directoryRule && entry.isDirectory() && isHistoricalRegistryDirectory(base, parent, name, entry.name)) return
         if (fileRule && (entry.isFile() || !directoryRule)) return checkFile(path, fileRule.kind)
         if (!entry.isDirectory()) fail('invalid_directory_entry', relativePath, '登记目录须为实体目录，受管文件须在指定位置')
         if (!directoryRule) fail('undeclared_directory', relativePath, '目录未在合同登记')
         if (!inspectDirectoryEntry(base, path, relativePath, name)) return
         if (entry.name === '.tmp') {
-          mountPoints ??= temporaryMountEntries(base).map(({ path }) => path)
+          mountPoints ??= readMountEntries().map(({ path }) => path)
           const mounted = mountPoints.find(mount => within(mount, path))
           if (mounted) fail('temporary_mount', mounted, '暂存目录及内部路径禁止额外挂载')
         }
@@ -614,22 +586,8 @@ function within(path: string, parent: string) {
   return path === parent || path.startsWith(parent + sep)
 }
 
-function temporaryMountEntries(base: string) {
-  const mounts = readMountEntries()
-  if (!maskedManagerControlGit(base, mounts)) return mounts
-  const temporary = mounts.filter(({ path }) => path === join(base, '.tmp'))
-  const workspace = mounts.filter(({ path }) => path === join(base, 'manager-workspace'))
-  if (temporary.length !== 1 || workspace.length !== 1) return mounts
-  const [bound] = temporary
-  const [sibling] = workspace
-  // 管理进程掩蔽外层 Git 时，控制仓暂存及管理工作区仍绑定同一检出的宿主目录。
-  const expected = basename(sibling.root) === 'manager-workspace'
-    && bound.device === sibling.device && bound.root === join(dirname(sibling.root), '.tmp')
-  return expected ? mounts.filter(entry => entry !== bound) : mounts
-}
-
-function assertNoTempMount(base: string, tempRoot: string, target: string) {
-  const mount = temporaryMountEntries(base).find(({ path }) => within(path, tempRoot) && within(target, path))
+function assertNoTempMount(tempRoot: string, target: string) {
+  const mount = readMountEntries().find(({ path }) => within(path, tempRoot) && within(target, path))
   if (mount) fail('temporary_mount', mount.path, '暂存目录及内部路径禁止额外挂载')
 }
 
@@ -640,7 +598,7 @@ export function allocateTemporaryDirectory(root: string, relativePath: string, n
   const parts = segments(relativePath)
   const parent = ensureDirectory(base, dirname(relativePath), name)
   const path = join(base, relativePath)
-  assertNoTempMount(base, join(base, ...parts.slice(0, parts.indexOf('.tmp') + 1)), path)
+  assertNoTempMount(join(base, ...parts.slice(0, parts.indexOf('.tmp') + 1)), path)
   try {
     withPhysicalDirectory(parent, anchor => mkdirSync(join(anchor, basename(path)), { mode: 0o700 }))
   } catch (error) {
@@ -673,7 +631,7 @@ export function assertTemporaryFile(root: string, relativePath: string, name = '
     if (!checkDirectory(parent)) fail('required_directory_missing', relativePath, '应先分配临时目录')
   }
   const target = join(base, relativePath)
-  assertNoTempMount(base, join(base, ...parts.slice(0, rootEnd)), target)
+  assertNoTempMount(join(base, ...parts.slice(0, rootEnd)), target)
   const current = stat(target)
   if (current && (!current.isFile() || current.nlink !== 1)) {
     fail('invalid_temp_file', relativePath, '临时文件须为普通文件且不得有额外硬链接')
@@ -757,7 +715,8 @@ function stageWorkspace(base: string, layout: Layout, stagingPath: string, targe
 }
 
 /** 原子发布新托管实例根。重启沿用已有文件，缺失的持久卷由恢复流程处理。 */
-export function initInstanceWorkspace(root: string, instanceId: string, { seed }: WorkspaceSeed = {}) {
+export function initInstanceWorkspace(root: string, instanceId: string,
+  { seed, projectOrigin }: WorkspaceSeed & { projectOrigin?: InstanceProjectOrigin } = {}) {
   if (!instancePattern.test(instanceId ?? '')) fail('invalid_instance_id', String(instanceId), '实例标识不合法')
   const base = requireLayoutIdentity(root)
   const layout = getLayout('workspace', base)
@@ -779,6 +738,7 @@ export function initInstanceWorkspace(root: string, instanceId: string, { seed }
       mkdirSync(source, { mode: 0o700 })
       mkdirSync(join(source, 'dsh-home'), { mode: 0o700 })
       initializeProjectSeed(join(source, 'project-workspace'), seed)
+      if (projectOrigin) writeFileSync(join(source, 'project-workspace-source.json'), JSON.stringify(projectOrigin), { mode: 0o600, flag: 'wx' })
     })
     return { created: true, instanceRoot, projectWorkspace, dshHome }
   })

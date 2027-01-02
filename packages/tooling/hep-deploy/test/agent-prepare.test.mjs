@@ -48,7 +48,7 @@ test('在线独立准备拦截异架构和不同 ID 的归档，缺少平台默�
 })
 
 test('Web 插件复用原生客户端 React，服务端与其他必需依赖仍须准备', t => {
-  const f = fixture(t), manifest = join(f.candidate, 'dsh/managed/web-plugin/package.json')
+  const f = fixture(t), manifest = join(f.candidate, 'dsh-home/profiles/web/harness-bundle/plugins/web-plugin/package.json')
   const pkg = { dsh: { client: { platform: 'web' } }, peerDependencies: { react: '^18.2.0' } }
   write(manifest, JSON.stringify(pkg))
   assert.deepEqual(inspectAgentSnapshot(f.input).dependencies, [])
@@ -186,7 +186,7 @@ test('独立交付只复用已选 Image ID，正式准备按共享指纹拒绝�
 
 test('另一 Agent 同路径但不同锁文件的缓存不被预览当成当前版本依赖', t => {
   const f = fixture(t)
-  write(join(f.candidate, 'dsh/managed/local-provider/package.json'), JSON.stringify({ name: 'local-provider', dependencies: { fixture: '1.0.0' } }))
+  write(join(f.candidate, 'dsh-home/profiles/web/harness-bundle/plugins/local-provider/package.json'), JSON.stringify({ name: 'local-provider', dependencies: { fixture: '1.0.0' } }))
   write(join(f.resources, 'dependencies/managed/local-provider/node_modules/fixture/index.js'), 'export default true')
   const manifest = JSON.parse(readFileSync(join(f.resources, 'resources.json'), 'utf8'))
   manifest.dependencies.push({ path: 'managed/local-provider', lockSha256: 'a'.repeat(64), files: [] })

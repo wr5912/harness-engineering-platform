@@ -7,9 +7,11 @@ import { run } from '../fsutil.mts'
 import { restoreRepository } from '../repository.mts'
 import { copyManagerState, packWorkspace, workspaceTargets } from '../workspace.mts'
 import { managerHome } from '../../../host/hep-context/contracts/manager-home.ts'
+import { contract } from '../../../host/hep-context/contracts/directory-layout.ts'
+import { writeNativeHarnessFixture } from '../../../../tests/support/business-workspace.mjs'
 
 test('完整安装快照保留当前业务资产和 HOME，排除旧标签', () => {
-  const root = mkdtempSync(join(tmpdir(), 'hep five repos '))
+  const root = mkdtempSync(join(tmpdir(), 'hep seven repos '))
   const write = (path, content) => { mkdirSync(join(path, '..'), { recursive: true }); writeFileSync(path, content) }
   const git = (path, ...args) => run('git', ['-C', path, ...args]).trim()
   const repository = (path, files, remote = 'origin') => {
@@ -24,18 +26,32 @@ test('完整安装快照保留当前业务资产和 HOME，排除旧标签', () 
     const manager = join(root, 'manager-workspace')
     const developmentSkill = '.agents/skills/fixture/SKILL.md'
     repository(root, {
-      '.hep/sources.json': '{}', 'tools/hep-lab': 'control entry', 'manager-workspace/.manager-workspace': 'committed marker',
+      '.hep/sources.json': JSON.stringify({ directory_layout_version: contract.splitWorkspace.version,
+        repositories: { platform_plugins: { url: 'https://example.invalid/platform-plugins.git' },
+          business_plugins: { url: 'https://example.invalid/business-plugins.git' } } }),
+      'tools/hep-lab': 'control entry', 'manager-workspace/.manager-workspace': 'committed marker',
       [developmentSkill]: 'committed skill',
-      '.gitignore': 'harness-engineering-platform/\nplatform-manager-dsh-home/\n/manager-workspace/business-agents/\n/manager-workspace/harness-engineering-platform-data/\n/manager-workspace/.hep/state/\nstaging/\n',
+      '.gitignore': 'harness-engineering-platform/\nharness-engineering-platform-data/\nplatform-manager-dsh-home/\ndsh-platform-plugins/\n/manager-workspace/business-agents/\n/manager-workspace/dsh-business-plugins/\n/manager-workspace/.hep/state/\nstaging/\n',
     })
+    repository(join(root, 'harness-engineering-platform'), { 'README.md': 'program root' })
+    repository(join(root, 'dsh-platform-plugins'), { 'README.md': 'platform plugin source' })
+    repository(join(manager, 'dsh-business-plugins'), { 'README.md': 'business plugin source' })
     repository(home, { 'profiles/harness-platform/package.json': '{}', 'AGENTS.md': 'committed', '.credentials.yaml': 'fixture-secret', '.gitignore': 'sessions/\nnode_modules/\n/plugins/subscriptions/\n' })
-    const plugins = ['agents/example/dsh/managed/runtime.mjs',
-      'agents/example/variants/VAR-r1-1/dsh-home/profiles/web/harness-bundle/plugins/runtime.mjs']
+    const plugins = ['runtime.mjs', 'status.mjs'].map(file => `agents/example/dsh-home/profiles/web/harness-bundle/plugins/${file}`)
     const privateFile = 'agents/example/dsh-home/.credentials.yaml'
-    repository(business, { 'agents/example/harness.yaml': 'native', [privateFile]: 'fixture-private',
+    repository(business, { 'manifest.yaml': 'schema_version: 1\nagents:\n- {agent_id: example, path: agents/example, status: active}\n',
+      [privateFile]: 'fixture-private',
       ...Object.fromEntries(plugins.map(path => [path, 'export {}'])) }, 'gitlab')
-    for (const file of [...plugins, privateFile]) chmodSync(join(business, file), 0o600)
+    const retired = 'agents/example/dsh/managed/retired.mjs'
+    write(join(business, retired), 'export {}')
+    git(business, 'add', '.')
+    git(business, 'commit', '-m', '固定旧版业务源码')
     git(business, 'tag', '-a', 'example-v1', '-m', 'release')
+    git(business, 'rm', retired)
+    writeNativeHarnessFixture(business, join(business, 'agents/example'), 'example')
+    git(business, 'add', '.')
+    git(business, 'commit', '-m', '启用当前原生业务源码')
+    for (const file of [...plugins, privateFile]) chmodSync(join(business, file), 0o600)
     write(join(home, 'AGENTS.md'), 'uncommitted')
     chmodSync(join(home, '.credentials.yaml'), 0o644)
     write(join(home, 'sessions/saved.json'), '{}')
@@ -48,7 +64,7 @@ test('完整安装快照保留当前业务资产和 HOME，排除旧标签', () 
     for (const task of tasks) write(join(manager, task), '现场任务状态')
     write(join(manager, '.manager-workspace'), 'working marker')
     write(join(root, developmentSkill), 'working skill')
-    const staging = join(root, 'staging'), data = join(root, 'manager-workspace/harness-engineering-platform-data')
+    const staging = join(root, 'staging'), data = join(root, 'harness-engineering-platform-data')
     repository(data, { 'README.md': 'data root' })
     const previous = process.env.HARNESS_MANAGER_DSH_HOME
     process.env.HARNESS_MANAGER_DSH_HOME = home
@@ -94,16 +110,19 @@ test('完整安装快照保留当前业务资产和 HOME，排除旧标签', () 
     assert.equal(statSync(join(targetHome, '.credentials.yaml')).mode & 0o777, 0o600)
     assert.equal(statSync(join(workingStage, 'platform-manager-dsh-home/.credentials.yaml')).mode & 0o777, 0o600)
     assert.equal(statSync(join(home, '.credentials.yaml')).mode & 0o777, 0o644)
-    assert.ok(existsSync(join(targetHome, 'sessions/saved.json')))
+    assert.equal(existsSync(join(targetHome, 'sessions/saved.json')), false)
     assert.ok(!existsSync(join(targetHome, 'node_modules')))
     assert.equal(existsSync(join(targetHome, 'plugins/subscriptions')), false)
     assert.equal(existsSync(join(workingStage, 'platform-manager-dsh-home/plugins/subscriptions')), false)
-    copyManagerState(home, targetHome, 'update')
+    copyManagerState(home, targetHome)
+    assert.equal(readFileSync(join(targetHome, 'sessions/saved.json'), 'utf8'), '{}')
     assert.equal(readFileSync(join(targetHome, 'plugins/subscriptions/auth.json'), 'utf8'), 'fixture-subscription')
     assert.equal(readFileSync(join(targetHome, 'plugins/subscriptions/proxy.json'), 'utf8'), 'fixture-proxy')
     const target = join(staging, 'manager-workspace/business-agents'), info = workspace.repositories[2]
     restoreRepository(target, join(staging, 'install/repositories/business.bundle'), info.commit, info.origin)
     assert.equal(git(target, 'tag', '--list'), '')
+    assert.equal(existsSync(join(target, retired)), false)
+    assert.throws(() => git(target, 'cat-file', '-e', git(business, 'rev-parse', 'example-v1^{commit}')))
     assert.equal(git(target, 'status', '--porcelain'), '')
     assert.equal(git(target, 'remote', 'get-url', 'origin'), info.origin)
     const env = { ...process.env, HARNESS_ASSET_ROOT: data, HARNESS_MANAGER_DSH_HOME: home }
@@ -112,9 +131,9 @@ test('完整安装快照保留当前业务资产和 HOME，排除旧标签', () 
     assert.equal(readFileSync(join(runtimeHome, 'AGENTS.md'), 'utf8'), 'uncommitted')
     assert.equal(readFileSync(join(runtimeHome, 'sessions/saved.json'), 'utf8'), '{}')
     assert.equal(existsSync(join(home, '.hep/state/home')), false)
-    assert.equal(workspaceTargets({ workspace }, '/opt/hep/harness-engineering-platform', '/opt/hep/manager-workspace/harness-engineering-platform-data').root, '/opt/hep')
-    assert.equal(workspaceTargets({ workspace }, '/opt/hep lab/harness-engineering-platform', '/opt/hep lab/manager-workspace/harness-engineering-platform-data').root, '/opt/hep lab')
-    assert.throws(() => workspaceTargets({ workspace }, '/opt/hep/program', '/opt/hep/manager-workspace/harness-engineering-platform-data'), /平台包的程序目录/)
+    assert.equal(workspaceTargets({ workspace }, '/opt/hep/harness-engineering-platform', '/opt/hep/harness-engineering-platform-data').root, '/opt/hep')
+    assert.equal(workspaceTargets({ workspace }, '/opt/hep lab/harness-engineering-platform', '/opt/hep lab/harness-engineering-platform-data').root, '/opt/hep lab')
+    assert.throws(() => workspaceTargets({ workspace }, '/opt/hep/program', '/opt/hep/harness-engineering-platform-data'), /平台包的程序目录/)
     assert.throws(() => workspaceTargets({ workspace }, '/opt/hep/harness-engineering-platform', '/other/data'), /平台包的数据目录/)
     for (const alias of ['program', 'data', 'workspace']) assert.equal(existsSync(join(staging, alias)), false)
   } finally { rmSync(root, { recursive: true, force: true }) }

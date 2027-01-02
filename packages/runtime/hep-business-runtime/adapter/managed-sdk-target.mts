@@ -1,24 +1,23 @@
 import { execFile } from 'node:child_process'
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, realpathSync } from 'node:fs'
-import { isAbsolute, join, relative } from 'node:path'
+import { join, relative } from 'node:path'
 import { promisify } from 'node:util'
 import { inspectImage } from '@harness-engineering-platform/hep-deploy/image'
 import { tryConfigLock } from '../../../host/hep-context/contracts/config-lock.ts'
-import { ensureDirectory, initInstanceWorkspace, requirePlatformLayout } from '../../../host/hep-context/contracts/directory-layout.ts'
+import { ensureDirectory, requirePlatformLayout } from '../../../host/hep-context/contracts/directory-layout.ts'
 import { managedRuntimeFileRoot } from './instance-assets.ts'
 import { InstanceRegistry, businessSourceIdentity, instanceBelongsToWorkspace, instancesRoot, workspaceDescriptor } from './evaluation-workspace.mts'
-import { nativeImagePlatform } from './image-identity.mts'
 import { composeProcessEnvironment } from '../../../host/hep-context/contracts/docker-process-environment.ts'
 import { verifyRuntimeDshVersion } from './instance-execution.mts'
-import { acquireManagedInstanceLock } from './managed-instance-host-lock.mts'
+import { initializeManagedProject } from './managed-project-projection.mts'
+import { acquireManagedInstanceMutationLock } from './managed-instance-host-lock.mts'
 import { managedProjectName, readManagedLaunchRegistration, scopedManagedProject, verifyManagedDockerRegistration } from './managed-instance-target.mts'
 import { runtimeRoleLabel } from './runtime-role.mts'
-import { IMAGE_LABEL_KEY, selectedWorkspaceImage } from './source-contract.mts'
+import { imageFingerprintLabel as IMAGE_LABEL_KEY, selectedWorkspaceImage, workspaceRuntimeImageProblem } from './runtime-image-inspection.mts'
 import { readDshSourceLock } from '../../../host/hep-context/contracts/source-lock.ts'
 
 type Json = Record<string, any>
 const readDocker = promisify(execFile)
-const imageId = /^sha256:[0-9a-f]{64}$/
 const stat = (path: string) => lstatSync(path, { throwIfNoEntry: false })
 
 function assertExistingSdk(name: string, dataRoot: string, manifest: Json, source: Json, home: string, hasControl: boolean) {
@@ -71,14 +70,10 @@ async function verifyNewSdkTarget(name: string, project: string, container: stri
   if (stat(home) && !stat(home)?.isDirectory()) throw new Error('实例 HOME 必须是实体目录')
 }
 
-function prepareManagedSdkWorkspace(program: string, dataRoot: string, directory: string, name: string, source: Json) {
-  if (source.harness_schema_version !== '3.0') return
+function prepareManagedSdkWorkspace(program: string, dataRoot: string, directory: string, name: string, source: Json, registry: InstanceRegistry) {
   const root = requirePlatformLayout(program, dataRoot)
   if (directory !== join(dataRoot, '.hep/state/instances', name)) throw new Error('原生托管实例必须使用目录合同中的实例根')
-  const seed = source.harness_runtime?.project_workspace?.path
-  const candidate = source.candidate_source_root
-  if (seed !== undefined && (typeof candidate !== 'string' || !isAbsolute(candidate))) throw new Error('SDK 项目种子缺少有效的固定来源')
-  initInstanceWorkspace(root, name, seed === undefined ? {} : { seed: join(candidate, seed) })
+  initializeManagedProject(registry, root, name, directory, source)
   ensureDirectory(root, relative(root, managedRuntimeFileRoot(directory, source.harness_schema_version, 'sdk')))
 }
 
@@ -87,7 +82,7 @@ export async function bindManagedSdkTarget(program: string, dataRoot: string, na
   const directory = join(instancesRoot(dataRoot), name)
   const home = join(directory, 'dsh-home')
   const registry = new InstanceRegistry(program, dataRoot)
-  const releaseHost = await acquireManagedInstanceLock(120_000, signal)
+  const releaseTarget = await acquireManagedInstanceMutationLock(dataRoot, directory, 120_000, signal)
   try {
     if (stat(directory) && !stat(directory)?.isDirectory()) throw new Error('SDK 实例目录必须为实体目录')
     const manifest = readManagedLaunchRegistration(registry, directory, name)
@@ -101,9 +96,9 @@ export async function bindManagedSdkTarget(program: string, dataRoot: string, na
         dataRoot, legacyRoots: workspace?.legacyRoots ?? [] }, signal)
     } else await verifyNewSdkTarget(name, project, container, home, hasControl, signal)
     signal.throwIfAborted()
-    prepareManagedSdkWorkspace(program, dataRoot, directory, name, source)
+    prepareManagedSdkWorkspace(program, dataRoot, directory, name, source, registry)
     return { directory, home, manifest, workspace: workspace?.id ?? null, project, container, registry, release: lockSdk(directory) }
-  } finally { releaseHost() }
+  } finally { releaseTarget() }
 }
 
 export async function ensureSdkContainerStopped(project: string, signal: AbortSignal) {
@@ -112,21 +107,22 @@ export async function ensureSdkContainerStopped(project: string, signal: AbortSi
   }
 }
 
-function sdkImageSelection(source: Json, dataRoot: string, manifest?: Json) {
+function sdkImageSelection(source: Json, dataRoot: string, program: string, manifest?: Json) {
   const recorded = manifest?.image_id ? { image_id: manifest.image_id, local_image_tag: manifest.image_tag || manifest.image_id,
     build_fingerprint: manifest.image_build_fingerprint || '', ...(manifest.image_platform ? { platform: manifest.image_platform } : {}) } : {}
-  return { ...source.image, ...(manifest?.image_id ? recorded : selectedWorkspaceImage(dataRoot)) }
+  return { ...source.image, ...(manifest?.image_id ? recorded : selectedWorkspaceImage(dataRoot, program)) }
 }
 
 export function verifyManagedSdkImage(program: string, dataRoot: string, source: Json, manifest: Json | undefined, signal: AbortSignal) {
-  const selection = sdkImageSelection(source, dataRoot, manifest)
+  const selection = sdkImageSelection(source, dataRoot, program, manifest)
   const tag = selection.local_image_tag || selection.image_id
   signal.throwIfAborted()
   const image = inspectImage(selection.image_id || tag)
   const platform = `${image.os}/${image.arch}`, fingerprint = image.labels?.[IMAGE_LABEL_KEY]
   const role = image.labels?.[runtimeRoleLabel]
-  if (selection.workspace_default && (!imageId.test(selection.image_id) || image.id !== selection.image_id || platform !== nativeImagePlatform())) {
-    throw new Error('平台默认 Runtime 镜像 ID 或架构不符，请重新登记')
+  if (selection.workspace_default) {
+    const issue = workspaceRuntimeImageProblem(image, { id: selection.image_id, platform: selection.platform, fingerprint: selection.build_fingerprint })
+    if (issue) throw new Error(issue)
   }
   const scope = selection.workspace_default ? role === 'managed' ? 'managed' : role === 'standalone' ? 'standalone' : 'standard' : 'cli'
   verifyRuntimeDshVersion(image.id, String(readDshSourceLock(program).cli_version), composeProcessEnvironment(), scope)

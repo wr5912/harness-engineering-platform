@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process'
 import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
 import { createWorkspaceOperation } from '../../../host/hep-context/contracts/paths.ts'
+import { nativeHarnessBundle } from '../../../host/hep-assets/contracts/harness-runtime-config.ts'
 import { appliedFiles, assetStatus, digest, evaluationInstance, generationDigest, sourceAssets, verifyFiles } from './instance-assets.ts'
 import { businessSourceDigest } from './business.ts'
 import { managedPayloads, prepareManagedMount } from './managed-artifacts.mts'
@@ -29,6 +30,14 @@ function fixture(t) {
   return { root, put, contract, manifest, source }
 }
 
+const nativePlugins = nativeHarnessBundle('web') + '/plugins'
+
+function putHarness(put, candidate = '.') {
+  put(join(candidate, 'harness.yaml'), JSON.stringify({
+    schema_version: '3.0', agent: { id: 'fixture' }, loadable_assets: { home: 'dsh-home', profile: 'web', preset_id: 'fixture' },
+  }))
+}
+
 function controlledAssetFixture(t) {
   const setup = fixture(t)
   const { root, put, contract, manifest } = setup
@@ -42,7 +51,8 @@ function controlledAssetFixture(t) {
 test('托管锁定制品沿用原生路径、网关来源摘要和装载回执，缓存异常拒绝复用', t => {
   const { root, put, contract, manifest } = fixture(t)
   const candidate = join(root, 'source/agents/fixture'), dataRoot = join(root, 'data')
-  const assets = 'dsh/managed/voice/assets', paths = ['fixture.data', 'fixture.wasm']
+  const assets = nativePlugins + '/voice/assets', paths = ['fixture.data', 'fixture.wasm']
+  putHarness(put, 'source/agents/fixture')
   const assetsRoot = process.env.HEP_TEST_MANAGED_ARTIFACTS
   const files = paths.map((name, index) => {
     const filename = assetsRoot ? `sherpa-onnx-wasm-kws-main.${index === 0 ? 'data' : 'wasm'}` : name
@@ -55,9 +65,10 @@ test('托管锁定制品沿用原生路径、网关来源摘要和装载回执�
   })
   const checksums = assets + '/SHA256SUMS'
   put('source/agents/fixture/' + checksums, files.map(x => `${x.sha256}  ${x.filename}\n`).join(''))
-  put('source/agents/fixture/dsh/managed/artifacts.json', JSON.stringify({ schemaVersion: 1, groups: [{ checksums, files: files.map(x => x.filename) }] }))
-  put('source/agents/fixture/dsh/managed/demo.patch.yml')
-  const raw = join(candidate, 'dsh/managed')
+  put(join('source/agents/fixture', nativePlugins, 'artifacts.json'),
+    JSON.stringify({ schemaVersion: 1, groups: [{ checksums, files: files.map(x => x.filename) }] }))
+  put(join('source/agents/fixture', nativePlugins, 'demo.patch.yml'))
+  const raw = join(candidate, nativePlugins)
   Object.assign(contract, { candidate_source_root: candidate, managed: raw, asset_root: dataRoot, source_id: 'business:fixture@release' })
   delete contract.harness_runtime
   Object.assign(manifest, { source_id: contract.source_id, source_ref: 'git:' + 'a'.repeat(40) })
@@ -108,9 +119,10 @@ test('托管制品投影中的新建子目录可由容器读取并修复同摘�
   const { root, put } = fixture(t)
   const candidate = join(root, 'source/agents/fixture'), dataRoot = join(root, 'data')
   const bytes = 'export const value = 1\n', sha256 = createHash('sha256').update(bytes).digest('hex')
-  const checksums = 'dsh/managed/voice/SHA256SUMS', directory = 'dsh/managed/voice/lib'
+  const checksums = nativePlugins + '/voice/SHA256SUMS', directory = nativePlugins + '/voice/lib'
+  putHarness(put, 'source/agents/fixture')
   put(`source/agents/fixture/${checksums}`, `${sha256}  client.js\n`)
-  put('source/agents/fixture/dsh/managed/artifacts.json', JSON.stringify({ schemaVersion: 1,
+  put(join('source/agents/fixture', nativePlugins, 'artifacts.json'), JSON.stringify({ schemaVersion: 1,
     groups: [{ checksums, directory, files: ['client.js'] }] }))
   const artifact = put(`data/.hep/state/artifacts/business-assets/${sha256}`, bytes)
   chmodSync(artifact, 0o600)
@@ -487,6 +499,7 @@ test('大型依赖清单只参与差异核对，不放大实例状态响应', t 
 test('跨进程状态检查复用派生缓存，CAS 与 source 绕过缓存，缓存损坏可重建', t => {
   const { root, put, contract, manifest, source } = fixture(t)
   contract.asset_root = root
+  putHarness(put)
   const inspect = (operation = 'status', extra = {}) => {
     const result = spawnSync(process.execPath, [new URL('./instance-assets.mts', import.meta.url).pathname, operation], {
       input: JSON.stringify({ contract, manifest, directory: root, state: 'running', ...extra }), encoding: 'utf8',

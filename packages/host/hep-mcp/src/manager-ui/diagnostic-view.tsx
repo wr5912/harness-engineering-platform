@@ -1,11 +1,10 @@
-import type { InputHTMLAttributes, MouseEventHandler, ReactNode } from 'react'
+import type { InputHTMLAttributes, ReactNode } from 'react'
 import type { Schema } from '../../contracts/parameter-schema.ts'
 import type { McpGroup } from '../client-configuration.ts'
 import type { OpenApiDiscovery } from '../openapi-client.ts'
-import type { Capability, DebugKind, DebugResult, Discovery, LegacySource, ManagerServer, Resource, ResourceTemplate, ResultBasis, SelectProps } from './manager-types.ts'
+import type { Capability, DebugKind, DebugResult, Discovery, LegacySource, ManagerButton, ManagerServer, Resource, ResourceTemplate, ResultBasis, SelectProps } from './manager-types.ts'
 import { parameterErrors, type createParameterEditor } from './debug-parameters.tsx'
 
-type Button = (label: ReactNode, action: MouseEventHandler<HTMLButtonElement>, disabled?: boolean) => ReactNode
 type Input = (value: InputHTMLAttributes<HTMLInputElement>['value'], change: (value: string) => void, props?: InputHTMLAttributes<HTMLInputElement>) => ReactNode
 type ObjectSelect = (props: SelectProps) => ReactNode
 type Copy = (key: string, value: string) => Promise<void>
@@ -30,7 +29,7 @@ export function renderDiagnosticTarget(React: typeof import('react'), {
   objectSelect, button, isGroup, diagnosticId, diagnosticServers, diagnosticGroups, diagnosticServer, diagnosticGroup,
   publicUrl, isDirty, hiddenDiagnostic, selectTarget, discover, discoveryBusy,
 }: {
-  objectSelect: ObjectSelect; button: Button; isGroup: boolean; diagnosticId: string; diagnosticServers: ManagerServer[]; diagnosticGroups: McpGroup[]
+  objectSelect: ObjectSelect; button: ManagerButton; isGroup: boolean; diagnosticId: string; diagnosticServers: ManagerServer[]; diagnosticGroups: McpGroup[]
   diagnosticServer?: ManagerServer | null; diagnosticGroup?: McpGroup | null; publicUrl?: string; isDirty: boolean; hiddenDiagnostic: boolean
   selectTarget: ChangeText; discover(): Promise<void>; discoveryBusy: boolean
 }) {
@@ -43,7 +42,7 @@ export function renderDiagnosticTarget(React: typeof import('react'), {
 }
 
 type Capabilities = {
-  objectSelect: ObjectSelect; button: Button; copy: Copy; copyFeedback: CopyFeedback
+  objectSelect: ObjectSelect; button: ManagerButton; copy: Copy; copyFeedback: CopyFeedback
   currentCatalog: Discovery | null; debugType: DebugKind; selectDebugType(kind: DebugKind): void
   toolName: string; diagnosticTools: Capability[]; diagnosticServer?: ManagerServer | null; selectDebugTool: ChangeText
   currentTool?: Capability; currentToolUrl?: string; targetKey: string; uriText: string; currentResource?: Resource
@@ -127,7 +126,7 @@ export function renderDiagnosticParameters(React: typeof import('react'), {
   parameterKey, parameterSchema, argumentsText, templateArguments, updateArguments, updateTemplateArguments, parameterDraft,
   updateParameterDraft, setParametersValid, parametersValid, setStatus, callTool, templateUri,
 }: {
-  input: Input; button: Button; ParameterEditor: ParameterEditor; debugType: DebugKind; currentCatalog: Discovery | null
+  input: Input; button: ManagerButton; ParameterEditor: ParameterEditor; debugType: DebugKind; currentCatalog: Discovery | null
   uriText: string; setUriText: ChangeText; call: DiagnosticRequest; busy: boolean; currentTool?: Capability; currentTemplate?: ResourceTemplate
   targetKey: string; parameterKey: string; parameterSchema?: Schema; argumentsText: string; templateArguments: string
   updateArguments: ChangeText; updateTemplateArguments: ChangeText; parameterDraft?: ParameterDraft
@@ -166,7 +165,7 @@ export function renderDiagnosticParameters(React: typeof import('react'), {
 export function renderDiagnosticReceipt(React: typeof import('react'), {
   button, copy, copyFeedback, resultBasis, result, targetKey, diagnosticSignature, debugType,
 }: {
-  button: Button; copy: Copy; copyFeedback: CopyFeedback; resultBasis: ResultBasis | null
+  button: ManagerButton; copy: Copy; copyFeedback: CopyFeedback; resultBasis: ResultBasis | null
   result: DebugResult | null; targetKey: string; diagnosticSignature: string; debugType: DebugKind
 }) {
   const json = resultBasis ? JSON.stringify({ ...resultBasis, result }, null, 2) : ''
@@ -195,7 +194,7 @@ export function renderLegacyDiagnostics(React: typeof import('react'), {
   input, button, call, callTool, busy, serverId, managementUrl, specName, setSpecName, specUrl, setSpecUrl, sourceList,
   sourceId, setSourceId, legacyToolName, setLegacyToolName, legacyArguments, setLegacyArguments, legacyResult, setStatus,
 }: {
-  input: Input; button: Button; call: DiagnosticRequest; callTool: CallTool; busy: boolean; serverId: string; managementUrl: string
+  input: Input; button: ManagerButton; call: DiagnosticRequest; callTool: CallTool; busy: boolean; serverId: string; managementUrl: string
   specName: string; setSpecName: ChangeText; specUrl: string; setSpecUrl: ChangeText; sourceList: LegacySource[]
   sourceId: string; setSourceId: ChangeText; legacyToolName: string; setLegacyToolName: ChangeText
   legacyArguments: string; setLegacyArguments: ChangeText; legacyResult: unknown; setStatus: ChangeText

@@ -1,18 +1,24 @@
 import { execFile } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { request as httpRequest, type IncomingMessage } from 'node:http'
+import { request as httpsRequest } from 'node:https'
+import { json } from 'node:stream/consumers'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import { managedPluginActivationStatus, managedRuntimeFileRoot } from './instance-assets.ts'
+import { gatewayClientCa } from '../../../host/hep-business-control/contracts/gateway-https-control.ts'
+import { gatewayInstanceAccessUrl, instanceAccessProtocol } from '../../../host/hep-business-control/contracts/gateway-https.ts'
+import { effectiveBusinessAccess } from '../../../host/hep-instances/contracts/business-access.ts'
 import { atomicWrite } from '../../../host/hep-assets/contracts/asset-files.ts'
 import { redactInstanceText } from '../../../host/hep-context/contracts/redaction.ts'
 import { InstanceRegistry, instanceFileText } from './evaluation-workspace.mts'
 import { inspectAssets } from './instance-assets.mts'
 import type { appliedFiles, sourceAssets } from './instance-assets.ts'
 import { composeProcessEnvironment } from '../../../host/hep-context/contracts/docker-process-environment.ts'
-import { fallbackOriginField, fallbackVolumeReference, legacyComposeFallbackOrigin, webComposeArgs } from './instance-compose.mts'
+import { fallbackOriginField, fallbackVolumeReference, legacyComposeFallbackOrigin, webComposeArgs, instanceComposeStartTimeoutMs } from './instance-compose.mts'
 import { captureCompose } from './instance-execution.mts'
 import { managedInstanceEnvironment } from './managed-instance-environment.mts'
 import { ownedComposeRows, readManagedInstanceTarget } from './managed-instance-target.mts'
@@ -82,23 +88,41 @@ function switchSessionAddress(target: SwitchTarget) {
   let port = manifest.port
   const base = manifest.web_base_path ?? '/'
   if (manifest.business_control) {
-    try { port = JSON.parse(readFileSync(join(target.dataRoot, 'config/business-access.json'), 'utf8')).gateway.port }
-    catch { /* 保留实例回环入口。 */ }
+    const { gateway } = effectiveBusinessAccess(target.dataRoot, JSON.parse(readFileSync(join(target.dataRoot, 'config/business-access.json'), 'utf8')))
+    const route = gateway.instances.find((item: { instanceId: string }) => item.instanceId === target.name)
+    if (instanceAccessProtocol(route, manifest.business_control) === 'https-only') {
+      if (!route || route.agentId !== manifest.agent_id) throw new Error('缺少匹配的 HTTPS 实例登记')
+      const url = new URL('api/session/list', gatewayInstanceAccessUrl(gateway, route))
+      return { url, ca: gatewayClientCa(target.dataRoot, gateway.https) }
+    }
+    port = gateway.port
   }
   if (!Number.isInteger(port) || port < 1 || port > 65535 || typeof base !== 'string' || !/^\/(?:[A-Za-z0-9_-]+\/)*$/.test(base)) {
     throw new Error('实例登记的回环入口无效')
   }
-  return new URL(`http://127.0.0.1:${port}${base}api/session/list`)
+  return { url: new URL(`http://127.0.0.1:${port}${base}api/session/list`) }
+}
+
+async function switchSessionList(target: SwitchTarget, signal: AbortSignal) {
+  const { url, ca } = switchSessionAddress(target)
+  const request = url.protocol === 'https:' ? httpsRequest : httpRequest
+  const response = await new Promise<IncomingMessage>((resolve, reject) => {
+    const req = request(url, { method: 'POST', ca, signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+      headers: { 'Content-Type': 'application/json', Origin: url.origin } }, resolve)
+    req.on('error', reject)
+    req.end(JSON.stringify({ type: 'client-request', rpcId: 'runtime-image-preflight', method: 'session/list', payload: { args: { _request: {} } } }))
+  })
+  if (response.statusCode !== 200) {
+    response.destroy()
+    throw new Error('会话查询返回 HTTP ' + response.statusCode)
+  }
+  return (await json(response) as Json).result
 }
 
 export async function switchSessionActivity(target: SwitchTarget, signal: AbortSignal) {
   let items: Json[]
   try {
-    const url = switchSessionAddress(target)
-    const response = await fetch(url, { method: 'POST', redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
-      headers: { 'Content-Type': 'application/json', Origin: url.origin },
-      body: JSON.stringify({ type: 'client-request', rpcId: 'runtime-image-preflight', method: 'session/list', payload: { args: { _request: {} } } }) })
-    const value = response.ok ? (await response.json()).result : undefined
+    const value = await switchSessionList(target, signal)
     items = value?.ok ? value.value?.items : undefined
     if (!Array.isArray(items) || items.some(item => typeof item?.running !== 'boolean')) throw new Error('原生会话状态不完整')
   } catch (error) {
@@ -241,7 +265,7 @@ export async function startSwitchedInstance(program: string, target: SwitchTarge
   const compose = { directory, file, project, environment }
   try {
     await captureCompose(compose, ['config', '--quiet'], { timeout: 120_000, signal })
-    await captureCompose(compose, webComposeArgs({ replace: true, recreateDependencies: false }), { timeout: 360_000, signal })
+    await captureCompose(compose, webComposeArgs({ replace: true, recreateDependencies: false }), { timeout: instanceComposeStartTimeoutMs, signal })
   }
   catch (error) {
     signal.throwIfAborted()

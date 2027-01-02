@@ -116,7 +116,7 @@ function copyWorkingFile(source: string, target: string, relative: string, runti
   if (runtimeFile?.(relative)) chmodSync(to, (stat.mode & 0o777) | 0o444 | ((stat.mode & 0o100) ? 0o111 : 0))
 }
 
-function copyWorkingTree(source: string, target: string, { runtimeFile, includeWorkingFile }: SnapshotOptions) {
+export function copyRepositoryWorkingTree(source: string, target: string, { runtimeFile, includeWorkingFile }: SnapshotOptions = {}) {
   const files = new Set(run('git', ['-C', source, 'ls-files', '--cached', '--others', '--exclude-standard', '-z']).split('\0').filter(Boolean))
   for (const file of files) {
     const relative = safeRelative(file)
@@ -141,7 +141,7 @@ export function snapshotRepository(source: string, target: string, bundle: strin
     mkdirSync(join(bundle, '..'), { recursive: true })
     writeRepositorySnapshot(source, bundle, commit, branch, options.refs, options.assetHistory)
     restoreRepository(target, bundle, commit, origin, !workingTree, branch)
-    if (workingTree) copyWorkingTree(source, target, options)
+    if (workingTree) copyRepositoryWorkingTree(source, target, options)
     if (run('git', ['-C', source, 'rev-parse', 'HEAD']).trim() !== commit || currentBranch(source) !== branch) {
       throw new Error('仓库分支或 HEAD 在打包时变化，请重新打包')
     }

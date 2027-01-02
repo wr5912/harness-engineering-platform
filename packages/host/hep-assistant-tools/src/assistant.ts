@@ -1,29 +1,27 @@
-import { createHash, randomUUID } from 'node:crypto'
+import type { AssistantServices } from './assistant-services.ts'
+import { randomUUID } from 'node:crypto'
 import { assistantWorkspaceScope, programRoot, requireWritableManagementCwd, workspaceIdentity, workspaceOwnsCwd } from '@harness-engineering-platform/hep-context/workspace'
-import { isManagerTaskId } from '@harness-engineering-platform/hep-context/manager-task-files'
 import { currentRepositorySource, listRepositories, resolveRepository } from './repositories.ts'
 import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
-import type { AttachmentStore } from '@deepseek-ai/dsh-attachment'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import { pluginRecordOf } from '@deepseek-ai/dsh-session-store'
-import type { ProjectionHandle, SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
+import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import { compositionConfig } from '@harness-engineering-platform/hep-mcp/composition-config'
 import { applyDevelopment, compositionDevelopmentActions, compositionDevelopmentRecord, compositionDevelopmentState,
   developComposition, type CompositionDevelopmentUpdate } from './assistant-composition-development.ts'
-import { assistantConfiguration, normalizeManagementContext, type NativeSkills } from './business-assets.ts'
+import { assistantConfiguration, normalizeManagementContext } from './business-assets.ts'
 import { assistantActions, compactMcpActions, feedbackEvidenceActions, feedbackReadActions, type AssistantDomain } from './tool-contracts.ts'
-import type { DocumentReader } from './documents.ts'
 import { collectDecisionReviewInput } from './decision-review-input.ts'
 import { assistantModelCatalog } from './model-catalog.ts'
 import { freezeInstancePreview } from './instance-preview.ts'
-import type { BrowserInspector } from './browser.ts'
 import { inspectBrowserTool } from './browser-tool.ts'
-import { createComputeVariants, variantGenerationInput, type ComputeVariants } from '@harness-engineering-platform/hep-compute-variants'
+import { createComputeVariants, variantGenerationInput } from '@harness-engineering-platform/hep-compute-variants'
+import { checkNoticeContinuation, contractNotices, noticeDelivery } from './assistant-notices.ts'
+import { submissionRecord, submissionStatus, submittedRequest } from './assistant-submission.ts'
 import { assistantProjection, projectionKey, recordType, type AssistantState } from './assistant-projection.ts'
 import { receiptFailed, redactAssistant, wireValue, modelToolValue } from './assistant-output.ts'
 
 import { createAssistantAuthority, nativePromptWasAccepted, type Peer } from './assistant-authority.ts'
-import type { PlatformAuditEvent } from '@harness-engineering-platform/hep-context/platform-web'
 import type { NativeSessionRequest } from './native-session.ts'
 import { createSessionReadAccess } from './session-read-access.ts'
 import { projectHistory } from './history-cache.ts'
@@ -37,34 +35,9 @@ import { agentPreviewActions, assertCompositionWriteScope, assertNoCredentials, 
 type MapValue = Record<string, any>
 type Domain = AssistantDomain
 const actions = assistantActions
-export const assistantToolNames = Object.keys(actions).map(domain => `platform_${domain}`)
-export interface AssistantServices {
-  authenticatedUser?: (peer: Peer) => string | undefined
-  canReadExistingManagementHistory?: (peer: Peer) => boolean
-  recordAudit?: (event: PlatformAuditEvent) => Promise<void>
-  computeVariants?: (peer: Parameters<ConnectionRpcHandler>[3], signal: AbortSignal,
-    authorizeRecovery: (session: string, writable: boolean) => Promise<void>) => ComputeVariants | undefined
-  controller: {
-    create(request: any): Promise<any>
-    prompt(request: any, signal: AbortSignal): Promise<any>
-    resolveAgent(id: any): Promise<any>
-    cancel(request: any): any
-  }
-  record(session: any, type: string, value: any): void | Promise<void>
-  projections: SessionProjectionRegistry
-  skills: NativeSkills
-  running?: (id: string) => boolean
-  notify(domains: string[], ids?: string[]): void
-  mcp?: (action: string, input: MapValue, signal: AbortSignal, peer: Peer) => Promise<any>
-  browser?: BrowserInspector
-  attachments?: Pick<AttachmentStore, 'saveImage'>
-  readDocument?: DocumentReader
-  sessionEvents?(sessionId: string, signal: AbortSignal): Promise<readonly MapValue[]>
-  observeSession?(id: string, signal?: AbortSignal): Promise<{ header: any; inheritedEventCount: any; events: readonly any[]; [Symbol.dispose](): void }>
-}
+export type { AssistantServices } from './assistant-services.ts'
 
-
-const readActions = new Set(['research/read-reference', 'research/validate', 'legacy/inspect', 'decision/preview', 'tasks/capabilities', 'tasks/assembly-preview', 'list', 'detail', 'edit/read', 'edit/preview', 'cases/list', 'cases/read', 'eval/preview', 'eval/status', 'runs/index', 'runs/show', 'runs/evidence', 'runs/report', 'runs/files', 'runs/read-file', 'runs/compare', 'runs/trace', 'assets/read-fixed', 'compute-variants/context', 'compute-variants/source', 'compute-variants/identity-preview', 'compute-variants/preview', 'compute-variants/plan-preview', 'compute-variants/build-preview', 'compute-variants/freeze-preview', 'compute-variants/compare', 'cases/create-context', 'cases/from-run', 'cases/create-preview', 'datasets/source', 'datasets/preview', 'datasets/list', 'datasets/read', 'datasets/export', 'features/read-source', 'features/preview', 'features/proposal', 'fusion/preview', 'fusion/proposal', 'url', 'logs', 'preview', 'batch-preview', 'configuration', 'test', 'resources', 'resourceTemplates', 'readResource', 'sources/list', 'sources/components', 'sources/logs', 'sources/preview', 'dryRunComposition', 'compositionRun', 'compositionArtifact', 'compositionSource'])
+const readActions = new Set(['research/read-reference', 'research/validate', 'decision/preview', 'tasks/capabilities', 'tasks/assembly-preview', 'list', 'detail', 'edit/read', 'edit/preview', 'cases/list', 'cases/read', 'eval/preview', 'eval/status', 'runs/index', 'runs/show', 'runs/evidence', 'runs/report', 'runs/files', 'runs/read-file', 'runs/compare', 'runs/trace', 'compute-variants/context', 'compute-variants/source', 'compute-variants/identity-preview', 'compute-variants/preview', 'compute-variants/plan-preview', 'compute-variants/build-preview', 'compute-variants/freeze-preview', 'compute-variants/compare', 'cases/create-context', 'cases/from-run', 'cases/create-preview', 'datasets/source', 'datasets/preview', 'datasets/list', 'datasets/read', 'datasets/export', 'features/read-source', 'features/preview', 'features/proposal', 'fusion/preview', 'fusion/proposal', 'url', 'logs', 'preview', 'batch-preview', 'configuration', 'test', 'resources', 'resourceTemplates', 'readResource', 'sources/list', 'sources/components', 'sources/logs', 'sources/preview', 'dryRunComposition', 'compositionRun', 'compositionArtifact', 'compositionSource'])
 for (const action of ['runtime-images/list', 'runtime-images/inspect', 'runtime-images/validate', 'runtime-images/usage', 'runtime-images/prune']) readActions.add(action)
 for (const action of ['control/status', 'compositionDetails', 'compositionGraph', 'compositionGet', 'compositionRevision', 'compositionDefinition', 'connectionGet']) readActions.add(action)
 for (const action of ['documents/read', 'documents/inspect', 'documents/status']) readActions.add(action)
@@ -84,11 +57,10 @@ function object(value: unknown): MapValue {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('请求必须是对象')
   return value as MapValue
 }
-function result(ok: boolean, value: any) { return ok ? { ok: true, value: redactAssistant(value) } : { ok: false, error: { code: ['compute_variants_unavailable', 'forbidden'].includes(value?.code) ? value.code : 'assistant_operation_failed', message: redactAssistant(value instanceof Error ? value.message : String(value)), details: {} } } }
-
-function submittedRequest(state: AssistantState, requestId: string) {
-  const submissions = state.submissions
-  if (submissions && Object.hasOwn(submissions, requestId)) return submissions[requestId]
+function result(ok: boolean, value: any) {
+  if (ok) return { ok: true, value: redactAssistant(value) }
+  const code = ['compute_variants_unavailable', 'forbidden', 'notice_changed'].includes(value?.code) ? value.code : 'assistant_operation_failed'
+  return { ok: false, error: { code, message: redactAssistant(value instanceof Error ? value.message : String(value)), details: {} } }
 }
 
 const previewCommitActions = new Map([['datasets/preview', 'datasets/apply'], ['features/preview', 'features/apply'], ['fusion/preview', 'fusion/confirm']])
@@ -102,7 +74,6 @@ export function createAssistant(root: string, platform: ConnectionRpcHandler, se
     nativeSessionScope: assistant.nativeSessionScope.bind(assistant),
     nativeSessionOwner: assistant.nativeSessionOwner.bind(assistant),
     nativeSessionWrite: assistant.nativeSessionWrite.bind(assistant),
-    executionTaskId: assistant.executionTaskId.bind(assistant),
     withToolAuthorization: assistant.withToolAuthorization.bind(assistant),
     finishTurn: assistant.authority.finishTurn,
     setMcp: (mcp: AssistantServices['mcp']) => { services.mcp = mcp },
@@ -413,15 +384,21 @@ class Assistant {
       variant_source_id: prepared.working_source_id, variant_source_path: prepared.source_path, parent_source_id: prepared.parent_source_id }
   }
 
-  private async sendTaskInput(id: string, body: MapValue, submission: MapValue, priorNativeId: string | undefined, repositoryId: string, signal: AbortSignal) {
+  private async sendTaskInput(id: string, body: MapValue, submission: MapValue, previous: MapValue | undefined, repositoryId: string, signal: AbortSignal) {
+    if (!body.task) return
     const { session, state } = await this.inspect(id, signal)
-    if (state.task_context.context_id !== submission.context_id) {
-      if (priorNativeId && nativePromptWasAccepted(session.snapshotEvents(), priorNativeId)) return
+    const priorNativeId = previous?.native_request_id ?? (previous?.state === 'unknown' ? submission.request_id : undefined)
+    if (priorNativeId && nativePromptWasAccepted(session.snapshotEvents(), priorNativeId)) return
+    const { notice_continuation, ...requested } = object(body.context ?? {})
+    if (previous && notice_continuation !== undefined) {
+      await checkNoticeContinuation(this.noticeSource(id, signal), id, requested, object(notice_continuation),
+        { contextId: submission.context_id, rejected: previous.state === 'rejected' })
+    } else if (state.task_context.context_id !== submission.context_id) {
       throw new Error('该任务已被后续任务替代，未重新递交')
     }
     const context = submission.frozen_context
     const notice = this.sourceNotice(repositoryId)
-    const promptContext = context.variant_request_id ? context : normalizeManagementContext(object(body.context ?? {}))
+    const promptContext = context.variant_request_id ? context : normalizeManagementContext(requested)
     const content = [
       { type: 'text', text: String(body.task) },
       ...(notice ? [{ type: 'text', text: notice }] : []),
@@ -444,32 +421,26 @@ class Assistant {
       requireWritableManagementCwd(this.root, session.header.cwd, state.repository)
       const repository = await this.ownedTaskRepository(id, session.header.cwd, body.repository_id, state.repository)
       const previous = submittedRequest(state, requestId)
-      const requested = object(body.context ?? state.task_context)
+      const { notice_continuation, ...requested } = object(body.context ?? state.task_context)
+      if (!previous && notice_continuation !== undefined) {
+        await checkNoticeContinuation(this.noticeSource(id, signal), id, requested, object(notice_continuation))
+      }
       const context = !previous && body.task ? await this.planTaskContext(requested, requestId, id, peer, signal) : requested
       const frozenContext = previous?.frozen_context ?? this.freezeTaskContext(context, repository, state.task_context)
-      const fingerprint = createHash('sha256').update(JSON.stringify({ task: body.task ?? null, context: frozenContext })).digest('hex')
-      const intent = createHash('sha256').update(JSON.stringify({ task: body.task ?? null, context: body.context, repository: repository.id })).digest('hex')
-      if (previous && (previous.fingerprint !== fingerprint || previous.intent && previous.intent !== intent)) {
-        throw new Error('同一任务提交标识的内容已改变，未重复投递')
-      }
-      const receipt = { session_id: id, request_id: requestId, operation_id: previous?.operation_id ?? requestId,
-        context_id: previous?.context_id ?? frozenContext.context_id, accepted: true }
+      const submission = submissionRecord(id, requestId, repository.id, body, frozenContext, previous)
+      const receipt = { session_id: id, request_id: requestId, operation_id: submission.operation_id, context_id: submission.context_id, accepted: true }
       if (previous?.state === 'accepted') return result(true, receipt) as any
-      const submission = { kind: 'submission', owner_session_id: id, request_id: requestId, operation_id: receipt.operation_id,
-        context_id: frozenContext.context_id, frozen_context: redactAssistant(frozenContext), fingerprint, intent }
       if (!previous) {
         if (body.context || Object.keys(state.task_context).length === 0) await this.record(id, { kind: 'context', context: submission.frozen_context })
         if (body.task) await this.record(id, { kind: 'task', task: String(body.task), context: submission.frozen_context })
         await this.record(id, { ...submission, state: 'pending' })
       }
       try {
-        if (body.task) {
-          const priorNativeId = previous?.native_request_id ?? (previous?.state === 'unknown' ? requestId : undefined)
-          await this.sendTaskInput(id, body, submission, priorNativeId, repository.id, signal)
-        }
+        await this.sendTaskInput(id, body, submission, previous, repository.id, signal)
         await this.record(id, { ...submission, state: 'accepted' })
       } catch (error) {
-        await this.record(id, { ...submission, state: 'unknown' })
+        const state = (error as { code?: string })?.code === 'notice_changed' ? 'rejected' : 'unknown'
+        await this.record(id, { ...submission, state })
         throw error
       }
       return result(true, receipt) as any
@@ -477,15 +448,7 @@ class Assistant {
   }
 
   private sessionStatus(id: string, body: MapValue, session: Session, state: AssistantState, observedEvents?: readonly any[]) {
-    const requestId = typeof body.request_id === 'string' ? body.request_id : undefined
-    let submission = requestId ? submittedRequest(state, requestId) : undefined
-    if (requestId && submission && submission.state !== 'accepted') {
-      const nativeId = submission.native_request_id ?? requestId
-      const accepted = nativePromptWasAccepted(observedEvents ?? session.snapshotEvents(), nativeId)
-      if (accepted) submission = { ...submission, state: 'accepted' }
-      else if (submission.state === 'pending') submission = { ...submission, state: 'unknown' }
-    }
-    if (requestId && !submission) submission = { request_id: requestId, state: 'not_received' }
+    const submission = submissionStatus(state, body.request_id, () => observedEvents ?? session.snapshotEvents())
     const development = state.composition_development?.task_id === state.task_context.context_id?.slice(4) ? state.composition_development : undefined
     return result(true, { ...state, composition_development: development, ...(submission ? { submission } : {}), current_repository_source: currentRepositorySource(this.root, state.repository?.id === 'data' ? 'data' : 'business-agents'), historical_repository: state.repository ?? null, workspace: { ...workspaceIdentity(this.root), session_cwd: session.header.cwd }, business_workspace: assistantWorkspaceScope(this.root),
       proposals: state.proposals.map(proposal => proposal.state === 'running' && !this.busy.has(proposal.id)
@@ -523,6 +486,34 @@ class Assistant {
     return result(true, { state: 'cancelled', proposal_id: proposal.id }) as any
   }
 
+  private async notices(signal: AbortSignal) {
+    const response = await this.platform('mcp/list', { view: 'contract-updates' }, signal, this.authority.current().peer)
+    const value = response.ok ? object(response.value) : {}
+    if (value.workspace_id !== workspaceIdentity(this.root).id || !Array.isArray(value.updates)) {
+      throw new Error('暂无法核对当前工作区的管理提醒')
+    }
+    return contractNotices(value.updates)
+  }
+
+  private noticeSource(id: string, signal: AbortSignal) {
+    return {
+      read: () => this.notices(signal),
+      session: async () => {
+        const { session, state } = await this.inspect(id, signal, true)
+        this.requireSessionOwner(state, session.header.cwd)
+        requireWritableManagementCwd(this.root, session.header.cwd, state.repository)
+        return state
+      },
+    }
+  }
+
+  private async syncNotices(id: string, signal: AbortSignal) {
+    return this.locked(id, async () => {
+      const delivery = await noticeDelivery(this.noticeSource(id, signal), id)
+      if (delivery) await this.record(id, delivery)
+    })
+  }
+
   private async handleSessionRequest(endpoint: string, body: MapValue, signal: AbortSignal) {
     const id = String(body.session_id ?? '')
     const { session, state, observedEvents } = await this.inspect(id, signal, true)
@@ -558,6 +549,10 @@ class Assistant {
     const body = object(payload ?? {})
     if (body.cwd !== undefined || body.workspace_id !== undefined) throw new Error('请使用已登记 repository_id，不接受客户端 cwd 或 workspace_id')
     switch (endpoint) {
+      case 'notices': return result(true, { owner: this.authority.current().user, items: await this.notices(operationSignal) }) as any
+      case 'sync-notices':
+        await this.syncNotices(String(body.session_id ?? ''), operationSignal)
+        return result(true, {}) as any
       case 'repositories': return result(true, listRepositories(this.root)) as any
       case 'repository-sync/preview':
       case 'repository-sync/apply': return result(true, await this.synchronizeRepository(endpoint, body, operationSignal)) as any
@@ -792,12 +787,6 @@ class Assistant {
         return assistant.withToolAuthorization(id, exec.signal, (_peer, signal, state) => assistant.executeAuthorizedTool(id, domain, args, exec, state, signal))
       },
     })
-  }
-
-  async executionTaskId(session: Session) {
-    const state = (await this.projectionRegistration).stateOf(session)
-    const id = state.task_context.context_id?.slice(4)
-    return isManagerTaskId(id) ? id : undefined
   }
 
   async withToolAuthorization<T>(id: string, signal: AbortSignal | undefined,

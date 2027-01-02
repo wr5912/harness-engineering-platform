@@ -5,13 +5,15 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { createWorkspaceOperation } from '../../../host/hep-context/contracts/paths.ts'
 import { downloadFile } from '../download.mts'
 import { agentCommand } from '../agent/process.mts'
 
 const curl = execFileSync('sh', ['-c', 'command -v curl'], { encoding: 'utf8' }).trim()
 function fixture(t) {
-  const root = mkdtempSync(join(tmpdir(), 'hep-download-'))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const workspace = mkdtempSync(join(tmpdir(), 'hep-download-'))
+  t.after(() => rmSync(workspace, { recursive: true, force: true }))
+  const root = createWorkspaceOperation(workspace, 'download-test')
   return { root, target: join(root, 'resource') }
 }
 async function serve(t, listener) {

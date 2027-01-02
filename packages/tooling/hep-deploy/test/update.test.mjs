@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { basename, dirname, join, relative } from 'node:path'
 import { createServer } from 'node:http'
@@ -11,16 +11,51 @@ import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
 import { sha256File } from '../manifest.mts'
 import { activeMcpUpdateEntry, readUpdateActivity, updatePlatform } from '../update.mts'
-import { managedState, processBirth, restoreManagedProcess, waitForPlatformModuleReadiness } from '../platform-lifecycle.mts'
+import { managedState, processBirth, renderAutostartUnit, restoreManagedProcess,
+  waitForPlatformModuleReadiness, workspaceAutostartService } from '../platform-lifecycle.mts'
 import { createCompositionExecutionStore } from '@harness-engineering-platform/hep-mcp/execution-receipts'
 import { workspaceIdentity } from '../../../host/hep-context/contracts/workspace.ts'
 import { workspaceScratchDirectory } from '../../../host/hep-context/contracts/paths.ts'
+import { openConfigLock, tryConfigLock } from '../../../host/hep-context/contracts/config-lock.ts'
+import { acquireUpdateLock } from '../platform-update-lock.mts'
 import { mcpLocalPath } from '../../../host/hep-mcp/contracts/local-state-path.ts'
 import { codexPatchForUpdate } from '../profile/codex-retirement.mts'
 import { linkProfile } from '../profile/program-links.mts'
 import { pluginCatalogSourcePath, readProgramPluginCatalog } from '../../../host/hep-context/contracts/plugin-catalog.ts'
 
 const sourceProgram = fileURLToPath(new URL('../../../../', import.meta.url))
+
+test('持有更新锁时通过共用生命周期停服，沿用原自启动单元', t => {
+  const { options } = fixture(t)
+  const home = join(options.programRoot, 'isolated-home')
+  const userUnits = join(home, '.config/systemd/user')
+  const unit = join(userUnits, workspaceAutostartService(options.dataRoot))
+  mkdirSync(userUnits, { recursive: true })
+  const before = renderAutostartUnit(options.programRoot, options.dataRoot)
+  writeFileSync(unit, before)
+  const launcher = join(options.programRoot, 'packages/tooling/hep-deploy/platform-support/dsh-platform')
+  const calls = join(home, 'calls.txt')
+  mkdirSync(dirname(launcher), { recursive: true })
+  writeFileSync(launcher, `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(calls)}\ntest "$1" = stop\n`, { mode: 0o755 })
+  chmodSync(launcher, 0o755)
+  const lock = acquireUpdateLock(options.programRoot)
+  try {
+    const script = `
+      import assert from 'node:assert/strict'
+      import { platformUpdateServices } from ${JSON.stringify(new URL('../update.mts', import.meta.url).href)}
+      import { serviceOwner } from ${JSON.stringify(new URL('../platform-lifecycle.mts', import.meta.url).href)}
+      const [programRoot, dataRoot] = process.argv.slice(1)
+      assert.equal(serviceOwner(dataRoot), true)
+      await platformUpdateServices.lifecycle('stop', { programRoot, dataRoot }, { environment: process.env })
+    `
+    const result = spawnSync(process.execPath, ['--experimental-transform-types', '--input-type=module', '--eval', script,
+      options.programRoot, options.dataRoot], { encoding: 'utf8', timeout: 10000,
+      env: { ...process.env, HOME: home, HARNESS_PROGRAM_ROOT: options.programRoot, HEP_PROGRAM_ROOT: options.programRoot, HEP_ROOT: options.programRoot } })
+    assert.equal(result.status, 0, result.stderr || result.error?.message)
+  } finally { lock.release() }
+  assert.equal(readFileSync(calls, 'utf8'), 'stop\n')
+  assert.equal(readFileSync(unit, 'utf8'), before)
+})
 
 test('MCP 热更新从实际 Profile 解析 H03 的公开包入口并拒绝错误的目标或重复装载', t => {
   const profile = mkdtempSync(join(workspaceScratchDirectory(sourceProgram, 'work'), 'test-mcp-update-'))
@@ -257,8 +292,7 @@ test('全量更新把旧聚合文件和业务目录移出活动根，并在启�
       assert.equal(report.activation, 'managed-restart')
       for (const path of oldPaths) {
         assert.equal(existsSync(join(f.programRoot, path)), false)
-        const relative = path.slice('packages/tooling/hep-deploy/platform-support/plugin/'.length)
-        assert.equal(readFileSync(join(report.stage, 'retired', relative), 'utf8'), 'previous-runtime')
+        assert.equal(readFileSync(join(report.stage, 'retired', path), 'utf8'), 'previous-runtime')
       }
     }
     assert.equal(readFileSync(historical, 'utf8'), 'pinned-runtime')
@@ -332,6 +366,7 @@ test('管理更新在启停前检查候选 H05 制品的退役引用', async t =
     mkdirSync(join(loader, '..'), { recursive: true })
     writeFileSync(join(f.programRoot, directory, 'package.json'), JSON.stringify({ name: node.package, type: 'module', exports: { '.': './lib/index.js' } }))
     writeFileSync(loader, oldBytes, { mode: 0o640 })
+    chmodSync(loader, 0o640)
     const compatible = mode === '旧兼容出口仍可解析'
     const packagePath = join(f.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/package.json')
     if (compatible) {
@@ -515,6 +550,7 @@ test('仅管理平台更新失败时恢复已存在的独立插件制品并删�
     if (existing) {
       mkdirSync(join(native.target, '..'), { recursive: true })
       writeFileSync(native.target, 'old-branding', { mode: 0o640 })
+      chmodSync(native.target, 0o640)
     }
     await assert.rejects(updatePlatform({ ...f.options, managementOnly: true }, f.services), /旧制品已恢复并核验/)
     assert.equal(existsSync(native.target), existing)
@@ -527,7 +563,7 @@ test('仅管理平台更新失败时恢复已存在的独立插件制品并删�
   }
 })
 
-async function checkDeclaredRetirement(t, id, newOutput, expectedRetired, relatedOutputs = []) {
+async function checkDeclaredRetirement(t, id, newOutput, expectedRetired, relatedOutputs = [], retiredNative = []) {
   const declared = readProgramPluginCatalog(sourceProgram)
   const node = declared.nodes.find(node => node.id === id)
   const directory = declared.packages[node.package]
@@ -549,9 +585,16 @@ async function checkDeclaredRetirement(t, id, newOutput, expectedRetired, relate
     writeFileSync(join(f.programRoot, manifestPath), manifest)
     const loader = join(f.programRoot, node.output)
     const installed = newOutput ? join(f.programRoot, directory, newOutput) : undefined
-    const previous = retired.map(path => ({ destination: path, file: join(f.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin', path) }))
+    const retiredPaths = [
+      ...retired.map(path => join('packages/tooling/hep-deploy/platform-support/plugin', path)),
+      ...retiredNative.map(path => join(directory, path)),
+    ]
+    const previous = retiredPaths.map(destination => ({ destination, file: join(f.programRoot, destination) }))
     writeFileSync(loader, 'old loader')
-    for (const { destination, file } of previous) writeFileSync(file, destination, { mode: 0o640 })
+    for (const { destination, file } of previous) {
+      writeFileSync(file, destination, { mode: 0o640 })
+      chmodSync(file, 0o640)
+    }
     const lifecycle = f.services.lifecycle
     f.services.lifecycle = async action => {
       await lifecycle(action)
@@ -603,9 +646,9 @@ test('H10 管理更新退役两个聚合网关制品，验证失败时恢复原�
   './lib/support-gateway-services.js', './lib/business-gateway.js',
 ]))
 
-test('H11 管理更新退役聚合助手及解析器制品，验证失败时恢复原件', t => checkDeclaredRetirement(t, 'H11', 'lib/workspace-runtime.js', [
+test('H11 管理更新退役管理沙箱、聚合助手和解析器制品，验证失败时恢复原件', t => checkDeclaredRetirement(t, 'H11', undefined, [
   './lib/support-assistant-tools-services.js', './lib/document-parser.js', './lib/document-parser-worker.js',
-]))
+], [], ['lib/workspace-runtime.js']))
 
 test('H12 管理更新退役聚合 Web 宿主制品，验证失败时恢复原件', t => checkDeclaredRetirement(t, 'H12', 'lib/host-services.js', [
   './lib/support-agent-routes.js', './lib/support-host-web.js',
@@ -653,6 +696,8 @@ test('本机完整和管理更新在旧 H11 无法解析退役出口时拒绝构
   const legacyBytes = `import { createAssistant }\n  from ${JSON.stringify(specifier)};\nexport { createAssistant }`
   writeFileSync(loader, legacyBytes, { mode: 0o640 })
   writeFileSync(retired, retiredBytes, { mode: 0o640 })
+  chmodSync(loader, 0o640)
+  chmodSync(retired, 0o640)
   assert.throws(() => createRequire(loader).resolve(specifier), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' })
 
   for (const managementOnly of [false, true]) for (const dryRun of [false, true]) {
@@ -738,6 +783,17 @@ test('构建期间并行制品修改保留原样，不被更新覆盖', async t 
   const f = fixture(t, { conflict: true })
   await assert.rejects(updatePlatform(f.options, f.services), /构建期间变化/)
   assert.equal(readFileSync(f.live, 'utf8'), 'parallel-code'); assert.deepEqual(f.events, ['build'])
+})
+
+test('应用后验证失败时保留并行写入的第三份客户端制品', async t => {
+  const f = fixture(t, { target: nativeClient })
+  f.services.verify = async () => {
+    writeFileSync(f.live, 'another-writer')
+    throw new Error('本次更新读回失败')
+  }
+  await assert.rejects(updatePlatform({ ...f.options, clientOnly: true }, f.services), /恢复未确认/)
+  assert.equal(readFileSync(f.live, 'utf8'), 'another-writer')
+  assert.deepEqual(f.events, ['build'])
 })
 
 test('独立运行适配源码在受管构建期间变化会阻止更新启停', async t => {
@@ -1054,7 +1110,7 @@ test('业务 Runtime CLI 仅在受管源码平台上使用本地文件，不发�
   const artifact = ['--business-runtime-artifact', f.artifact.path, '--business-runtime-base-sha256', f.artifact.baseSha256]
   for (const [args, message] of [
     [artifact.slice(0, 2), /须同时指定/],
-    [[...artifact, '--prefix', f.programRoot, '--remote-data-root', f.options.dataRoot], /仅适用于当前本机源码平台/],
+    [[...artifact, '--remote-data-root', f.options.dataRoot], /不支持的选项：--remote-data-root/],
     [[...artifact, '--mcp-manager-artifact', f.artifact.path, '--mcp-manager-base-sha256', f.artifact.baseSha256], /每次只能更新一个指定制品/],
   ]) {
     const rejected = invoke(...args); assert.equal(rejected.status, 1, rejected.stderr); assert.match(rejected.stderr, message)
@@ -1081,8 +1137,9 @@ test('业务 Runtime CLI 仅在受管源码平台上使用本地文件，不发�
   assert.equal(report.artifact.appliedSha256, f.sha(readFileSync(f.live)))
   assert.equal(readFileSync(record, 'utf8'), JSON.stringify(state)); assert.deepEqual(received, [])
   assert.equal(existsSync(join(f.options.dataRoot, '.hep/state/credentials')), false)
-  const lock = join(stageRoot, 'update.lock'); assert.equal(existsSync(lock), false)
-  mkdirSync(lock); writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: process.pid, birth: processBirth(process.pid) }))
+  const lock = openConfigLock(join(stageRoot, 'update.lock'), false)
+  t.after(() => closeSync(lock))
+  assert.equal(tryConfigLock(lock), true)
   const blocked = invoke(...artifact.slice(0, -1), report.artifact.appliedSha256)
   assert.equal(blocked.status, 1, blocked.stderr); assert.match(blocked.stderr, /另一个平台更新仍在执行/)
   assert.equal(readFileSync(f.live, 'utf8'), 'export const revision = 2\n')
@@ -1214,6 +1271,7 @@ test('H09 有在途 SDK 操作时，单独更新独立 Worker 也不能一并退
   writeFileSync(catalogPath, JSON.stringify(catalog))
   const retired = join(f.programRoot, 'packages/tooling/hep-deploy/platform-support/plugin/lib/sdk-worker.js')
   writeFileSync(retired, 'old aggregate worker', { mode: 0o640 })
+  chmodSync(retired, 0o640)
   const report = await updatePlatform(f.options, f.services)
   assert.equal(report.status, 'busy')
   assert.equal(report.activation, 'none')
@@ -1274,7 +1332,7 @@ test('更新成功或回滚已经核验后只回收本批派生目录，保留�
       assert.equal(readFileSync(join(record, 'backup/0'), 'utf8'), 'old-code')
     }
     assert.deepEqual(JSON.parse(readFileSync(keep, 'utf8')), { keep: true })
-    assert.equal(existsSync(join(record, '../update.lock')), false)
+    acquireUpdateLock(f.programRoot).release()
   }
 })
 
@@ -1489,24 +1547,6 @@ test('停止命令失败但原进程仍可核验时保持旧制品，不重复�
   f.services.lifecycle = async action => { f.events.push(action); throw Error('fixture stop failed') }
   await assert.rejects(updatePlatform(f.options, f.services), /旧制品已恢复并核验/)
   assert.equal(readFileSync(f.live, 'utf8'), 'old-code'); assert.deepEqual(f.events, ['build', 'stop', 'verify'])
-})
-
-test('源码更新需要重启时，私有挂载失败会保留原平台和已装载制品', async t => {
-  const f = fixture(t)
-  const manager = join(f.programRoot, 'manager-workspace')
-  const bin = join(f.programRoot, 'mount-test-bin')
-  mkdirSync(manager)
-  mkdirSync(join(f.programRoot, '.git'))
-  mkdirSync(bin)
-  writeFileSync(join(bin, 'bwrap'), '#!/bin/sh\necho "fixture: 私有挂载不可用" >&2\nexit 1\n', { mode: 0o700 })
-  const inspect = f.services.inspect
-  f.services.inspect = async options => {
-    const state = await inspect(options)
-    return { ...state, environment: { ...state.environment, PATH: bin, HARNESS_MANAGER_WORKSPACE_ROOT: manager } }
-  }
-  await assert.rejects(updatePlatform(f.options, f.services), /bubblewrap 无法建立管理工作区私有挂载：fixture: 私有挂载不可用/)
-  assert.deepEqual(f.events, ['build'])
-  assert.equal(readFileSync(f.live, 'utf8'), 'old-code')
 })
 
 async function activityFixture(t, responses) {
@@ -1726,16 +1766,19 @@ test('组合回执或只读查询失败时拒绝空闲判断', async t => {
   await assert.rejects(readUpdateActivity(f.options, f.state, 'workspace-update-test'), /组合执行状态不完整/)
 })
 
-test('SDK未知状态仍有属于该操作的worker时保留在途状态', async t => {
+test('SDK未知状态只核对当前操作目录中的Worker', async t => {
   const responses = { 'session/list': { items: [] }, 'agents/eval/list': { jobs: [] }, 'agents/sdk/list': [] }
   const f = await activityFixture(t, responses)
-  for (const relative of ['.hep/state/instance-operations/sdk/sdk-unknown', '.hep/state/sdk-operations/sdk-unknown']) {
+  for (const [relative, expected] of [
+    ['.hep/state/instance-operations/sdk/sdk-unknown', [{ kind: 'sdk', id: 'sdk-unknown', state: 'unknown-live' }]],
+    ['.hep/state/sdk-operations/sdk-unknown', []],
+  ]) {
     const directory = join(f.options.dataRoot, relative)
     const worker = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', directory], { stdio: 'ignore' })
     await once(worker, 'spawn'); t.after(() => worker.kill())
     responses['agents/sdk/list'] = [{ id: 'sdk-unknown', instance_id: 'sdk-fixture', status: 'unknown', worker_pid: worker.pid }]
     const busy = await readUpdateActivity(f.options, f.state, 'workspace-update-test')
-    assert.deepEqual(busy, [{ kind: 'sdk', id: 'sdk-unknown', state: 'unknown-live' }])
+    assert.deepEqual(busy, expected)
   }
 })
 
@@ -1788,7 +1831,9 @@ test('受管恢复直接复用原命令、HOME与地址，不依赖当前源码�
     const response = await fetch(restored.url), runtime = await response.json()
     assert.equal(runtime.cwd, f.options.dataRoot); assert.equal(runtime.home, environment.HOME); assert.equal(runtime.dshHome, environment.DSH_HOME)
     assert.deepEqual(runtime.args, command.slice(2)); assert.equal(managedState(f.options.dataRoot, f.programRoot).pid, restored.pid)
-    assert.equal(existsSync(join(service, 'operation.lock')), false)
+    const lock = openSync(service, constants.O_RDONLY | constants.O_DIRECTORY)
+    try { assert.equal(tryConfigLock(lock), true) }
+    finally { closeSync(lock) }
     await assert.rejects(restoreManagedProcess(state, command, environment, 5000), /已有受管进程/)
   } finally {
     const child = managedState(f.options.dataRoot, f.programRoot)

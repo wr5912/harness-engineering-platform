@@ -1,6 +1,13 @@
-import { chmodSync, chownSync, cpSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync } from 'node:fs'
+import { chmodSync, chownSync, cpSync, lchownSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { workspaceScratchDirectory } from '../../../host/hep-context/contracts/paths.ts'
+
+export function normalizeHomeOwner(path: string) {
+  const file = lstatSync(path)
+  if (file.isSymbolicLink()) return
+  lchownSync(path, 1000, 1000)
+  if (file.isDirectory()) for (const entry of readdirSync(path)) normalizeHomeOwner(join(path, entry))
+}
 
 /** 在实例锁内首次创建任务工作区。后续运行沿用其文件，并继续按原路径挂载。 */
 export function initializeWorkspace(directory: string, seed: string | undefined, owner: { uid: number; gid: number }, scratchRoot: string) {

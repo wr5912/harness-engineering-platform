@@ -308,6 +308,15 @@ test('平台保存连接后结算失效在途调用，旧和新业务 Session �
   bindPlatformEntry(root, platformUrl)
   writeFileSync(join(root, 'config/business-access.json'), JSON.stringify(access))
   const runtimeConnection = { businessConfig: { assetRoot: root, binding, sharedSecretFile: join(directory, 'business.secret') }, control }
+  const discovery = new Client({ name: 'instance-catalog', version: '1' })
+  const sourceUrl = businessManager.platformSourceUrl(root, 'source')
+  const discoveryFetch = businessManager.BusinessConnection.prototype.sourceFetch.call(runtimeConnection, 'source', 'unbound-session')
+  await discovery.connect(new StreamableHTTPClientTransport(new URL(sourceUrl), { fetch: discoveryFetch }))
+  t.after(() => discovery.close())
+  assert.deepEqual((await discovery.listTools()).tools.map(tool => tool.name), ['echo'])
+  await assert.rejects(discovery.callTool({ name: 'echo' }), /缺少当前 Session/)
+  assert.deepEqual(calls, [])
+
   services = ctx.plugin({ name: 'business-mcp-overlay-services', apply(inner) {
     inner.provide('webServer', { publicPath: path => path, register: () => () => {} })
     inner.provide('connection', { requestRejection: () => undefined })
@@ -444,7 +453,7 @@ test('显式组引用仅投影所选成员，缺组/成员/取消/未知Session�
   const group = { id: 'declared-reference', members: [{ serverId: 'member', names, resourceUris: [], resourceTemplates: [uri] }] }
   const platform = { schemaVersion: 1, servers: [{ id: 'member', enabled: true, authType: 'credential', specUrl: `${upstreamOrigin}/openapi`, tools: { mode: 'all', names: [] } }],
     groups: [group, { id: 'not-declared', members: [{ serverId: 'member', names: ['extra'] }] }] }
-  const file = join(root, 'config/mcp-manager.json')
+  const file = join(root, 'mcp/manager.json')
   const save = () => {
     const servers = platform.servers.length ? { member: { apiKey: 'fixture-private' } } : {}
     writeConvertedMcpFixture(file, platform, { schemaVersion: 1, sharedToken: 'a'.repeat(64), servers })
@@ -570,7 +579,7 @@ test('托管分组装载禁止混合组的资源注册，普通组保留原生�
     { id: 'mixed', members: [leaf, { serverId: 'platform-compositions', names: ['read_composed_sample'] }] },
     { id: 'ordinary', members: [leaf] },
   ]
-  writeConvertedMcpFixture(join(root, 'config/mcp-manager.json'), { schemaVersion: 1,
+  writeConvertedMcpFixture(join(root, 'mcp/manager.json'), { schemaVersion: 1,
     groups, servers: [{ id: leaf.serverId, enabled: true, url: base, tools: { mode: 'all', names: [] } }],
   }, { schemaVersion: 1, sharedToken: 'a'.repeat(64), servers: {} })
   new McpConfigStore(platformMcpConfigurationScope(root), () => {}).prepareRuntimeCatalog()
@@ -621,7 +630,7 @@ test('真实资产 Harness 经普通来源 v2 兼容路径保留六写四资源�
   const backendEntry = preset.find(plugin => plugin.id === 'asset-onboarding-runtime' && plugin.disabled !== true)
   const guardEntry = preset.find(plugin => plugin.id === 'security-operations-guard' && plugin.disabled !== true)
   assert.ok(backendEntry && guardEntry, '真实主 Preset 必须声明实际运行的 backend 与模型 Guard')
-  const native = mcpConnectionsFromPatches(standaloneSourcePatches(agentRoot, managed, '', layout))
+  const native = mcpConnectionsFromPatches(standaloneSourcePatches(agentRoot, layout))
   const selected = native.servers.find(server => server.id === 'asset-management')
   assert.ok(selected, '必须测试真实 Harness 声明，不能以手工连接替代')
   assert.ok(!native.groups.some(group => group.id !== selected.id), '旧本地兼容组不能覆盖其他分组')

@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path'
 import { defaultAssetRoot, instanceStateRoot, workspaceLocalPath } from './paths.ts'
 import { environmentSchema, validateEnvSetting, type EnvScalar } from './environment-schema.ts'
 import { openConfigLock, tryConfigLock } from './config-lock.ts'
+import { hasPlatformInstallation } from './installed-workspace-identity.ts'
 import { writeMigrationFile } from './migration-file.ts'
 
 export const platformEnvName = 'hep-platform.env'
@@ -10,6 +11,7 @@ export const instanceEnvName = 'hep-instance.env'
 export type EnvLayer = 'platform' | 'instance'
 export type EnvIssue = { id: 'C-CFG-01' | 'C-CFG-05', path: string, key?: string, line?: number, message: string }
 type EnvRecord = Record<string, EnvScalar>
+const installedPostgresFlags = ['HEP_INSTANCE_PG_ENABLED', 'HEP_BUSINESS_CONTROL_PG_ENABLED', 'HEP_EVALUATION_PG_ENABLED'] as const
 type Source = { layer: 'schema' | EnvLayer | 'command'; path?: string }
 export type EnvValue = { value?: EnvScalar; source?: Source }
 
@@ -117,6 +119,16 @@ export function explainEnvironment(configuration: ReturnType<typeof loadEnvironm
   }))
 }
 
+export function requireInstalledPostgresConfiguration(root: string, configuration = loadEnvironment({ root })) {
+  if (!hasPlatformInstallation(root)) return configuration
+  const disabled = installedPostgresFlags.find(key => configuration[key]?.value !== true)
+  if (disabled) throw new Error('当前安装需要启用 ' + disabled)
+  if (typeof configuration.HEP_DATABASE_URL_FILE?.value !== 'string' || !configuration.HEP_DATABASE_URL_FILE.value) {
+    throw new Error('当前安装缺少 PostgreSQL 连接文件配置')
+  }
+  return configuration
+}
+
 function writeEnv(root: string, path: string, values: EnvRecord, create = false) {
   const previous = existsSync(path) ? readFileSync(path, 'utf8').trimEnd().split(/\r?\n/) : ['# 由 hep config 管理的单行环境配置']
   const remaining = { ...values }
@@ -164,6 +176,13 @@ export function setEnvironment(input: {
   const owner = input.instance ? input.dataRoot ?? (install.HEP_DATA_ROOT as string | undefined) ?? defaultAssetRoot() : input.root
   const path = input.instance ? instanceEnvPath(owner, input.instance) : platform
   const pending = commandOverrides(input.entries, layer)
+  if (layer === 'platform' && hasPlatformInstallation(input.root)) {
+    const disabled = installedPostgresFlags.find(key => (key in pending && pending[key] !== true) || input.clear?.includes(key))
+    if (disabled) throw new Error('当前安装需要启用 ' + disabled)
+    if (input.clear?.includes('HEP_DATABASE_URL_FILE') || ('HEP_DATABASE_URL_FILE' in pending && !pending.HEP_DATABASE_URL_FILE)) {
+      throw new Error('当前安装需要保留 PostgreSQL 连接配置')
+    }
+  }
   return withEnvLock(path, () => {
     const current = readEnv(path, layer)
     input.beforeWrite?.()

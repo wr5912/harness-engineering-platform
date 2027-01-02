@@ -8,7 +8,6 @@ import { ownsPort } from './platform-lifecycle.mts'
 import { bundlePaths } from './bundle-layout.mts'
 import type { InstallationLocation } from './installation-files.mts'
 import type { FileEntry, Manifest } from './manifest.mts'
-import { verifyManagerWorkspaceMount } from './manager-workspace-mount.mts'
 import { bundledPlatformArchiveProof } from './runtime-image-archive.mts'
 import { dataStateSources, programStateSource, type StateCopySource } from './state.mts'
 import { managerStateSources } from './workspace.mts'
@@ -26,11 +25,6 @@ type Volume = { paths: string[]; requiredBytes: number; availableBytes: number }
 type StorageTarget = { allocationUnit: number; volume: Volume }
 type PreservedState = NonNullable<InstallOptions['preserveFrom']> & { managerWorkspace?: string }
 type StateDemand = StateCopySource & { root: Root; replacedMedia?: string; bundledBytes: number }
-
-export function verifyInstallationManagerMount(options: Pick<InstallOptions, 'start'>, manifest: Manifest) {
-  // 控制仓恢复后，manager-workspace 位于它的 Git 工作树中。
-  if (options.start && manifest.workspace?.repositories.some(repo => repo.name === 'control')) verifyManagerWorkspaceMount()
-}
 
 function payloadRoot(path: string): Root | undefined {
   if (path === bundlePaths.manifest) return 'program'
@@ -84,7 +78,7 @@ function preservedStateDemands(previous: PreservedState | undefined, bundled: bo
   }))
   if (program) demands.push({ ...program, root: 'program', replacedMedia: join(bundlePaths.program, program.path), bundledBytes: 0 })
   if (bundled && previous.managerHome) {
-    demands.push(...managerStateSources(previous.managerHome, 'update').map(entry => ({ ...entry, root: 'workspace' as const, bundledBytes: 0 })))
+    demands.push(...managerStateSources(previous.managerHome).map(entry => ({ ...entry, root: 'workspace' as const, bundledBytes: 0 })))
   }
   if (bundled && previous.managerWorkspace) demands.push({
     root: 'workspace', path: managerTasksRelativePath, source: join(previous.managerWorkspace, managerTasksRelativePath), bundledBytes: 0,

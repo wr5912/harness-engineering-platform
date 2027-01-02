@@ -93,7 +93,7 @@ export class McpConfigStore {
   private get lockFile(): string { return this.configFile + '.lock' }
   private readFileView(validate: (value: McpConfiguration) => void): McpConfigurationView {
     const { raw, value: document } = readJson(this.configFile)
-    if (document?.schemaVersion !== 2) throw new Error('MCP 配置须为 v2；请先运行 hep mcp migrate')
+    if (document?.schemaVersion !== 2) throw new Error('MCP 配置须为 v2。请保全原文件并使用当前 MCP 配置')
     const value = decode(document)
     validate(value)
     return { revision: createHash('sha256').update(raw).digest('hex'), value }
@@ -101,7 +101,7 @@ export class McpConfigStore {
   private readStoredView(validate: (value: McpConfiguration) => void): McpConfigurationView {
     if (this.scope.authority) {
       const { value: document } = readJson(this.configFile)
-      if (document?.schemaVersion !== 2) throw new Error('MCP 配置须为 v2；请先运行 hep mcp migrate')
+      if (document?.schemaVersion !== 2) throw new Error('MCP 配置须为 v2。请保全原文件并使用当前 MCP 配置')
       const projected = this.scope.authority.read()
       const { groups } = document
       if (!Array.isArray(groups)) throw new Error('MCP 分组定义必须是数组')

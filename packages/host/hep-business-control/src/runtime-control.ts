@@ -139,8 +139,11 @@ export class BusinessControl extends RuntimeControlReplica {
     accessAuthorization: config => this.provider('accessAuthorization', config),
   })
 
-  constructor(readonly assetRoot: string, stateRoot?: string) {
+  readonly assetRoot: string
+
+  constructor(assetRoot: string, stateRoot?: string) {
     super()
+    this.assetRoot = assetRoot
     const postgres = stateRoot ? undefined : postgresControlModes(programRoot())
     this.postgresAuthority = postgres?.businessControl ?? false
     this.postgresInstanceRegistry = postgres?.instanceRegistry ?? false

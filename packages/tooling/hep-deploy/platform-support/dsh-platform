@@ -12,11 +12,21 @@ case "${1:-}" in
     done
     ;;
 esac
-if [ "$*" = 'start --foreground --recover' ]; then scope=--platform-recovery; fi
+if [ "$#" -eq 3 ] && [ "$1" = start ] && [ "$2" = --foreground ] && [ "$3" = --recover ]; then
+  scope=--platform-recovery
+fi
 load_hep_tools() {
   . "$root/tool-env.sh"
 }
-load_hep_tools "$scope"
+if [ "$scope" = --platform-recovery ]; then
+  read -r hep_recovery_started _ < /proc/uptime
+  printf '平台恢复入口：uptime=%s\n' "$hep_recovery_started" >&2
+  load_hep_tools "$scope" || exit 78
+  read -r hep_recovery_tools_ready _ < /proc/uptime
+  printf '平台恢复工具可用：uptime=%s\n' "$hep_recovery_tools_ready" >&2
+else
+  load_hep_tools "$scope"
+fi
 # systemd 恢复入口只发布服务登记，管理进程自行登记数据仓的运行暂存。
 if [ "$scope" != --platform-recovery ] && command -v hep_platform_command_storage >/dev/null 2>&1; then
   hep_platform_command_storage "$HEP_ROOT" "$@"

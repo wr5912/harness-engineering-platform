@@ -15,8 +15,12 @@ export HEP_NPM_REGISTRY pnpm_config_registry PNPM_CONFIG_REGISTRY npm_config_reg
 export HEP_PIP_INDEX_URL PIP_INDEX_URL HEP_APT_MIRROR
 case "$(uname -m)" in aarch64|arm64) HEP_RUNTIME_ARCH=arm64 ;; *) HEP_RUNTIME_ARCH=amd64 ;; esac
 
-# 解释器已选定。直接调用 paths 入口，避免经 tool-env 再次初始化。
-HEP_PROGRAM_LOCAL=$(HEP_ROOT="$HARNESS_PROGRAM_ROOT" "$HEP_NODE" --input-type=module -e '
+# 旧单元没有生成的路径，从已选程序解析。普通 Shell 的暂存根不用于接管恢复。
+case "${1:-}:${HEP_AUTOSTART_STATE_ROOT:-}" in
+  --platform-recovery:"$HARNESS_PROGRAM_ROOT"/*) HEP_PROGRAM_LOCAL=$HEP_AUTOSTART_STATE_ROOT ;;
+  *)
+  # 解释器已选定。直接调用 paths 入口，避免经 tool-env 再次初始化。
+  HEP_PROGRAM_LOCAL=$(HEP_ROOT="$HARNESS_PROGRAM_ROOT" "$HEP_NODE" --input-type=module -e '
   import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
   import { isAbsolute, join, relative, sep } from "node:path";
   import { pathToFileURL } from "node:url";
@@ -43,31 +47,29 @@ HEP_PROGRAM_LOCAL=$(HEP_ROOT="$HARNESS_PROGRAM_ROOT" "$HEP_NODE" --input-type=mo
     process.exitCode = 2;
   }
 ' "$HARNESS_PROGRAM_ROOT") || { return 2 2>/dev/null || exit 2; }
+  ;;
+esac
+unset HEP_AUTOSTART_STATE_ROOT
 export HEP_PROGRAM_LOCAL
 
 # 同一 DSH 安装同时提供 CLI 和模块；不能混用 PATH 中的另一版本。
 if [ -n "${HEP_DSH:-}" ]; then HARNESS_DSH_ENTRY=$HEP_DSH; fi
 if [ -z "${HARNESS_DSH_ENTRY:-}" ]; then
-  if [ -n "${HEP_DSH:-}" ]; then HARNESS_DSH_ENTRY=$HEP_DSH
-  else
-    for HEP_DSH_CANDIDATE in \
-      "$HARNESS_PROGRAM_ROOT/.hep/toolchain/installed/dsh/apps/cli/lib/bin.js" \
-      "$HEP_PROGRAM_LOCAL/deploy-platform-assets/$HEP_RUNTIME_ARCH/dsh/apps/cli/lib/bin.js" \
-      "$HEP_PROGRAM_LOCAL/dsh-cli/node_modules/.bin/dsh"; do
-      if [ -f "$HEP_DSH_CANDIDATE" ]; then HARNESS_DSH_ENTRY=$HEP_DSH_CANDIDATE; break; fi
-    done
-    if [ -z "${HARNESS_DSH_ENTRY:-}" ]; then
-      HEP_DSH_CANDIDATE=$(command -v dsh || true)
-      if [ -f "$HEP_DSH_CANDIDATE" ] && [ -x "$HEP_DSH_CANDIDATE" ]; then
-        # PATH 可能来自上次生效的本仓或其他工作树；工具转发脚本不是 DSH 本体。
-        HARNESS_DSH_ENTRY=$("$HEP_NODE" -e '
-          const fs = require("node:fs");
-          const candidate = fs.realpathSync(process.argv[1]), shim = process.argv[2];
-          if (fs.existsSync(shim) && fs.statSync(candidate).size === fs.statSync(shim).size
-            && fs.readFileSync(candidate).equals(fs.readFileSync(shim))) process.exit(0);
-          process.stdout.write(candidate);
-        ' "$HEP_DSH_CANDIDATE" "$HARNESS_PROGRAM_ROOT/packages/tooling/hep-deploy/platform-support/bin/dsh")
+  for HEP_DSH_CANDIDATE in \
+    "$HARNESS_PROGRAM_ROOT/.hep/toolchain/installed/dsh/apps/cli/lib/bin.js" \
+    "$HEP_PROGRAM_LOCAL/deploy-platform-assets/$HEP_RUNTIME_ARCH/dsh/apps/cli/lib/bin.js" \
+    "$HEP_PROGRAM_LOCAL/dsh-cli/node_modules/.bin/dsh"; do
+    if [ -f "$HEP_DSH_CANDIDATE" ]; then HARNESS_DSH_ENTRY=$HEP_DSH_CANDIDATE; break; fi
+  done
+  if [ -z "${HARNESS_DSH_ENTRY:-}" ]; then
+    HEP_DSH_CANDIDATE=$(command -v dsh || true)
+    if [ -f "$HEP_DSH_CANDIDATE" ] && [ -x "$HEP_DSH_CANDIDATE" ]; then
+      # PATH 中可能留有另一工作树的同款转发脚本。
+      hep_dsh_shim="$HARNESS_PROGRAM_ROOT/packages/tooling/hep-deploy/platform-support/bin/dsh"
+      if [ ! -f "$hep_dsh_shim" ] || ! cmp -s -- "$HEP_DSH_CANDIDATE" "$hep_dsh_shim"; then
+        HARNESS_DSH_ENTRY=$HEP_DSH_CANDIDATE
       fi
+      unset hep_dsh_shim
     fi
   fi
 fi
@@ -76,7 +78,7 @@ if [ -n "${HARNESS_DSH_ENTRY:-}" ]; then
     echo "hep: HARNESS_DSH_ENTRY 指向的文件不存在：$HARNESS_DSH_ENTRY" >&2
     return 2 2>/dev/null || exit 2
   fi
-  HARNESS_DSH_ENTRY=$("$HEP_NODE" -e 'process.stdout.write(require("node:fs").realpathSync(process.argv[1]))' "$HARNESS_DSH_ENTRY")
+  HARNESS_DSH_ENTRY=$(realpath -- "$HARNESS_DSH_ENTRY") || { return 2 2>/dev/null || exit 2; }
   if [ "$HARNESS_DSH_ENTRY" = "$HARNESS_PROGRAM_ROOT/packages/tooling/hep-deploy/platform-support/bin/dsh" ]; then
     echo "hep: 未找到 DSH 运行资源，请先准备平台或指定 HEP_DSH" >&2
     return 2 2>/dev/null || exit 2

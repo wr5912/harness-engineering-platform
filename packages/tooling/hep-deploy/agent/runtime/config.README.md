@@ -33,7 +33,9 @@ MCP 服务及组合执行器在平台运行。这里仅保存原生 MCP 客户�
 
 `manifest.json` 记录包身份、来源、镜像及完整 Harness 摘要，供检查和资产更新使用。详细导出证据保留在平台数据仓。归档旁的 `.sha256` 用于传输校验。`./dsh-dev cleanup` 停止并移除该实例的容器、网络和安装介质，保留 Harness、配置、HOME、会话及已导入镜像。
 
-新 SDK 包将运行器、模块链接、Preset、Profile 和 Bootstrap 放在 `runtime/sdk-adapter/`。启动前核验格式与完整目录摘要，任务容器将该目录只读挂载到 `/opt/dsh-adapter`。初始化和任务容器从同一目录读取 Bootstrap、Preset 与 Profile。固定镜像继续提供原生 DSH 和官方 SDK 依赖。历史安装按原适配清单从固定镜像补齐未随包提供的文件。可用 `dsh-deploy agent-runtime-update --prefix <安装目录>` 原址更新。适配目录与清单一起替换和备份，进行中的 SDK 任务结束后才能更新。
+SDK 包将运行器、模块链接、Preset、Profile 和 Bootstrap 放在 `runtime/sdk-adapter/`。启动前核验格式与完整目录摘要，任务容器将该目录只读挂载到 `/opt/dsh-adapter`。初始化和任务容器从同一目录读取 Bootstrap、Preset 与 Profile。固定镜像提供原生 DSH 和官方 SDK 依赖。
+
+使用 `dsh-deploy agent-runtime-update --prefix <安装目录>` 刷新原生独立包的运行器。程序须支持同一恢复协议，并匹配随包 Runtime 构建指纹。等 SDK 任务结束后更新。刷新会核验已登记的镜像和离线归档，保留原镜像登记及现场配置。若刷新进程中断，下次运行 `./dsh-dev` 会恢复更新前的运行制品和清单，并提示重新执行命令。
 
 `./dsh-dev sdk-prepare` 初始化 HOME、检查当前模型配置并生成 SDK 调用选项，成功返回 `{"prepared":true}`。这个命令无需输入文件，生成选项后即退出。模型配置缺失时先执行 `./dsh-dev configure`。`./dsh-dev sdk-run --input-file <JSON>` 会使用同一准备入口，然后提交任务。
 

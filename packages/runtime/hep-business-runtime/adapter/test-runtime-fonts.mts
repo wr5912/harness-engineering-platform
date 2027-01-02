@@ -5,9 +5,8 @@ import test from 'node:test'
 
 test('同一标准 Runtime 为托管和独立安装提供中文字体和 Chromium', () => {
   const dockerfile = readFileSync(new URL('./Dockerfile', import.meta.url), 'utf8')
-  const stages = dockerfile.match(/^FROM .+ AS [a-z-]+$/gm)
-  assert.deepEqual(stages, ['FROM ${DSH_NODE_BASE} AS build', 'FROM ${DSH_NODE_BASE} AS runtime'])
-  const runtime = dockerfile.split(stages![1])[1]
+  const runtime = dockerfile.split(/^FROM[ \t]+/m).at(-1) ?? ''
+  assert.match(runtime, /^\$\{DSH_NODE_BASE\}[ \t]+AS[ \t]+runtime[ \t]*\r?\n/)
   assert.match(runtime.replaceAll('\\\n', ''), /install -y --no-install-recommends\s+ca-certificates chromium fontconfig fonts-noto-cjk/)
   assert.match(runtime, /chromium --version/)
   assert.match(runtime, /USER node/)

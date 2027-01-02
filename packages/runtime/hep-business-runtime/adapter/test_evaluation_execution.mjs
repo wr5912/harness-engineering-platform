@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import { createBusinessRepository, isolateBusinessEnvironment } from '../../../../tests/support/business-workspace.mjs'
+import { initializeTestWorkspace, prepareResilienceProgram } from '../../../../tests/support/resilience-program.mts'
 import { EvaluationRuntime } from './evaluation-execution-runtime.mts'
 
 isolateBusinessEnvironment(test, { workspaceDependencies: true })
@@ -90,9 +91,11 @@ test('评测预览通过 Node 入口读取当前用例并保留文档顺序', t 
 })
 
 test('原生评测入口用 Node 建立只读归因实例，按同一登记清理并保留 HOME', t => {
-  const repo = mkdtempSync(join(tmpdir(), 'evaluation-instance-ts-'))
-  t.after(() => rmSync(repo, { recursive: true, force: true }))
-  const { source } = createBusinessRepository(repo, { id: 'fixture' })
+  const root = mkdtempSync(join(tmpdir(), 'evaluation-instance-ts-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { program, data: repo, business, home: managerHome } = initializeTestWorkspace(root, { split: true })
+  prepareResilienceProgram(program, fileURLToPath(new URL('../../../../', import.meta.url)), { workspaceDependencies: true })
+  const { source } = createBusinessRepository(repo, { id: 'fixture', business, managerHome })
   const instanceName = 'zz-test-eval-analysis'
   const workspaceId = 'workspace-fixture'
   const project = `hep-${workspaceId}-${instanceName}`
@@ -130,7 +133,8 @@ test('原生评测入口用 Node 建立只读归因实例，按同一登记清�
   `, { mode: 0o755 })
   const execute = (...args) => spawnSync(process.execPath, [fileURLToPath(new URL('./evaluation-instance.mts', import.meta.url)), ...args], {
     encoding: 'utf8', timeout: 30_000,
-    env: { ...process.env, PATH: `${repo}:${process.env.PATH}`, HEP_TEST_INSTANCE_REGISTRY: 'file', HEP_PYTHON: '/unavailable/python', DEEPSEEK_API_KEY: 'fixture-credential' },
+    env: { ...process.env, HEP_ROOT: program, HARNESS_PROGRAM_ROOT: program, HARNESS_PLATFORM_SERVICE_ROOT: program,
+      PATH: `${repo}:${process.env.PATH}`, HEP_PYTHON: '/unavailable/python', DEEPSEEK_API_KEY: 'fixture-credential' },
   })
   const startup = execute('up', '--mode', 'eval', '--name', instanceName, '--source', source, '--analysis-workspace', run,
     '--startup-progress', '--image-tag', 'fake:fixture', '--image-id', image, '--image-fingerprint', fingerprint, '--image-platform', `linux/${arch}`)
@@ -159,9 +163,8 @@ test('原生评测入口用 Node 建立只读归因实例，按同一登记清�
 test('封存失败仍返回原 Run ID、已证实的实例清理和持久化错误', t => {
   const root = mkdtempSync(join(tmpdir(), 'evaluation-run-failure-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const repo = join(root, 'data'), alias = join(root, 'alias')
+  const repo = join(root, 'data')
   const { agent, source } = createBusinessRepository(repo, { id: 'fixture' })
-  symlinkSync(repo, alias, 'dir')
   writeFileSync(join(agent, 'evaluation.md'), '# 评测\n\n## 基础\n\n#### U-FIXTURE-001 一项\n\n**用户输入**\n\n> 查询状态\n\n**预期**\n\n状态存在。\n')
   writeFileSync(join(repo, 'config/business-model-default.json'), JSON.stringify({ schema_version: '1.2', default: {
     provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'off',
@@ -178,10 +181,9 @@ test('封存失败仍返回原 Run ID、已证实的实例清理和持久化错�
     } else if (process.argv[2] === 'stop') fs.writeFileSync(${JSON.stringify(stopped)}, process.argv[3]);
     else process.exitCode = 18;
   `, { mode: 0o755 })
-  const result = spawnSync(process.execPath, [fileURLToPath(new URL('./dsh-eval.mts', import.meta.url)), '--repo', alias,
+  const result = spawnSync(process.execPath, [fileURLToPath(new URL('./dsh-eval.mts', import.meta.url)), '--repo', repo,
     '--source', source, '--mode', 'fast', '--run-id', runId, '--case', 'U-FIXTURE-001', '--executor', 'browser'], {
-    encoding: 'utf8', timeout: 30_000, env: { ...process.env, HEP_PYTHON: '/unavailable/python',
-      HEP_TEST_INSTANCE_REGISTRY: 'file', DSH_EVAL_DSH_DEV: fake },
+    encoding: 'utf8', timeout: 30_000, env: { ...process.env, HEP_PYTHON: '/unavailable/python', DSH_EVAL_DSH_DEV: fake },
   })
   assert.equal(result.status, 2, result.stderr)
   assert.match(result.stderr, /Run 封存/)

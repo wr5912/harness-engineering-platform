@@ -11,10 +11,9 @@ import { hostname, tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { activateBusinessControl, importBusinessControl, planBusinessControlPostgresImport, reconcileBusinessAuthority }
+import { reconcileBusinessAuthority }
   from '@harness-engineering-platform/hep-business-control/postgres-maintenance'
 import { loadBusinessAuthorityStore } from '@harness-engineering-platform/hep-business-control/postgres-authority'
-import { backfillExternalBusinessControl } from '@harness-engineering-platform/hep-persistence-postgres/external-backfill'
 import { setEnvironment } from '../../../packages/host/hep-context/contracts/environment.ts'
 import { backupDatabase } from '@harness-engineering-platform/hep-deploy/postgres-archive'
 import { AgentAccessService, createExternalAccessHandler, createExternalInstancesHandler } from '@harness-engineering-platform/hep-instances/instance-access'
@@ -23,7 +22,7 @@ import { createPostgresRegistry } from '@harness-engineering-platform/hep-instan
 import { restoreAuthoritativePostgres } from '@harness-engineering-platform/hep-deploy/postgres-projections'
 import { createStore, readDatabaseUrl } from '@harness-engineering-platform/hep-persistence-postgres/postgres-store'
 import { verifyExternalSaves } from './external-save-fixture.mjs'
-import { installPostgresContracts } from '../../support/postgres-program-contracts.mjs'
+import { installPostgresContracts, seedBusinessAuthority } from '../../support/postgres-program-contracts.mjs'
 
 const require = createRequire(new URL('../../../packages/tooling/hep-deploy/platform-support/plugin/package.json', import.meta.url))
 const { sql } = require('kysely')
@@ -90,10 +89,17 @@ export async function verifyExternalRoute(adminFile, appFile, postgresImage) {
     const decoy = JSON.stringify({ schemaVersion: 1, sessions: [abandoned],
       requests: [{ id: 'weather-direct', instanceId, subjectId: 'platform-owner', bindingDigest, state: 'responded',
         digest: digest([instanceId, 'platform-owner', 'session:create', null, null]), sessionId: abandoned.id, upstreamSessionId: abandoned.nativeId }] })
-    const preflight = await planBusinessControlPostgresImport(live.data, appFile)
-    assert.deepEqual([preflight.external_registrations, preflight.external_management_receipts, preflight.external_audit_records], [1, 6, 1])
-    await importBusinessControl(live.data, appFile, preflight.source_digest)
-    await activateBusinessControl(live.data, appFile, preflight.source_digest)
+    const prepareCurrent = async fixture => {
+      await seedBusinessAuthority(admin, fixture.data)
+      const updatedAt = '2026-11-23T00:00:00Z'
+      const registration = { id: instanceId, revision: 1, updatedAt, entryState: 'enabled', bindingDigest, removed: false,
+        verification: { ok: true, bindingDigest, adapterVersion: 'fixture', observedAt: updatedAt, checks: [] },
+        activation: { bindingDigest, policyDigest: digest(policy), activatedAt: updatedAt } }
+      await sql`insert into hep.external_registrations (workspace_id, instance_id, revision, payload)
+        values (${fixture.workspace}, ${instanceId}, 1, ${JSON.stringify(registration)}::jsonb)`.execute(admin)
+      await refreshBusinessProjection(fixture.data, appFile)
+    }
+    await prepareCurrent(live)
     const selected = await loadExternalPostgresAuthority(install, 'external-management')
     const { readExternalRegistrations } = await import('@harness-engineering-platform/hep-persistence-postgres/external-management')
     assert.equal(selected.store.readExternalRegistrations, readExternalRegistrations)
@@ -174,7 +180,7 @@ export async function verifyExternalRoute(adminFile, appFile, postgresImage) {
     const sends = () => upstream.filter(row => row.method === 'POST').length
 
     const missingCutover = await rpcOld('invoke', { id: instanceId, operation: 'session:create', requestId: 'weather-direct' }, signal, owner)
-    assert.equal(missingCutover.error?.code, 'external_migration_required', '旧业务权威缺少外接迁移时没有关门')
+    assert.equal(missingCutover.error?.code, 'external_migration_required', '缺少现行外接会话权威时应拒绝执行')
     await sql`update hep.domain_imports set external_access_imported = true where workspace_id = ${old.workspace} and domain = 'business-control'`.execute(admin)
     assert.equal((await rpcOld('list', {}, signal, owner)).error?.code, 'external_management_migration_required')
     await sql`update hep.domain_imports set external_access_imported = true, external_management_imported = true
@@ -182,44 +188,22 @@ export async function verifyExternalRoute(adminFile, appFile, postgresImage) {
     assert.equal((await rpcOld('list', {}, signal, owner)).error?.code, 'external_audit_migration_required')
     await sql`update hep.domain_imports set external_access_imported = false, external_management_imported = false
       where workspace_id = ${old.workspace} and domain = 'business-control'`.execute(admin)
-    const { backfillExternalBusinessControl: publicBackfill } = await import('@harness-engineering-platform/hep-persistence-postgres/external-backfill')
-    assert.equal(publicBackfill, backfillExternalBusinessControl)
-    const backfillCommand = async options => {
-      const cli = fileURLToPath(new URL('../../../packages/tooling/hep-deploy/platform-support/hep', import.meta.url))
-      const args = ['data', 'migrate-domain', 'business-control', '--backfill-external',
-        '--root', install, '--data-root', old.data, '--url-file', appFile, '--json', ...options]
-      return JSON.parse((await runFile(cli, args)).stdout)
-    }
-    const backfill = await backfillCommand([])
-    assert.deepEqual(backfill, await publicBackfill(old.data, appFile))
-    assert.equal(backfill.status, 'planned')
-    assert.deepEqual([backfill.external_sessions, backfill.external_invocations, backfill.external_registrations,
-      backfill.external_management_receipts, backfill.external_audit_records], [1, 1, 1, 6, 1])
-    await assert.rejects(backfillExternalBusinessControl(old.data, appFile, '0'.repeat(64)), /来源已变化/)
-    await sql`insert into hep.business_control_archive (workspace_id, row_kind, legacy_id, legacy_instance_name, payload)
-      values (${old.workspace}, 'external-session', ${abandoned.id}, ${instanceId}, '{}'::jsonb)`.execute(admin)
-    await assert.rejects(backfillExternalBusinessControl(old.data, appFile, backfill.source_digest), /归档与冻结来源不一致/)
-    await sql`update hep.business_control_archive set payload = ${JSON.stringify(abandoned)}::jsonb
-      where workspace_id = ${old.workspace} and row_kind = 'external-session' and legacy_id = ${abandoned.id}`.execute(admin)
-    assert.equal((await backfillCommand(['--apply', '--source-digest', backfill.source_digest])).status, 'imported')
-    const afterBackfill = await reconcileBusinessAuthority(old.data, appFile)
-    assert.deepEqual(afterBackfill.external, { access_imported: true, management_imported: true, audit_imported: true,
-      save_intents: { pending: 0, conflict: 0 } })
-    assert.deepEqual(afterBackfill.issues, [])
-    assert.deepEqual(JSON.parse((await reconcileCommand()).stdout), afterBackfill)
-    assert.equal((await backfillExternalBusinessControl(old.data, appFile, backfill.source_digest)).status, 'unchanged')
-    const { rows: [oldReceipt] } = await sql`select source_digest, row_count from hep.domain_imports
-      where workspace_id = ${old.workspace} and domain = 'business-control'`.execute(admin)
-    assert.deepEqual(oldReceipt, { source_digest: 'a'.repeat(64), row_count: 0 })
-    assert.equal((await rpcOld('list', {}, signal, owner)).value?.instances.length, 1)
-    assert.equal((await call('request', { requestId: legacyAudit.requestId })).value?.found, true)
+    const oldBytes = readFileSync(old.file)
+    const cli = fileURLToPath(new URL('../../../packages/tooling/hep-deploy/platform-support/hep', import.meta.url))
+    await assert.rejects(runFile(cli, ['data', 'migrate-domain', 'business-control', '--backfill-external',
+      '--root', install, '--data-root', old.data, '--url-file', appFile, '--json', '--apply']), { code: 2 })
+    assert.deepEqual(readFileSync(old.file), oldBytes)
+    assert.equal((await rpcOld('list', {}, signal, owner)).error?.code, 'external_migration_required')
+    assert.equal((await call('request', { requestId: legacyAudit.requestId })).value?.found, false)
     assert.equal((await call('request', { requestId: forgedAudit.requestId })).value?.found, false)
-    const migrated = (await sql`select request_id as id, input_digest as digest, instance_id as "instanceId"
-      from hep.external_management_receipts where workspace_id = ${live.workspace} order by request_id`.execute(admin)).rows
-    assert.deepEqual(migrated, [...legacyReceipts].sort((a, b) => a.id.localeCompare(b.id)))
-    assert.equal((await call('verify', importedVerify)).ok, true)
-    assert.equal((await call('verify', { ...importedVerify, revision: 'changed' })).error?.code, 'conflict')
-    assert.equal(upstream.length, 0, '重放旧验证回执不得再次调探测')
+    const managementReceipts = await sql`select request_id from hep.external_management_receipts
+      where workspace_id = ${live.workspace}`.execute(admin)
+    assert.deepEqual(managementReceipts.rows, [])
+    for (const [kind, id, record] of [['external-session', abandoned.id, abandoned],
+      ['external-invocation', 'weather-direct', JSON.parse(decoy).requests[0]]]) {
+      await sql`insert into hep.business_control_archive (workspace_id, row_kind, legacy_id, legacy_instance_name, payload)
+        values (${live.workspace}, ${kind}, ${id}, ${instanceId}, ${JSON.stringify(record)}::jsonb)`.execute(admin)
+    }
     assert.equal(sends(), 0)
     const create = { operation: 'session:create', requestId: 'weather-direct' }
     const first = await post(create)
@@ -343,7 +327,7 @@ export async function verifyExternalRoute(adminFile, appFile, postgresImage) {
     const records = (await call('records', {})).value.records
     const managementEvents = records.filter(row => row.stage === 'management')
     assert.deepEqual(managementEvents.map(row => row.operation).sort(), ['disable', 'enable', 'remove', 'verify'])
-    assert.ok(records.some(row => row.id === legacyAudit.id && row.stage === 'responded'))
+    assert.ok(records.every(row => row.id !== legacyAudit.id))
     assert.ok(records.some(row => row.requestId === 'weather-lost' && row.stage === 'unknown'))
     assert.ok(records.some(row => row.operation === 'session:events' && row.stage === 'dispatching'))
     assert.ok(records.every(row => row.id !== forgedAudit.id))
@@ -353,10 +337,7 @@ export async function verifyExternalRoute(adminFile, appFile, postgresImage) {
     assert.equal(readFileSync(live.auditFile, 'utf8'), frozenSource)
     assert.deepEqual(readFileSync(configPath), originalConfig)
     const editable = await createWorkspace('editable')
-    const editablePlan = await planBusinessControlPostgresImport(editable.data, appFile)
-    await importBusinessControl(editable.data, appFile, editablePlan.source_digest)
-    await activateBusinessControl(editable.data, appFile, editablePlan.source_digest)
-    await refreshBusinessProjection(editable.data, appFile)
+    await prepareCurrent(editable)
     await createPostgresRegistry(install).refreshInstanceGatewayProjection(editable.data, appFile)
     mkdirSync(join(editable.data, 'mcp'))
     writeFileSync(join(editable.data, 'mcp/manager.json'), '{"schemaVersion":2,"servers":[],"groups":[]}')

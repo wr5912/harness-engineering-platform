@@ -2,6 +2,8 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, statSync, writeFileSync, unlinkSync } from 'node:fs'
 import { basename, isAbsolute, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
+import { platformEnvPath, requireInstalledPostgresConfiguration } from '../../../host/hep-context/contracts/environment.ts'
+import { hasPlatformInstallation } from '../../../host/hep-context/contracts/installed-workspace-identity.ts'
 import { defaultAssetRoot, defaultProgramRoot, instanceStateRoot, platformServiceRoot, resolveWorkspaceLocation } from '../../../host/hep-context/contracts/paths.ts'
 import { writeMigrationFile } from '../../../host/hep-context/contracts/migration-file.ts'
 import { profileFileStat, readProfileFile, sameProfileFile } from '../../../host/hep-context/contracts/profile-files.ts'
@@ -93,9 +95,14 @@ export class InstanceRegistry {
     this.node = node
   }
 
-  private call(operation: string, name?: string, payload?: unknown, generation?: string): Buffer {
+  private ioEntry() {
     const entry = programIoEntry(this.program, 'instance-io')
     if (!entry) throw new Error(`实例登记 CLI 入口缺失：${this.program}`)
+    return entry
+  }
+
+  private call(operation: string, name?: string, payload?: unknown, generation?: string): Buffer {
+    const entry = this.ioEntry()
     const args = [entry.file, operation, this.program, this.data,
       ...(name === undefined ? [] : [name]), ...(generation === undefined ? [] : [generation])]
     const environment = process.env.HARNESS_PLATFORM_SERVICE_ROOT ? { ...process.env, HEP_ROOT: this.program, HARNESS_PROGRAM_ROOT: this.program } : process.env
@@ -109,9 +116,14 @@ export class InstanceRegistry {
 
   get postgres() {
     if (this.enabled !== undefined) return this.enabled
-    this.enabled = process.env.HEP_TEST_INSTANCE_REGISTRY !== 'file' && isRegularFile(join(this.program, '.hep/state/config/hep-platform.env'))
-      && JSON.parse(this.call('authority').toString()).enabled === true
-    return this.enabled
+    if (!isRegularFile(platformEnvPath(this.program))) {
+      if (hasPlatformInstallation(this.program)) throw new Error('当前安装缺少 PostgreSQL 平台配置文件')
+      return this.enabled = false
+    }
+    if (this.ioEntry().descriptor) {
+      return this.enabled = requireInstalledPostgresConfiguration(this.program).HEP_INSTANCE_PG_ENABLED.value === true
+    }
+    return this.enabled = JSON.parse(this.call('authority').toString()).enabled === true
   }
 
   readPayload(directory: string) {

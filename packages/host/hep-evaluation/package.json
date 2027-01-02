@@ -15,7 +15,7 @@
     "./evaluation-file": "./contracts/evaluation-file.ts",
     "./experiment-validation": "./contracts/experiment-validation.ts",
     "./frozen-input": "./lib/frozen-input.js",
-    "./legacy-evaluation": "./contracts/legacy-evaluation.ts",
+    "./evaluation-files": "./contracts/evaluation-files.ts",
     "./ir-review": "./contracts/ir-review.ts",
     "./model-usage": "./lib/model-usage.js",
     "./model-attempt": "./contracts/model-attempt.ts",

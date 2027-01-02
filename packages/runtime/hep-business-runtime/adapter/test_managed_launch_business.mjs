@@ -9,6 +9,7 @@ import { renderManagedBusinessLaunch } from './managed-launch-assembly.mts'
 import { bindRuntimeBundle, runtimeBundleRoot } from './runtime-bundle.mts'
 import { prepareManagedBusinessLaunch } from './managed-launch-business.mts'
 import { businessSourceDigest, businessSourcePaths } from './business.ts'
+import { writeNativeHarnessFixture } from '../../../../tests/support/business-workspace.mjs'
 
 const program = resolve(import.meta.dirname, '../../../..')
 const selection = { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'off' }
@@ -54,7 +55,6 @@ test('原生业务预览接受无插件来源，空目录与物化制品保持�
   assert.equal(planned.source_digest, businessSourceDigest(paths))
   assert.equal(existsSync(managed), false)
   assert.throws(() => businessSourceDigest(businessSourcePaths({ ...native, harness_schema_version: '1.0' })), /业务资产缺失/)
-  assert.equal(businessSourceDigest(businessSourcePaths({ ...native, harness_schema_version: '2.0' })), planned.source_digest)
 
   const artifact = join(root, 'plugin-entry.mjs')
   writeFileSync(artifact, 'export const name = "fixture"\n')
@@ -85,13 +85,17 @@ function publicFixture(t, requestedPreset) {
   json(join(dataRoot, 'config/sites.json'), { assistant: '/assistant/' })
   json(join(dataRoot, 'config/business-model-default.json'), { schema_version: '1.2', default: selection })
   json(join(source, 'manifest.yaml'), { schema_version: 1, agents: [{ agent_id: agentId, path: `agents/${agentId}`, status: 'active' }] })
-  json(join(agent, 'harness.yaml'), { schema_version: '1.0', agent: { id: agentId, name: 'Synthetic business fixture' },
-    credential_environment_keys: ['INSPECTION_MCP_TOKEN'],
-    loadable_assets: { workspace: 'dsh/workspace', preset_root: 'dsh/presets', managed_root: 'dsh/managed', preset_id: preset,
-      preset_file: `${preset}/agent.cordis.yml`, profile_patch: `dsh/managed/${agentId}.patch.yml` } })
-  put(join(agent, 'dsh/workspace/AGENTS.md'), '固定验收身份。\n')
-  put(join(agent, 'dsh/presets', preset, 'agent.cordis.yml'), '[]\n')
-  put(join(agent, 'dsh/managed', agentId + '.patch.yml'), '[]\n')
+  writeNativeHarnessFixture(source, agent, agentId)
+  const contract = join(agent, 'harness.yaml'), harness = yaml.load(readFileSync(contract, 'utf8'))
+  harness.credential_environment_keys = ['INSPECTION_MCP_TOKEN']
+  harness.loadable_assets.preset_id = preset
+  json(contract, harness)
+  if (preset !== agentId) {
+    const bundle = join(agent, 'dsh-home/profiles/web/harness-bundle')
+    renameSync(join(bundle, 'presets', agentId), join(bundle, 'presets', preset))
+    json(join(bundle, 'cordis.patch.yml'), [{ name: 'cordis:include', config: { path: `./presets/${preset}/agent.cordis.yml` } }])
+    json(join(bundle, 'presets', preset, 'agent.cordis.yml'), [{ name: '@deepseek-ai/dsh-agent-preset', config: { id: preset, plugins: [] } }])
+  }
   put(join(agent, 'evaluation.md'), '# 固定验收\n')
   put(join(bin, 'docker'), `#!${process.execPath}
 import { writeFileSync } from 'node:fs'
@@ -99,7 +103,7 @@ writeFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)))
 process.exitCode = 99
 `, { mode: 0o700 })
   const env = { PATH: bin + ':' + process.env.PATH, HOME: f.root, XDG_CONFIG_HOME: join(f.root, 'xdg'), HEP_NODE: process.execPath,
-    HEP_PYTHON: join(bin, 'missing-python'), HARNESS_PYTHON: join(bin, 'missing-python'), HEP_TEST_INSTANCE_REGISTRY: 'file',
+    HEP_PYTHON: join(bin, 'missing-python'), HARNESS_PYTHON: join(bin, 'missing-python'),
     HARNESS_ASSET_ROOT: dataRoot, HARNESS_PLATFORM_SERVICE_ROOT: f.root, HARNESS_BUSINESS_AGENTS_ROOT: source,
     DOCKER_HOST: 'unix://' + join(f.root, 'no-docker.sock'),
     GIT_CONFIG_NOSYSTEM: '1' }
@@ -128,8 +132,8 @@ test('公开 eval 选择源 Preset，计划交付实际工作区、LAN 监听与
   assert.equal(initial.session_preset, initial.target_preset)
   assert.equal(initial.profile, 'web')
   assert.equal(initial.container_name, `hep-workspace-business-launch-test-${f.plan.name}-dsh`)
-  assert.equal(initial.workspace_to_register, '/work/harness/workspace')
-  assert.match(initial.web_cold_start, /编辑路径.*\/work\/harness\/workspace/)
+  assert.equal(initial.workspace_to_register, '/work/project')
+  assert.match(initial.web_cold_start, /编辑路径.*\/work\/project/)
   assert.deepEqual(initial.context_assets, [])
   assert.equal(initial.grading_material_mounted, false)
   assert.ok(!initial.optional_env_names.includes('INSPECTION_MCP_TOKEN'))
@@ -284,8 +288,7 @@ test('开发实例刷新实际资产摘要并复用登记代次，认证发布�
 
 test('业务预检和实际渲染沿同一身份组合，历史 Compose 沿已登记的业务 Patch', t => {
   const f = fixture(t), { directory, dataRoot: repository, name, agentId } = f.plan
-  const { HARNESS_PLATFORM_SERVICE_ROOT: _service, ...env } = process.env
-  t.mock.property(process, 'env', { ...env, HOME: f.root, HEP_TEST_INSTANCE_REGISTRY: 'file' })
+  t.mock.property(process, 'env', { ...process.env, HARNESS_PLATFORM_SERVICE_ROOT: f.root, HOME: f.root })
   writeFileSync(join(repository, 'workspace.json'), '{"schemaVersion":1,"id":"workspace-business-render","legacyRoots":[]}\n')
   writeFileSync(join(f.managed, 'fixture.patch.yml'), '[]\n')
   const selected = f.preview({ identityMode: 'development', accessMode: 'anonymous', providerBindings: {} })
@@ -382,7 +385,7 @@ test('私有预览进程只输出安全类别和登记字段，不回显启动�
   const f = fixture(t)
   const script = new URL('./managed-launch-business.mts', import.meta.url).pathname
   const run = (request, args = [script]) => spawnSync(process.execPath, args, { cwd: f.root, input: JSON.stringify(request), encoding: 'utf8', timeout: 15_000,
-    env: { HOME: f.root, HEP_ROOT: f.root, XDG_CONFIG_HOME: join(f.root, 'xdg'), HEP_TEST_INSTANCE_REGISTRY: 'file' } })
+    env: { HOME: f.root, HEP_ROOT: f.root, XDG_CONFIG_HOME: join(f.root, 'xdg') } })
   const result = run(f.plan)
   assert.equal(result.status, 0, result.stderr)
   const receipt = JSON.parse(result.stdout)

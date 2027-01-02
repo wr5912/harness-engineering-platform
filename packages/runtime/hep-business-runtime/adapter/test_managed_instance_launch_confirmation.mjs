@@ -10,6 +10,7 @@ import { publicFixture } from './fixtures/managed-public-up.mjs'
 const key = '1'.repeat(64)
 const digest = char => 'sha256:' + char.repeat(64)
 const legacyDigest = 'sha256:6a4a6c22928006a9cbcbc3cc1a7c38716e24a3bb03758c25d1956041aa061f38'
+const currentDigest = 'sha256:f0e8fe92a14bcac4e16a0c21265a40f878556f3219c64d9042fbec6ae295b093'
 
 function fixture() {
   return {
@@ -28,13 +29,15 @@ function fixture() {
   }
 }
 
-test('启动确认兼容历史 Python 签名的空白、Unicode、缺失字段与对象顺序', () => {
+test('启动确认按现行字段处理空白、Unicode、缺失字段与对象顺序', () => {
   const state = fixture()
   assert.equal(confirmManagedInstanceLaunch(state, ''), undefined)
-  assert.equal(confirmManagedInstanceLaunch(state, key), legacyDigest)
+  assert.equal(confirmManagedInstanceLaunch(state, key), currentDigest)
   state.contract.runtime_environment_values = { A_FIRST: 'literal "back\\slash"', Z_LAST: 'a\n中🚀\u007f' }
   state.options.expected_launch_digest = legacyDigest
-  assert.equal(confirmManagedInstanceLaunch(state, key), legacyDigest)
+  assert.throws(() => confirmManagedInstanceLaunch(state, key), /启动输入与预览不一致/)
+  state.options.expected_launch_digest = currentDigest
+  assert.equal(confirmManagedInstanceLaunch(state, key), currentDigest)
   assert.throws(() => confirmManagedInstanceLaunch(state, ''), /启动预览已失效/)
   assert.throws(() => confirmManagedInstanceLaunch(state, key + '\n'), /启动预览已失效/)
   state.options.expected_launch_digest += '\n'
@@ -47,6 +50,9 @@ test('启动确认对来源、代次、镜像、环境和重载输入的变化�
     state => { state.options.apply_source_mcp = false },
     state => { state.contract.workspace_mode = 'read-only' },
     state => { state.contract.source_ref = 'different' },
+    state => { state.contract.business_control.access_protocol = 'different' },
+    state => { state.contract.business_control.provider_config_sha256 = digest('1') },
+    state => { state.contract.business_control.expected_runtime_bundle = digest('2') },
     state => { state.contract.image.image_id = digest('8') },
     state => { state.contract.runtime_environment_values.A_FIRST = 'changed' },
     state => { state.contract.runtime_environment_sources.A_FIRST = 'deployment' },
@@ -54,7 +60,7 @@ test('启动确认对来源、代次、镜像、环境和重载输入的变化�
     state => { state.current.asset_load.started_at = '2026-12-09T00:01:00Z' },
   ]) {
     const state = fixture()
-    state.options.expected_launch_digest = legacyDigest
+    state.options.expected_launch_digest = confirmManagedInstanceLaunch(state, key)
     change(state)
     assert.throws(() => confirmManagedInstanceLaunch(state, key), /启动输入与预览不一致，请重新预览；本次未执行/)
   }
@@ -65,9 +71,9 @@ test('受控 stdin 只返回签名或固定失败文案', () => {
   const call = input => spawnSync(process.execPath, [path], { env: { HEP_INSTANCE_PREVIEW_KEY: key }, encoding: 'utf8', input })
   const ok = call(JSON.stringify(fixture()))
   assert.equal(ok.status, 0, ok.stderr)
-  assert.deepEqual(JSON.parse(ok.stdout), { launch_digest: legacyDigest })
+  assert.deepEqual(JSON.parse(ok.stdout), { launch_digest: currentDigest })
   const changed = fixture()
-  changed.options.expected_launch_digest = legacyDigest
+  changed.options.expected_launch_digest = currentDigest
   changed.contract.runtime_environment_values.A_FIRST = 'fixture-sensitive-value'
   const error = call(JSON.stringify(changed))
   assert.equal(error.status, 1)

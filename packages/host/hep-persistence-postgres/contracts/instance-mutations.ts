@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { appendAuditEvent } from './audit.ts'
 import { lockInstanceRoutes, useInstanceDatabase, type InstancePayload, type InstanceScope, type InstanceStore,
   type RegisteredInstance } from './instance-database.ts'
-import { isInstanceName, registrationRecord } from './instance-import-source.ts'
+import { isInstanceName, registrationRecord } from './instance-database.ts'
 import { sql } from './postgres-store.ts'
 
 export type InstanceLifecycleStatus = 'creating' | 'running' | 'stopped'

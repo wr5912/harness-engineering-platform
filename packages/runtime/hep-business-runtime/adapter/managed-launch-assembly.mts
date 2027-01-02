@@ -1,9 +1,8 @@
 import { assertDurableRuntimePaths } from '../../../host/hep-context/contracts/paths.ts'
 import { allocatePublicationScratch } from '../../../host/hep-context/contracts/migration-file.ts'
-import { ensureDirectory, initInstanceWorkspace, requirePlatformLayout } from '../../../host/hep-context/contracts/directory-layout.ts'
+import { ensureDirectory, requirePlatformLayout } from '../../../host/hep-context/contracts/directory-layout.ts'
 import { allocateTaskTemporaryDirectory } from '../../../tooling/hep-deploy/layout/temporary-gc.mts'
-import { assertCandidatePath } from '../../../host/hep-assets/contracts/candidate-path.ts'
-import { lchownSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { redactInstanceText } from '../../../host/hep-context/contracts/redaction.ts'
@@ -15,13 +14,14 @@ import { managedRuntimeFileRoot } from './instance-assets.ts'
 import { legacyComposeFallbackOrigin } from './instance-compose.mts'
 import { execute } from './instance-execution.mts'
 import { renderManagedCompose } from './managed-compose.mts'
-import { preflightManagedLaunchCompose } from './managed-instance-environment.mts'
+import { managedRuntimeOwner, preflightManagedLaunchCompose } from './managed-instance-environment.mts'
 import { publishManagedInstance, runtimeSecret } from './managed-instance-publish.mts'
 import { assertManagedReplacementIdentity, managedInstanceDirectory, readManagedStartupTarget, scopedManagedProject } from './managed-instance-target.mts'
 import { selectManagedHome } from './managed-launch-workspace.mts'
 import { planManagedPublishedProfile, preflightManagedPublishedProfile, stageManagedPublishedProfile, type ManagedPluginActivation } from './managed-published-profile.mts'
 import { disableUnavailablePlugins } from './managed-plugins.mts'
-import { managedProjectOrigin, prepareManagedProjectProjection } from './managed-project-projection.mts'
+import { initializeManagedProject, prepareManagedProjectProjection } from './managed-project-projection.mts'
+import { normalizeHomeOwner } from './instance-workspace.mts'
 import { publishNativeProfileSeed } from './native-mcp-home.mts'
 import { projectManagedPatch, projectProfile, projectProfileBundles } from './profile-compat.mts'
 import { analysisModelPolicy, assertModelPolicyCurrent, modelPolicy, modelPolicyPatch } from './run-record-policy.mts'
@@ -59,13 +59,6 @@ function optionalManagedPatch(contract: JsonMap, directory: string, repository: 
     join(directory, 'profile-compat/managed-availability.patch.yml'), unavailable, repository)
 }
 
-export function normalizeHomeOwner(path: string) {
-  const file = lstatSync(path)
-  if (file.isSymbolicLink()) return
-  lchownSync(path, 1000, 1000)
-  if (file.isDirectory()) for (const entry of readdirSync(path)) normalizeHomeOwner(join(path, entry))
-}
-
 function prepareHome(home: string) {
   let path = home
   try {
@@ -81,13 +74,6 @@ function prepareHome(home: string) {
     const failure = error as NodeJS.ErrnoException & { path?: string }
     throw new Error('实例 HOME 准备失败：' + (failure.path ?? path) + '：' + failure.message + '；请保留原数据并修复目录属主或写权限后重试。')
   }
-}
-
-function homeOwner(home?: string | null) {
-  const state = home ? statSync(home, { throwIfNoEntry: false }) : undefined
-  const uid = (state?.isDirectory() ? state.uid : process.geteuid?.()) || 1000
-  const gid = state?.isDirectory() ? state.gid : process.getegid?.()
-  return { uid, gid: process.geteuid?.() === 0 && !home ? 1000 : gid ?? 1000 }
 }
 
 function projectCompatibility(contract: JsonMap, original: string, runtime: string, directory: string, repository: string) {
@@ -112,7 +98,7 @@ function selectPublishedProfile(request: ProfileRequest, web: string, native: Re
   if (request.preflight) {
     const bundle = contract.native_home?.mounts.find((mount: Mount) => mount.target === contract.native_home.bundle)
     if (!bundle) throw new Error('托管发布插件缺少原生 Harness Bundle 的挂载声明')
-    preflightManagedPublishedProfile(program, staged.manifest, staged.modules, imageId, bundle, plan.observation)
+    preflightManagedPublishedProfile(program, staged.manifest, staged.modules, imageId, bundle, plan.observation, managedRuntimeOwner(request.home))
   }
   return { ...staged, activated: { release: selection.release, generation: plan.generation, observation: plan.observation, packages: plan.packages } }
 }
@@ -137,7 +123,7 @@ export function prepareManagedWebProfile(request: ProfileRequest) {
   if (!preflight && home) prepareHome(home)
   const seedDirectory = !analysis && !contract.business_control && !preflight
     ? publishNativeProfileSeed({ profile: original, sourceProfileSeed: contract.native_home?.profile_seed,
-      target: generated, repository, ...homeOwner(home) }) : dirname(original)
+      target: generated, repository, ...managedRuntimeOwner(home) }) : dirname(original)
   if (!preflight) paths.runtime_profile_seed_directory = seedDirectory
   const bundleTarget = join(compat, 'modules')
   assertGeneratedDirectory(bundleTarget)
@@ -351,14 +337,11 @@ export async function preflightManagedInstance(program: string, input: ManagedLa
 }
 
 function prepareManagedNativeTask(program: string, { directory, repository, name, contract }: ManagedLaunchAssemblyInput) {
-  const origin = managedProjectOrigin(new InstanceRegistry(program, repository), directory, contract)
-  const seed = origin?.project_path ? assertCandidatePath(origin.candidate_source_root, origin.project_path, true) : undefined
   const workspace = requirePlatformLayout(program, repository)
   if (directory !== join(repository, '.hep/state/instances', name)) throw new Error('原生托管实例必须使用目录合同中的实例根')
-  const initialized = initInstanceWorkspace(workspace, name, { seed })
+  const { origin, projectWorkspace } = initializeManagedProject(new InstanceRegistry(program, repository), workspace, name, directory, contract)
   ensureDirectory(workspace, relative(workspace, managedRuntimeFileRoot(directory, contract.harness_schema_version)))
-  if (initialized.created && process.geteuid?.() === 0) normalizeHomeOwner(initialized.projectWorkspace)
-  const temporary = allocateTaskTemporaryDirectory(workspace, relative(workspace, join(initialized.projectWorkspace, '.tmp')),
+  const temporary = allocateTaskTemporaryDirectory(workspace, relative(workspace, join(projectWorkspace, '.tmp')),
     'workspace', undefined, { uid: 1000, gid: 1000 })
   return { origin, temporary }
 }
@@ -366,8 +349,9 @@ function prepareManagedNativeTask(program: string, { directory, repository, name
 export function materializeManagedInstance(program: string, input: ManagedLaunchAssemblyInput) {
   if (input.lanAccess && input.analysis) throw new Error('归因实例只允许监听 127.0.0.1，不能启用 --lan-access')
   const { directory, analysis, contract } = input
+  if (contract.harness_schema_version !== '3.0') throw new Error('托管实例要求使用 dsh-home 的 Harness v3')
   const home = currentLaunchInput(program, input)
-  if (analysis || contract.harness_schema_version !== '3.0') {
+  if (analysis) {
     mkdirSync(directory, { recursive: true })
     return publishLaunch(program, input, home)
   }

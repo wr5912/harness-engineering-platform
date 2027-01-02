@@ -44,6 +44,7 @@ export interface DataEntry {
 
 export interface Manifest {
   schemaVersion: 1
+  installationGeneration?: typeof import('../../host/hep-context/contracts/installed-workspace-identity.ts').platformInstallationGeneration
   gitSnapshotPolicy?: 'shallow-v1'
   package: {
     name: string

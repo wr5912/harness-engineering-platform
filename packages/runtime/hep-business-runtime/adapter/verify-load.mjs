@@ -330,11 +330,11 @@ for (const marker of source.config_markers) {
     throw new Error(`DSH composed config missing expected marker: ${marker}`)
   }
 }
-const { entryListSchema: schema } = installRequire('@deepseek-ai/cordis-plugin-include')
-const { load: loadYaml } = createRequire(bootPackage)('js-yaml')
+const includePackage = installRequire.resolve('@deepseek-ai/cordis-plugin-include')
+const { parseEntryYaml } = await import(pathToFileURL(includePackage).href)
 let entries
 try {
-  entries = loadYaml(dump.stdout, { schema })
+  entries = parseEntryYaml(dump.stdout)
 } catch {
   throw new Error('DSH composed config could not be parsed with the native entry-list schema')
 }

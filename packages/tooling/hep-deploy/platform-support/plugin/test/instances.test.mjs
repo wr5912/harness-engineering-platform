@@ -15,7 +15,7 @@ import { createInstancesHandler, loadInstancesPlugin, parseJsonObjects } from '.
 import { openWorkspaceConfigLock, tryConfigLock } from '../../../../../host/hep-context/contracts/config-lock.ts'
 import { linkPlatformFixtureModules, overrideProgramRoot, temporaryDirectory } from '../../../../../../tests/support/testkit.mts'
 import { setEnvironment } from '../../../../../host/hep-context/contracts/environment.ts'
-import { createBusinessRepository, workspaceSnapshot } from '../../../../../../tests/support/business-workspace.mjs'
+import { createBusinessRepository, workspaceSnapshot, writeNativeHarnessFixture } from '../../../../../../tests/support/business-workspace.mjs'
 
 function assertGatewayLock(root, expected) {
   const descriptor = openWorkspaceConfigLock(root, 'business-access.json')
@@ -60,11 +60,8 @@ function fixture({ legacyInstance } = {}) {
   mkdirSync(adapter, { recursive: true })
   mkdirSync(join(state, 'dsh-dev/running-one'), { recursive: true })
   mkdirSync(join(state, 'dsh-dev/unknown-one'), { recursive: true })
-  for (const path of ['dsh/workspace', 'dsh/presets/real-agent', 'dsh/managed']) mkdirSync(join(candidate, path), { recursive: true })
+  writeNativeHarnessFixture(business, candidate, 'real-agent', { credentialEnvironmentKeys: [] })
   writeFileSync(join(business, 'manifest.yaml'), 'agents:\n  - agent_id: real-agent\n    path: agents/real-agent\n    status: active\n')
-  writeFileSync(join(candidate, 'harness.yaml'), 'agent:\n  id: real-agent\ncredential_environment_keys: []\nloadable_assets:\n  workspace: dsh/workspace\n  preset_root: dsh/presets\n  managed_root: dsh/managed\n  preset_id: real-agent\n  profile_patch: dsh/managed/real.patch.yml\n')
-  writeFileSync(join(candidate, 'dsh/presets/real-agent/agent.cordis.yml'), '[]\n')
-  writeFileSync(join(candidate, 'dsh/managed/real.patch.yml'), '[]\n')
   writeFileSync(join(candidate, 'evaluation.md'), '# 业务验收\n')
   git(['init', '-q']); git(['add', '.']); git(['commit', '-qm', '初始化业务来源'])
   writeFileSync(join(state, 'dsh-dev/running-one/instance.json'), JSON.stringify({
@@ -148,7 +145,7 @@ if (args[0] === 'ps') {
   const business = args.includes('--business-control')
   const name = args[args.indexOf('--name') + 1]
   const source = args[args.indexOf('--source') + 1]
-  if (name === 'invalid-assets') { process.stderr.write('dsh-dev failed: ' + JSON.stringify({code:'candidate_assets_invalid',message:'Candidate 装载资产不完整或不安全',stage:'candidate-assets',path:'dsh/workspace/.env',reason:'文件缺失',next_action:'修复来源 Candidate 后重新预览；不会自动重试创建实例'})); process.exit(1) }
+  if (name === 'invalid-assets') { process.stderr.write('dsh-dev failed: ' + JSON.stringify({code:'candidate_assets_invalid',message:'Candidate 装载资产不完整或不安全',stage:'candidate-assets',path:'dsh-home/.env',reason:'文件缺失',next_action:'修复来源 Candidate 后重新预览；不会自动重试创建实例'})); process.exit(1) }
   if (dry) out({args, name, source_id:source, image_tag:'dsh:locked', port:3199, mounts:[{container:'/work/harness/workspace', mode:'ro'}], state_dir:'state', ...(business ? { business_control: { source_digest: sourceDigest } } : {})})
   else {
     const delay = require('node:path').join(__dirname, 'delay-start')
@@ -783,6 +780,15 @@ test('平台省略网关参数仍创建匿名开发网关实例，原子登记�
   assert.equal(listed.value.instances.find(row => row.name === name)?.access_url, entryResult.value.url)
   assert.equal(listed.value.instances.find(row => row.name === name)?.access_mode, 'anonymous')
   assert.equal(listed.value.instances.find(row => row.name === name)?.identity_mode, 'development')
+  assert.equal(listed.value.instances.find(row => row.name === name)?.access_protocol, 'http')
+  const protocolConflict = structuredClone(access)
+  protocolConflict.gateway.instances[0].accessProtocol = 'https-only'
+  writeFileSync(accessPath, JSON.stringify(protocolConflict))
+  const mismatch = (await handler('list', {}, signal)).value.instances.find(row => row.name === name)
+  assert.equal(mismatch.access_url, undefined)
+  assert.match(mismatch.access_protocol_error, /访问协议不一致/)
+  assert.match((await handler('preview', { operation: 'restart', name }, signal)).error.message, /访问协议不一致/)
+  writeFileSync(accessPath, JSON.stringify(access))
   const restart = { operation: 'restart', name }
   const restartPreview = await handler('preview', restart, signal)
   assert.equal(restartPreview.ok, true)
@@ -824,7 +830,7 @@ test('平台省略网关参数仍创建匿名开发网关实例，原子登记�
   const callsBeforeConflict = readFileSync(join(fx.root, 'packages/runtime/hep-business-runtime/adapter/dsh-dev.calls'), 'utf8')
   const rejected = await handler('run', { ...restart, expected_source_id: source, expected_source_digest: refreshed.value.plan.business_control.source_digest }, signal)
   assert.equal(rejected.value.ok, false)
-  assert.match(rejected.value.error.message, /业务网关中同名实例的来源、访问方式、协议或实例阶段不一致/)
+  assert.match(rejected.value.error.message, /业务网关中同名实例的来源、访问方式或实例阶段不一致/)
   const mutatingCalls = value => value.trim().split('\n').map(line => JSON.parse(line))
     .filter(args => args[0] === 'stop' || args[0] === 'up' && !args.includes('--dry-run'))
   assert.deepEqual(mutatingCalls(readFileSync(join(fx.root, 'packages/runtime/hep-business-runtime/adapter/dsh-dev.calls'), 'utf8')),
@@ -980,12 +986,15 @@ test('preview uses real sources and rejects invented sources', async () => {
   }
 })
 
-test('托管开发和发布实例默认有可写任务目录，非托管实例保持只读', async t => {
+test('托管开发和发布实例默认有可写任务目录，归因实例保持只读', async t => {
   const fx = fixture()
   const previous = process.env.XDG_STATE_HOME
   process.env.XDG_STATE_HOME = fx.state
   t.after(() => { fx.cleanup(); previous === undefined ? delete process.env.XDG_STATE_HOME : process.env.XDG_STATE_HOME = previous })
   const handler = createInstancesHandler(fx.root), signal = new AbortController().signal
+  const manifestPath = join(fx.state, 'dsh-dev/running-one/instance.json')
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+  writeFileSync(manifestPath, JSON.stringify({ ...manifest, mounts: { analysis_workspace: join(fx.root, 'analysis-run') } }))
   const denied = await handler('preview', {
     operation: 'start', name: 'running-one', workspace_mode: 'workspace-write',
   }, signal)
@@ -1001,18 +1010,21 @@ test('托管开发和发布实例默认有可写任务目录，非托管实例�
   })
 
   const candidate = join(fx.business, 'agents/real-agent/harness.yaml')
-  writeFileSync(candidate, readFileSync(candidate, 'utf8') + '\nproject_workspace:\n  path: dsh/workspace/project\n')
+  const seed = join(fx.business, 'agents/real-agent/project')
+  mkdirSync(seed)
+  writeFileSync(join(seed, 'README.md'), '# 固定任务种子\n')
+  writeFileSync(candidate, readFileSync(candidate, 'utf8') + '\nproject_workspace:\n  path: project\n')
   const preview = await handler('preview', {
     operation: 'create', name: 'new-one', source: 'business:real-agent', workspace_mode: 'workspace-write',
   }, signal)
   assert.equal(preview.ok, true, JSON.stringify(preview))
   assert.deepEqual(preview.value.workspace_capability, {
-    workspace_mode: 'workspace-write', permission_mode: 'workspace-write', project_workspace_path: 'dsh/workspace/project',
+    workspace_mode: 'workspace-write', permission_mode: 'workspace-write', project_workspace_path: 'project',
   })
   const published = await handler('preview', { ...create, name: 'published-workspace', identity_mode: 'published', workspace_mode: 'workspace-write' }, signal)
   assert.equal(published.ok, true, JSON.stringify(published))
   assert.deepEqual(published.value.workspace_capability, {
-    workspace_mode: 'workspace-write', permission_mode: 'workspace-write', project_workspace_path: 'dsh/workspace/project',
+    workspace_mode: 'workspace-write', permission_mode: 'workspace-write', project_workspace_path: 'project',
   })
 })
 
@@ -1082,11 +1094,12 @@ test('原生 Loader 的实例来源按 H16 装卸保留普通来源并隔离工�
   cpSync(fx.agent, copy, { recursive: true })
   mkdirSync(join(fx.agent, 'variants'))
   cpSync(copy, target, { recursive: true })
-  writeFileSync(join(target, 'dsh/workspace/AGENTS.md'), '# 已固定的文档读取资产\n')
+  writeFileSync(join(target, 'dsh-home/AGENTS.md'), '# 已固定的文档读取资产\n')
   fx.git(['add', 'agents'])
   fx.git(['commit', '-m', '固定来源选择测试变体'])
   const fixed = fx.git(['rev-parse', 'HEAD'])
-  const ids = [[goodId, fixed], [missingId, 'f'.repeat(40)]]
+  const missingCommit = 'f'.repeat(40)
+  const ids = [[goodId, fixed], [missingId, missingCommit]]
   for (const [id, revision] of ids) {
     const directory = join(fx.agent, 'variants', id)
     mkdirSync(directory, { recursive: true })
@@ -1142,15 +1155,18 @@ test('原生 Loader 的实例来源按 H16 装卸保留普通来源并隔离工�
   const available = await readSources()
   assert.deepEqual(available.filter(row => !row.variant_name), head)
   const byName = new Map(available.filter(row => row.variant_name).map(row => [row.variant_name, row]))
-  assert.deepEqual([...byName.keys()].sort(), [missingId, goodId])
+  assert.deepEqual([...byName.keys()], [goodId])
   const ready = byName.get(goodId)
   assert.deepEqual([ready.source_id, ready.source_ref, ready.selectable, ready.profile], [
     `business:alpha/variants/${goodId}@${fixed}`, 'git:' + fixed, true, 'web',
   ])
-  const unavailable = byName.get(missingId)
-  assert.equal(unavailable.selectable, false)
-  assert.ok(unavailable.reason.length > 0)
-  assert.ok(!unavailable.reason.includes(root))
+  const unavailable = await request('preview', {
+    operation: 'create', name: 'zz-test-missing-variant',
+    source: `business:alpha/variants/${missingId}@${missingCommit}`,
+  }, AbortSignal.timeout(5000), owner)
+  assert.equal(unavailable.ok, false)
+  assert.ok(unavailable.error.message.length > 0)
+  assert.ok(!unavailable.error.message.includes(root))
   const active = context.get('platformInstanceVariantSources')
   const signal = AbortSignal.abort(new Error('测试来源读取已取消'))
   assert.throws(() => active.list(signal), /测试来源读取已取消/)
@@ -1205,7 +1221,7 @@ test('来源资产预检错误保留结构化阶段、路径和恢复动作，�
   assert.equal(result.value.ok, false)
   assert.equal(result.value.error.code, 'candidate_assets_invalid')
   assert.equal(result.value.error.details.stage, 'candidate-assets')
-  assert.equal(result.value.error.details.path, 'dsh/workspace/.env')
+  assert.equal(result.value.error.details.path, 'dsh-home/.env')
   assert.match(result.value.error.details.next_action, /修复来源 Candidate/)
   assert.equal(result.value.value, undefined)
   const preview = await createInstancesHandler(fx.root)('preview', {
@@ -1213,13 +1229,13 @@ test('来源资产预检错误保留结构化阶段、路径和恢复动作，�
   }, new AbortController().signal)
   assert.equal(preview.ok, false)
   assert.equal(preview.error.code, 'candidate_assets_invalid')
-  assert.equal(preview.error.details.path, 'dsh/workspace/.env')
+  assert.equal(preview.error.details.path, 'dsh-home/.env')
 })
 
 test('run parses stdout and managed Node routes ps, URL, logs and stop through registered instances', async t => {
   const fx = fixture()
   const inherited = { PATH: process.env.PATH, XDG_STATE_HOME: process.env.XDG_STATE_HOME, NODE_OPTIONS: process.env.NODE_OPTIONS,
-    HEP_TEST_INSTANCE_REGISTRY: process.env.HEP_TEST_INSTANCE_REGISTRY }
+    HARNESS_PLATFORM_SERVICE_ROOT: process.env.HARNESS_PLATFORM_SERVICE_ROOT }
   try {
     const handler = createInstancesHandler(fx.root)
     const receipt = await handler('run', {
@@ -1247,8 +1263,10 @@ test('run parses stdout and managed Node routes ps, URL, logs and stop through r
     const exited = join(fx.root, 'fixture-instance-exited')
     const shim = join(fx.root, 'lock-shim.mjs')
     const hook = join(fx.root, 'lock-hook.mjs')
-    writeFileSync(shim, `import { acquireManagedInstanceLock as acquire } from ${JSON.stringify(new URL('../../../../../runtime/hep-business-runtime/adapter/managed-instance-host-lock.mts', import.meta.url).href)}
-export function acquireManagedInstanceLock(wait, signal) { return acquire(wait, signal, ${JSON.stringify(join(fx.root, 'fixture-host.lock'))}) }
+    writeFileSync(shim, `import { acquireManagedInstanceMutationLock as acquire } from ${JSON.stringify(new URL('../../../../../runtime/hep-business-runtime/adapter/managed-instance-host-lock.mts', import.meta.url).href)}
+export function acquireManagedInstanceMutationLock(dataRoot, directory, wait, signal) {
+  return acquire(dataRoot, directory, wait, signal, ${JSON.stringify(join(fx.root, 'fixture-host.lock'))})
+}
 `)
     writeFileSync(hook, `import { registerHooks } from 'node:module'
 import { pathToFileURL } from 'node:url'
@@ -1279,7 +1297,7 @@ if (args[0] === 'ps') {
 `, { mode: 0o700 })
     process.env.PATH = fx.root + ':' + inherited.PATH
     process.env.XDG_STATE_HOME = fx.state
-    process.env.HEP_TEST_INSTANCE_REGISTRY = 'file'
+    process.env.HARNESS_PLATFORM_SERVICE_ROOT = fx.root
     process.env.NODE_OPTIONS = '--import=' + hook
     const overview = await handler('overview', {}, new AbortController().signal)
     assert.equal(overview.ok, true, JSON.stringify(overview))
@@ -1638,7 +1656,7 @@ test('显式同智能体 current/fixed/current 选择重新解析来源，未选
   const variantDir = join(fx.candidate, 'variants/VAR-fixture')
   mkdirSync(variantDir, { recursive: true })
   cpSync(join(fx.candidate, 'harness.yaml'), join(variantDir, 'harness.yaml'))
-  cpSync(join(fx.candidate, 'dsh'), join(variantDir, 'dsh'), { recursive: true })
+  cpSync(join(fx.candidate, 'dsh-home'), join(variantDir, 'dsh-home'), { recursive: true })
   writeFileSync(join(variantDir, 'binding.txt'), 'variant runtime')
   fx.git(['add', '.']); fx.git(['commit', '-qm', '固定算力变体来源'])
   const variantCommit = fx.git(['rev-parse', 'HEAD']), variantSource = `business:real-agent/variants/VAR-fixture@${variantCommit}`

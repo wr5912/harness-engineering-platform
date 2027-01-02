@@ -8,7 +8,7 @@
 
 ## 依赖与部署边界
 
-独立发布的[平台插件](https://github.com/wr5912/dsh-platform-plugins/tree/feat/PLATFORM-quasi-production-20261122)与[业务插件](https://github.com/wr5912/dsh-business-plugins/tree/feat/PLATFORM-quasi-production-20261122)分域维护。业务插件只能消费批准的公开平台依赖，平台插件不得反向依赖业务域。原生内嵌 Bundle 依照所选业务资产合同核验。已发布包由消费方锁定精确版本、来源与制品摘要，安装结果不作为另一个可编辑源码。
+独立发布的[平台插件](https://github.com/wr5912/dsh-platform-plugins/tree/main)与[业务插件](https://github.com/wr5912/dsh-business-plugins/tree/main)分域维护。业务插件只能消费批准的公开平台依赖，平台插件不得反向依赖业务域。原生内嵌 Bundle 依照所选业务资产合同核验。已发布包由消费方锁定精确版本、来源与制品摘要，安装结果不作为另一个可编辑源码。
 
 Package 提供实现，Bundle 组织插件，Profile 选择组合和补丁。核对 Loader 合并后的有效配置、模块解析位置与服务作用域。平台、管理助手和业务实例分别装载，升级或回退仅作用于所选消费方。实测未选 Profile 的版本及行为不变。
 

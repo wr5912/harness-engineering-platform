@@ -31,8 +31,6 @@ function requireVersion(repository: string, commit: string, identity: BusinessId
 function retainVariant(repository: string, commit: string, id: string, variantId: string, refs: Map<string, string>) {
   const variant = readCommittedBusinessVariant(repository, id, variantId, commit)
   if (!variant) return
-  requireVersion(repository, variant.source_commit, { id, variantId })
-  requireVersion(repository, variant.parent_commit, { id })
   for (const fixed of [variant.source_commit, variant.parent_commit]) {
     if (fixed !== commit) refs.set(`refs/hep/versions/${fixed}`, fixed)
   }
@@ -45,6 +43,19 @@ function retainVariant(repository: string, commit: string, id: string, variantId
     refs.set(businessAncestorRef(after, before), before)
   }
   if (variant.parent_commit !== commit) refs.set(businessAncestorRef(commit, variant.parent_commit), variant.parent_commit)
+}
+
+function verifyRetainedVariantTrees(repository: string, refs: Map<string, string>, active: ReadonlySet<string>) {
+  for (const commit of new Set(refs.values())) {
+    const files = git(repository, 'ls-tree', '-r', '-z', '--name-only', commit).split('\0')
+    const unsupported = files.find(file => {
+      const agent = /^agents\/([^/]+)\//u.exec(file)?.[1]
+      if (agent && !active.has(agent)) return true
+      return /^agents\/[^/]+\/(?:variants\/[^/]+\/)?dsh\//u.test(file)
+        || /^(?:archive|evolution|registry\/agents)\//u.test(file)
+    })
+    if (unsupported) throw Error(`固定变体快照含退役业务资产：${commit}:${unsupported}`)
+  }
 }
 
 export function businessSnapshotSelection(repository: string, commit: string) {
@@ -60,6 +71,7 @@ export function businessSnapshotSelection(repository: string, commit: string) {
     if (original && original !== commit) entries.push({ ...identity, commit: original })
     if (variantId && active.has(id)) retainVariant(repository, commit, id, variantId, refs)
   }
+  verifyRetainedVariantTrees(repository, refs, active)
   const selected = [...refs].sort(([left], [right]) => left.localeCompare(right))
     .map(([ref, object]): SnapshotReference => ({ ref, object }))
   return { refs: selected, assetHistory: { schemaVersion: 1, entries } satisfies BusinessAssetHistory }

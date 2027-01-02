@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { verifyDeployment, verifyInstalledDeployment } from '../verify.mts'
-import { activationSnapshot } from '../remote-update.mts'
+import { activationSnapshot } from '../update-activity.mts'
 import { sha256File } from '../manifest.mts'
 import { bundlePaths } from '../bundle-layout.mts'
 import { setEnvironment } from '../../../host/hep-context/contracts/environment.ts'
@@ -98,24 +98,21 @@ test('更新后确认和部署在线核验都要求同一受管平台的模块�
   }))
   const target = { prefix, dataRoot }
   assert.deepEqual((await activationSnapshot(target)).sessions, ['fixture-session'])
-  await assert.rejects(activationSnapshot(target, false, { timeoutMs: 750 }), /平台模块未就绪（HTTP 503）/)
+  await assert.rejects(activationSnapshot(target, { timeoutMs: 750 }), /平台模块未就绪（HTTP 503）/)
   const degraded = await verifyDeployment({ ...target, url })
   assert.equal(degraded.checks.find(check => check.id === 'online-workspace').status, 'ok')
   assert.equal(degraded.checks.find(check => check.id === 'online-platform-modules').status, 'mismatch')
   assert.equal(degraded.onlineVerified, false)
 
   moduleStatus = 200
-  assert.deepEqual((await activationSnapshot(target, false, { timeoutMs: 750 })).sessions, ['fixture-session'])
+  assert.deepEqual((await activationSnapshot(target, { timeoutMs: 750 })).sessions, ['fixture-session'])
   const healthy = await verifyDeployment({ ...target, url })
   assert.equal(healthy.checks.find(check => check.id === 'online-platform-modules').status, 'ok')
   assert.equal(healthy.onlineVerified, true, JSON.stringify(healthy.checks))
 
-  const restoration = { timeoutMs: 500, restoreWithoutHealthEndpoints: true }
   moduleStatus = 404
-  await assert.rejects(activationSnapshot(target, false, restoration), /平台模块未就绪（HTTP 404）/)
   healthStatus = 404
-  assert.deepEqual((await activationSnapshot(target, false, restoration)).sessions, ['fixture-session'])
-  await assert.rejects(activationSnapshot(target, false, { timeoutMs: 500 }), /平台模块未就绪（HTTP 404）/)
+  await assert.rejects(activationSnapshot(target, { timeoutMs: 500 }), /平台模块未就绪（HTTP 404）/)
 })
 
 test('部署核验拒绝重建后偏离随包标准镜像的输入，报告期望与实际身份', async t => {
@@ -182,6 +179,12 @@ test('离线核验检查网关配置与本地密钥，关闭或配置不全不�
   ensureBusinessSecret(root, secret)
   assert.equal((await check()).status, 'ok')
   const access = JSON.parse(readFileSync(file))
+  assert.match((await check()).detail, /HTTPS 未配置/)
+  const https = { ip: '192.0.2.10', listenPort: 5443, issuer: { kind: 'internal' } }
+  writeFileSync(file, JSON.stringify({ ...access, gateway: { ...access.gateway, https } }))
+  assert.match((await check()).detail, /HTTPS 已配置 https:\/\/192\.0\.2\.10:5443.*监听状态需启动后核对/)
+  writeFileSync(file, JSON.stringify({ ...access, gateway: { ...access.gateway, instances: [{ accessProtocol: 'https-only' }] } }))
+  assert.match((await check()).detail, /缺少 HTTPS 配置/)
   writeFileSync(file, JSON.stringify({ ...access, enabled: false }))
   assert.match((await check()).detail, /未启用/)
   writeFileSync(file, JSON.stringify({ ...access, gateway: { port: 0, instances: [] } }))

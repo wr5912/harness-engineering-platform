@@ -104,8 +104,7 @@ async function copy(source: string, target: string, hooks: AgentPackageHooks): P
 function deploymentSeed(input: AgentPackageInput, snapshot: AgentSourceSnapshot) {
   const configured = deploymentRuntimeEnvironment(input.assetRoot)
   const supplied = agentSeed(snapshot, input.seed, configured, id => platformGroupUrl(input.assetRoot, id, input.programRoot))
-  const native = Boolean(standaloneManifestPaths(snapshot.source).home)
-  const template = join(snapshot.candidate, native ? 'deployment.env.example' : 'dsh/workspace/deployment.env.example')
+  const template = join(snapshot.candidate, 'deployment.env.example')
   const declared = existsSync(template) ? Object.keys(parseEnv(readFileSync(template, 'utf8'))) : []
   const publicNames = new Set([...Object.keys(configured), ...declared].filter(name => snapshot.source.optional_env_names?.includes(name)))
   const entries = Object.entries(supplied.environment ?? {})
@@ -114,14 +113,13 @@ function deploymentSeed(input: AgentPackageInput, snapshot: AgentSourceSnapshot)
 }
 
 async function stageAgentAssets(input: AgentPackageInput, snapshot: AgentSourceSnapshot, staging: string, hooks: AgentPackageHooks) {
-  const paths = standaloneManifestPaths(snapshot.source)
-  const knowledgeDirectory = paths.home ? 'knowledge/offline' : 'dsh/workspace/knowledge/offline'
+  const knowledgeDirectory = 'knowledge/offline'
   hooks.onProgress?.({ stage: 'snapshot', message: '正在冻结所选版本的实际资产', total: snapshot.files.length })
   // 与资产一起冻结环境；后续知识下载期间不再读取源 .env。
   const { supplied, runtimeEnvironment, environment } = deploymentSeed(input, snapshot)
   copyNativeHarness(snapshot, staging, hooks.signal)
   const native = standalonePathsForSource(snapshot.source)
-  if (native?.home === 'dsh-home') nativeStandaloneProfile(join(staging, 'harness'), native)
+  nativeStandaloneProfile(join(staging, 'harness'), native)
   hooks.onProgress?.({ stage: 'knowledge', message: input.mode === 'offline' ? '正在收集离线知识引用' : '正在核对已有本地知识' })
   const localSources = (input.knowledgeSources ?? []).map(item => {
     const file = snapshot.files.find(file => file.sourcePath === item.path || `harness/${file.sourcePath}` === item.path || file.path === item.path)
@@ -136,10 +134,10 @@ async function stageAgentAssets(input: AgentPackageInput, snapshot: AgentSourceS
   if (requiredKnowledge.length) throw new Error(`运行必需的离线知识尚未补齐（${requiredKnowledge.length} 项）：\n${requiredKnowledge.map(item => `${item.url ?? item.source}：${item.message}`).join('\n')}`)
 
   const seed = { ...supplied, environment: undefined, agentId: input.agentId, experimentId: input.experimentId,
-    presetId: snapshot.source.preset_id, profilePatch: snapshot.source.patch, profile: snapshot.source.profile ?? 'web',
+    presetId: snapshot.source.preset_id, profile: snapshot.source.profile ?? 'web',
     environmentKeys: Object.keys(environment), sourceDigest: snapshot.candidateSha256,
     ...(input.mode === 'offline' && knowledge.indexPath ? { offlineKnowledge: {
-      indexPath: paths.home ? `/opt/standalone/harness/${knowledgeDirectory}/index.json` : '/work/harness/workspace/knowledge/offline/index.json',
+      indexPath: `/opt/standalone/harness/${knowledgeDirectory}/index.json`,
     } } : {}) }
   if (/\bsk-[A-Za-z0-9_-]{12,}/.test(JSON.stringify(seed.modelPatch ?? []))) throw new Error('模型凭据须通过专用环境配置引用，不可写入模型 Patch 常量')
   mkdirSync(join(staging, 'config/seed'), { recursive: true, mode: 0o700 })
@@ -166,7 +164,7 @@ function standalonePackageManifest(input: AgentPackageInput, snapshot: AgentSour
     source: { agentId: input.agentId, experimentId: input.experimentId, candidateSha256: snapshot.candidateSha256,
       commit: snapshot.git.commit, dirty: snapshot.git.dirty, profile: snapshot.source.profile ?? 'web',
       ...(snapshot.source.variant_id ? { variantId: snapshot.source.variant_id, sourcePath: snapshot.source.source_path } : {}),
-      paths, harnessSha256: harnessDigest(harness), files: paths.home === 'harness/dsh-home' ? authoredHarnessFiles(harness) : [], omitted: [] },
+      paths, harnessSha256: harnessDigest(harness), files: authoredHarnessFiles(harness), omitted: [] },
     image, knowledge: { mode: input.mode, local: knowledgeLocal }, files: [], sdkAdapter: runtime.sdkAdapter, runtimeAdapterSha256: runtime.runtimeAdapterSha256,
     sensitivePaths: ['config/seed/standalone.json', 'config/seed/environment.llm-api-key'],
     ...(pluginMedia && { pluginMedia }),
@@ -238,8 +236,7 @@ export async function packAgent(input: AgentPackageInput, hooks: AgentPackageHoo
     const runtimeBundle = await writeRuntimeBundle(staging, { programRoot: resolve(input.programRoot), imageTag: actualImage.tag ?? actualImage.id, imageId: actualImage.id,
       imageFingerprint: actualImage.fingerprint, runtimeEnvironment,
       arch: input.arch, agentId: input.agentId, experimentId: input.experimentId, presetId: snapshot.source.preset_id,
-      profile: snapshot.source.profile ?? 'web', harnessRuntime: snapshot.source.harness_runtime,
-      profilePatch: snapshot.source.patch })
+      profile: snapshot.source.profile ?? 'web', harnessRuntime: snapshot.source.harness_runtime })
     const bundledHostResources = join(staging, 'host-resources')
     await copy(realpathSync(hostResources), bundledHostResources, hooks)
     verifyDockerResourceFiles(bundledHostResources, input.arch)

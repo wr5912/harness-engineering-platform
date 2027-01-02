@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { instanceStateRoot } from '@harness-engineering-platform/hep-context/paths'
 import { programRoot, workspaceIdentity } from '@harness-engineering-platform/hep-context/workspace'
+import { instanceAccessProtocol } from '@harness-engineering-platform/hep-business-control/gateway-https'
 import { businessGatewayEntry } from '@harness-engineering-platform/hep-instances/business-access'
 import { hasPostgresInstanceRegistrations, postgresInstanceRegistry, readInstanceRegistration, type InstanceRegistrationReader } from '@harness-engineering-platform/hep-persistence-postgres/instance-registration'
 import { pendingInstanceDelete } from '../contracts/business-instance.ts'
@@ -84,9 +85,12 @@ export async function listInstances(assetRoot: string, signal?: AbortSignal, tar
     const observed = { observed_at: observedAt, ...instance, state: normalizeInstanceState(instance.state) }
     if (!instance.business_gateway) return observed
     const gateway = gatewayRows.find(row => row.instanceId === instance.name && row.agentId === instance.agent_id)
-    return { ...observed, access_mode: gateway?.accessMode ?? instance.access_mode,
-      access_protocol: gateway?.accessProtocol ?? instance.access_protocol ?? 'http',
-      identity_mode: gateway?.identityMode ?? instance.identity_mode, access_url: await gatewayUrl(instance) }
+    const modes = { ...observed, access_mode: gateway?.accessMode ?? instance.access_mode,
+      identity_mode: gateway?.identityMode ?? instance.identity_mode }
+    let protocol
+    try { protocol = instanceAccessProtocol(gateway, instance) }
+    catch (error) { return { ...modes, access_url: undefined, access_protocol_error: (error as Error).message } }
+    return { ...modes, access_protocol: protocol, access_url: await gatewayUrl(instance) }
   }))
   return instanceListing(assetRoot, instances, observedAt)
 }

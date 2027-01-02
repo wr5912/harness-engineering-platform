@@ -2,7 +2,6 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { load as loadYaml } from 'js-yaml'
 import { businessCatalogAsync, businessDetailAsync, businessIdentity, businessListAsync, businessAgentIdentities } from '@harness-engineering-platform/hep-assets/source'
-import { readFixedAsset } from './fixed-asset.ts'
 import type { AssetOperations } from './assets.ts'
 import { AssetOperationError } from '@harness-engineering-platform/hep-assets/asset-error'
 import { dataPath } from '@harness-engineering-platform/hep-assets/asset-files'
@@ -163,7 +162,6 @@ export function createAssetRequest(root: string, views: AssetViews) {
           return ok(businessAgentIdentities(root, signal))
         case 'description': return await agentDescription(root, body, signal)
         case 'detail': return await businessManagementDetail(root, body, views, signal)
-        case 'assets/read-fixed': return await readFixedAsset(root, body, signal)
         default: return undefined
       }
     } catch (error) {

@@ -10,6 +10,7 @@ import test from 'node:test'
 import { assertRetiredPluginArtifactsAbsent, findRetiredPluginArtifacts } from '../../../../packages/host/hep-context/contracts/plugin-retirement.ts'
 import { nativeManagementPackages, nativePlugins, platformPluginTypeSources, pluginCatalogSourcePath, programToolPackages } from '../../../host/hep-context/contracts/plugin-catalog.ts'
 import { businessMcpManagerModule } from '../../../host/hep-mcp/contracts/native-manager-artifact.ts'
+import { workspaceScratchDirectory } from '../../../host/hep-context/contracts/paths.ts'
 import { linkPlatformFixtureModules } from '../../../../tests/support/testkit.mts'
 
 const program = fileURLToPath(new URL('../../../../', import.meta.url))
@@ -91,6 +92,11 @@ test('已迁移节点的旧共享输出由目录合同阻断', t => {
   writeFileSync(retiredWorker, 'retired worker with no package export')
   assert.throws(() => assertRetiredPluginArtifactsAbsent(root), /退役插件制品：lib\/agent-deployment-worker\.js/)
   rmSync(retiredWorker)
+  const retiredManager = join(root, 'packages/host/hep-assistant-tools/lib/workspace-runtime.js')
+  mkdirSync(dirname(retiredManager), { recursive: true })
+  writeFileSync(retiredManager, 'retired manager artifact with no package export')
+  assert.throws(() => assertRetiredPluginArtifactsAbsent(root), /退役插件制品：packages\/host\/hep-assistant-tools\/lib\/workspace-runtime\.js/)
+  rmSync(retiredManager)
   assert.doesNotThrow(() => assertRetiredPluginArtifactsAbsent(root))
 })
 
@@ -116,7 +122,7 @@ test('仅更新浏览器时使用 C01 独立制品', { timeout: 150_000 }, t => 
 
 for (const managementOnly of [true, false]) {
   test(`${managementOnly ? '管理' : '全量'}空目录构建只产出当前独立包装配`, { timeout: 150_000 }, async t => {
-    const stage = stagedBuild(t, managementOnly ? ['--management-only'] : [])
+    const stage = managementOnly ? stagedBuild(t, ['--management-only']) : stagedBuild(t, [], workspaceScratchDirectory(program, 'work'))
     const nodes = (managementOnly ? nativeManagementPackages : nativePlugins)(program)
     assert.equal(nodes.length, managementOnly ? 21 : 25)
     const declared = nodes.flatMap(node => node.artifacts.map(({ stagedOutput }) => stagedOutput)).sort()

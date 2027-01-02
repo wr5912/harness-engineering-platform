@@ -12,6 +12,7 @@ export interface ImageInfo {
   os?: string
   labels?: Record<string, string>
   repoTags?: string[]
+  repoDigests?: string[]
   size?: number
   created?: string
 }
@@ -35,6 +36,7 @@ export function inspectImage(target: string): ImageInfo {
     Os?: string
     Config?: { Labels?: Record<string, string> }
     RepoTags?: string[]
+    RepoDigests?: string[]
   }>
   if (!Array.isArray(values) || values.length !== 1) throw new Error(`无法唯一定位镜像：${target}`)
   const value = values[0]
@@ -46,14 +48,16 @@ export function inspectImage(target: string): ImageInfo {
     os: value.Os,
     labels: value.Config?.Labels ?? {},
     repoTags: value.RepoTags ?? [],
+    ...(value.RepoDigests?.length ? { repoDigests: value.RepoDigests } : {}),
   }
 }
 
-export function expectedImage(programRoot: string, arch: Arch, env: NodeJS.ProcessEnv = process.env): { tag: string; fingerprint: string } {
+export function expectedImage(programRoot: string, arch: Arch, env: NodeJS.ProcessEnv = process.env, sourceLock?: string): { tag: string; fingerprint: string } {
   const script = join(programRoot, 'packages/runtime/hep-business-runtime/adapter', 'image-identity.mts')
   const node = env.HEP_NODE || env.HARNESS_NODE || process.execPath
   const args = [script, '--image-identity-for', `linux/${arch}`]
-  return JSON.parse(run(node, args, { env }))
+  if (sourceLock !== undefined) args.push('--lock-stdin')
+  return JSON.parse(run(node, args, { env, input: sourceLock }))
 }
 
 export function imageSourceWarnings(programRoot: string, arch: Arch, image: { tag?: string; fingerprint?: string; arch?: Arch }, env: NodeJS.ProcessEnv = process.env): string[] {
@@ -97,11 +101,18 @@ export function loadImageArchive(archive: string, expected: { tag?: string; id?:
   return loadVerifiedArchive(archive, original, expected)
 }
 
-export function installImageArchive(archive: string, expected: Parameters<typeof verifiedImageArchive>[1]) {
+export function installImageArchive(archive: string, expected: Parameters<typeof verifiedImageArchive>[1], probe?: (id: string) => void) {
   const original = verifiedImageArchive(archive, expected)
   const cached = findAvailableImage({ ...expected, id: original.id })
-  const existing = cached && !verifyImageInfo(cached, { ...expected, id: original.id }).length ? cached : undefined
-  return { existing, info: existing ?? loadVerifiedArchive(archive, original, expected) }
+  if (cached && !verifyImageInfo(cached, { ...expected, id: original.id }).length) {
+    try {
+      probe?.(cached.id)
+      return { existing: cached, info: cached }
+    } catch { console.warn('本机镜像未通过运行探测，尝试从已核验的同一归档恢复。') }
+  }
+  const info = loadVerifiedArchive(archive, original, expected)
+  probe?.(info.id)
+  return { existing: undefined, info }
 }
 
 function loadVerifiedArchive(archive: string, original: ImageInfo, expected: Parameters<typeof verifiedImageArchive>[1]) {

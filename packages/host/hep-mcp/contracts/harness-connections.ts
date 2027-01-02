@@ -1,5 +1,4 @@
 import { existsSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
 import { DEFAULT_SCHEMA, Type, load, type Schema } from 'js-yaml'
 
 export function harnessProfileSchema(mapExpression: (value: string | null) => unknown): Schema {
@@ -19,14 +18,6 @@ export function* harnessProfileRowsFromFiles(paths: readonly string[], schema: S
     const rows = load(readFileSync(path, 'utf8'), { schema })
     if (Array.isArray(rows)) yield rows
   }
-}
-
-export function harnessProfileRows(managed: string, profilePatch: string, schema: Schema) {
-  return harnessProfileRowsFromFiles(['web-profile.seed.patch.yml', profilePatch].map(file => join(managed, file)), schema)
-}
-
-export function harnessMcpConnections(managed: string, profilePatch: string) {
-  return mcpConnectionsFromPatches(['web-profile.seed.patch.yml', profilePatch].map(file => join(managed, file)))
 }
 
 export function mcpConnectionsFromPatches(paths: readonly string[]) {

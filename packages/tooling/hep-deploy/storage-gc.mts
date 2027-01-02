@@ -5,9 +5,8 @@ import { loadEnvironment } from '@harness-engineering-platform/hep-context/envir
 import { isHepLabRoot, workspaceLocalPath } from '@harness-engineering-platform/hep-context/paths'
 import { workspaceIdentity } from '@harness-engineering-platform/hep-context/workspace'
 import { withGcAudit } from './gc-audit.mts'
-import { planDocker, removeDocker, type DockerCandidate } from './gc-docker.mts'
-import { releaseLocks, runReferences, runtimeSelections } from './gc-references.mts'
-import { postgresRunReferences } from '@harness-engineering-platform/hep-persistence-postgres/evaluation-references'
+import { planDocker, removeDocker } from './gc-docker.mts'
+import { releaseAndRunReferences, runtimeSelections } from './gc-references.mts'
 import { listInstanceRegistrations } from '@harness-engineering-platform/hep-persistence-postgres/instance-registration'
 
 type Roots = { programRoot: string; dataRoot: string; controlRoot?: string }
@@ -38,15 +37,16 @@ export async function runGc(options: GcOptions) {
   const collect = async () => {
     const registered = await listInstanceRegistrations(roots.programRoot, roots.dataRoot)
     const images = registered.flatMap(row => [row.image_id, row.image_tag].filter((value): value is string => typeof value === 'string'))
-    const pgRuns = await postgresRunReferences(roots.programRoot, roots.dataRoot)
+    const references = await releaseAndRunReferences(roots.programRoot, roots.dataRoot, roots.controlRoot)
     return planDocker({ workspace: workspaceId, dataRoot: roots.dataRoot, now, registrations: new Set(registered.map(row => row.name)),
-      references: [...images, ...runtimeSelections(roots.dataRoot), ...pgRuns, ...runReferences(roots.dataRoot), ...releaseLocks(roots.programRoot, roots.controlRoot)] })
+      references: [...images, ...runtimeSelections(roots.dataRoot), ...references] })
   }
   const source = { ...roots, scope: `${workspaceId}:docker`, apply }
-  let candidates: DockerCandidate[]
-  try { candidates = await collect() } catch (error) {
+  let plan: ReturnType<typeof planDocker>
+  try { plan = await collect() } catch (error) {
     return withGcAudit({ ...source, candidates: [] }, async () => { throw error })
   }
+  const { candidates, retained } = plan
   return withGcAudit({ ...source, candidates }, async () => {
     const deleted: { kind: string; id: string }[] = []
     const failed: { kind: string; id: string; error: string }[] = []
@@ -54,13 +54,13 @@ export async function runGc(options: GcOptions) {
       const { kind, id } = item
       try {
         const current = await collect()
-        if (!current.some(row => row.kind === kind && row.id === id && row.created === item.created)) throw Error('归属、保留期或引用已经变化')
+        if (!current.candidates.some(row => row.kind === kind && row.id === id && row.created === item.created)) throw Error('归属、保留期或引用已经变化')
         removeDocker(item, workspaceId)
         deleted.push({ kind, id })
       } catch (error) { failed.push({ kind, id, error: error instanceof Error ? error.message : '删除失败' }) }
     }
     // Docker 共享层和存储驱动无法按候选可靠归属已释放字节。
-    return { mode: apply ? 'apply' : 'dry-run', workspace: workspaceId, candidates, deleted, failed, removedBytes: 0 }
+    return { mode: apply ? 'apply' : 'dry-run', workspace: workspaceId, candidates, retained, deleted, failed, removedBytes: 0 }
   })
 }
 
@@ -70,7 +70,7 @@ function retentionPaths({ programRoot, dataRoot, controlRoot }: Roots) {
   const control = (path: string) => controlRoot ? ['.hep', '.hep-lab'].map(base => join(controlRoot, base, path)) : []
   return {
     ephemeral: [local('tmp'), program('tmp'), ...(controlRoot ? [join(controlRoot, '.tmp')] : [])],
-    evidence: [join(dataRoot, 'evolution/evidence'), local('test-evidence'), ...control('evidence')],
+    evidence: [join(dataRoot, 'evolution/evidence'), local('browser-inspections'), local('test-evidence'), ...control('evidence')],
     run: [join(dataRoot, 'evolution/runs'), workspaceLocalPath(dataRoot, 'mcp', 'runs'), local('evaluation-staging')],
     release: [local('artifacts', 'agent-deployments'), ...control('releases')],
     image: [program('runtime-images'), local('artifacts', 'runtime-images')],

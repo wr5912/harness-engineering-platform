@@ -9,6 +9,11 @@ permissions:
 
 jobs:
   verify:
-    uses: wr5912/hep-lab/.github/workflows/repository-pr.yml@70172a91ad5b6a2b96ee5dfb54eb2489327447a7
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+      pull-requests: read
+    uses: wr5912/hep-lab/.github/workflows/repository-pr.yml@a436e6662e68a4916c353dade240e2e4427474c6
     with:
       domain: program

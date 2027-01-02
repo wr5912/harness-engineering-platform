@@ -15,10 +15,10 @@ try {
   else if (!file) throw new Error('评测 PostgreSQL 数据源尚未启用')
   else if (command === 'seal' && runs.length === 1) {
     const { saveSealedEvaluation } = await import('@harness-engineering-platform/hep-persistence-postgres/evaluation-sealing')
-    const { readEvaluationRun } = await import('@harness-engineering-platform/hep-evaluation/legacy-evaluation')
+    const { readEvaluationRun } = await import('@harness-engineering-platform/hep-evaluation/evaluation-files')
     console.log(JSON.stringify(await saveSealedEvaluation(root, file, join(evaluationStaging(root), runs[0]!), runs[0]!, readEvaluationRun)))
   } else {
-    const api = await import('@harness-engineering-platform/hep-persistence-postgres/evaluation-migration')
+    const api = await import('@harness-engineering-platform/hep-persistence-postgres/evaluation-maintenance')
     if (command === 'verify') await api.assertEvaluationDatabase(root, file)
     else if (command === 'view' && values.destination && isAbsolute(values.destination)) {
       const destination = resolve(values.destination)

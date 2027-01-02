@@ -1,10 +1,9 @@
 import { readFileSync } from 'node:fs'
-import { dirname, relative, resolve } from 'node:path'
-import { load } from 'js-yaml'
+import { relative, resolve } from 'node:path'
 import { businessAgentsRoot } from '../../hep-context/contracts/workspace.ts'
 import { BUSINESS_AGENT_ID, BUSINESS_VARIANT_ID } from './business-identity.ts'
 import { assertCandidatePath } from './candidate-path.ts'
-import { parseHarnessRuntime, type HarnessRuntime } from './harness-runtime-config.ts'
+import { parseHarnessRuntime, readHarnessDeclaration, type HarnessRuntime } from './harness-runtime-config.ts'
 
 export { parseHarnessRuntime, type HarnessModelSelection, type HarnessRuntime } from './harness-runtime-config.ts'
 
@@ -25,13 +24,7 @@ export function assertRuntimeCandidateOrigin(assetRoot: string, candidatePath: s
     assertCandidatePath(root, cached, true)
     return candidate
   }
-  const fixed = /^\.hep\/state\/evaluation-sources\/([a-f0-9]{40})\/([^/]+)\/evolution\/experiments\/([^/]+)\/candidate$/.exec(cached)
-  if (!fixed || fixed[2] !== fixed[3]) throw new Error('运行来源必须是所选工作区的业务 Harness 或固定历史 Candidate')
-  const [, commit, id] = fixed
-  const manifest = JSON.parse(readFileSync(assertCandidatePath(root, `.hep/state/evaluation-sources/${commit}/${id}/snapshot.json`), 'utf8'))
-  if (manifest.commit !== commit || manifest.experiment_id !== id) throw new Error('固定评测来源身份不一致')
-  assertCandidatePath(root, cached, true)
-  return candidate
+  throw new Error('运行来源必须是所选工作区的业务 Harness 或其固定 Git 快照')
 }
 
 function businessAssetPath(path: string): boolean {
@@ -43,13 +36,13 @@ function businessAssetPath(path: string): boolean {
 export function resolveHarnessRuntime(assetRoot: string, agentId: string, candidatePath?: string): HarnessRuntime | undefined {
   if (!candidatePath) return undefined
   const candidate = assertRuntimeCandidateOrigin(assetRoot, candidatePath)
-  const business = businessAssetPath(relative(businessAgentsRoot(assetRoot), candidate))
-    || /^\.hep\/state\/artifacts\/business-sources\/[a-f0-9]{40}\//.test(relative(resolve(assetRoot), candidate))
-  const identity = load(readFileSync(assertCandidatePath(business ? candidate : dirname(candidate), business ? 'harness.yaml' : 'change.yaml'), 'utf8'))
-  const agent = business && identity && typeof identity === 'object' && !Array.isArray(identity) ? Reflect.get(identity, 'agent') : identity
-  if (!agent || typeof agent !== 'object' || Array.isArray(agent)) throw new Error('Harness 运行声明必须是对象')
-  if (Reflect.get(agent, business ? 'id' : 'agent_id') !== agentId) throw new Error('运行绑定的来源 Agent 不一致')
-  const runtime = parseHarnessRuntime(readFileSync(assertCandidatePath(candidate, 'harness.yaml'), 'utf8'))
+  const text = readFileSync(assertCandidatePath(candidate, 'harness.yaml'), 'utf8')
+  const harness = readHarnessDeclaration(text)
+  if (harness.agent?.id !== agentId) throw new Error('运行绑定的来源 Agent 不一致')
+  if (harness.schema_version !== '3.0' || harness.loadable_assets?.home !== 'dsh-home') {
+    throw new Error('运行绑定须使用 Harness v3 和 dsh-home/')
+  }
+  const runtime = parseHarnessRuntime(text)
   if (!runtime) return undefined
   for (const file of Object.values(runtime.preset_files)) assertCandidatePath(candidate, file)
   for (const file of Object.values(runtime.role_instructions)) assertCandidatePath(candidate, file)

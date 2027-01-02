@@ -4,21 +4,19 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { bindPlatformGroupConnection, mountMcpServers } from '../../../../../host/hep-mcp/contracts/connections.ts'
-import { harnessMcpConnections } from '@harness-engineering-platform/hep-mcp/harness-connections'
+import { mcpConnectionsFromPatches } from '@harness-engineering-platform/hep-mcp/harness-connections'
 
 test('托管与独立装配读取相同的原生 Harness MCP 声明，JS 表达式保持数据', t => {
-  const managed = mkdtempSync(join(tmpdir(), 'mcp-connections-'))
-  t.after(() => rmSync(managed, { recursive: true, force: true }))
-  const seed = join(managed, 'web-profile.seed.patch.yml')
-  const legacy = '- insert:\n    - id: mcp-session-manager\n      name: file:///opt/dsh-managed/mcp-manager/index.mjs\n      config:\n        servers: [{id: seed, url: "http://seed.test/mcp"}]\n        groups: [{id: sample, members: [{serverId: seed, names: [read], resourceUris: ["sample:/example"]}]}]\n'
-  writeFileSync(seed, legacy)
-  const legacyConnections = harnessMcpConnections(managed, 'agent.patch.yml')
-  assert.equal(legacyConnections.servers[0].id, 'seed')
-  assert.deepEqual(legacyConnections.groups[0].members[0].resourceUris, ['sample:/example'])
-  writeFileSync(seed, legacy.replace('file:///opt/dsh-managed/mcp-manager/index.mjs', 'file:///opt/harness-native-mcp/index.mjs'))
-  assert.deepEqual(harnessMcpConnections(managed, 'agent.patch.yml'), legacyConnections)
-  writeFileSync(join(managed, 'agent.patch.yml'), '- insert:\n    - name: /opt/runtime/mcp-manager.mjs\n      config:\n        servers:\n          - id: current\n            enabled: false\n            url: http://current.test/mcp\n            apiKey: !!js process.env.FIXTURE_KEY\n        groups: [{id: chosen, members: [{serverId: current, names: [read]}]}]\n')
-  const config = harnessMcpConnections(managed, 'agent.patch.yml')
+  const home = mkdtempSync(join(tmpdir(), 'mcp-connections-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const profile = join(home, 'cordis.patch.yml')
+  const preset = join(home, 'preset.patch.yml')
+  writeFileSync(profile, '- insert:\n    - id: mcp-session-manager\n      name: file:///opt/harness-native-mcp/index.mjs\n      config:\n        servers: [{id: seed, url: "http://seed.test/mcp"}]\n        groups: [{id: sample, members: [{serverId: seed, names: [read], resourceUris: ["sample:/example"]}]}]\n')
+  const connections = mcpConnectionsFromPatches([profile, preset])
+  assert.equal(connections.servers[0].id, 'seed')
+  assert.deepEqual(connections.groups[0].members[0].resourceUris, ['sample:/example'])
+  writeFileSync(preset, '- insert:\n    - name: /opt/runtime/mcp-manager.mjs\n      config:\n        servers:\n          - id: current\n            enabled: false\n            url: http://current.test/mcp\n            apiKey: !!js process.env.FIXTURE_KEY\n        groups: [{id: chosen, members: [{serverId: current, names: [read]}]}]\n')
+  const config = mcpConnectionsFromPatches([profile, preset])
   assert.deepEqual(config.servers, [{ id: 'current', enabled: false, url: 'http://current.test/mcp',
     apiKey: 'process.env.FIXTURE_KEY', tools: { mode: 'all', names: [] } }])
   assert.deepEqual(config.groups, [{ id: 'chosen', members: [{ serverId: 'current', names: ['read'] }] }])

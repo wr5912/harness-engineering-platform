@@ -9,7 +9,7 @@ import { readDatabaseUrl } from './postgres-credentials.ts'
 const require = createRequire(import.meta.url)
 const { Kysely, PostgresDialect, sql } = require('kysely') as typeof import('kysely')
 const { Migrator } = require('kysely/migration') as typeof import('kysely/migration')
-const { Pool } = require('pg')
+const { Client, Pool } = require('pg')
 const migrationsDir = new URL('../resources/migrations/', import.meta.url)
 
 export type StoreStatus = {
@@ -28,6 +28,19 @@ export function databaseUrlFile(root = defaultProgramRoot()): string | undefined
 }
 
 export { readDatabaseUrl, sql }
+
+export function postgresConnectionParameters(connectionString: string) {
+  const { connectionParameters } = new Client({ connectionString }) as { connectionParameters: {
+    host: string; port: number; database: string; user: string; password: string | null
+    ssl: boolean | null | { rejectUnauthorized?: boolean; ca?: unknown; cert?: unknown; key?: unknown }
+  } }
+  const { host, port, database, user, password, ssl } = connectionParameters
+  if (!host || !port || !database || !user || (ssl && typeof ssl === 'object' && (ssl.ca || ssl.cert || ssl.key))) {
+    throw new Error('PostgreSQL 客户端无法使用一致的连接身份或 TLS 配置')
+  }
+  return { host, port: String(port), database, user, password: password ?? '',
+    sslMode: !ssl ? 'disable' : typeof ssl === 'object' && ssl.rejectUnauthorized === false ? 'require' : 'verify-full' }
+}
 
 export function registeredWorkspaceScope(workspace: { id: string; root: string }) {
   return sql`select id from hep.workspaces where id = ${workspace.id} and root = ${workspace.root} and host = ${hostname()}`
@@ -58,6 +71,10 @@ function migrations() {
     const source = readFileSync(new URL(file, migrationsDir), 'utf8')
     return { name: file.slice(0, -4), source, sha256: createHash('sha256').update(source).digest('hex') }
   })
+}
+
+export function expectedStoreRevisions(): Revision[] {
+  return migrations().map(({ name, sha256 }) => ({ name, sha256 }))
 }
 
 async function installedRevisions(db: Store): Promise<Revision[]> {
