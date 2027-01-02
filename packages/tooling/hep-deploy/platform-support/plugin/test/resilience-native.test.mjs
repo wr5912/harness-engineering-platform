@@ -1,19 +1,21 @@
 import { nativeAssistantReply, resilienceFixture } from '../../../../../../tests/support/resilience-trace.mts'
 import { nativeManagementToolsStep } from '../../../../../../tests/support/resilience-contract.mts'
+import { approvalDecisions, approvalTarget } from '../../../../../../tests/support/resilience-native-tools.mjs'
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, copyFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, copyFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { createServer as socketListener } from 'node:net'
 import { once } from 'node:events'
 import { spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { cancelPendingResiliencePlatform, initialPlatformReadyTimeoutMs, nativeRetryScenarioTimeoutMs, offlinePrepareTimeoutMs, prepareResilienceWorkspace, resilienceControlCommandTimeoutMs, resilienceWorkspacePaths } from '../../../../../../tests/support/resilience-program.mts'
 import { setTimeout as delay } from 'node:timers/promises'
-import { runtimeModule } from '@harness-engineering-platform/hep-context/dsh-runtime'
+import { runtimeModule, runtimePackageManifest } from '@harness-engineering-platform/hep-context/dsh-runtime'
 
 const program = fileURLToPath(new URL('../../../../../../', import.meta.url))
 const model = 'local-fixture', provider = 'hep-fixture'
@@ -41,6 +43,69 @@ async function observe(read, signal, diagnostic) {
     if (signal.aborted) throw new Error(diagnostic(), { cause: error })
     throw error
   }
+}
+
+function readToolEvidence(path) {
+  try { return JSON.parse(readFileSync(path, 'utf8')) }
+  catch (error) { if (error.code !== 'ENOENT') throw error }
+}
+
+async function verifyNativeApproval({ native, base, origin, cookie, signal, managerWorkspace, toolRequest, toolResult }) {
+  const deadline = () => AbortSignal.any([signal, AbortSignal.timeout(resilienceControlCommandTimeoutMs)])
+  const { sessionId } = await native('session/create', { args: { request: { agentPreset: 'standard' } } }, resilienceControlCommandTimeoutMs)
+  const selection = await native('permissionPresets/set', { args: { request: { sessionId, preset: 'read-only' } } })
+  assert.equal(selection.currentValue, 'read-only')
+  const WebSocket = createRequire(runtimePackageManifest('@deepseek-ai/dsh-api-gateway'))('ws')
+  const socket = new WebSocket(base.replace(/^http:/, 'ws:') + 'api/remote.mux', { headers: { cookie, origin } })
+  const items = []
+  socket.on('message', raw => {
+    const frame = JSON.parse(raw.toString())
+    if (frame.type === 'item' && frame.streamId === 'approvals') items.push(frame.value)
+  })
+  try {
+    await once(socket, 'open', { signal: deadline() })
+    socket.send(JSON.stringify({ type: 'open', streamId: 'approvals', endpoint: '$events', payload: { args: {} } }))
+    const { clientId } = await observe(() => items.find(item => item.type === 'ready'), deadline(), () => '原生审批流未就绪')
+    writeFileSync(toolRequest, `approval:${sessionId}`)
+    const submitted = await native('session/prompt', { args: { request: {
+      sessionId, requestId: randomUUID(), mode: 'queue', content: [{ type: 'text', text: '完成原生审批验收。' }],
+    } } })
+    assert.equal(submitted.accepted, true)
+    const seen = new Set()
+    const calls = []
+    const state = () => native('session/state', { args: { request: { sessionId } } })
+    const output = outcome => join(managerWorkspace, approvalTarget(outcome))
+    for (const outcome of approvalDecisions) {
+      const event = await observe(() => {
+        const evidence = readToolEvidence(toolResult + '.approval')
+        if (evidence?.status === 'failed') assert.fail(evidence.detail)
+        return items.find(item => item.event === 'approval/request' && item.agentId === sessionId && !seen.has(item.eventId))
+      }, deadline(), () => '未收到真实命令的原生审批请求')
+      assert.equal(event.type, 'waterfall')
+      assert.equal(event.request.toolName, 'bash')
+      assert.ok(event.request.reason.includes(approvalTarget(outcome)))
+      assert.ok((await state()).pendingInput.includes('approval'))
+      for (const target of approvalDecisions) assert.equal(existsSync(output(target)), false, '用户决策前命令没有写入')
+      seen.add(event.eventId)
+      calls.push(event.request.callId)
+      await native('$events/result', { args: { clientId, eventId: event.eventId, outcome: { kind: 'result', value: outcome } } })
+    }
+    const done = await observe(() => readToolEvidence(toolResult + '.approval'), deadline(), () => '原生审批后的命令未完成')
+    assert.equal(done.status, 'passed', done.detail)
+    assert.equal(done.standingMode, 'read-only')
+    assert.equal(existsSync(output('rejected')), false)
+    assert.equal(readFileSync(output('allowed-once'), 'utf8'), 'allowed-once\n')
+    assert.deepEqual((await state()).pendingInput, [])
+    const { records } = await native('session/events', { args: { request: { address: { kind: 'session', sessionId } } } })
+    const events = records.map(({ event }) => event)
+    const asked = events.filter(event => event.type === 'approval/asked')
+    const decided = events.filter(event => event.type === 'approval/decided')
+    assert.ok(calls.every(Boolean))
+    assert.deepEqual(asked.map(event => event.data.callId), calls)
+    assert.deepEqual(decided.map(event => event.data), asked.map(({ data }, index) => ({
+      id: data.id, outcome: approvalDecisions[index],
+    })))
+  } finally { socket.terminate() }
 }
 
 test('429 后 DSH 原生重试，管理会话显示运行状态并呈现固定回复',
@@ -238,11 +303,11 @@ test('429 后 DSH 原生重试，管理会话显示运行状态并呈现固定�
     sessionId: tools.sessionId, requestId: randomUUID(), mode: 'queue', content: [{ type: 'text', text: '完成原生工具验收。' }],
   } } })
   assert.equal(submitted.accepted, true)
-  const toolEvidence = await observe(() => {
-    try { return JSON.parse(readFileSync(toolResult, 'utf8')) }
-    catch (error) { if (error.code !== 'ENOENT') throw error }
-  }, AbortSignal.any([signal, AbortSignal.timeout(50_000)]), () => `原生工具验收未记录完成状态：${errorLog}`)
+  const toolEvidence = await observe(() => readToolEvidence(toolResult),
+    AbortSignal.any([signal, AbortSignal.timeout(resilienceControlCommandTimeoutMs)]), () => `原生工具验收未记录完成状态：${errorLog}`)
   assert.equal(toolEvidence.status, 'passed', toolEvidence.detail)
+  await verifyNativeApproval({ native, base, origin, cookie, signal, managerWorkspace, toolRequest, toolResult })
+  mark('native-user-approval')
   const { Context } = await runtimeModule('@deepseek-ai/cordis')
   const { LocalSandboxProvider } = await runtimeModule('@deepseek-ai/dsh-sandbox-local')
   const isolated = new Context()

@@ -143,7 +143,13 @@ const write = (path, value, executable = false) => {
 function bundle(name, deployLayout = deployToolLayout) {
   const path = join(root, name)
   const deploy = join(path, bundlePaths.program, deployLayout ? deployToolDirectory : legacyDeployToolDirectory)
-  write(join(path, 'install/offline/node/bin/node'), `#!/bin/sh\nexec '${process.execPath}' "$@"\n`, true)
+  write(join(path, 'install/offline/node/bin/node'), `#!/bin/sh
+# 通用安装夹具仅包含静态 ELF 头。原生加载失败另行复验。
+if [ "$1" = --input-type=module ] && [ "$2" = --eval ]; then
+  case "$3" in *'import { assertDshNativePrebuilds } from '*) exit 0 ;; esac
+fi
+exec ${quote(process.execPath)} "$@"
+`, true)
   write(join(path, 'install/offline/git/git'), '#!/bin/sh\necho git-version-bundled\n', true)
   write(join(path, 'install/offline/python/site/hep_install_probe.py'), 'VALUE = 42\n')
   write(join(path, 'install/offline/python/site/yaml.py'), '# 外部解释器依赖夹具\n')
@@ -208,6 +214,18 @@ test('安装写入前拒绝缺少 DSH 原生启动器的介质', () => {
   assert.throws(() => install(options(media, prefix)), /缺少 DSH 原生产物.*landlock-run/)
   assert.equal(existsSync(prefix), false)
   assert.equal(existsSync(prefix + '-data'), false)
+})
+
+test('随包 Node 拒绝 ELF 头正确但无法加载的 DSH 原生扩展', () => {
+  const media = bundle('native-prebuild-corrupt-addon'), prefix = join(root, 'corrupt-addon-program')
+  const offline = join(media, bundlePaths.offline)
+  const dsh = join(offline, 'dsh')
+  const platform = `linux-${process.arch}`
+  write(join(offline, 'node/bin/node'), `#!/bin/sh\nexec ${quote(process.execPath)} "$@"\n`, true)
+  write(join(dsh, 'node_modules/@deepseek-ai/node-addon-system/landlock-run.js'), '')
+  write(join(dsh, 'native/system/packages', platform, 'package.json'), '{}')
+  symlinkSync(`../../native/system/packages/${platform}`, join(dsh, 'node_modules/@deepseek-ai', `node-addon-system-${platform}`))
+  assert.throws(() => installRuntime(media, prefix, prefix + '-data'), /ERR_DLOPEN_FAILED/)
 })
 const splitOptions = (media, site) => ({
   ...options(media, join(site, bundlePaths.program)), dataRoot: join(site, basename(bundlePaths.data)),

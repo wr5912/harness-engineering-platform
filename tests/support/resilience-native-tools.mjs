@@ -5,7 +5,16 @@ import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
 export const name = 'resilience-native-tools'
-export const inject = ['approval', 'terminalController', 'tools', 'sandbox', 'sandboxPolicy', 'workingDirectory']
+export const inject = ['terminalController', 'tools', 'sandbox', 'sandboxPolicy', 'workingDirectory']
+export const approvalDecisions = ['rejected', 'allowed-once']
+export const approvalTarget = outcome => `native-approval-${outcome}.txt`
+
+async function callTool(agent, ctx, signal, name, args) {
+  const { results } = await ctx.tools.execute({ agent, signal,
+    calls: [{ type: 'tool-call', id: randomUUID(), name, arguments: JSON.stringify(args) }] })
+  assert.equal(results.length, 1)
+  return results[0].result
+}
 
 async function exercise(agent, ctx, cwd, outside, signal) {
   assert.equal(process.cwd(), cwd)
@@ -15,12 +24,7 @@ async function exercise(agent, ctx, cwd, outside, signal) {
   assert.ok(!services.workingDirectory.host(agent.session))
   const path = join(cwd, 'native-tools-fixture.txt')
   const userTerminalId = randomUUID()
-  const call = async (name, args) => {
-    const { results } = await services.tools.execute({ agent, signal,
-      calls: [{ type: 'tool-call', id: randomUUID(), name, arguments: JSON.stringify(args) }] })
-    assert.equal(results.length, 1)
-    return results[0].result
-  }
+  const call = (name, args) => callTool(agent, ctx, signal, name, args)
   const succeeds = async (name, args) => {
     const result = await call(name, args)
     assert.equal(result.isError, false, name + '：' + JSON.stringify(result.error))
@@ -54,8 +58,6 @@ async function exercise(agent, ctx, cwd, outside, signal) {
   assert.equal(execution.sandbox?.enforcement, backend.enforcement)
   assert.equal(existsSync(outside), false)
   assert.equal(services.sandboxPolicy.resolve({ session: agent.session }).mode, 'workspace-write')
-  assert.equal(await ctx.approval.request({ agent, toolName: 'resilience-confirm', signal }), 'allowed-once')
-  assert.equal(await ctx.approval.request({ agent, toolName: 'resilience-refuse', signal }), 'rejected')
 
   const userTerminal = await ctx.terminalController.create(agent, { id: userTerminalId, cols: 80, rows: 24 }, signal)
   const screen = { offset: 0, count: 24, maxBytes: 8192 }
@@ -84,9 +86,31 @@ async function exercise(agent, ctx, cwd, outside, signal) {
   return { backend, scope: 'workspace-write', userTerminal: userTerminal.origin, agentTerminal: terminal.info.origin }
 }
 
+async function exerciseApproval(agent, ctx, signal) {
+  const standingMode = () => ctx.sandboxPolicy.resolve({ session: agent.session }).mode
+  assert.equal(standingMode(), 'read-only')
+  for (const outcome of approvalDecisions) {
+    const result = await callTool(agent, ctx, signal, 'bash', {
+      command: `printf '%s\\n' ${outcome} >> ${approvalTarget(outcome)}`,
+      description: '验收一次性工作区写入授权',
+      sandbox_permissions: 'workspace-write',
+      justification: `在隔离验收工作区写入 ${approvalTarget(outcome)}`,
+    })
+    assert.equal(result.isError, outcome === 'rejected', JSON.stringify(result.error))
+    if (outcome === 'rejected') {
+      assert.equal(result.error.info.code, 'SANDBOX_ESCALATION_REJECTED')
+    } else {
+      assert.equal(result.value.exitCode, 0)
+      assert.equal(result.value.sandbox.mode, 'workspace-write')
+    }
+    assert.equal(standingMode(), 'read-only')
+  }
+  return { standingMode: standingMode() }
+}
+
 /** 仅由隔离验收 Profile 装入。以正式会话的原生工具、审批与终端服务执行。 */
 export function apply(ctx, { request, result, cwd, outside }) {
-  let agentUnderTest
+  const started = new Set()
   let resumedSession
   ctx.on('agent/created', async ({ agent, signal }) => {
     if (resumedSession || !existsSync(request) || readFileSync(request, 'utf8') !== 'pending') return
@@ -96,23 +120,20 @@ export function apply(ctx, { request, result, cwd, outside }) {
     await ctx.workingDirectory.setHost(agent, previous, signal)
     assert.deepEqual(ctx.workingDirectory.host(agent.session), previous)
   }, { prepend: true })
-  ctx.on('approval/request', (approval, next) => {
-    if (approval.agent === agentUnderTest) {
-      if (approval.toolName === 'resilience-confirm') return Promise.resolve('allowed-once')
-      if (approval.toolName === 'resilience-refuse') return Promise.resolve('rejected')
-    }
-    return next()
-  }, { prepend: true })
   ctx.on('agent/pre-step', async ({ agent, signal }, next) => {
-    if (agentUnderTest || !existsSync(request) || readFileSync(request, 'utf8') !== agent.session.id) return next()
-    agentUnderTest = agent
-    const timeout = AbortSignal.any([signal, AbortSignal.timeout(45_000)])
+    if (!existsSync(request)) return next()
+    const target = readFileSync(request, 'utf8')
+    const approval = target === `approval:${agent.session.id}`
+    if ((!approval && target !== agent.session.id) || started.has(target)) return next()
+    started.add(target)
+    const evidence = approval ? result + '.approval' : result
+    const timeout = AbortSignal.any([signal, AbortSignal.timeout(120_000)])
     try {
-      assert.equal(agent.session.id, resumedSession)
-      const outcome = await exercise(agent, ctx, cwd, outside, timeout)
-      writeFileSync(result, JSON.stringify({ status: 'passed', ...outcome }), { flag: 'wx', mode: 0o600 })
+      if (!approval) assert.equal(agent.session.id, resumedSession)
+      const outcome = approval ? await exerciseApproval(agent, ctx, timeout) : await exercise(agent, ctx, cwd, outside, timeout)
+      writeFileSync(evidence, JSON.stringify({ status: 'passed', ...outcome }), { flag: 'wx', mode: 0o600 })
     } catch (error) {
-      writeFileSync(result, JSON.stringify({ status: 'failed', detail: error.stack }), { flag: 'wx', mode: 0o600 })
+      writeFileSync(evidence, JSON.stringify({ status: 'failed', detail: error.stack }), { flag: 'wx', mode: 0o600 })
       throw error
     }
     return next()

@@ -3,7 +3,6 @@ import { dirname, join } from 'node:path'
 import { bundledGlibcWarnings, copyTree, run } from './fsutil.mts'
 import { managerHome } from '../../host/hep-context/contracts/manager-home.ts'
 import { bundlePaths, installedDshCli, installedDshRoot, installedGitDirectory, installedToolBin } from './bundle-layout.mts'
-import { assertDshNativePrebuilds } from '../../runtime/hep-business-runtime/adapter/dsh-native-prebuilds.mjs'
 import type { Arch } from './manifest.mts'
 
 export interface InstalledRuntime {
@@ -182,7 +181,12 @@ export function installRuntime(bundle: string, prefix: string, dataRoot: string,
     ensureDshScopeLink(destination)
     const candidate = join(prefix, installedDshCli)
     if (existsSync(candidate)) {
-      assertDshNativePrebuilds(destination, arch)
+      const verifier = new URL('../../runtime/hep-business-runtime/adapter/dsh-native-prebuilds.mjs', import.meta.url)
+      run(node, ['--input-type=module', '--eval', `
+        import { assertDshNativePrebuilds } from ${JSON.stringify(verifier.href)};
+        const [dshRoot, arch] = process.argv.slice(1);
+        assertDshNativePrebuilds(dshRoot, arch, { load: true });
+      `, '--', destination, arch])
       dsh = candidate
     }
   }
