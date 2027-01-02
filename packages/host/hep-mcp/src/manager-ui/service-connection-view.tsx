@@ -1,10 +1,10 @@
-import type { InputHTMLAttributes, MouseEventHandler, ReactNode } from 'react'
-import type { Capability, ManagerServer } from './manager-types.ts'
+import type { InputHTMLAttributes, ReactNode } from 'react'
+import type { Capability, ManagerButton, ManagerServer } from './manager-types.ts'
 
 type ConnectionView = {
   editingServer: ManagerServer
   input(value: InputHTMLAttributes<HTMLInputElement>['value'], change: (value: string) => void, props?: InputHTMLAttributes<HTMLInputElement>): ReactNode
-  button(label: ReactNode, action: MouseEventHandler<HTMLButtonElement>, disabled?: boolean): ReactNode
+  button: ManagerButton
   edit<Key extends keyof ManagerServer>(field: Key, value: ManagerServer[Key]): void
   switchType(type: string): void
   scopeQuery: string

@@ -1,4 +1,4 @@
-import type { InputHTMLAttributes, MouseEventHandler, ReactNode } from 'react'
+import type { InputHTMLAttributes } from 'react'
 import { copyText } from '../../contracts/clipboard.ts'
 import { inspectOpenApiTemplate, templateSchemaSignature } from '../../contracts/resource-address.ts'
 import { isRecord } from '../../contracts/configuration-shape.ts'
@@ -14,8 +14,8 @@ import { discoverySummary, projectGroupNameConflicts, reconcileGroupSelections }
 import { useDiagnosticDraft } from './diagnostic-draft.ts'
 import { renderDiagnosticTarget, renderDiagnosticCapabilities, renderDiagnosticParameters, renderDiagnosticReceipt, renderLegacyDiagnostics, renderOpenApiDiagnostics } from './diagnostic-view.tsx'
 import { createDiagnosticRequests, postManagerRequest, runDiagnosticCall } from './diagnostic-requests.ts'
-import { selectionFields } from './manager-types.ts'
-import type { Capability, Resource, ResourceTemplate, ManagerServer, ConfigurationValue, Draft, SelectProps, ManagerProps, Discovery, DiscoveryRecord, ServiceCheck, Batch, LegacySources, ReviewedTemplate, TemplateReview, TemplateChange, SelectionField } from './manager-types.ts'
+import { selectionFields, type Capability, type Resource, type ResourceTemplate, type ManagerServer, type ConfigurationValue, type Draft, type SelectProps, type ManagerProps, type Discovery, type DiscoveryRecord, type ServiceCheck, type Batch, type LegacySources, type ReviewedTemplate, type TemplateReview, type TemplateChange, type SelectionField } from './manager-types.ts'
+import { createManagerButton } from './manager-actions.tsx'
 import { createParameterEditor, parameterErrors, templateParameterSchema } from './debug-parameters.tsx'
 
 function configurationReceipt(response: unknown) {
@@ -50,7 +50,6 @@ function renderManager(React: typeof import('react'), ParameterEditor: ReturnTyp
     const emptyGroup = (): McpGroup => ({ id: '', members: [] })
     const duplicateMemberIds = (members: McpGroup['members']) => [...new Set(members.map(member => member.serverId)
       .filter((serverId, index, ids) => ids.indexOf(serverId) !== index))]
-    const button = (label: ReactNode, action: MouseEventHandler<HTMLButtonElement>, disabled = false) => <button type="button" onClick={action} disabled={disabled}>{label}</button>
       const state = form?.state
       const input = (value: InputHTMLAttributes<HTMLInputElement>['value'], change: (value: string) => void, props: InputHTMLAttributes<HTMLInputElement> = {}) => props.type === 'password' && !props.readOnly && PasswordInput
         ? <PasswordInput value={value ?? ''} onChange={event => change(event.target.value)} {...props} />
@@ -69,6 +68,7 @@ function renderManager(React: typeof import('react'), ParameterEditor: ReturnTyp
       const [specUrl, setSpecUrl] = useState('')
       const [catalog, setCatalog] = useState<DiscoveryRecord | null>(null)
       const [status, setStatus] = useState('')
+      const button = createManagerButton(React, setStatus)
       const [copyNotice, setCopyNotice] = useState<{ key: string; value: string; message: string; manual?: boolean } | null>(null)
       const [checks, setChecks] = useState<Record<string, ServiceCheck>>({})
       const [batch, setBatch] = useState<Batch | null>(null)

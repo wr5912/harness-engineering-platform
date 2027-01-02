@@ -5,6 +5,8 @@ import type { Schema } from '../../contracts/parameter-schema.ts'
 import type { McpGroup } from '../client-configuration.ts'
 import type { OpenApiDiscovery } from '../openapi-client.ts'
 
+export type ManagerButton = (label: string, action: () => void | Promise<void>, disabled?: boolean) => ReactNode
+
 export type Capability = {
   name: string; toolName?: string; title?: string; description?: string; inputSchema?: Schema; unavailable?: boolean
   originLabel?: string; groupToolName?: string; groupPublicNames?: Record<string, string>; uri?: string; uriTemplate?: string
