@@ -24,9 +24,9 @@ const [{ apply: installAssistant, inject: assistantServices }, { createComputeVa
 
 test('DSH 原生 Gateway 在提交输入前核对会话归属并保留发起人', async t => {
   const [{ Context, Service }, { default: Registry }, { default: RemoteAccess }, { default: Gateway },
-    { default: SessionController }, { createUserMessage }, { appendPluginRecord }, { resolveSessionResource }] = await Promise.all([
+    { default: SessionController }, { createUserMessage }, { appendPluginRecord }] = await Promise.all([
     'cordis', 'dsh-typert-registry', 'dsh-api-remote-access', 'dsh-api-gateway',
-    'dsh-api-session-controller', 'dsh-llm', 'dsh-session-store', 'dsh-api-session-controller/src/session-resource.ts',
+    'dsh-api-session-controller', 'dsh-llm', 'dsh-session-store',
   ].map(name => runtimeModule(`@deepseek-ai/${name}`)))
   const root = mkdtempSync(join(tmpdir(), 'assistant-native-session-'))
   const assetRoot = join(root, 'harness-engineering-platform-data')
@@ -48,11 +48,12 @@ test('DSH 原生 Gateway 在提交输入前核对会话归属并保留发起人'
   const list = () => [...agents.keys()].map(sessionId => ({ sessionId, ...summaries.get(sessionId) }))
   const searchPriority = []
   const rankedIds = () => [...new Set([...searchPriority, ...agents.keys()])]
+  host.provide('fileUploads', { registerAgentResolver: () => () => {} })
 
   class TestSessionController extends SessionController {
-    static inject = ['typert', 'sessions', 'remoteAccess']
+    static inject = ['typert', 'sessions', 'remoteAccess', 'sessionProjections', 'fileUploads']
     async [Service.init]() {
-      this.ctx.typert.resources.register('session', { resolve: resolveSessionResource })
+      await super[Service.init]()
       this.commands = {
         create: async () => {
           const id = `native-session-${agents.size + 1}`
@@ -73,7 +74,7 @@ test('DSH 原生 Gateway 在提交输入前核对会话归属并保留发起人'
           return { attachment: request.attachment, data: 'AQ==' }
         },
       }
-      this.listState = { list, async *searchStream({ seen = [], expanded }) {
+      this.listState = { list, summaryFor: session => ({ sessionId: session.id }), async *searchStream({ seen = [], expanded }) {
         const result = rankedIds().filter(id => !seen.includes(id))
         const limit = expanded ? 100 : 20
         yield { type: 'matches', items: result.slice(0, limit).map(sessionId => ({ sessionId, snippet: 'test' })) }
