@@ -16,7 +16,8 @@ import { platformInstallationGeneration } from '../../../host/hep-context/contra
 import { allocateCommandScratch, cleanTmp, inspectTemporaryRegistration, platformPackageScratchReference } from '../layout/temporary-gc.mts'
 import { workspaceInstallDataPath } from '../workspace.mts'
 
-function fixture(t, five = false, directoryLayoutVersion = five ? contract.splitWorkspace.version : undefined) {
+function fixture(t) {
+  const directoryLayoutVersion = contract.splitWorkspace.version
   const root = mkdtempSync(join(tmpdir(), 'hep-installation-test-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const installed = join(root, 'installed')
@@ -29,18 +30,14 @@ function fixture(t, five = false, directoryLayoutVersion = five ? contract.split
   const session = join(dataRoot, '.hep/state/sessions/fixture.json')
   const commit = 'a'.repeat(40)
   const origin = name => `https://example.invalid/${name}.git`
-  if (five) {
-    mkdirSync(join(installed, bundlePaths.business), { recursive: true })
-    writeFileSync(join(installed, dirname(bundlePaths.business), '.manager-workspace'), 'fixture')
-  }
+  mkdirSync(join(installed, bundlePaths.business), { recursive: true })
+  writeFileSync(join(installed, dirname(bundlePaths.business), '.manager-workspace'), 'fixture')
   writeFileSync(join(prefix, '.hep/state/installation.json'), JSON.stringify({
     schemaVersion: 1, package: { arch: 'amd64', commit }, files: [],
-    ...(five ? {
-      installationGeneration: platformInstallationGeneration,
-      data: { commit, workspaceId: 'workspace-fixture' }, source: { programOrigin: origin('program'), dataOrigin: origin('data') },
-      workspace: { directoryLayoutVersion, repositories: [['control', '.'], ['manager-home', bundlePaths.managerHome], ['business', bundlePaths.business]]
-        .map(([name, path]) => ({ name, path, origin: origin(name), commit })) },
-    } : {}),
+    installationGeneration: platformInstallationGeneration,
+    data: { commit, workspaceId: 'workspace-fixture' }, source: { programOrigin: origin('program'), dataOrigin: origin('data') },
+    workspace: { directoryLayoutVersion, repositories: [['control', '.'], ['manager-home', bundlePaths.managerHome], ['business', bundlePaths.business]]
+      .map(([name, path]) => ({ name, path, origin: origin(name), commit })) },
   }))
   writeFileSync(join(dataRoot, 'workspace.json'), '{"schemaVersion":1,"id":"workspace-fixture"}')
   writeFileSync(session, 'local fixture session', { mode: 0o600 })
@@ -49,8 +46,8 @@ function fixture(t, five = false, directoryLayoutVersion = five ? contract.split
   return { backup, dataRoot, installed, prefix, session, location: installedLocation(prefix, dataRoot) }
 }
 
-for (const five of [false, true]) test(`备份可恢复实际目录、会话字节和权限（five=${five}）`, t => {
-  const f = fixture(t, five)
+test('整站备份可恢复实际目录、会话字节和权限', t => {
+  const f = fixture(t)
   assert.ok(backupCapacity(f.location, f.backup).fileBytes >= 'local fixture session'.length)
   assert.throws(() => backupCapacity(f.location, join(f.dataRoot, 'backups')), /位于安装目录之外/)
   const archives = f.location.roots.map(root => archiveDirectory(root.id, root.path, f.backup))
@@ -62,27 +59,25 @@ for (const five of [false, true]) test(`备份可恢复实际目录、会话字�
   assert.equal(readlinkSync(join(f.dataRoot, 'current')), '.hep/state/sessions/fixture.json')
 })
 
-test('发放第二个恢复根失败时，原空目录的 inode 和权限均被保留', t => {
+test('发放整站恢复根失败时，原空目录的 inode 和权限均被保留', t => {
   const f = fixture(t)
   const archives = f.location.roots.map(root => archiveDirectory(root.id, root.path, f.backup))
   for (const root of f.location.roots) rmSync(root.path, { recursive: true })
-  mkdirSync(f.prefix, { mode: 0o711 })
-  mkdirSync(f.dataRoot, { mode: 0o701 })
+  mkdirSync(f.installed, { mode: 0o711 })
   const before = f.location.roots.map(root => lstatSync(root.path))
   const rename = fs.renameSync
   let failedAtPublication = false
   t.mock.method(fs, 'renameSync', (from, to) => {
-    if (to === f.dataRoot && basename(from) === 'root') {
+    if (to === f.installed && basename(from) === 'root') {
       assert.match(from, /\/\.tmp\/work\/operation-installation-restore-[^/]+\/root$/u)
-      assert.equal(existsSync(join(f.prefix, '.hep/state/installation.json')), true)
       failedAtPublication = true
-      throw new Error('第二个恢复根发放失败')
+      throw new Error('恢复根发放失败')
     }
     return rename(from, to)
   })
   syncBuiltinESMExports()
   try {
-    assert.throws(() => restoreDirectories(f.location, f.backup, archives), /第二个恢复根发放失败/)
+    assert.throws(() => restoreDirectories(f.location, f.backup, archives), /恢复根发放失败/)
   } finally {
     t.mock.restoreAll()
     syncBuiltinESMExports()
@@ -97,8 +92,8 @@ test('发放第二个恢复根失败时，原空目录的 inode 和权限均被�
   }
 })
 
-test('五仓归档缺少业务仓时，在发布前停止并保留空目标', t => {
-  const f = fixture(t, true)
+test('整站归档缺少业务仓时，在发布前停止并保留空目标', t => {
+  const f = fixture(t)
   rmSync(join(f.installed, bundlePaths.business), { recursive: true })
   const incomplete = archiveDirectory('workspace', f.installed, f.backup)
   rmSync(f.installed, { recursive: true })
@@ -114,16 +109,15 @@ test('归档摘要不符时预检中止，恢复目标保持原状', t => {
   const f = fixture(t)
   const archives = f.location.roots.map(root => archiveDirectory(root.id, root.path, f.backup))
   for (const root of f.location.roots) rmSync(root.path, { recursive: true })
-  mkdirSync(f.prefix)
-  chmodSync(f.prefix, 0o711)
-  archives[1].sha256 = '0'.repeat(64)
+  mkdirSync(f.installed, { mode: 0o711 })
+  archives[0].sha256 = '0'.repeat(64)
   assert.throws(() => restoreDirectories(f.location, f.backup, archives), /摘要或大小不符/)
-  assert.equal(lstatSync(f.prefix).mode & 0o777, 0o711)
+  assert.equal(lstatSync(f.installed).mode & 0o777, 0o711)
   assert.equal(existsSync(f.dataRoot), false)
 })
 
 test('当前代际的灾备排除已登记的管理暂存并保留未登记的现场文件', t => {
-  const f = fixture(t, true)
+  const f = fixture(t)
   const excluded = ['manager-workspace/.tmp/task/tmp/scratch']
   const kept = ['manager-workspace/.local/tasks/task/out/report', 'manager-workspace/.local/other', 'manager-workspace/.tmp-keep/file',
     join(contract.splitWorkspace.data, '.hep/state/tasks/keep'), join(contract.splitWorkspace.data, '.tmp/keep')]
@@ -147,7 +141,7 @@ test('当前代际的灾备排除已登记的管理暂存并保留未登记的�
 })
 
 test('当前代际的备份恢复后只延续明确的暂存保留引用', t => {
-  const f = fixture(t, true)
+  const f = fixture(t)
   rmSync(join(f.dataRoot, 'current'))
   rmSync(dirname(f.session), { recursive: true })
   const retained = allocateCommandScratch(f.installed, f.prefix, 'workspace', { deferCollection: true })
@@ -176,7 +170,7 @@ test('当前代际的备份恢复后只延续明确的暂存保留引用', t => 
 })
 
 test('同版目录的归档缺少代际时，拒绝还原且不发布目标目录', t => {
-  const f = fixture(t, true)
+  const f = fixture(t)
   const record = join(f.prefix, '.hep/state/installation.json')
   const state = JSON.parse(readFileSync(record, 'utf8'))
   delete state.installationGeneration
@@ -190,19 +184,18 @@ test('同版目录的归档缺少代际时，拒绝还原且不发布目标目�
 test('归档大小回执不符时不改动恢复目标', t => {
   const f = fixture(t)
   const archives = f.location.roots.map(root => archiveDirectory(root.id, root.path, f.backup))
-  assert.equal(archives[1].sha256, sha256File(join(f.backup, archives[1].file)))
-  archives[1].bytes++
+  assert.equal(archives[0].sha256, sha256File(join(f.backup, archives[0].file)))
+  archives[0].bytes++
   for (const root of f.location.roots) rmSync(root.path, { recursive: true })
-  mkdirSync(f.prefix)
-  chmodSync(f.prefix, 0o711)
+  mkdirSync(f.installed, { mode: 0o711 })
   assert.throws(() => restoreDirectories(f.location, f.backup, archives), /摘要或大小不符/)
-  assert.equal(lstatSync(f.prefix).mode & 0o777, 0o711)
-  assert.deepEqual(readdirSync(f.prefix), [])
+  assert.equal(lstatSync(f.installed).mode & 0o777, 0o711)
+  assert.deepEqual(readdirSync(f.installed), [])
   assert.equal(existsSync(f.dataRoot), false)
 })
 
 test('历史介质遗留的打包机登记不阻断灾备恢复', t => {
-  const f = fixture(t, true, contract.splitWorkspace.version)
+  const f = fixture(t)
   const scratch = allocateCommandScratch(f.installed, f.prefix, 'workspace', { references: [platformPackageScratchReference] })
   const registry = join(f.dataRoot, '.hep/state/gc-runs')
   const [record] = readdirSync(registry).filter(name => name.startsWith('record-'))
@@ -221,7 +214,7 @@ test('历史介质遗留的打包机登记不阻断灾备恢复', t => {
 })
 
 test('实际回退引用的暂存目录缺失时拒绝恢复', t => {
-  const f = fixture(t, true, contract.splitWorkspace.version)
+  const f = fixture(t)
   const scratch = allocateCommandScratch(f.installed, f.prefix, 'workspace', {
     references: [platformPackageScratchReference, 'platform-update:fixture'],
   })
