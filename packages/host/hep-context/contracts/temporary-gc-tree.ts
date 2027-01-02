@@ -51,7 +51,7 @@ function inspectTreeEntry(root: string, child: string, current: string, entry: S
     || managedSdkSocket(root, child, entry) || managedRuntimeBundleLink(root, child, current, entry)
   if (!terminal) return entry.isDirectory() ? { name, terminal } : undefined
   if (entry.nlink === 1) return { name, terminal }
-  if (packaging && entry.isFile()) {
+  if (packaging && (entry.isFile() || entry.isSymbolicLink())) {
     const packageLink = { inode: `${entry.dev}:${entry.ino}`, key: packageLinkFingerprint(entry), count: entry.nlink }
     return { name, terminal, packageLink }
   }
@@ -74,7 +74,7 @@ export function snapshot(path: string, contents?: TreeContents): ObservedTarget 
     const key = fingerprint(entry)
     digest.update(JSON.stringify(packageLink ? [name, key, packageLink.count] : [name, key]))
     if (terminal) {
-      // 打包借用的文件可能仍由安装资源持有，按零可回收字节估计。
+      // 打包借用的条目可能仍由安装资源持有，按零可回收字节估计。
       if (packageLink) return { name, key, packageLink }
       bytes += entry.size
       return { name, key }

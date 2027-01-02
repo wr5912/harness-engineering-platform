@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import childProcess, { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import fs, { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync,
+import fs, { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync,
   symlinkSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -230,11 +230,17 @@ test('正常打包按登记收尾，按要求保留暂存直到原生入口解�
   syncBuiltinESMExports()
   t.after(() => { docker.mock.restore(); syncBuiltinESMExports() })
   const source = write(join(programRoot, '.hep/state/deploy-platform-assets/amd64/runtime.bin'), 'runtime')
+  const sourceLink = join(dirname(source), 'runtime-link')
+  symlinkSync(source, sourceLink)
+  const sourceLinkInode = lstatSync(sourceLink).ino
   for (const keep of [false, true]) {
     const scratch = allocatePlatformPackageScratch(programRoot, keep)
     const bundle = join(scratch.path, platformPackageDirectory)
     mkdirSync(bundle)
     linkSync(source, join(bundle, 'runtime'))
+    linkSync(sourceLink, join(bundle, 'runtime-link'))
+    linkSync(sourceLink, join(bundle, 'runtime-link-copy'))
+    assert.equal(lstatSync(join(bundle, 'runtime-link')).ino, sourceLinkInode)
     scratch.close()
     const key = relative(root, scratch.path)
     if (keep) {
@@ -246,6 +252,9 @@ test('正常打包按登记收尾，按要求保留暂存直到原生入口解�
     assert.equal(existsSync(gcRecordPath(root, key)), false)
     assert.equal(readFileSync(source, 'utf8'), 'runtime')
     assert.equal(statSync(source).nlink, 1)
+    assert.equal(readlinkSync(sourceLink), source)
+    assert.equal(lstatSync(sourceLink).ino, sourceLinkInode)
+    assert.equal(lstatSync(sourceLink).nlink, 1)
   }
 })
 
