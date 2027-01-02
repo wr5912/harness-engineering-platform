@@ -106,8 +106,9 @@ export function waitForPlatformModuleReadiness(state: PlatformServiceState, time
       throw new Error('核对模块就绪时受管平台进程已退出或地址已变化')
     }
     const listeners = listeningSockets(state.host, state.port)
-    if ([...listenerOwners(state.pid, state.birth, listeners)].length) return
-    if (options?.waitForListener && !listeners.size) return false
+    if (!listeners.size && options?.waitForListener) return false
+    const owned = new Set(Array.from(listenerOwners(state.pid, state.birth, listeners)).flatMap(owner => owner.sockets))
+    if (listeners.size && owned.size === listeners.size) return
     throw new Error('核对模块就绪时监听不属于当前平台进程')
   }, timeoutMs)
 }

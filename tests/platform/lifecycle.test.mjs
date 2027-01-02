@@ -1485,15 +1485,19 @@ test('显式启动窗口等待完整 HTTP、区分失败和超时，普通启动
 
 // 只替换外部 systemctl，真实外层进程仍按 serviceOwner 选择 systemd 并等待本机 HTTP。
 function installSystemdFixture(f, { expectNoBlock = true } = {}) {
+  const entry = join(f.repo, 'packages/host/hep-context/contracts/platform-entry.ts')
   const autostart = join(f.repo, 'packages/tooling/hep-deploy/platform-autostart.mts')
   const unitName = f.unit.split('/').at(-1)
-  const source = readFileSync(autostart, 'utf8').replace(
-    "export function insideService(autostartService: string, pid: number | 'self' = 'self'): boolean {",
-    "export function insideService(autostartService: string, pid: number | 'self' = 'self'): boolean {\n" +
-    "  if (pid === 'self' && process.env.FIXTURE_MANAGED_UNIT === autostartService) return true",
-  )
+  const source = readFileSync(entry, 'utf8')
+  const boundary = "export function insideService(service: string, pid: number | 'self' = 'self'): boolean {"
+  const modified = source.replace(boundary,
+    boundary + "\n  if (pid === 'self' && process.env.FIXTURE_MANAGED_UNIT === service) return true")
+  assert.notEqual(modified, source, 'systemd 夹具未接入当前服务归属检查')
+  rmSync(entry)
+  writeFileSync(entry, modified)
+  const serviceSource = readFileSync(autostart)
   rmSync(autostart)
-  writeFileSync(autostart, source)
+  writeFileSync(autostart, serviceSource)
   const mode = join(f.root, 'service-mode'), calls = join(f.root, 'service-calls')
   mkdirSync(dirname(f.unit), { recursive: true })
   writeFileSync(f.unit, renderAutostartUnit(f.repo, f.data, f.env.PATH))
@@ -1519,8 +1523,11 @@ if (action === 'start' && mode === 'http') {
   }
   fs.renameSync(unit, unit + '.disabled')
   const launcher = ${JSON.stringify(join(f.repo, 'packages/tooling/hep-deploy/platform-support/dsh-platform'))}
-  const child = spawn(launcher, ['start', '--foreground', '--recover'],
-    { env: { ...process.env, FIXTURE_MANAGED_UNIT: ${JSON.stringify(unitName)} }, detached: true, stdio: 'ignore' })
+  const child = spawn(launcher, ['start', '--foreground', '--recover'], {
+    cwd: ${JSON.stringify(f.repo)}, detached: true, stdio: 'ignore',
+    env: { ...process.env, FIXTURE_MANAGED_UNIT: ${JSON.stringify(unitName)},
+      HEP_AUTOSTART_STATE_ROOT: ${JSON.stringify(join(f.repo, '.hep/state'))} },
+  })
   child.unref()
 }
 `, { mode: 0o755 })
