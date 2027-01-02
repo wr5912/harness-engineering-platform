@@ -1031,6 +1031,16 @@ test('资产预检失败显示准确恢复动作并保留创建表单，不自�
   assert.equal(ui.calls.filter(call => call.endpoint === 'instances/start-operation').length, 1)
 })
 
+test('协议登记冲突时详情显示核对失败原因，避免误报为默认 HTTP', async () => {
+  const ui = page({ instances: [{ name: 'protocol-conflict', agent_id: 'basic-agent', state: 'running',
+    source_id: 'experiment:EXP-basic-001', port: 3084, business_gateway: true, access_protocol_error: '实例与网关登记的访问协议不一致' }] })
+  await ui.settle()
+  ui.button('详情').props.onClick()
+  await ui.settle()
+  assert.match(ui.text(), /访问协议实例与网关登记的访问协议不一致/)
+  assert.doesNotMatch(ui.text(), /访问协议HTTP/)
+})
+
 test('创建仅 HTTPS 实例时确认协议，回执采用后端网关地址，旧实例保留 HTTP', async () => {
   const accessUrl = 'https://192.168.1.20/agents/basic-agent/instances/new-guest/'
   const rows = [{ name: 'existing-guest', agent_id: 'basic-agent', state: 'running', source_id: 'experiment:EXP-basic-001', port: 3084,

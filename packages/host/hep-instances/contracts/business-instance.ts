@@ -6,7 +6,7 @@ import { workspaceOwnsInstance } from './registration-identity.ts'
 import { postgresInstanceRegistry, readInstanceRegistration } from '../../hep-persistence-postgres/contracts/instance-registration.ts'
 import { readGatewayProjection } from './route-projection.ts'
 import { nativeMcpGroupIds } from '../../hep-business-control/contracts/runtime-transport.ts'
-import { validAccessProtocol } from '../../hep-business-control/contracts/gateway-https.ts'
+import { instanceAccessProtocol, validAccessProtocol } from '../../hep-business-control/contracts/gateway-https.ts'
 import type { BusinessGatewayInstance, InstanceBinding } from '../../hep-business-control/contracts/contract.ts'
 
 export type { BusinessGatewayInstance } from '../../hep-business-control/contracts/contract.ts'
@@ -78,7 +78,7 @@ function validateBusinessInstance(assetRoot: string, selected: BusinessGatewayIn
   if (!workspaceOwnsInstance(assetRoot, manifest) || manifest.agent_id !== selected.agentId) throw new Error('业务实例归属不匹配')
   const registration = manifest.business_control
   if (!registration || typeof registration.runtime_generation !== 'string' || !registration.runtime_generation || typeof registration.source_digest !== 'string' || !registration.source_digest) throw new Error('实例没有已核对的业务接入登记')
-  if ((registration.access_protocol ?? 'http') !== (selected.accessProtocol ?? 'http')) throw new Error('实例与网关登记的访问协议不一致')
+  instanceAccessProtocol(selected, registration)
   if (selected.sourceId && manifest.source_id !== selected.sourceId || selected.sourceDigest && registration.source_digest !== selected.sourceDigest) throw new Error('业务实例来源与网关登记不一致')
   const url = new URL(registration.origin)
   if (url.protocol !== 'http:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) throw new Error('业务实例接入地址无效')

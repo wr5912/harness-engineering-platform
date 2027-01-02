@@ -239,6 +239,7 @@ export interface BusinessGatewayConfig {
   host: string
   port: number
   publicOrigin: string
+  coordinatorOrigin?: string
   sharedSecretFile?: string
   proxyOrigin?: string
   trustedProxy?: { addresses: string[]; secretFile: string }

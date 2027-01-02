@@ -9,10 +9,13 @@ import { checkManagerSkillProfile } from './manager-skill-profile.mts'
 import { loadEnvironment } from '../../host/hep-context/contracts/environment.ts'
 import { managerWorkspaceRoot, workspaceIdentity } from '../../host/hep-context/contracts/workspace.ts'
 import { sha256File, type FileEntry, type Manifest } from './manifest.mts'
+import { gatewayHttps, gatewayHttpsOrigin } from '../../host/hep-business-control/contracts/gateway-https.ts'
+import { gatewayHttpsStatus } from '../../host/hep-business-control/contracts/gateway-https-control.ts'
+import type { BusinessGatewayConfig } from '../../host/hep-business-control/contracts/contract.ts'
 import { validateBusinessGateway } from '../../host/hep-business-control/contracts/configuration.ts'
 import { effectiveBusinessAccess } from '../../host/hep-instances/contracts/business-access.ts'
 import { resolveBusinessSecretFile } from '../../host/hep-business-control/contracts/secret-file.ts'
-import { checkRunningBusinessEntries } from './business-readiness.mts'
+import { businessHttpsSummary, checkRunningBusinessEntries } from './business-readiness.mts'
 import { managerHome } from '../../host/hep-context/contracts/manager-home.ts'
 import { imageSourceWarnings } from './image.mts'
 import { bundlePaths } from './bundle-layout.mts'
@@ -94,12 +97,28 @@ function verifyBusinessGatewayConfiguration(prefix: string, dataRoot: string, ch
       { recoverInstances: false, platform: { host: address.host, entry: address.publicUrl } })
     if (access.schemaVersion !== 1 || access.enabled !== true) throw new Error('业务网关未启用；业务实例不能创建为直连实例')
     validateBusinessGateway(access.gateway)
+    const https = gatewayHttps(access.gateway.https)
+    if (!https && access.gateway.instances.some((row: { accessProtocol?: string }) => row.accessProtocol === 'https-only')) {
+      throw new Error('已有仅 HTTPS 实例，业务网关缺少 HTTPS 配置')
+    }
+    const tls = https ? `HTTPS 已配置 ${gatewayHttpsOrigin(https).origin}（${https.issuer.kind}）` : 'HTTPS 未配置'
     const published = access.gateway.instances.some((item: { identityMode?: string }) => item.identityMode !== 'development')
     if (published && (!access.gateway.sharedSecretFile || readFileSync(resolveBusinessSecretFile(dataRoot, access.gateway.sharedSecretFile)).length < 32)) throw new Error('已发布实例的业务网关本地共享密钥无效')
-    checks.push({ id: 'business-gateway', status: 'ok', detail: `网关配置完整${published ? '，已核对发布签名密钥' : '，开发模式无需签名密钥'}，入口 ${access.gateway.publicOrigin}；监听状态需启动后核对` })
+    checks.push({ id: 'business-gateway', status: 'ok', detail: `网关配置完整${published ? '，已核对发布签名密钥' : '，开发模式无需签名密钥'}，入口 ${access.gateway.publicOrigin}，${tls}；监听状态需启动后核对` })
   } catch (error) {
     checks.push({ id: 'business-gateway', status: 'mismatch', detail: error instanceof Error ? error.message : '业务网关配置无效' })
   }
+}
+
+async function verifyOnlineHttps(dataRoot: string, gateway: BusinessGatewayConfig, pid: number) {
+  const settings = gatewayHttps(gateway.https)
+  const result = await gatewayHttpsStatus(dataRoot, settings)
+  const summary = businessHttpsSummary(result)
+  const required = gateway.instances.some(row => row.accessProtocol === 'https-only')
+  if (!required && ['unconfigured', 'awaiting-creation'].includes(result.state)) return summary
+  if (!settings || result.state !== 'ready') throw new Error(summary)
+  if (!ownsPort(pid, gateway.host, settings.listenPort)) throw new Error('HTTPS 监听端口不属于当前平台进程')
+  return summary
 }
 
 async function verifyOnlineWorkspace(prefix: string, dataRoot: string, url: string, checks: DeploymentCheck[]) {
@@ -140,7 +159,8 @@ async function verifyOnlineDeployment(prefix: string, dataRoot: string, url: str
       { platform: { host: state.host, entry: state.publicUrl ?? state.url } })
     if (checks.find(check => check.id === 'business-gateway')?.status !== 'ok'
       || !ownsPort(state.pid, access.gateway.host, access.gateway.port)) throw new Error('业务网关未由当前平台进程监听，请核对网关配置和启动日志')
-    checks.push({ id: 'online-business-gateway', status: 'ok', detail: `PID ${state.pid} 已监听业务网关 ${access.gateway.host}:${access.gateway.port}` })
+    const https = await verifyOnlineHttps(dataRoot, access.gateway, state.pid)
+    checks.push({ id: 'online-business-gateway', status: 'ok', detail: `PID ${state.pid} 已监听业务网关 ${access.gateway.host}:${access.gateway.port}，${https}` })
   } catch (error) {
     checks.push({ id: 'online-business-gateway', status: 'mismatch', detail: error instanceof Error ? error.message : '业务网关监听核验失败' })
   }

@@ -9,7 +9,7 @@ import { GatewayTls } from './gateway-tls.ts'
 type GatewayListeners = {
   handle(req: IncomingMessage, res: ServerResponse): Promise<void>
   upgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void
-  assertCurrent(): void
+  currentInstances(): BusinessGatewayConfig['instances']
   onUnexpected?: (type: string) => void
   tlsTiming?: { clock?: () => number; intervalMs?: number }
 }
@@ -17,8 +17,11 @@ type GatewayListeners = {
 export async function listenBusinessGateway(assetRoot: string, config: BusinessGatewayConfig, settings: GatewayTlsSettings | undefined,
   callbacks: GatewayListeners) {
   const connections = new Set<Duplex>()
+  let tls: GatewayTls | undefined
   const requestHandler = (req: IncomingMessage, res: ServerResponse) => {
-    background('处理网关 HTTP 请求', () => callbacks.handle(req, res), { onError(type) {
+    background('处理网关 HTTP 请求', () => {
+      if (!tls?.challenge(req, res)) return callbacks.handle(req, res)
+    }, { onError(type) {
       res.destroy()
       if (callbacks.onUnexpected) callbacks.onUnexpected(type)
       else console.warn('处理网关 HTTP 请求失败：%s', type)
@@ -35,13 +38,13 @@ export async function listenBusinessGateway(assetRoot: string, config: BusinessG
     server.listen(config.port, config.host, () => { server.removeListener('error', reject); resolve() })
   })
   const report = (message: string) => console.warn('业务网关 HTTPS：%s', message)
-  let tls = settings && new GatewayTls(assetRoot, config.host, settings, {
-    handle: requestHandler, attach, assertCurrent: callbacks.assertCurrent, report, ...callbacks.tlsTiming,
+  tls = settings && new GatewayTls(assetRoot, config.host, settings, {
+    handle: requestHandler, attach, currentInstances: callbacks.currentInstances, report, ...callbacks.tlsTiming,
   })
   try { await tls?.start() }
   catch (error) { report((error as Error).message); await tls?.close(); tls = undefined }
   return {
-    server, challenge: (req: IncomingMessage, res: ServerResponse) => tls?.challenge(req, res),
+    server,
     async close() {
       for (const socket of connections) socket.destroy()
       await Promise.all([tls?.close(), new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))])

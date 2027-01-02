@@ -489,7 +489,7 @@ function registeredAccessFacts(instance: Detail['instance'], sdk: boolean) {
   return entries.concat([
     ['实例阶段', instance.identity_mode === 'development' ? '开发调试' : published],
     ['访问方式', anonymous ? '经过网关，无需认证（共享数据和会话）' : '经统一网关，需要个人登录'],
-    ['访问协议', protocolLabel(instance.access_protocol)],
+    ['访问协议', instance.access_protocol_error || protocolLabel(instance.access_protocol)],
     ['已登记网关入口', instance.access_url || '尚未核对，请刷新实例登记'],
   ])
 }

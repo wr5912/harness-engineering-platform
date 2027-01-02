@@ -783,6 +783,15 @@ test('平台省略网关参数仍创建匿名开发网关实例，原子登记�
   assert.equal(listed.value.instances.find(row => row.name === name)?.access_url, entryResult.value.url)
   assert.equal(listed.value.instances.find(row => row.name === name)?.access_mode, 'anonymous')
   assert.equal(listed.value.instances.find(row => row.name === name)?.identity_mode, 'development')
+  assert.equal(listed.value.instances.find(row => row.name === name)?.access_protocol, 'http')
+  const protocolConflict = structuredClone(access)
+  protocolConflict.gateway.instances[0].accessProtocol = 'https-only'
+  writeFileSync(accessPath, JSON.stringify(protocolConflict))
+  const mismatch = (await handler('list', {}, signal)).value.instances.find(row => row.name === name)
+  assert.equal(mismatch.access_url, undefined)
+  assert.match(mismatch.access_protocol_error, /访问协议不一致/)
+  assert.match((await handler('preview', { operation: 'restart', name }, signal)).error.message, /访问协议不一致/)
+  writeFileSync(accessPath, JSON.stringify(access))
   const restart = { operation: 'restart', name }
   const restartPreview = await handler('preview', restart, signal)
   assert.equal(restartPreview.ok, true)
@@ -824,7 +833,7 @@ test('平台省略网关参数仍创建匿名开发网关实例，原子登记�
   const callsBeforeConflict = readFileSync(join(fx.root, 'packages/runtime/hep-business-runtime/adapter/dsh-dev.calls'), 'utf8')
   const rejected = await handler('run', { ...restart, expected_source_id: source, expected_source_digest: refreshed.value.plan.business_control.source_digest }, signal)
   assert.equal(rejected.value.ok, false)
-  assert.match(rejected.value.error.message, /业务网关中同名实例的来源、访问方式、协议或实例阶段不一致/)
+  assert.match(rejected.value.error.message, /业务网关中同名实例的来源、访问方式或实例阶段不一致/)
   const mutatingCalls = value => value.trim().split('\n').map(line => JSON.parse(line))
     .filter(args => args[0] === 'stop' || args[0] === 'up' && !args.includes('--dry-run'))
   assert.deepEqual(mutatingCalls(readFileSync(join(fx.root, 'packages/runtime/hep-business-runtime/adapter/dsh-dev.calls'), 'utf8')),

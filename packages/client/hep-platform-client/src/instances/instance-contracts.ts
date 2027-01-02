@@ -25,6 +25,7 @@ export interface InstanceRow {
   business_gateway?: boolean
   access_mode?: 'authenticated' | 'anonymous'
   access_protocol?: AccessProtocol
+  access_protocol_error?: string
   identity_mode?: 'development' | 'published'
   access_url?: string
   lan_access?: boolean

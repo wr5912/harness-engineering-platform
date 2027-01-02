@@ -4,6 +4,7 @@ import { openWorkspaceConfigLock, tryConfigLock } from '@harness-engineering-pla
 import { programRoot, workspaceConfigPath } from '@harness-engineering-platform/hep-context/workspace'
 import { postgresInstanceRegistry, readInstanceRegistration } from '@harness-engineering-platform/hep-persistence-postgres/instance-registration'
 import { stageBusinessAccessFile, validateBusinessGateway, validateBusinessProviderBindings } from '@harness-engineering-platform/hep-business-control/configuration'
+import { instanceAccessProtocol } from '@harness-engineering-platform/hep-business-control/gateway-https'
 import { readBusinessIdentity } from '@harness-engineering-platform/hep-assets/business-identity'
 import type { BusinessAccessProtocol, BusinessGatewayConfig, GatewayProviderRegistration, InstanceProviderBindings } from '@harness-engineering-platform/hep-business-control/contract'
 import { effectiveBusinessAccess } from './business-access.ts'
@@ -34,6 +35,7 @@ export async function businessAccess(assetRoot: string, validate = true, options
 
 function assertMatchingRegistration(instances: Record<string, unknown>[], input: GatewayRegistrationInput, previousSourceDigest?: string, remove = false): void {
   const existing = instances.find(row => row.instanceId === input.instanceId)
+  if (!remove || input.accessProtocol !== undefined) instanceAccessProtocol(existing, undefined, input.accessProtocol)
   const previousMatches = Boolean(previousSourceDigest && existing?.sourceDigest === previousSourceDigest)
   const sameAgentVersion = [existing?.sourceId, input.sourceId].every(source => readBusinessIdentity(source)?.id === input.agentId)
   const sameUnpinnedSourceForDelete = remove && input.sourceId === `business:${input.agentId}` && existing?.sourceId === input.sourceId
@@ -44,8 +46,7 @@ function assertMatchingRegistration(instances: Record<string, unknown>[], input:
     || existing.sourceDigest && existing.sourceDigest !== input.sourceDigest
       && !previousMatches && !sameUnpinnedSourceForDelete
     || input.accessMode && (existing.accessMode ?? 'authenticated') !== input.accessMode
-    || input.accessProtocol && (existing.accessProtocol ?? 'http') !== input.accessProtocol
-    || input.identityMode && (existing.identityMode ?? 'published') !== input.identityMode)) throw new Error('业务网关中同名实例的来源、访问方式、协议或实例阶段不一致，拒绝覆盖')
+    || input.identityMode && (existing.identityMode ?? 'published') !== input.identityMode)) throw new Error('业务网关中同名实例的来源、访问方式或实例阶段不一致，拒绝覆盖')
 }
 
 export async function preflightGatewayRegistration(assetRoot: string, input: GatewayRegistrationInput, remove = false, previousSourceDigest?: string): Promise<void> {

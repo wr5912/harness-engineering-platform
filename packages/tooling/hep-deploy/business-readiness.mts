@@ -2,12 +2,33 @@ import { execFile } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
+import { gatewayHttpsStatus } from '../../host/hep-business-control/contracts/gateway-https-control.ts'
 import type { BusinessEntryCheck } from '../../host/hep-gateway/contracts/entry.ts'
 import { effectiveBusinessAccess } from '../../host/hep-instances/contracts/business-access.ts'
 import { redactText } from '../../host/hep-context/contracts/redaction.ts'
 import { listInstanceRegistrations } from '../../host/hep-persistence-postgres/contracts/instance-registration.ts'
 
 const execute = promisify(execFile)
+
+export async function readBusinessHttpsStatus(dataRoot: string) {
+  try {
+    const file = join(dataRoot, 'config/business-access.json')
+    const gateway = JSON.parse(readFileSync(file, 'utf8')).gateway
+    return await gatewayHttpsStatus(dataRoot, gateway?.https)
+  } catch {
+    return { state: 'unavailable' as const, error: '无法读取业务 HTTPS 配置，请核对 config/business-access.json' }
+  }
+}
+
+export function businessHttpsSummary(result: Awaited<ReturnType<typeof readBusinessHttpsStatus>>) {
+  if (result.state === 'unconfigured') return '业务 HTTPS：未配置'
+  if (result.state === 'unavailable') return '业务 HTTPS：无法核验，' + result.error
+  const labels = { 'awaiting-creation': '已配置，等待首次创建', issuing: '签发中', ready: '本机 TLS 已就绪', failed: '准备失败', degraded: '续期异常' }
+  return [`业务 HTTPS：${labels[result.state]} ${result.origin}（${result.issuer}）`,
+    result.expiresAt && '入口证书到期 ' + result.expiresAt, result.caExpiresAt && '根 CA 到期 ' + result.caExpiresAt,
+    result.warning, result.error, result.retryAt && '下次重试 ' + result.retryAt].filter(Boolean).join('，')
+}
+
 /** 只读报告已有容器的镜像登记差异，不影响平台启动与容器自启动。 */
 export async function reportBusinessRuntimeImages(programRoot: string, dataRoot: string): Promise<void> {
   try {

@@ -580,6 +580,8 @@ async function statusDatabase(urlFile: unknown) {
 
 async function statusCommand(dataRoot: string, configuration: PlatformConfiguration, autostartService: string, asJson: boolean) {
   const instanceRuntimeCheck = readInstanceRuntime(dataRoot)
+  const { readBusinessHttpsStatus, businessHttpsSummary } = await import('./business-readiness.mts')
+  const httpsCheck = readBusinessHttpsStatus(dataRoot)
   const state = managedSourcePlatformState(programRoot, dataRoot)
   let status = state ? 'starting' : 'stopped'
   if (state && ownsPort(state.pid, state.host, state.port)) status = await httpPhase(state.url)
@@ -590,10 +592,10 @@ async function statusCommand(dataRoot: string, configuration: PlatformConfigurat
   const database = await statusDatabase(configuration.HEP_DATABASE_URL_FILE?.value)
   const lastExitFile = workspaceLocalPath(state?.dataRoot ?? dataRoot, 'platform-service', 'last-exit.json')
   const lastExit = existsSync(lastExitFile) ? json(lastExitFile) : undefined
-  const instanceRuntime = await instanceRuntimeCheck
+  const [instanceRuntime, businessHttps] = await Promise.all([instanceRuntimeCheck, httpsCheck])
   if (asJson) {
-    console.log(JSON.stringify({ status, ...state, runtimeNodeHeapMb, dataExtensionGeneration, owner, logSource, lastExit, database, instance_runtime: instanceRuntime }, null, 2))
-  } else console.log(formatPlatformStatus({ status, state, runtimeNodeHeapMb, logSource, database, instanceSummary: instanceRuntimeSummary(instanceRuntime) }))
+    console.log(JSON.stringify({ status, ...state, runtimeNodeHeapMb, dataExtensionGeneration, owner, logSource, lastExit, database, business_https: businessHttps, instance_runtime: instanceRuntime }, null, 2))
+  } else console.log(formatPlatformStatus({ status, state, runtimeNodeHeapMb, logSource, database, instanceSummary: instanceRuntimeSummary(instanceRuntime) }) + '\n' + businessHttpsSummary(businessHttps))
   return 0
 }
 

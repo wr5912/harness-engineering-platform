@@ -7,6 +7,20 @@ export function validAccessProtocol(value: unknown): value is BusinessAccessProt
   return value === 'http' || value === 'https-only'
 }
 
+/** 旧登记缺少协议时按 HTTP 读取，创建后的两份记录和启动请求必须一致。 */
+export function instanceAccessProtocol(route?: { accessProtocol?: unknown }, recorded?: { access_protocol?: unknown },
+  requested?: unknown): BusinessAccessProtocol {
+  const registered = route && (route.accessProtocol === undefined ? 'http' : route.accessProtocol)
+  const saved = recorded && (recorded.access_protocol === undefined ? 'http' : recorded.access_protocol)
+  const protocol = registered ?? saved ?? requested ?? 'http'
+  if (!validAccessProtocol(protocol) || [registered, saved, requested].some(value => value !== undefined && !validAccessProtocol(value))) {
+    throw new Error('业务实例登记的访问协议无效')
+  }
+  if (registered && saved && registered !== saved) throw new Error('实例与网关登记的访问协议不一致')
+  if (requested !== undefined && protocol !== requested) throw new Error('既有业务实例不能切换访问协议')
+  return protocol
+}
+
 export function normalizedIp(value: string): string {
   if (isIP(value) === 4) return value
   if (isIP(value) !== 6) throw new Error('业务 HTTPS 需要配置浏览器实际访问的固定 IP')
@@ -46,8 +60,9 @@ export function gatewayHttpsOrigin(settings: NonNullable<ReturnType<typeof gatew
 
 export function gatewayInstanceAccessUrl(gateway: Pick<BusinessGatewayConfig, 'publicOrigin' | 'https'>,
   instance: Pick<BusinessGatewayInstance, 'agentId' | 'instanceId' | 'accessProtocol'>): string {
-  const settings = instance.accessProtocol === 'https-only' ? gatewayHttps(gateway.https) : undefined
-  if (instance.accessProtocol === 'https-only' && !settings) throw new Error('业务网关未配置固定 IP 和 HTTPS 签发方式')
+  const secure = instanceAccessProtocol(instance) === 'https-only'
+  const settings = secure ? gatewayHttps(gateway.https) : undefined
+  if (secure && !settings) throw new Error('业务网关未配置固定 IP 和 HTTPS 签发方式')
   const origin = settings ? gatewayHttpsOrigin(settings) : new URL(gateway.publicOrigin)
   if (!['http:', 'https:'].includes(origin.protocol) || origin.username || origin.password || origin.href !== origin.origin + '/') {
     throw new Error('业务网关公开来源无效')

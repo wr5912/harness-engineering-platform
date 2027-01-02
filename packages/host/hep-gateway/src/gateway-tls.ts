@@ -5,15 +5,16 @@ import type { Server } from 'node:net'
 import { join } from 'node:path'
 import { checkServerIdentity, type TLSSocket } from 'node:tls'
 import type { Duplex } from 'node:stream'
+import type { BusinessGatewayInstance } from '@harness-engineering-platform/hep-business-control/contract'
 import { gatewayHttpsOrigin } from '@harness-engineering-platform/hep-business-control/gateway-https'
 import { gatewayTlsControlDirectory, gatewayTlsDirectory, gatewayTlsPreparePath, gatewayTlsSettingsHeader, gatewayTlsSettingsId,
-  gatewayTlsSocket, openGatewayTlsControl } from '@harness-engineering-platform/hep-business-control/gateway-https-control'
+  gatewayTlsSocket, gatewayTlsStatusPath, openGatewayTlsControl, type GatewayTlsStatus } from '@harness-engineering-platform/hep-business-control/gateway-https-control'
 import { background } from '@harness-engineering-platform/hep-context/background'
 import { ensurePublicationParent, writeMigrationFile } from '@harness-engineering-platform/hep-context/migration-file'
 import { createCertificateIssuer, inspectCertificate, readPrivateJson, type Certificate, type GatewayTlsSettings } from './certificate-issuer.ts'
 
 type SavedCertificate = Certificate & { issuer: string }
-type ActiveCertificate = SavedCertificate & ReturnType<typeof inspectCertificate>
+type ActiveCertificate = SavedCertificate & ReturnType<typeof inspectCertificate> & { ca?: string }
 const healthPath = '/.hep-gateway/tls-ready'
 const acmePath = /^\/\.well-known\/acme-challenge\/([A-Za-z0-9_-]{1,200})$/u
 const refreshInterval = 60_000
@@ -51,7 +52,7 @@ function httpsHealth(host: string, settings: GatewayTlsSettings, certificate: Ac
 type GatewayTlsServices = {
   handle: (req: IncomingMessage, res: ServerResponse) => void
   attach: (server: HttpsServer) => void
-  assertCurrent: () => void
+  currentInstances: () => BusinessGatewayInstance[]
   report: (message: string) => void
   clock?: () => number
   intervalMs?: number
@@ -75,7 +76,7 @@ export class GatewayTls {
   private active?: ActiveCertificate
   private inflight?: Promise<void>
   private retryAt = 0
-  private renewalEnabled = false
+  private lastStatus?: GatewayTlsStatus
 
   constructor(assetRoot: string, host: string, settings: GatewayTlsSettings, services: GatewayTlsServices) {
     this.gateway = { assetRoot, host, settings }
@@ -93,27 +94,44 @@ export class GatewayTls {
     return !!item && item.from <= this.now() && item.until > this.now()
   }
 
-  private status(state: string, error?: string) {
-    const { assetRoot, settings } = this.gateway, active = this.active
-    ensurePublicationParent(this.statusFile, assetRoot, 0o700)
-    writeMigrationFile(assetRoot, this.statusFile, JSON.stringify({
-      ip: settings.ip, issuer: settings.issuer.kind, state, updatedAt: new Date(this.now()).toISOString(),
+  private updateStatus(state: GatewayTlsStatus['state'], error?: string) {
+    const { assetRoot, settings } = this.gateway, active = this.active, now = this.now()
+    const status: GatewayTlsStatus = {
+      origin: this.origin.origin, ip: settings.ip, issuer: settings.issuer.kind, state, updatedAt: new Date(now).toISOString(),
       ...(active ? { expiresAt: new Date(active.until).toISOString(), fingerprint: active.fingerprint } : {}),
-      ...(error ? { error } : {}),
-    }) + '\n')
+      ...this.issuer.caStatus(now),
+      ...(error ? { error, retryAt: new Date(this.retryAt).toISOString() } : {}),
+    }
+    if (status.warning && status.warning !== this.lastStatus?.warning) this.services.report(status.warning + '：' + status.caExpiresAt)
+    this.lastStatus = status
+    try {
+      ensurePublicationParent(this.statusFile, assetRoot, 0o700)
+      writeMigrationFile(assetRoot, this.statusFile, JSON.stringify(status) + '\n')
+    } catch (failure) { this.services.report('写入 HTTPS 状态失败：' + (failure as Error).message) }
   }
 
-  private updateStatus(state: string, error?: string) {
-    try { this.status(state, error) }
-    catch (failure) { this.services.report('写入 HTTPS 状态失败：' + (failure as Error).message) }
+  private failed(error: unknown) {
+    this.retryAt = this.now() + renewalRetry
+    if (!this.lifetime.signal.aborted) this.updateStatus(this.available(this.active) ? 'degraded' : 'failed', (error as Error).message)
   }
 
-  private inspect(pair: SavedCertificate): ActiveCertificate {
-    return { ...pair, ...inspectCertificate(pair, this.gateway.settings.ip) }
+  private async liveStatus() {
+    this.services.currentInstances()
+    const status = this.lastStatus
+    if (!status) throw new Error('业务 HTTPS 正在初始化')
+    if (status.state === 'ready' || status.state === 'degraded') {
+      if (!this.available(this.active)) throw new Error('入口证书不可用')
+      await this.health(this.active)
+    }
+    return status
+  }
+
+  private inspect(pair: SavedCertificate, ca: string | undefined): ActiveCertificate {
+    return { ...pair, ...inspectCertificate(pair, this.gateway.settings.ip, ca), ca }
   }
 
   private health(pair: ActiveCertificate) {
-    return httpsHealth(this.gateway.host, this.gateway.settings, pair, this.issuer.trust())
+    return httpsHealth(this.gateway.host, this.gateway.settings, pair, pair.ca)
   }
 
   private async serveCertificate(pair: ActiveCertificate) {
@@ -146,18 +164,17 @@ export class GatewayTls {
 
   private async activate(pair: ActiveCertificate, persist: boolean) {
     this.lifetime.signal.throwIfAborted()
-    this.services.assertCurrent()
+    this.services.currentInstances()
     if (!this.available(pair)) throw new Error('签发结果尚未生效或已经过期')
     const previous = this.active
     try {
       await this.serveCertificate(pair)
       await this.health(pair)
       this.lifetime.signal.throwIfAborted()
-      this.services.assertCurrent()
+      this.services.currentInstances()
       if (persist) writeMigrationFile(this.gateway.assetRoot, this.certificateFile, JSON.stringify({ issuer: pair.issuer,
         cert: pair.cert, key: pair.key }) + '\n')
       this.active = pair
-      this.renewalEnabled = true
     } catch (error) {
       if (this.httpsServer && this.available(previous)) await this.serveCertificate(previous)
       else await this.dropHttps()
@@ -173,58 +190,62 @@ export class GatewayTls {
       throw error
     }
     if (saved?.issuer !== this.issuer.identity) return undefined
-    try { return this.inspect(saved) }
+    const authority = this.issuer.trust()
+    if (authority) this.issuer.publishCa(authority)
+    try { return this.inspect(saved, authority) }
     catch { return undefined }
   }
 
   private async restore() {
     const pair = this.readSavedCertificate()
     if (!pair) return
-    this.renewalEnabled = true
     if (this.available(pair)) await this.activate(pair, false)
   }
 
   private async issue() {
-    this.status('issuing')
+    this.updateStatus('issuing')
     let pair: Certificate
     try { pair = await this.issuer.issue(this.lifetime.signal, this.active?.fingerprint) }
     catch (error) { throw new Error('业务网关证书签发失败：' + (error as Error).message, { cause: error }) }
-    await this.activate(this.inspect({ ...pair, issuer: this.issuer.identity }), true)
+    await this.activate(this.inspect({ ...pair, issuer: this.issuer.identity }, this.issuer.trust()), true)
     this.retryAt = 0
     this.updateStatus('ready')
   }
 
   private prepare(renew: boolean) {
     this.lifetime.signal.throwIfAborted()
-    this.services.assertCurrent()
+    this.services.currentInstances()
     const pending = this.inflight
     if (!renew && pending && this.available(this.active)) return this.health(this.active).catch(() => pending)
     if (pending) return pending
     this.inflight = this.prepareCertificate(renew).catch(error => {
-      this.retryAt = this.now() + renewalRetry
-      if (!this.lifetime.signal.aborted) this.updateStatus('failed', (error as Error).message)
+      this.failed(error)
       throw error
     }).finally(() => { this.inflight = undefined })
     return this.inflight
   }
 
   private async prepareCertificate(renew: boolean) {
+    if (!this.active) await this.restore()
     if (this.available(this.active) && (!renew || this.active.renewAt > this.now())) {
       await this.health(this.active)
+      if (this.lastStatus?.state !== 'ready' && this.active.renewAt > this.now()) this.updateStatus('ready')
       return
-    }
-    if (!renew && !this.active) {
-      await this.restore()
-      if (this.available(this.active)) { this.updateStatus('ready'); return }
     }
     await this.issue()
   }
 
   private controlResponse(req: IncomingMessage, res: ServerResponse) {
-    if (req.url !== gatewayTlsPreparePath || req.method !== 'POST') { res.writeHead(404).end(); return }
+    const query = req.url === gatewayTlsStatusPath && req.method === 'GET'
+    if (!query && (req.url !== gatewayTlsPreparePath || req.method !== 'POST')) { res.writeHead(404).end(); return }
     background('准备业务入口 HTTPS 证书', async () => {
       try {
         if (req.headers[gatewayTlsSettingsHeader] !== this.settingsId) throw new Error('业务网关 HTTPS 配置已变化，请重启平台后重试')
+        if (query) {
+          const status = await this.liveStatus()
+          res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify(status))
+          return
+        }
         await this.prepare(false)
         res.writeHead(204).end()
       } catch (error) {
@@ -245,8 +266,13 @@ export class GatewayTls {
 
   private async renewWhenDue() {
     const now = this.now()
-    if (!this.renewalEnabled || now < this.retryAt || this.active && now < this.active.renewAt) return
-    await this.prepare(true)
+    if (this.inflight || now < this.retryAt) return
+    if (this.active && now < this.active.renewAt) {
+      if (this.issuer.caStatus(now).warning !== this.lastStatus?.warning) this.updateStatus('ready')
+      return
+    }
+    if (this.services.currentInstances().some(item => item.accessProtocol === 'https-only')) await this.prepare(true)
+    else if (!this.active && !this.lastStatus) this.updateStatus('awaiting-creation')
   }
 
   async start() {
@@ -259,19 +285,19 @@ export class GatewayTls {
     try {
       await this.restore()
       if (this.active) this.updateStatus('ready')
-      else if (!this.renewalEnabled) this.updateStatus('awaiting-creation')
     } catch (error) {
-      const message = (error as Error).message
-      this.updateStatus('failed', message)
-      this.services.report(message)
+      this.failed(error)
+      this.services.report((error as Error).message)
     }
     const server = this.controlServer = createHttpServer((req, res) => this.controlResponse(req, res))
     await listen(server, ready => server.listen(control.socketPath, ready))
-    this.timer = setInterval(() => {
+    const refresh = () => {
       background('续期业务入口 HTTPS 证书', () => this.renewWhenDue().catch(error => {
         if (!this.lifetime.signal.aborted) this.services.report((error as Error).message)
       }), { signal: this.lifetime.signal })
-    }, this.services.intervalMs ?? refreshInterval)
+    }
+    refresh()
+    this.timer = setInterval(refresh, this.services.intervalMs ?? refreshInterval)
     this.timer.unref()
   }
 

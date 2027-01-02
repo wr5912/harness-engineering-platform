@@ -182,6 +182,12 @@ test('离线核验检查网关配置与本地密钥，关闭或配置不全不�
   ensureBusinessSecret(root, secret)
   assert.equal((await check()).status, 'ok')
   const access = JSON.parse(readFileSync(file))
+  assert.match((await check()).detail, /HTTPS 未配置/)
+  const https = { ip: '192.0.2.10', listenPort: 5443, issuer: { kind: 'internal' } }
+  writeFileSync(file, JSON.stringify({ ...access, gateway: { ...access.gateway, https } }))
+  assert.match((await check()).detail, /HTTPS 已配置 https:\/\/192\.0\.2\.10:5443.*监听状态需启动后核对/)
+  writeFileSync(file, JSON.stringify({ ...access, gateway: { ...access.gateway, instances: [{ accessProtocol: 'https-only' }] } }))
+  assert.match((await check()).detail, /缺少 HTTPS 配置/)
   writeFileSync(file, JSON.stringify({ ...access, enabled: false }))
   assert.match((await check()).detail, /未启用/)
   writeFileSync(file, JSON.stringify({ ...access, gateway: { port: 0, instances: [] } }))
