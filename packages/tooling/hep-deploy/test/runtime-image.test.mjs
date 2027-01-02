@@ -23,7 +23,7 @@ symlinkSync(join(repo, 'node_modules'), join(fileRegistryProgram, 'node_modules'
 mkdirSync(join(fileRegistryProgram, 'config'))
 // 文件登记用例与部署现场的正式 PostgreSQL 配置独立。
 mkdirSync(join(fileRegistryProgram, '.hep/state/config'), { recursive: true })
-writeFileSync(join(fileRegistryProgram, '.hep/state/config/hep-platform.env'), 'HEP_INSTANCE_PG_ENABLED=false\n')
+writeFileSync(join(fileRegistryProgram, '.hep/state/config/hep-platform.env'), 'HEP_INSTANCE_PG_ENABLED=false\nHEP_EVALUATION_PG_ENABLED=false\n')
 const id = char => `sha256:${char.repeat(64)}`
 function workspaceTag(root, imageId) {
   const identity = createHash('sha256').update(root).digest('hex').slice(0, 20)
@@ -114,7 +114,7 @@ if (args[0]==='image' && args[1]==='inspect') {
   if (state.inspectError) { console.error(state.inspectError); process.exit(1) }
   const image=state.images.find(image=>image.Id===args[2] || image.RepoTags.includes(args[2]));
   if (!image) { console.error(state.missingImageErrors?.[args[2]] ?? 'No such image: ' + args[2]); process.exit(1) }
-  console.log(JSON.stringify(args.includes('--format')?image:[image])); process.exit(0)
+  console.log(args.includes('{{.Id}}') ? image.Id : JSON.stringify(args.includes('--format') ? image : [image])); process.exit(0)
 }
 if (args[0] === 'image' && args[1] === 'tag' && args[2] === state.failCacheFor && args[3].startsWith('hep-runtime-cache:')) {
   console.error('fixture cannot cache old reference'); process.exit(1);
@@ -485,7 +485,9 @@ test('无通用 Python 时部署入口仍在实例锁内同步真实数据根并
   const cache = 'hep-runtime-cache:' + id('f').slice(7)
   assert.deepEqual(observed.find(image => image.Id === id('f')).RepoTags, [cache])
   assert.deepEqual(observed.find(image => image.Id === id('1')).RepoTags, [outsideTag])
-  assert.deepEqual(f.calls().slice(-2), [['image', 'tag', id('f'), cache], ['image', 'rm', staleTag]])
+  assert.deepEqual(f.calls().slice(-3), [
+    ['image', 'tag', id('f'), cache], ['image', 'inspect', staleTag, '--format', '{{.Id}}'], ['image', 'rm', staleTag],
+  ])
 
   rmSync(f.registry)
   rmSync(directory, { recursive: true })
@@ -800,11 +802,21 @@ test('可选来源记录目录不可用时只提醒，仍保存用户默认镜�
   assert.equal(readFileSync(proofs, 'utf8'), '保留已有文件\n')
 })
 
-test('清理派生真实候选，保护默认/回退/停止容器/登记引用，实际删除不使用force', t => {
-  const images = 'abcdef'.split('').map(char => metadata(char, `hep_standard_image:${char}`))
+test('清理保护默认镜像、实例、停止容器、发布回退和 Run 引用，只删除过期镜像标签', t => {
+  const images = 'abcdef12'.split('').map(char => metadata(char, `hep_standard_image:${char}`))
+  const runDigest = 'hep_standard_image@' + id('3')
+  images.at(-1).RepoDigests = [runDigest]
   const f = fixture(t, images, { containers: [id('c')] })
-  const proof = Object.fromEntries(images.slice(0,5).map(image => [image.Id, { id: image.Id, arch: 'amd64', fingerprint: image.Config.Labels['org.harness-engineering-platform.dsh.image-build-fingerprint'], source: { kind: 'build-evidence' } }]))
+  const proof = Object.fromEntries(images.filter(image => image.Id !== id('f')).map(image => [image.Id, {
+    id: image.Id, arch: 'amd64', fingerprint: image.Config.Labels['org.harness-engineering-platform.dsh.image-build-fingerprint'], source: { kind: 'build-evidence' },
+  }]))
   f.state({ selected: { id: id('a') }, previousByInstance: { previous: { id: id('b') } }, verifiedById: proof })
+  const installed = join(fileRegistryProgram, '.hep/state/installation.json')
+  writeFileSync(installed, JSON.stringify({ image: { tag: 'hep_standard_image:1' } }), { flag: 'wx' })
+  t.after(() => unlinkSync(installed))
+  const run = join(f.root, 'evolution/runs/fixture')
+  mkdirSync(run, { recursive: true })
+  writeFileSync(join(run, 'manifest.json'), JSON.stringify({ image: runDigest }))
   const instance = join(f.root, '.hep/state/instances/stopped')
   mkdirSync(instance, { recursive: true }); writeFileSync(join(instance, 'instance.json'), JSON.stringify({ image_id: id('d') }))
   const prior = join(f.root, '.hep/state/instances/previous')
@@ -818,7 +830,7 @@ test('清理派生真实候选，保护默认/回退/停止容器/登记引用�
   assert.deepEqual(actual.deleted, [id('e')])
   assert.equal(actual.dry_run, false)
   assert.ok(f.calls().filter(args => args[0] === 'image' && args[1] === 'rm').every(args => !args[2].startsWith('sha256:')), '只删除精确别名，不用ID抹掉并发引用')
-  assert.deepEqual(actual.protected_image_ids.sort(), ['a','b','c','d'].map(id).sort())
+  assert.deepEqual(actual.protected_image_ids.sort(), ['a','b','c','d','1','2'].map(id).sort())
 })
 
 test('启用 PostgreSQL 登记后镜像引用采用登记查询，查询失败不回退到旧文件或删除镜像', t => {

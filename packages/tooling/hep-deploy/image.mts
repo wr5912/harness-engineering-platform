@@ -12,6 +12,7 @@ export interface ImageInfo {
   os?: string
   labels?: Record<string, string>
   repoTags?: string[]
+  repoDigests?: string[]
   size?: number
   created?: string
 }
@@ -35,6 +36,7 @@ export function inspectImage(target: string): ImageInfo {
     Os?: string
     Config?: { Labels?: Record<string, string> }
     RepoTags?: string[]
+    RepoDigests?: string[]
   }>
   if (!Array.isArray(values) || values.length !== 1) throw new Error(`无法唯一定位镜像：${target}`)
   const value = values[0]
@@ -46,6 +48,7 @@ export function inspectImage(target: string): ImageInfo {
     os: value.Os,
     labels: value.Config?.Labels ?? {},
     repoTags: value.RepoTags ?? [],
+    ...(value.RepoDigests?.length ? { repoDigests: value.RepoDigests } : {}),
   }
 }
 

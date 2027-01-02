@@ -19,6 +19,7 @@
     "./bootstrap-preflight": "./bootstrap-preflight.mts",
     "./bootstrap-server": "./bootstrap/server.mts",
     "./build-env": "./build/build-env.mts",
+    "./build-cache-gc": "./build-cache-gc.mts",
     "./build-npm": "./build/build-npm.mts",
     "./business-boundary": "./build/business-boundary.mts",
     "./business-build": "./business-build.mts",

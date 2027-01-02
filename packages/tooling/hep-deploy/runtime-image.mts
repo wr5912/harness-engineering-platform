@@ -1,4 +1,4 @@
-import { defaultProgramRoot, instanceStateRoot, platformServiceRoot, resolveWorkspaceLocation, workspaceLocalPath } from '../../host/hep-context/contracts/paths.ts'
+import { defaultProgramRoot, instanceStateRoot, isHepLabRoot, platformServiceRoot, workspaceLocalPath } from '../../host/hep-context/contracts/paths.ts'
 import { ensurePublicationParent, writeMigrationFile } from '../../host/hep-context/contracts/migration-file.ts'
 import { dshSourceLockPath, readDshSourceLock } from '../../host/hep-context/contracts/source-lock.ts'
 import { readStrictJson } from '../../host/hep-context/contracts/strict-json.ts'
@@ -13,7 +13,7 @@ import { run } from './fsutil.mts'
 import { createHash, randomUUID } from 'node:crypto'
 import type { Arch } from './manifest.mts'
 import { listInstanceRegistrationEntries, listInstanceRegistrations, postgresInstanceRegistry } from '@harness-engineering-platform/hep-persistence-postgres/instance-registration'
-import { acquireManagedInstanceLock, confirmInheritedManagedInstanceLock } from '../../runtime/hep-business-runtime/adapter/managed-instance-host-lock.mts'
+import { confirmInheritedManagedInstanceLock } from '../../runtime/hep-business-runtime/adapter/managed-instance-host-lock.mts'
 import { runtimeRoleLabel } from '../../runtime/hep-business-runtime/adapter/runtime-role.mts'
 import type { RuntimeRole } from '../../runtime/hep-business-runtime/adapter/runtime-role.mts'
 import { redactText } from '../../../packages/host/hep-context/contracts/redaction.ts'
@@ -22,6 +22,9 @@ import { readRuntimeImage } from '../../runtime/hep-business-runtime/adapter/run
 import { IMAGE_LABEL_KEY } from '../../runtime/hep-business-runtime/adapter/source-contract.mts'
 import { loadSwitchTarget, readSwitchReceipt, switchLockedRuntimeInstance,
   type SwitchOperations, type SwitchPrevious, type SwitchRequest } from '../../runtime/hep-business-runtime/adapter/managed-instance-switch.mts'
+import { dockerReferenceError, dockerReferenceOperation, holdRuntimeImageReference, maintainStaleRuntimeReferences, referencePrefix,
+  referenceTagPrefix, withRuntimeImageLock } from './runtime-image-references.mts'
+import { mentionsImage, releaseAndRunReferences } from './gc-references.mts'
 
 export interface RuntimeImageRecord {
   id: string
@@ -206,45 +209,6 @@ export async function runtimeImageReadiness(programRoot: string, dataRoot: strin
   }
   return selection ? { ...result, reference: redactText(selection.reference).slice(-512),
     target_platform: redactText(selection.target_platform).slice(-512) } : result
-}
-
-const referenceTagPrefix = 'hep-runtime-reference:'
-const referencePrefix = (dataRoot: string) => referenceTagPrefix + createHash('sha256').update(resolveWorkspaceLocation(dataRoot)).digest('hex').slice(0, 20) + '-'
-const dockerReferenceOperation = (...args: string[]) => execute('docker', ['image', ...args], { timeout: 300_000, maxBuffer: 64 * 1024 * 1024 })
-const holdRuntimeImageReference = (prefix: string, id: string) => dockerReferenceOperation('tag', id, prefix + id.slice(7))
-
-function dockerReferenceError(error: unknown) {
-  const failure = error as { stderr?: string; message?: string }
-  return redactText(failure.stderr?.trim() || failure.message || 'Docker 未返回具体原因').slice(-400)
-}
-
-async function maintainStaleRuntimeReferences(prefix: string, references: Set<string>, warnings: string[]) {
-  let stdout: string
-  try { ({ stdout } = await dockerReferenceOperation('ls', '--all', '--no-trunc', '--format', '{{json .}}')) }
-  catch (error) { warnings.push(`Docker 镜像引用目录不可读：${dockerReferenceError(error)}`); return }
-  let stale: Array<{ id: string; tag: string }>
-  try {
-    stale = stdout.split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line) as { Repository?: string; Tag?: string; ID?: string })
-      .map(row => ({ id: row.ID, tag: `${row.Repository}:${row.Tag}` }))
-      .filter(row => row.tag.startsWith(prefix) && !references.has(`sha256:${row.tag.slice(prefix.length)}`))
-      .map(row => {
-        const id = `sha256:${row.tag.slice(prefix.length)}`
-        if (!imageIdPattern.test(id) || id !== row.id) throw new Error('Docker 工作区引用与镜像 ID 不一致，保留现有引用。')
-        return { id, tag: row.tag }
-      })
-  } catch { warnings.push('Docker 镜像引用目录包含无效记录，保留现有引用。'); return }
-  for (const { id, tag } of stale) {
-    try {
-      await dockerReferenceOperation('tag', id, `hep-runtime-cache:${id.slice(7)}`)
-      await dockerReferenceOperation('rm', tag)
-    } catch { warnings.push(`工作区旧引用尚未解除：${tag}`) }
-  }
-}
-
-async function withRuntimeImageLock<T>(action: () => Promise<T>, signal = new AbortController().signal): Promise<T> {
-  const release = await acquireManagedInstanceLock(120_000, signal)
-  try { return await action() }
-  finally { release() }
 }
 
 async function synchronizeLockedRuntimeImageReferences(programRoot: string, dataRoot: string, environment: string) {
@@ -597,11 +561,21 @@ async function isPrunedImageAbsent(imageId: string): Promise<boolean> {
   return false
 }
 
-async function releasePrunedImageTags(imageId: string) {
+function referencedByReleaseOrRun(info: ImageInfo, references: string[]) {
+  return mentionsImage(references, info.id, info.repoTags, info.repoDigests)
+}
+
+async function runtimePruneReferences(programRoot: string, dataRoot: string, warnings: string[]) {
+  const parent = dirname(resolve(programRoot))
+  try { return await releaseAndRunReferences(programRoot, dataRoot, isHepLabRoot(parent) ? parent : undefined) }
+  catch (error) { warnings.push(`发布回退或 Run 引用无法读取：${dockerReferenceError(error)}`); return [] }
+}
+
+async function releasePrunedImageTags(imageId: string, references: string[]) {
   const image = await inspectPruneImage(imageId)
   if (image.id !== imageId) throw new Error('清理候选镜像 ID 已变化')
   const tags = removableImageTags(image.repoTags)
-  if (tags.some(tag => tag.startsWith(referenceTagPrefix))) return false
+  if (tags.some(tag => tag.startsWith(referenceTagPrefix)) || referencedByReleaseOrRun(image, references)) return false
   const temporary = 'hep-runtime-prune:' + randomUUID().replaceAll('-', '')
   await dockerReferenceOperation('tag', imageId, temporary)
   for (const tag of [...tags, temporary]) {
@@ -616,6 +590,8 @@ async function pruneLockedRuntimeImages(programRoot: string, dataRoot: string, e
   const synchronized = await synchronizeLockedRuntimeImageReferences(programRoot, dataRoot, environment)
   const result: RuntimeImagePruneResult = { deleted: [], failed: [] }
   if (synchronized.warnings.length) return { ...synchronized, ...result }
+  const references = await runtimePruneReferences(programRoot, dataRoot, synchronized.warnings)
+  if (synchronized.warnings.length) return { ...synchronized, ...result }
   const protectedIds = new Set([...synchronized.protected_image_ids, ...containerImageReferences()])
   for (const { id } of candidates) {
     if (protectedIds.has(id)) continue
@@ -624,7 +600,7 @@ async function pruneLockedRuntimeImages(programRoot: string, dataRoot: string, e
       const proof = join(proofDirectory(dataRoot), id.slice(7) + '.json')
       const record = JSON.parse(readFileSync(proof, 'utf8'))
       if (record?.id !== id || !record.source) throw new Error('候选缺少本工作区 proof')
-      if (await releasePrunedImageTags(id)) {
+      if (await releasePrunedImageTags(id, references)) {
         result.deleted.push(id)
         rmSync(proof, { force: true })
       } else protectedIds.add(id)
@@ -633,30 +609,36 @@ async function pruneLockedRuntimeImages(programRoot: string, dataRoot: string, e
   return { ...result, protected_image_ids: [...protectedIds].sort(), warnings: synchronized.warnings }
 }
 
+function localImagesForPrune() {
+  const images = new Map<string, ImageInfo>()
+  for (const line of run('docker', ['image', 'ls', '--all', '--no-trunc', '--format', '{{json .}}']).split('\n').filter(Boolean)) {
+    const row = JSON.parse(line), target = row.ID || (row.Repository && row.Tag ? `${row.Repository}:${row.Tag}` : '')
+    if (!target || images.has(target)) continue
+    const info = inspectImage(target)
+    images.set(info.id, info)
+  }
+  return [...images.values()]
+}
+
 export async function pruneRuntimeImages(dataRoot: string, environment = 'lab', dryRun = true, imageIds?: string[], programRoot = defaultProgramRoot()) {
   if (imageIds !== undefined && (!Array.isArray(imageIds) || imageIds.some(id => typeof id !== 'string' || !imageIdPattern.test(id)))) throw new Error('image_ids 必须是完整 immutable image ID 数组')
   const requested = imageIds === undefined ? undefined : new Set(imageIds)
   const state = readState(dataRoot, environment)
   const warnings: string[] = []
   const protectedIds = await protectedRegistrationImages(programRoot, dataRoot, state, warnings)
+  const references = await runtimePruneReferences(programRoot, dataRoot, warnings)
   // Docker 是运行/已停止容器的引用事实源；不能只看当前数据工作区。
   for (const id of containerImageReferences()) protectedIds.add(id)
-  const candidates: RuntimeImageRecord[] = [], seen = new Set<string>()
   const ownReference = referencePrefix(dataRoot)
-  const workspaceReferences: Array<{ image_id: string; reference: string }> = []
-  for (const line of run('docker', ['image', 'ls', '--all', '--no-trunc', '--format', '{{json .}}']).split('\n').filter(Boolean)) {
-    const row = JSON.parse(line), target = row.ID || (row.Repository && row.Tag ? `${row.Repository}:${row.Tag}` : '')
-    if (!target) continue
-    const info = inspectImage(target)
-    if (seen.has(info.id)) continue
-    seen.add(info.id)
-    for (const tag of info.repoTags ?? []) if (tag.startsWith(referenceTagPrefix) && !tag.startsWith(ownReference)) {
-      protectedIds.add(info.id); workspaceReferences.push({ image_id: info.id, reference: tag })
-    }
-    if (!state.verifiedById?.[info.id]?.source || protectedIds.has(info.id)) continue
-    if (requested && !requested.has(info.id)) continue
-    candidates.push(record(info, archOf(info.arch), info.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint']))
-  }
+  const images = localImagesForPrune()
+  const workspaceReferences = images.flatMap(({ id, repoTags }) => (repoTags ?? [])
+    .filter(tag => tag.startsWith(referenceTagPrefix) && !tag.startsWith(ownReference))
+    .map(reference => ({ image_id: id, reference })))
+  for (const { image_id } of workspaceReferences) protectedIds.add(image_id)
+  for (const info of images.filter(image => referencedByReleaseOrRun(image, references))) protectedIds.add(info.id)
+  const candidates = images
+    .filter(({ id }) => state.verifiedById?.[id]?.source && !protectedIds.has(id) && (!requested || requested.has(id)))
+    .map(info => record(info, archOf(info.arch), info.labels?.['org.harness-engineering-platform.dsh.image-build-fingerprint']))
   let deleted: string[] = [], failed: Array<{ id: string; error: string }> = []
   if (!dryRun && !warnings.length) {
     const result = await withRuntimeImageLock(() => pruneLockedRuntimeImages(programRoot, dataRoot, environment, candidates))

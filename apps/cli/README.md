@@ -24,7 +24,7 @@
 
 数据库恢复从所选程序根的 `./postgres-projections` 核对权威投影实现。若只传入配置目录，仍使用启动 CLI 的程序源码。历史安装按原入口读取，已经声明新入口的程序缺件时停止恢复。
 
-`hep gc` 与 `hep doctor storage` 共用 `gc.mts` 解析参数，再通过部署工具的 `./storage-gc` 执行回收和只读容量统计。引用和回执通过 H14 的现有合同核对。
+`hep gc --dry-run` 列出可清理的工作区资源，以及宿主上保留的容器、镜像及原因（`retained`）。`hep gc --apply` 逐项复核归属、保留期、Run 和发布回退引用后执行。使用 `dsh-deploy runtime-image-prune --dry-run` 预览共享 Runtime 回收，同时核对其他工作区和已停止容器的镜像引用。`hep doctor storage` 只读汇总各类文件的容量。
 
 `hep instance` 通过 Node.js 分派实例操作。`hep instance --help` 列出公开命令和简要说明。启动和重载的选项分别用 `hep instance up --help` 和 `hep instance reload --help` 查询。
 
