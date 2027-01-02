@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
@@ -35,11 +35,24 @@ async function exercise(agent, ctx, cwd, outside, signal) {
   const refused = await call('write', { file_path: outside, content: 'outside' })
   assert.equal(refused.isError, true)
   assert.match(JSON.stringify(refused.error), /FS_SANDBOX_DENIED/)
-  const deniedCommand = await call('bash', { command: `printf outside > '${outside}'`, description: '验收工作区外创建被拒绝' })
-  assert.match(JSON.stringify(deniedCommand), /permission denied|read-only file system|SANDBOX_DENIED/i)
-  assert.equal(existsSync(outside), false)
   const backend = await services.sandbox.describe(signal)
   assert.ok(backend && ['full', 'partial'].includes(backend.enforcement))
+  // 先证明部署账号对照路径可写，再验证 DSH 沙箱内的同一操作。
+  writeFileSync(outside, 'host-write-check', { flag: 'wx', mode: 0o600 })
+  unlinkSync(outside)
+  const target = "'" + outside.replaceAll("'", "'\\''") + "'"
+  const deniedCommand = await call('bash', {
+    command: 'if printf outside > ' + target + '; then exit 0; fi; printf write-blocked; exit 42',
+    description: '验收工作区外创建被拒绝',
+  })
+  assert.equal(deniedCommand.isError, false, JSON.stringify(deniedCommand.error))
+  const execution = deniedCommand.value
+  assert.equal(execution.kind, 'foreground')
+  assert.equal(execution.exitCode, 42)
+  assert.equal(execution.stdout.text, 'write-blocked')
+  assert.equal(execution.sandbox?.mode, 'workspace-write')
+  assert.equal(execution.sandbox?.enforcement, backend.enforcement)
+  assert.equal(existsSync(outside), false)
   assert.equal(services.sandboxPolicy.resolve({ session: agent.session }).mode, 'workspace-write')
   assert.equal(await ctx.approval.request({ agent, toolName: 'resilience-confirm', signal }), 'allowed-once')
   assert.equal(await ctx.approval.request({ agent, toolName: 'resilience-refuse', signal }), 'rejected')
